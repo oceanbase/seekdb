@@ -59,6 +59,12 @@ def stage_notices(destination, packages):
         target = destination / "licenses" / (name + "-" + version)
         notices = sorted(path for path in source.iterdir()
                          if path.is_file() and path.name.upper().startswith(LICENSE_PREFIXES))
+        # Both 3.6.2 crates ship from 3263b3380ef7. The proc macro crate
+        # lives under src/proc_macros and omits the repository root license.
+        if not notices and (name, version) == ("lazy-regex-proc_macros", "3.6.2"):
+            parent = packages.get(("lazy-regex", version))
+            if parent and (parent / "LICENSE").is_file():
+                notices = [parent / "LICENSE"]
         if not notices:
             raise ValueError("no license or notice file found for " + name + " " + version)
         target.mkdir(parents=True)

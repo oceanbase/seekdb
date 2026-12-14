@@ -14,12 +14,12 @@
 
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
-use transaction::{BaseRow, InsertBase, Isolation, Mutation, Recovery};
+use transaction::{BaseRow, Engine, InsertBase, Isolation, Mutation, Recovery};
 use wal::{BaseInfo, Next, Stream};
 
 #[test]
 fn scan_tasks_keep_overlapping_ranges_in_their_original_order() {
-    let range = |lower, upper| kv::Range {
+    let range = |lower, upper| storage_metadata::Range {
         start: Bound::Included(vec![lower]),
         end: Bound::Excluded(vec![upper]),
     };
@@ -414,6 +414,7 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     check_history_compaction(&directory.join("native-history"));
     check_interrupted_restore(&directory.join("interrupted-restore"));
     check_major_sums(&directory.join("major-sums"));
+    check_pending_images(&engine, &directory);
 }
 
 fn check_sstable_rows(path: &Path) {
@@ -433,11 +434,90 @@ fn check_sstable_rows(path: &Path) {
         next_bytes: 16 * block_size,
     };
     let open = || {
-        let metadata = kv::Store::open(path.with_extension("metadata")).unwrap();
-        sstable_manifest::Store::open(metadata, path, config, budget).unwrap()
+        let metadata = storage_metadata::Store::open(path.with_extension("metadata")).unwrap();
+        sstable_manifest::Store::open(metadata, path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap()
     };
     let store = open();
-    let table = store.writer(tablet, 60 * 1024, growth, budget).unwrap();
+    let image = |n: i64, full: bool| {
+        let mut image = storage_row::Encoder::with_capacity(128);
+        image.push(2, Some(&(n - 50).to_le_bytes())).unwrap();
+        if full { image.push(3, (n % 3 != 0).then_some(&[0x5b; 64][..])).unwrap(); }
+        image.finish_image(0).unwrap()
+    };
+    let schema = Arc::new(storage_row::Layout::new(0, (1..=3).map(|id| storage_row::Column {
+        id,
+        kind: if id == 2 { storage_row::Kind::Signed64 } else { storage_row::Kind::Bytes },
+        nullable: id == 3, added: 0, dropped: None, missing: None,
+    }).collect()).unwrap());
+    let mut formats = Vec::new();
+    for encoding in [None, Some(RowStoreType::Encoding), Some(RowStoreType::Selective)] {
+        for compression in [Compression::Off, Compression::Zstd, Compression::Zlib] {
+            let id = TabletId(900 + formats.len() as u64);
+            let writer = sstable::Writer::new(store.data_file().unwrap(), id, 60 * 1024, growth, budget).unwrap();
+            let mut writer = sstable::RowWriter::new(writer, 4096).unwrap()
+                .with_policy(BlockPolicy { encoding, compression })
+                .with_layout(Some(schema.clone())).unwrap();
+            for n in 0..100i64 {
+                writer.append(&PhysicalRow {
+                    key: n.to_be_bytes().to_vec(), version: 1,
+                    data: FrozenTabletData::Value(image(n, true).into()),
+                }).unwrap();
+            }
+            let table = Arc::new(writer.finish().unwrap().unwrap());
+            store.publish(id, &[], &[table], |tx| {
+                tx.put(&Key::Root.for_tablet(id), &TabletRoot { coverage: None, backfill: None }.encode())
+            }).unwrap();
+            formats.push(id);
+        }
+    }
+    drop(store);
+    let store = open();
+    for id in formats {
+        let pinned = store.pin(id).unwrap();
+        let table = &pinned.tables[0];
+        let rows = table.rows(storage_metadata::Range::all(), true);
+        let mut projected = sstable::Rows::new(table.clone(), storage_metadata::Range::all(), true, sstable::Projection::Columns(Arc::from([2])));
+        let mut count = 0;
+        for row in rows {
+            let n = 99 - count;
+            assert_eq!(row.unwrap().data.payload(), image(n, true));
+            assert_eq!(projected.next().unwrap().unwrap().data.payload(), image(n, false));
+            count += 1;
+        }
+        assert_eq!(count, 100);
+        assert!(projected.next().is_none());
+    }
+    let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        use storage_row::{Column, Encoder, Kind, Layout};
+        let layout = Layout::new(0, (1..=3).map(|id| Column {
+            id, kind: Kind::Bytes, nullable: false, added: 0, dropped: None, missing: None,
+        }).collect()).unwrap();
+        let mut writer = sstable::RowWriter::new(table, 4096).unwrap().with_layout(Some(Arc::new(layout))).unwrap();
+        let image = |both| {
+            let mut row = Encoder::with_capacity(200_000);
+            row.push(2, Some(&[0x31; 70_000])).unwrap();
+            if both { row.push(3, Some(&[0xa7; 70_000])).unwrap(); }
+            row.finish_image(0).unwrap()
+        };
+        writer.append(&PhysicalRow {
+            key: b"x".to_vec(), version: 1, data: FrozenTabletData::Value(image(true).into()),
+        }).unwrap();
+        let table = writer.finish().unwrap().unwrap();
+        let scan = || table.rows(storage_metadata::Range::all(), false);
+        assert_eq!(scan().next().unwrap().unwrap().data.payload(), image(true));
+        let data = std::fs::read(path).unwrap();
+        let offset = data.windows(64).position(|v| v == [0xa7; 64]).unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(&[0]).unwrap();
+        file.sync_all().unwrap();
+        let selected = sstable::Rows::new(&table, storage_metadata::Range::all(), false, sstable::Projection::Columns(Arc::from([2]))).next().unwrap().unwrap();
+        assert_eq!(selected.data.payload(), image(false));
+        assert!(scan().next().unwrap().is_err());
+    }
+    let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
     let mut writer = sstable::RowWriter::new(table, 512).unwrap();
     let mut lob = vec![0x5a; MAX_ROW_BYTES];
     lob[127 * 1024] = 0x75;
@@ -451,6 +531,11 @@ fn check_sstable_rows(path: &Path) {
             key: b"k\0".to_vec(),
             version: 2,
             data: FrozenTabletData::Value(Arc::from(lob)),
+        },
+        PhysicalRow {
+            key: b"s".repeat(24_000),
+            version: 4,
+            data: FrozenTabletData::Value(Arc::from(b"wide boundary".as_slice())),
         },
         PhysicalRow {
             key: b"t".repeat(20_000),
@@ -478,7 +563,7 @@ fn check_sstable_rows(path: &Path) {
     let pinned = store.pin(tablet).unwrap();
     let table = &pinned.tables[0];
     let rows = table
-        .rows(kv::Range::all(), false)
+        .rows(storage_metadata::Range::all(), false)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(rows, expected);
@@ -488,7 +573,7 @@ fn check_sstable_rows(path: &Path) {
         .unwrap();
     assert_eq!(rows, expected[1..2]);
     let rows = table
-        .rows(kv::Range::all(), true)
+        .rows(storage_metadata::Range::all(), true)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert!(rows.iter().eq(expected.iter().rev()));
@@ -519,8 +604,8 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         next_bytes: 0,
     };
     let open = || {
-        let kv = kv::Store::open(&metadata).unwrap();
-        let store = sstable_manifest::Store::open(kv.clone(), path, config, budget).unwrap();
+        let kv = storage_metadata::Store::open(&metadata).unwrap();
+        let store = sstable_manifest::Store::open(kv.clone(), path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap();
         (kv, store)
     };
     let (kv, store) = open();
@@ -539,7 +624,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     let before = write(&[Mutation::put(b"k", &old)]);
     let after = write(&[Mutation::put(b"k", &new), Mutation::put(b"k\0", &tail)]);
 
-    let mut writer = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut writer = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     let (boundary, rows) = engine
         .freeze_committed_tablet(tablet, 0)
         .unwrap()
@@ -642,9 +727,9 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         Some(root.as_slice())
     );
     let table = Arc::clone(&pinned.tables[0]);
-    assert_eq!(table.lower_bound(b"k"), Some(0));
-    assert_eq!(table.lower_bound(b"k\0"), Some(2));
-    assert_eq!(table.lower_bound(b"z"), None);
+    assert_eq!(table.lower_bound(b"k").unwrap(), Some(0));
+    assert_eq!(table.lower_bound(b"k\0").unwrap(), Some(2));
+    assert_eq!(table.lower_bound(b"z").unwrap(), None);
     let expected = [
         (b"k".as_slice(), after, new),
         (b"k", before, old),
@@ -653,8 +738,9 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     for (position, (key, version, value)) in expected.iter().enumerate() {
         let bytes = table.read_macroblock(position).unwrap();
         let block = bytes.open().unwrap();
+        let mut scratch = Vec::new();
         let child = block
-            .microblock(block.lower_bound(key).unwrap().unwrap())
+            .microblock(block.lower_bound(key).unwrap().unwrap(), &mut scratch)
             .unwrap();
         assert_eq!(child.cell(0, 0).unwrap(), Cell::Bytes(key));
         assert_eq!(child.cell(0, 1).unwrap().as_u64().unwrap(), *version);
@@ -677,26 +763,32 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         1
     );
     let microblock = first_microblock.unwrap();
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert!(matches!(
         replacement.finish(),
         Err(sstable::Error::Block(BlockError::Exhausted))
     ));
+    assert!(!store.reclaim().unwrap());
+    store.scrub().unwrap();
     drop(table);
     drop(pinned);
 
-    // The last reader releases the blocks without another metadata commit.
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    // Retired pages stay reserved until the cleanup transaction commits.
+    assert_eq!(store.data_file().unwrap().snapshot().free_blocks,0);
+    assert!(store.reclaim().unwrap());
+    assert!(!store.reclaim().unwrap());
+    store.scrub().unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
     drop(store);
     drop(kv);
 
-    // Restart reconstructs allocations from the committed manifest alone.
+    // Restart observes the committed bitmap and the consumed retirement.
     let (_kv, store) = open();
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(_))));
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
 }
@@ -825,6 +917,29 @@ fn check_sequence_restore(engine: &Arc<transaction::Engine>, directory: &Path) {
     assert_eq!(restored.reserve_sequence(engine, tablet, count, deadline).unwrap(), 12..15);
 }
 
+#[test]
+fn spanning_key_and_value_survive_tablet_image_transfer() {
+    let directory = std::env::temp_dir().join(format!("tablet-spanning-image-{}", std::process::id()));
+    let source = TabletStore::open(directory.join("source")).unwrap();
+    let target = TabletStore::open(directory.join("target")).unwrap();
+    let tablet = TabletId(1);
+    let coverage = TabletPublication { tablet, from_exclusive: 0, through: 2, replay_lsn: 100 };
+    let point = TabletRestorePoint {
+        tablet, coverage: Some(coverage), history_floor: 0, backfill: None, attempt: None,
+    };
+    // The KV adapter adds a byte before the largest supported user key.
+    let key = vec![1; 2 * 1024 * 1024 + 1];
+    let value = Arc::<[u8]>::from(vec![9; sstable::MAX_STORED_VALUE_BYTES]);
+    let row = PhysicalRow { key: key.clone(), version: 2, data: FrozenTabletData::Value(value.clone()) };
+    source.restore_tablet(point, [Ok(row)]).unwrap();
+    let mut image = Vec::new();
+    source.pin(tablet).unwrap().write_image(&mut image, coverage.through, coverage.replay_lsn).unwrap();
+    target.read_image(tablet, &image[..]).unwrap();
+    assert_eq!(target.pin(tablet).unwrap().get(&key, 2).unwrap().unwrap().data.payload(), &*value);
+    drop((source, target));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 fn check_interrupted_restore(directory: &Path) {
     let tablet = TabletId(23);
     let point = TabletRestorePoint {
@@ -859,7 +974,7 @@ fn check_interrupted_restore(directory: &Path) {
 
     let store = TabletStore::open(directory).unwrap();
     assert!(store.store.snapshot().unwrap()
-        .scan(kv::Range::prefix(&row_namespace(tablet))).unwrap().next_key().is_none());
+        .scan(storage_metadata::Range::prefix(&row_namespace(tablet))).unwrap().next().is_none());
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.restore_point(), point);
     assert_eq!(physical.versions().unwrap().count(), 3);
@@ -939,11 +1054,13 @@ fn check_history_compaction(directory: &Path) {
     let idle_version = write(adjacent, &[Mutation::put(b"key", b"current")]);
     store.flush(&engine, adjacent).unwrap().unwrap();
     engine.advance_history_floor(idle_version).unwrap();
-    let busy = store.lock_publisher(tablet).unwrap();
-    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 0);
-    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 1);
-    assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
+    assert_eq!(store.history_candidates(None, 64).unwrap(), [adjacent]);
+    let busy = store.lock_publisher(adjacent).unwrap();
+    assert_eq!(store.try_compact_history(&engine, adjacent).unwrap(), 0);
     drop(busy);
+    assert_eq!(store.try_compact_history(&engine, adjacent).unwrap(), 1);
+    assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
+    assert!(store.history_candidates(None, 64).unwrap().is_empty());
     assert!(!store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(id)) if id == tablet));
     assert!(matches!(store.register(tablet), Err(Error::StaleRoot)));
@@ -956,7 +1073,7 @@ fn check_history_compaction(directory: &Path) {
     assert!(store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     for kind in 0..=5 {
         assert!(store.store.snapshot().unwrap()
-            .scan(kv::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next_key().is_none());
+            .scan(storage_metadata::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next().is_none());
     }
     assert_eq!(store.pin(adjacent).unwrap().get(b"key", idle_version)
         .unwrap().unwrap().data.payload(), b"current");
@@ -964,9 +1081,14 @@ fn check_history_compaction(directory: &Path) {
     let major = TabletId(3);
     store.register(major).unwrap();
     let baseline = write(major, &[Mutation::put(b"a", b"base"), Mutation::put(b"b", b"deleted later")]);
-    assert!(matches!(store.install_major_baseline(major, baseline), Err(Error::CutoffPending)));
+    assert!(matches!(store.install_major_baseline(engine.reader(), major, baseline), Err(Error::CutoffPending)));
     store.flush(&engine, major).unwrap().unwrap();
-    store.install_major_baseline(major, baseline).unwrap();
+    let pinned = store.pin(major).unwrap();
+    store.install_major_baseline(engine.reader(), major, baseline).unwrap();
+    assert_ne!(pinned.table_references(), store.pin(major).unwrap().table_references());
+    assert_eq!(pinned.major_baseline().unwrap(), None);
+    assert_eq!(pinned.get(b"a", baseline).unwrap().unwrap().data.payload(), b"base");
+    drop(pinned);
     write(major, &[Mutation::put(b"a", b"intermediate")]);
     let latest = write(major, &[
         Mutation::put(b"a", b"current"),
@@ -978,7 +1100,7 @@ fn check_history_compaction(directory: &Path) {
     drop(store);
 
     let store = TabletStore::open(&data).unwrap();
-    store.install_major_baseline(major, baseline).unwrap();
+    store.install_major_baseline(engine.reader(), major, baseline).unwrap();
     let physical = store.pin(major).unwrap();
     assert_eq!(physical.major_baseline().unwrap(), Some(baseline));
     let versions = physical.versions().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -999,7 +1121,7 @@ fn check_history_compaction(directory: &Path) {
 fn check_backfill_wal(directory: &Path) {
     use std::time::{Duration, Instant};
     use std::num::NonZeroU64;
-    use transaction::{CommitProgress, EffectKind, SnapshotId, StorageEffect};
+    use transaction::{CommitProgress, SnapshotId, StorageEffect};
 
     let log = directory.join("wal");
     std::fs::create_dir_all(&log).unwrap();
@@ -1013,7 +1135,7 @@ fn check_backfill_wal(directory: &Path) {
     let tablet = TabletId(1);
     let source = SnapshotId(NonZeroU64::MIN);
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, source).unwrap();
+    engine.stage_hold_snapshot(&tx, source, transaction::SnapshotPoint::Commit).unwrap();
     let CommitProgress::Published(base) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected a snapshot hold");
     };
@@ -1032,19 +1154,13 @@ fn check_backfill_wal(directory: &Path) {
             panic!("backfill records require installation");
         };
         let effect = &receipt.effects()[0];
-        match effect.kind {
-            EffectKind::StageTabletBackfill => {
-                primary.apply_backfill_record(&effect.payload, receipt.version()).unwrap();
-            }
-            EffectKind::FinishTabletBackfill => {
-                primary.apply_backfill_finish(&effect.payload, receipt.version(), receipt.lsn(),
-                    |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
-                ).unwrap();
-                primary.apply_backfill_finish(&effect.payload, receipt.version(), receipt.lsn(),
-                    |_, _, _| panic!("a published root must not reread its history"),
-                ).unwrap();
-            }
-            kind => panic!("unexpected effect {kind:?}"),
+        primary.install_tablet_effect(effect, receipt.version(), receipt.lsn(),
+            |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
+        ).unwrap();
+        if effect.kind == crate::effects::FINISH_BACKFILL {
+            primary.install_tablet_effect(effect, receipt.version(), receipt.lsn(),
+                |_, _, _| panic!("a published root must not reread its history"),
+            ).unwrap();
         }
         receipt.publish().unwrap()
     };
@@ -1070,8 +1186,8 @@ fn check_backfill_wal(directory: &Path) {
     primary.apply_backfill_record(&batch.payload, version).unwrap();
     let pinned = primary.pin(tablet).unwrap();
     assert_eq!(pinned.tables.len(), 1, "replay must reuse the staged SSTable");
-    assert!(pinned.snapshot.scan(kv::Range::prefix(&row_namespace(tablet)))
-        .unwrap().next_key().is_none());
+    assert!(pinned.snapshot.scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
+        .unwrap().next().is_none());
     drop(pinned);
     let stale = initial.rows_effect([(b"abandoned".as_slice(), b"old".as_slice())]).unwrap();
     primary.apply_backfill_record(&stale.payload, version).unwrap();
@@ -1117,19 +1233,9 @@ fn check_backfill_wal(directory: &Path) {
                 let receipt = recovery.pending_effect_commit().unwrap();
                 for effect in &receipt.effects {
                     for store in [&standby, &clipped] {
-                        match effect.kind {
-                            EffectKind::StageTabletBackfill => {
-                                store.apply_backfill_record(&effect.payload, receipt.version).unwrap();
-                            }
-                            EffectKind::FinishTabletBackfill => {
-                                store.apply_backfill_finish(&effect.payload, receipt.version, receipt.lsn,
-                                    |tablet, lower, through| {
-                                        recovery.stream_effect_source_rows(receipt.lsn, tablet, lower, through)
-                                    },
-                                ).unwrap();
-                            }
-                            kind => panic!("unexpected replay effect {kind:?}"),
-                        }
+                        store.install_tablet_effect(effect, receipt.version, receipt.lsn,
+                            |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
+                        ).unwrap();
                     }
                     applied += 1;
                 }
@@ -1167,7 +1273,7 @@ fn check_backfill_writer(engine: &Arc<transaction::Engine>, directory: &Path) {
     store.register_pending_backfill(tablet).unwrap();
     assert!(store.flush(engine, tablet).unwrap().is_none());
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, source).unwrap();
+    engine.stage_hold_snapshot(&tx, source, transaction::SnapshotPoint::Commit).unwrap();
     let CommitProgress::Published(base) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected a snapshot hold");
     };
@@ -1184,7 +1290,7 @@ fn check_backfill_writer(engine: &Arc<transaction::Engine>, directory: &Path) {
         )
     };
     let mut writer = start(1).unwrap().unwrap();
-    assert!(matches!(start(2), Err(Error::Store(kv::Error::Busy))));
+    assert!(matches!(start(2), Err(Error::Store(storage_metadata::Error::Busy))));
     writer.append(b"abandoned", &vec![1; 512 * 1024]).unwrap();
     writer.append(b"retry", b"first value").unwrap();
     assert!(matches!(writer.append(b"retry", b"second value"),
@@ -1313,6 +1419,18 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         engine.commit(&tx).unwrap()
     };
     let store = TabletStore::open(directory).unwrap();
+    let conflict = store.tables.update_metadata(&[], |write| {
+        write.put(b"contended", b"first")?;
+        let mut other = store.store.begin()?;
+        other.put(b"contended", b"concurrent")?;
+        other.commit()?;
+        Ok(())
+    });
+    assert!(matches!(
+        conflict,
+        Err(Error::Manifest(sstable_manifest::Error::Metadata(storage_metadata::Error::Conflict)))
+    ));
+    assert_eq!(store.store.get(b"contended").unwrap().as_deref(), Some(&b"concurrent"[..]));
     store.register(tablet).unwrap();
     let initial = store.flush(engine, tablet).unwrap().unwrap();
     let base = initial.coverage();
@@ -1323,9 +1441,6 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
 
     let keys: Vec<_> = (0..2048_u16).map(u16::to_be_bytes).collect();
     let value = [0xdc; 9000];
-    assert!(
-        keys.len() * value.len() > kv::PAGE_SIZE * kv::Options::default().max_transaction_pages
-    );
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     for chunk in keys.chunks(64) {
         let stmt = engine.begin_statement(&tx).unwrap();
@@ -1347,8 +1462,8 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         Err(Error::UnsupportedRow)
     ));
     assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
-    assert!(store.store.snapshot().unwrap().scan(kv::Range::prefix(&row_namespace(tablet)))
-        .unwrap().next_key().is_none());
+    assert!(store.store.snapshot().unwrap().scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
+        .unwrap().next().is_none());
     drop(store);
 
     // Incomplete SSTables never become reachable from the reopened root.
@@ -1378,9 +1493,9 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     let published = store.pin(tablet).unwrap();
     assert_eq!(published.tables.len(), 2);
     assert!(published.snapshot
-        .scan(kv::Range::prefix(&row_namespace(tablet)))
+        .scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
         .unwrap()
-        .next_key()
+        .next()
         .is_none());
     drop(published);
     assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
@@ -1524,6 +1639,26 @@ fn check_scan_pages(store: &TabletStore, engine: &transaction::Engine) {
         }
     }
 
+    // A scan owns the selected generation even after its creating handle drops.
+    let range = || ScanRange {
+        lower: Bound::Unbounded,
+        upper: Bound::Unbounded,
+        reverse: false,
+        limit: usize::MAX,
+    };
+    let mut scan = latest.scan(range()).unwrap();
+    let mut key_scan = latest.scan_keys(range()).unwrap();
+    drop(latest);
+    for key in &keys[1..] {
+        assert_eq!(key_scan.next().unwrap().unwrap(), *key);
+        let (actual, row) = scan.next().unwrap().unwrap();
+        assert_eq!(actual, *key);
+        if key == &keys[2] { assert_eq!(row.value.as_ref(), b"changed"); }
+    }
+    assert!(scan.next().is_none());
+    assert!(key_scan.next().is_none());
+    drop((scan, key_scan));
+
     let old = store.pin_read(tablet, &old).unwrap();
     assert_eq!(old.count_rows(200).unwrap(), Some(200));
     let keys_read: Vec<_> = old
@@ -1618,3 +1753,241 @@ fn check_major_sums(directory: &Path) {
         assert!(receiver.is_empty().unwrap());
     }
 }
+
+
+fn check_pending_images(engine: &Engine, directory: &Path) {
+    let tablet = TabletId(964);
+    let dir = directory.join("pending-tablet");
+    let store = TabletStore::open(&dir).unwrap();
+    store.register(tablet).unwrap();
+    engine.set_memory_budget(0);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let write = |value: &[u8]| {
+        let stmt = engine.begin_statement(&writer).unwrap();
+        engine.write_statement_batch(&writer, &stmt, tablet, &[Mutation::put(b"k", value)]).unwrap();
+        engine.end_statement(&writer, &stmt, false).unwrap();
+    };
+    write(b"first");
+    let save = engine.savepoint(&writer).unwrap();
+    write(b"second");
+    let installed = store.flush(engine, tablet).unwrap().unwrap();
+    assert_eq!(installed.evict(engine, NonZeroUsize::MAX).unwrap().0, 2);
+    // Start with only the durable SSTable and the transaction directory.
+    drop(store);
+    let store = TabletStore::open(&dir).unwrap();
+    store.bind_pending_transactions(engine.reader()).unwrap();
+    store.compact_history(engine.reader(), tablet).unwrap();
+    let current = |own: bool| {
+        let snap = engine.snapshot(own.then_some(&writer)).unwrap();
+        let read = store.pin_read(tablet, &snap).unwrap();
+        let point = read.get_many(&[b"k"]).unwrap().pop().unwrap();
+        let scan = read.scan(ScanRange { lower: Bound::Unbounded, upper: Bound::Unbounded,
+            reverse: true, limit: 10 }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(point.as_ref(), scan.first().map(|(_, row)| row));
+        point.map(|row| row.value.to_vec())
+    };
+    assert_eq!(current(true), Some(b"second".to_vec()));
+    assert_eq!(current(false), None);
+    engine.rollback_to(&writer, &save).unwrap();
+    assert_eq!(current(true), Some(b"first".to_vec()));
+    let id = writer.id();
+    let commit = engine.commit(&writer).unwrap();
+    drop(writer);
+    let old = store.pin(tablet).unwrap();
+    engine.checkpoint().unwrap();
+    assert_eq!(old.get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    assert!(old.get(b"k", commit - 1).unwrap().is_none());
+    store.flush(engine, tablet).unwrap().unwrap().evict(engine, NonZeroUsize::MAX).unwrap();
+    store.compact_history(engine.reader(), tablet).unwrap();
+    assert_eq!(old.get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    assert!(engine.outcome(id).unwrap().is_some());
+    drop(old);
+    drop(store);
+    let store = TabletStore::open(&dir).unwrap();
+    store.bind_pending_transactions(engine.reader()).unwrap();
+    assert_eq!(store.pin(tablet).unwrap().get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    engine.checkpoint().unwrap();
+    assert_eq!(engine.outcome(id).unwrap(), None);
+}
+
+#[test]
+fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
+    let path = std::env::var_os("TABLET_EVACUATION_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "evacuate-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ))
+        });
+    let wal_dir = path.join("wal");
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    let mut recovery = Recovery::open(Stream::create(wal_dir, BaseInfo::ORIGIN, 0).unwrap(), None).unwrap();
+    recovery.seal(0).unwrap();
+    let engine = recovery.promote().unwrap();
+    let data = path.join("tables");
+    let tablet = TabletId(91);
+    for (i, value) in [vec![7u8; 8], vec![9u8; 160_000]].into_iter().enumerate() {
+        let directory = data.join(i.to_string());
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = TabletStore::open(&directory).unwrap();
+        let file = store.tables.data_file().unwrap();
+        let holes = (0..16)
+            .map(|_| {
+                file.allocate_owned(
+                    storage_io::GrowthPolicy {
+                        max_bytes: 8 << 20,
+                        next_bytes: 0,
+                    },
+                    Default::default(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let id = TabletId(tablet.0 + i as u64);
+        store.register(id).unwrap();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let stmt = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(&tx, &stmt, id, &[Mutation::put(b"k", &value)])
+            .unwrap();
+        engine.end_statement(&tx, &stmt, false).unwrap();
+        let version = engine.commit(&tx).unwrap();
+        store.flush(&engine, id).unwrap().unwrap();
+        let old = store.pin(id).unwrap();
+        store.scrub().unwrap();
+        drop(holes);
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("copy") {
+            let unpublished = old.tables[0]
+                .relocate_before(file, 1 << 19, 4 << 20)
+                .unwrap()
+                .unwrap();
+            assert_ne!(unpublished.reference(), old.tables[0].reference());
+            std::process::exit(72);
+        }
+        let run = || {
+            store
+                .maintain_space(
+                    engine.reader(),
+                    &mut None,
+                    0,
+                    4 << 20,
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                )
+                .unwrap()
+        };
+        let cut = std::env::var("TABLET_EVACUATION_CUT");
+        sstable_manifest::INTERRUPT_AFTER_COMMIT.set(i == 1 && cut.as_deref() == Ok("select"));
+        run();
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("publish") {
+            std::process::exit(72);
+        }
+        store.scrub().unwrap();
+        let pinned = file.snapshot().capacity;
+        assert_ne!(old.table_references(), store.pin(id).unwrap().table_references());
+        assert_eq!(
+            old.get(b"k", version).unwrap().unwrap().data.payload(),
+            value.as_slice()
+        );
+        drop(old);
+        sstable_manifest::INTERRUPT_AFTER_COMMIT.set(i == 1 && cut.as_deref() == Ok("clear"));
+        assert!(run() > 0);
+        assert!(file.snapshot().capacity < pinned);
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("trim") {
+            std::process::exit(72);
+        }
+        drop(store);
+        let reopened = TabletStore::open(&directory).unwrap();
+        reopened.scrub().unwrap();
+        assert_eq!(
+            reopened
+                .pin(id)
+                .unwrap()
+                .get(b"k", version)
+                .unwrap()
+                .unwrap()
+                .data
+                .payload(),
+            value.as_slice()
+        );
+    }
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn restart_selects_only_published_evacuations() {
+    for cut in ["copy", "select", "publish", "clear", "trim"] {
+        let path = std::env::temp_dir().join(format!(
+            "evacuation-{}-{}-{cut}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::evacuation_preserves_pinned_view_and_shrinks_after_release",
+            ])
+            .env("TABLET_EVACUATION_DIR", &path)
+            .env("TABLET_EVACUATION_CUT", cut)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(72), "{cut}");
+        for _ in 0..2 {
+            let store = TabletStore::open_existing(path.join("tables/1")).unwrap();
+            store.scrub().unwrap();
+            let view = store.pin(TabletId(92)).unwrap();
+            let root = view.table_references()[0].first;
+            assert_eq!(root.offset() >= 1 << 20, cut == "copy");
+            let file = store.tables.data_file().unwrap();
+            let (_id, _hold) = file
+                .allocate_owned(
+                    storage_io::GrowthPolicy {
+                        max_bytes: 8 << 20,
+                        next_bytes: 0,
+                    },
+                    Default::default(),
+                )
+                .unwrap();
+            let mut rows = view.versions().unwrap();
+            assert_eq!(rows.next().unwrap().unwrap().data.payload(), &[9u8; 160_000][..]);
+            assert!(rows.next().is_none());
+            while store.reclaim_space().unwrap() {}
+            store.scrub().unwrap();
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn view_read_does_not_wait_for_metadata_writer() {
+    use std::sync::mpsc::channel;
+    let path = std::env::temp_dir().join(format!("manifest-read-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let store = TabletStore::open(&path).unwrap();
+    let id = TabletId(42);
+    store.register(id).unwrap();
+    let tables = &store.tables;
+    std::thread::scope(|scope| {
+        let (entered, waiting) = channel();
+        let (resume, blocked) = channel();
+        scope.spawn(move || {
+            tables.update_metadata(&[id], |_| {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok(())
+            }).unwrap();
+        });
+        waiting.recv().unwrap();
+        let (read, done) = channel();
+        scope.spawn(move || read.send(tables.pin(id).unwrap().table_references()).unwrap());
+        let result = done.recv_timeout(std::time::Duration::from_secs(5));
+        resume.send(()).unwrap();
+        assert!(result.unwrap().is_empty());
+    });
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+mod managed;

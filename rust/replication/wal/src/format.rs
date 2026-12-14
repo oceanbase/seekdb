@@ -120,20 +120,53 @@ pub struct EntryMeta {
     pub header: EntryHeader,
 }
 
-pub fn block_id(lsn: u64) -> u64 {
-    lsn / BLOCK_SIZE
+/// Physical segment allocation for one stream. The logical address space
+/// excludes the header at the beginning of each physical segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentSize {
+    Standard,
+    Small,
 }
 
-pub fn block_offset(lsn: u64) -> u64 {
-    lsn % BLOCK_SIZE
-}
+impl SegmentSize {
+    pub fn physical_bytes(self) -> u64 {
+        match self {
+            Self::Standard => PHYSICAL_BLOCK_SIZE,
+            Self::Small => 1 << 20,
+        }
+    }
 
-pub(crate) fn block_start(lsn: u64) -> u64 {
-    lsn - block_offset(lsn)
-}
+    pub fn data_bytes(self) -> u64 {
+        self.physical_bytes() - SEGMENT_HEADER_SIZE
+    }
 
-pub fn physical_offset(lsn: u64) -> u64 {
-    SEGMENT_HEADER_SIZE + block_offset(lsn)
+    pub(crate) fn max_log_body_size(self) -> usize {
+        MAX_LOG_BODY_SIZE.min(self.data_bytes() as usize - GROUP_HEADER_SIZE - ENTRY_HEADER_SIZE)
+    }
+
+    pub(crate) fn block_id(self, lsn: u64) -> u64 {
+        lsn / self.data_bytes()
+    }
+
+    pub(crate) fn block_offset(self, lsn: u64) -> u64 {
+        lsn % self.data_bytes()
+    }
+
+    pub(crate) fn remaining(self, lsn: u64) -> u64 {
+        self.data_bytes() - self.block_offset(lsn)
+    }
+
+    pub(crate) fn block_end(self, id: u64) -> u64 {
+        (id + 1).saturating_mul(self.data_bytes())
+    }
+
+    pub(crate) fn block_start(self, lsn: u64) -> u64 {
+        lsn - self.block_offset(lsn)
+    }
+
+    pub(crate) fn physical_offset(self, lsn: u64) -> u64 {
+        SEGMENT_HEADER_SIZE + self.block_offset(lsn)
+    }
 }
 
 pub fn segment_path(directory: &std::path::Path, id: u64) -> std::path::PathBuf {
@@ -337,6 +370,7 @@ pub fn encode_group(
 
 /// Frame a freshly submitted entry directly in its final group buffer.
 pub(crate) fn encode_local_group(
+    size: SegmentSize,
     payload: &[u8],
     group_lsn: u64,
     scn: u64,
@@ -345,7 +379,7 @@ pub(crate) fn encode_local_group(
 ) -> Result<(Vec<u8>, GroupHeader)> {
     let entry_len = ENTRY_HEADER_SIZE + payload.len();
     let group_len = GROUP_HEADER_SIZE + entry_len;
-    if block_offset(group_lsn) + group_len as u64 > BLOCK_SIZE {
+    if group_len as u64 > size.remaining(group_lsn) {
         return Err(Error::Invalid);
     }
     let mut bytes = zeroed_bytes(group_len)?;
@@ -433,12 +467,12 @@ pub fn decode_group_header(bytes: &[u8]) -> Result<GroupHeader> {
     })
 }
 
-pub fn validate_group(bytes: &[u8], group_lsn: u64) -> Result<GroupHeader> {
+pub fn validate_group(size: SegmentSize, bytes: &[u8], group_lsn: u64) -> Result<GroupHeader> {
     let header = decode_group_header(bytes)?;
     let expected_len = GROUP_HEADER_SIZE
         .checked_add(header.data_len as usize)
         .ok_or(Error::Corrupt)?;
-    if expected_len != bytes.len() || block_offset(group_lsn) + expected_len as u64 > BLOCK_SIZE {
+    if expected_len != bytes.len() || expected_len as u64 > size.remaining(group_lsn) {
         return Err(Error::Corrupt);
     }
     let entries = group_entries(&bytes[GROUP_HEADER_SIZE..], group_lsn)?;
@@ -534,7 +568,7 @@ mod tests {
     fn records_round_trip_and_detect_damage() {
         let entry = encode_entry(b"transaction", 42, false).unwrap();
         let group = encode_group(&entry, 0, 42, 1, 0, false).unwrap();
-        let header = validate_group(&group, 0).unwrap();
+        let header = validate_group(SegmentSize::Standard, &group, 0).unwrap();
         assert_eq!(header.max_scn, 42);
         assert_eq!(
             group_entries(&group[GROUP_HEADER_SIZE..], 0).unwrap()[0].lsn,
@@ -542,7 +576,7 @@ mod tests {
         );
         let mut damaged = group;
         damaged[GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE] ^= 1;
-        assert_eq!(validate_group(&damaged, 0), Err(Error::Corrupt));
+        assert_eq!(validate_group(SegmentSize::Standard, &damaged, 0), Err(Error::Corrupt));
     }
 
     #[test]
@@ -553,10 +587,10 @@ mod tests {
             let lsn = BLOCK_SIZE - group_len as u64;
             let entry = encode_entry(data, 51, false).unwrap();
             let expected = encode_group(&entry, lsn, 51, 27, 1234, false).unwrap();
-            let (encoded, header) = encode_local_group(data, lsn, 51, 27, 1234).unwrap();
+            let (encoded, header) = encode_local_group(SegmentSize::Standard, data, lsn, 51, 27, 1234).unwrap();
             assert_eq!(encoded, expected);
-            assert_eq!(validate_group(&encoded, lsn), Ok(header));
-            assert_eq!(encode_local_group(data, lsn + 1, 51, 27, 1234), Err(Error::Invalid));
+            assert_eq!(validate_group(SegmentSize::Standard, &encoded, lsn), Ok(header));
+            assert_eq!(encode_local_group(SegmentSize::Standard, data, lsn + 1, 51, 27, 1234), Err(Error::Invalid));
         }
     }
 

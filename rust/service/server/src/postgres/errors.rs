@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use engine_runtime::Error as Storage;
+use native_catalog::Error as Catalog;
 use pgwire::error::{ErrorInfo, PgWireError};
 use scalar::{Error as Eval, ExecutionInterruption};
 use transaction::Error as Tx;
@@ -34,23 +34,26 @@ pub(super) fn worker_error(error: impl std::fmt::Display) -> PgWireError {
 pub(super) fn query_error(query: QueryError) -> PgWireError {
     let (code, message) = match query {
         QueryError::Syntax => ("42601", "invalid SQL"),
+        QueryError::ChangedRelation => ("0A000", "cached statement references a changed relation"),
         QueryError::ChangedResultType => ("0A000", "cached statement cannot change result type"),
         QueryError::InvalidParameters => ("08P01", "incorrect statement parameters"),
         QueryError::FailedTransaction => ("25P02", "current transaction is aborted"),
         QueryError::TooManyParameters => ("54000", "too many statement parameters"),
         QueryError::Unsupported => ("0A000", "SQL feature is not supported"),
+        QueryError::UnknownColumn => ("42703", "column does not exist"),
+        QueryError::DuplicateColumn => ("42701", "column already exists"),
         QueryError::UnknownTable => ("42P01", "table does not exist"),
         QueryError::UnknownVariable => ("42704", "unknown configuration parameter"),
         QueryError::RowTooLarge => ("54000", "row exceeds the storage size limit"),
         QueryError::InvalidRow => ("22000", "invalid row value"),
         QueryError::ActiveTransaction => ("25001", "transaction is in progress"),
-        QueryError::Storage(ref failure) => match **failure {
-            Storage::IndexExists => ("42P07", "index already exists"),
-            Storage::IndexNotFound => ("42704", "index does not exist"),
-            Storage::TableExists => ("42P07", "table already exists"),
-            Storage::TableNotFound => ("42P01", "table does not exist"),
-            Storage::DatabaseExists => ("42P04", "database already exists"),
-            Storage::DatabaseNotFound => ("3D000", "database does not exist"),
+        QueryError::Catalog(ref failure) => match **failure {
+            Catalog::IndexExists => ("42P07", "index already exists"),
+            Catalog::IndexNotFound => ("42704", "index does not exist"),
+            Catalog::TableExists => ("42P07", "table already exists"),
+            Catalog::TableNotFound => ("42P01", "table does not exist"),
+            Catalog::DatabaseExists => ("42P04", "database already exists"),
+            Catalog::DatabaseNotFound => ("3D000", "database does not exist"),
             _ => return worker_error(format_args!("{failure:?}")),
         },
         QueryError::Transaction(Tx::InvalidSavepoint) => ("3B001", "savepoint does not exist"),
@@ -85,6 +88,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::Output(failure) => {
             return PgWireError::IoError(std::io::Error::new(failure.kind(), failure))
         }
+        QueryError::Storage(failure) => return worker_error(format_args!("{failure:?}")),
         QueryError::Tablet(failure) => return worker_error(format_args!("{failure:?}")),
         failure => return worker_error(format_args!("{failure:?}")),
     };

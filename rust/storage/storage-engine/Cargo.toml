@@ -1,0 +1,16 @@
+[package]
+name = "storage-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+file-io = { workspace = true }
+storage-metadata = { workspace = true }
+storage-row = { workspace = true }
+tablet-storage = { workspace = true }
+transaction = { workspace = true }
+wal = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

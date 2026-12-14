@@ -1,0 +1,16 @@
+[package]
+name = "row-store"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+catalog-metadata = { workspace = true }
+native-catalog = { workspace = true }
+row-data = { workspace = true }
+sql-types = { workspace = true }
+storage-engine = { workspace = true }
+storage-metadata = { workspace = true }
+storage-row = { workspace = true }
+tablet-storage = { workspace = true }
+transaction = { workspace = true }

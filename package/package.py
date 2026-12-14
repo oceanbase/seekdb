@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage Bazel release artifacts and build native seekdb packages."""
+"""Stage release artifacts and build native seekdb packages."""
 
 import argparse
 import json
@@ -115,7 +115,7 @@ def stage(destination, artifacts, dependencies, layout, version, release, compon
             shutil.copytree(binary_package / "lib", destination / "lib", dirs_exist_ok=True)
         (binary / executable).chmod(0o755)
     else:
-        source_binary = seekdb_bin or artifacts / "rust/service/server" / executable
+        source_binary = seekdb_bin or artifacts / executable
         if layout == "windows":
             for name in json.loads(source_binary.with_name("seekdb.exe.runtime.json").read_text()):
                 if Path(name).name != name:
@@ -245,8 +245,8 @@ def main():
     parser.add_argument("--package-timestamp", "--release", dest="release",
                         default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
                         help="UTC package timestamp, YYYYMMDDTHHMMSSZ (default: current UTC time)")
-    parser.add_argument("--artifacts", type=Path, default=ROOT / "build/bin",
-                        help="Bazel bin directory from a --config=package build on Linux")
+    parser.add_argument("--artifacts", type=Path, default=ROOT / "target/release",
+                        help="Directory containing the Cargo release executable")
     parser.add_argument("--dependencies", type=Path, default=ROOT / "deps/3rd")
     parser.add_argument("--layout", choices=("linux", "macos", "windows", "android"),
                         help="target layout; inferred from --binary-package, otherwise Linux")
@@ -263,7 +263,7 @@ def main():
     parser.add_argument("--obshell-bin", type=Path,
                         help="existing obshell linked statically or only to supported glibc runtime libraries")
     parser.add_argument("--glibc-version", help="Linux binary distribution ABI baseline, e.g. 2.28")
-    parser.add_argument("--build-config", default="package", help="production build configuration recorded in the binary manifest")
+    parser.add_argument("--build-config", default="cargo-release-locked", help="production build configuration recorded in the binary manifest")
     parser.add_argument("--output", type=Path, required=True)
     options = parser.parse_args()
     if options.format in ("rpm", "deb"):

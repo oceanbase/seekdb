@@ -119,7 +119,7 @@ pub enum Statement<'sql> {
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
-    Ddl { command: DdlStatement<'sql>, source: &'sql [u8] },
+    Ddl(DdlStatement<'sql>),
     Write(WriteSource<'sql>),
 }
 
@@ -180,7 +180,7 @@ impl ParsedStatement<'_> {
             });
         }
         if let Some(command) = ddl::prepare_ddl(node)? {
-            return Ok(Statement::Ddl { command, source: self.source });
+            return Ok(Statement::Ddl(command));
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }

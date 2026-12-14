@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use transaction::{
-    EffectKind, Engine, SnapshotId, StorageEffect, TabletId,
+    Engine, SnapshotId, StorageEffect, TabletId,
     TabletPublication,
 };
 
-use crate::{Backfill, Error, TabletStore};
+use crate::{Backfill, Error, TabletStore, effects::{STAGE_BACKFILL, FINISH_BACKFILL}};
 
 const HEADER_SIZE: usize = 32;
 const MAX_BYTES: usize = 3 * 1024 * 1024;
@@ -40,7 +40,7 @@ pub struct BackfillAttempt {
 
 impl BackfillAttempt {
     pub fn begin_effect(self) -> StorageEffect<Vec<u8>> {
-        StorageEffect { kind: EffectKind::StageTabletBackfill, payload: self.encode().to_vec() }
+        StorageEffect { kind: STAGE_BACKFILL, payload: self.encode().to_vec() }
     }
 
     /// Encode a nonempty, bounded batch of distinct keys in tablet order.
@@ -65,7 +65,7 @@ impl BackfillAttempt {
         if payload.len() == HEADER_SIZE {
             return Err(Error::InvalidExport);
         }
-        Ok(StorageEffect { kind: EffectKind::StageTabletBackfill, payload })
+        Ok(StorageEffect { kind: STAGE_BACKFILL, payload })
     }
 
     /// Record one applied boundary after all snapshot rows have been staged.
@@ -124,7 +124,7 @@ fn finish_effect(
     }
     payload.extend_from_slice(&position.prev_scn.to_be_bytes());
     payload.extend_from_slice(&position.curr_lsn.to_be_bytes());
-    Ok(StorageEffect { kind: EffectKind::FinishTabletBackfill, payload })
+    Ok(StorageEffect { kind: FINISH_BACKFILL, payload })
 }
 
 /// One writer per destination tablet. It sorts each bounded batch before
@@ -160,7 +160,7 @@ impl BackfillBuild {
 
     fn writer(&self, tablet: TabletId) -> Result<MutexGuard<'_, Option<BackfillWriter>>, Error> {
         self.writers.get(&tablet).ok_or(Error::InvalidTablet)?
-            .lock().map_err(|_| kv::Error::Poisoned.into())
+            .lock().map_err(|_| storage_metadata::Error::Poisoned.into())
     }
 
     pub fn append<'a>(
@@ -191,7 +191,7 @@ impl BackfillBuild {
         if remaining == 1 {
             let mut writers = Vec::new();
             for slot in self.writers.values() {
-                if let Some(writer) = slot.lock().map_err(|_| kv::Error::Poisoned)?.take() {
+                if let Some(writer) = slot.lock().map_err(|_| storage_metadata::Error::Poisoned)?.take() {
                     writers.push(writer);
                 }
             }
@@ -242,9 +242,9 @@ impl TabletStore {
         deadline: Instant,
     ) -> Result<Option<BackfillWriter>, Error> {
         let BackfillSource { snapshot: source, version: base_version, execution } = source;
-        let mut writers = self.backfill_writers.lock().map_err(|_| kv::Error::Poisoned)?;
+        let mut writers = self.backfill_writers.lock().map_err(|_| storage_metadata::Error::Poisoned)?;
         if writers.contains(&tablet) {
-            return Err(kv::Error::Busy.into());
+            return Err(storage_metadata::Error::Busy.into());
         }
         let root = self.pin(tablet)?;
         let state = root.backfill.ok_or(Error::StaleRoot)?;
@@ -349,19 +349,12 @@ impl BackfillWriter {
                 self.largest_staged_key = key;
             }
         }
-        self.commit_effect(StorageEffect { kind: EffectKind::StageTabletBackfill, payload })
+        self.commit_effect(StorageEffect { kind: STAGE_BACKFILL, payload })
     }
 
     fn commit_effect(&self, effect: StorageEffect<Vec<u8>>) -> Result<(), Error> {
         self.store.commit_storage_effect(&self.engine, self.deadline,
-            StorageEffect { kind: effect.kind, payload: &effect.payload }, |commit| {
-                if effect.kind == EffectKind::StageTabletBackfill {
-                    self.store.apply_backfill_record(&effect.payload, commit.version())
-                } else {
-                    self.store.apply_backfill_finish(&effect.payload, commit.version(), commit.lsn(),
-                        |tablet, lower, through| commit.stream_source_rows(tablet, lower, through))
-                }
-            })
+            StorageEffect { kind: effect.kind, payload: &effect.payload })
     }
 }
 

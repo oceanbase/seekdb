@@ -525,7 +525,7 @@ pub struct RowCursor {
     skipped: usize,
 }
 impl RowCursor {
-    pub fn new(store: &kv::Store, query: Query) -> Result<Self> {
+    pub fn new(store: &kv::KVStore, query: Query) -> Result<Self> {
         let range = query.range()?;
         Ok(Self {
             snapshot: Some(store.snapshot()?),

@@ -523,14 +523,14 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
     let before = columns(&[(16, b"old"), (17, &pad)]);
     let after = columns(&[(16, b"new"), (17, &pad)]);
     let delta = columns(&[(16, b"new")]);
-    let encode = |mutation| log::encode(TxId(1), 1, log::Event::Redo {
+    let encode = |mutation| log::encode(wal::MAX_LOG_BODY_SIZE, TxId(1), 1, log::Event::Redo {
         tablet: TEST_TABLET, first: 1, rows: &[mutation],
     });
     let mutation = Mutation::update_columns(KEY, &delta, &before);
     let sparse = encode(mutation).unwrap();
     let full = encode(Mutation::update(KEY, &after, &before)).unwrap();
     assert_eq!(full.len() - sparse.len(), after.len() - delta.len());
-    let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(&sparse).unwrap() else {
+    let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(wal::MAX_LOG_BODY_SIZE, &sparse).unwrap() else {
         panic!("expected column update redo");
     };
     assert_eq!(rows[0].data, RowData::Value(delta.as_slice()));
@@ -539,7 +539,7 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
     // The field count is at bytes 4..8 of the complete before-image at the tail.
     let start = corrupt.len() - before.len() + 4;
     corrupt[start..start + 4].copy_from_slice(&0i32.to_be_bytes());
-    assert!(matches!(log::decode(&corrupt), Err(Error::InvalidLog)));
+    assert!(matches!(log::decode(wal::MAX_LOG_BODY_SIZE, &corrupt), Err(Error::InvalidLog)));
 
     let fixture = Fixture::new();
     {
@@ -747,7 +747,7 @@ fn installed_tablet_becomes_reclaimable_after_an_old_snapshot_drops() {
     assert_eq!(read(&engine, &old), None);
     drop(old);
     assert_eq!(engine.tablets_for_eviction(), [TEST_TABLET]);
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     let different_root = crate::TabletPublication { replay_lsn: coverage.replay_lsn + 1, ..coverage };
     assert_eq!(engine.evict_installed_tablet_rows(different_root, budget), Err(Error::Wal(wal::Error::ApplyPending)));
@@ -758,7 +758,7 @@ fn installed_tablet_becomes_reclaimable_after_an_old_snapshot_drops() {
 }
 
 #[test]
-fn committed_tablet_export_waits_if_the_applied_segment_precedes_its_root() {
+fn committed_tablet_export_uses_the_exact_applied_prefix_with_a_pending_tail() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
@@ -767,19 +767,29 @@ fn committed_tablet_export_waits_if_the_applied_segment_precedes_its_root() {
     engine.commit(&writer).unwrap();
     let root = engine.freeze_tablet(TEST_TABLET, 0).unwrap().applied_position();
 
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(b"new", b"next")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let through = wal.applied_tail().unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let pending = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     assert!(wal.applied_segment_boundary().unwrap().prev_scn < root.prev_scn);
+    let (boundary, rows) = engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn).unwrap().into_rows();
+    assert_eq!(boundary.applied_position(), through);
+    let rows = rows.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(&*rows[0].key, b"new");
+    let minimum = pending.position().scn;
     assert!(matches!(
-        engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn),
+        engine.freeze_committed_tablet(TEST_TABLET, minimum),
         Err(Error::Wal(wal::Error::ApplyPending)),
     ));
     assert_eq!(
-        engine.wait_for_applied_wal_position(root.prev_scn, std::time::Instant::now()),
+        engine.wait_for_applied_wal_position(minimum, std::time::Instant::now()),
         Err(Error::TimedOut),
     );
     pending.mark_applied().unwrap();
-    assert!(engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn).is_ok());
+    assert!(engine.freeze_committed_tablet(TEST_TABLET, minimum).is_ok());
 }
 
 #[test]
@@ -877,7 +887,7 @@ fn native_delta_can_project_after_its_base_is_published_and_evicted() {
         tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
     };
     let budget = NonZeroUsize::new(128).unwrap();
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     assert!(matches!(wal.applied_tail(), Err(wal::Error::ApplyPending)));
     assert_eq!(engine.tablets_for_freeze(0).unwrap(), [TEST_TABLET]);
@@ -935,30 +945,70 @@ fn fragmented_redo_is_one_visible_row_after_restart_and_in_change_stream() {
 }
 
 #[test]
+fn small_wal_recovers_and_streams_fragmented_multirow_redo_across_savepoint() {
+    use crate::{ChangeCheckpoint, ChangePoll, ChangeStream, RowData};
+
+    let fixture = Fixture::new();
+    let wal = Stream::create_with_segment_size(&fixture.0, BaseInfo::ORIGIN, 0, wal::SegmentSize::Small).unwrap();
+    let value = vec![0x5a; wal.max_log_body_size() / 2 + 1];
+    {
+        let engine = replay_wal(wal, None, &[]).unwrap();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"a", &value), put(b"b", &value)]).unwrap();
+        let keep = engine.savepoint(&tx).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"x", &value), put(b"y", &value)]).unwrap();
+        engine.rollback_to(&tx, &keep).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"z", b"done")]).unwrap();
+        engine.commit(&tx).unwrap();
+    }
+    let engine = fixture.reopen();
+    let snapshot = engine.snapshot(None).unwrap();
+    let rows = engine.reader().read_batch(&snapshot, TEST_TABLET, &[b"a", b"b", b"x", b"y", b"z"]).unwrap();
+    assert_eq!(rows, [Some(value.clone()), Some(value.clone()), None, None, Some(b"done".to_vec())]);
+
+    let wal = Stream::open(&fixture.0).unwrap();
+    let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+    let ChangePoll::Ready(commit) = changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap() else {
+        panic!("missing multi-row commit");
+    };
+    let lease = changes.dispatch_commit(commit).unwrap();
+    let rows: Vec<_> = lease.net_changes().unwrap().map(|(_, row)| (row.key, row.data)).collect();
+    assert_eq!(rows, [
+        (b"a".to_vec(), RowData::Value(value.clone())),
+        (b"b".to_vec(), RowData::Value(value)),
+        (b"z".to_vec(), RowData::Value(b"done".to_vec())),
+    ]);
+}
+
+#[test]
 fn recovery_discards_a_durable_prefix_of_fragmented_redo() {
     use crate::{ChangeCheckpoint, ChangePoll, ChangeStream};
 
-    let fixture = Fixture::new();
-    let id = TxId(1);
-    let value = vec![0x5a; wal::MAX_LOG_BODY_SIZE];
-    let rows = [Mutation::insert(KEY, &value)];
-    let redo = log::encode(id, 1, log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &rows }).unwrap();
-    {
-        let wal = fixture.create_wal();
-        wal.append(&log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(), 0).unwrap();
-        let chunk = log::RedoChunk {
-            tablet: TEST_TABLET, first: 1, total: redo.len(), offset: 0,
-            bytes: &redo[..log::REDO_CHUNK_SIZE],
-        };
-        wal.append(&log::encode(id, 1, log::Event::RedoChunk(chunk)).unwrap(), 0).unwrap();
-    }
+    for segment_size in [wal::SegmentSize::Small, wal::SegmentSize::Standard] {
+        let fixture = Fixture::new();
+        let wal = Stream::create_with_segment_size(&fixture.0, BaseInfo::ORIGIN, 0, segment_size).unwrap();
+        let max_body = wal.max_log_body_size();
+        let id = TxId(1);
+        let value = vec![0x5a; max_body];
+        let rows = [Mutation::insert(KEY, &value)];
+        let redo = log::encode(max_body, id, 1, log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &rows }).unwrap();
+        {
+            wal.append(&log::encode(max_body, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(), 0).unwrap();
+            let chunk = log::RedoChunk {
+                tablet: TEST_TABLET, first: 1, total: redo.len(), offset: 0,
+                bytes: &redo[..log::redo_chunk_size(max_body)],
+            };
+            wal.append(&log::encode(max_body, id, 1, log::Event::RedoChunk(chunk)).unwrap(), 0).unwrap();
+        }
 
-    let engine = fixture.reopen();
-    assert_eq!(engine.outcome(id), Ok(Some(Outcome::Aborted)));
-    assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
-    let wal = Stream::open(&fixture.0).unwrap();
-    let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
-    assert_eq!(changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap(), ChangePoll::CaughtUp);
+        drop(wal);
+        let engine = fixture.reopen();
+        assert_eq!(engine.outcome(id), Ok(Some(Outcome::Aborted)));
+        assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
+        let wal = Stream::open(&fixture.0).unwrap();
+        let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+        assert_eq!(changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap(), ChangePoll::CaughtUp);
+    }
 }
 
 #[test]
@@ -2399,21 +2449,21 @@ fn recovery_rejects_invalid_transaction_part() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
     wal.append(
-        &log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(),
+        &log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(),
         0,
     )
     .unwrap();
-    let payload = log::encode(TxId(1), 2, log::Event::Decision(Decision::Commit)).unwrap();
+    let payload = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(1), 2, log::Event::Decision(Decision::Commit)).unwrap();
     wal.append(&payload, 0).unwrap();
     assert!(matches!(replay_wal(wal, None, &[]), Err(Error::InvalidLog)));
 }
 
 #[test]
-fn recovery_rejects_another_services_log_record() {
+fn recovery_rejects_an_unrecognized_record_header() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
-    let mut payload = log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap();
-    payload[2..4].copy_from_slice(&1_i16.to_be_bytes()); // C++ transaction service.
+    let mut payload = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap();
+    payload[0] ^= 0xff;
     wal.append(&payload, 0).unwrap();
     assert!(matches!(replay_wal(wal, None, &[]), Err(Error::InvalidLog)));
 }
@@ -2522,7 +2572,7 @@ fn rejects_invalid_tombstone_sizes_before_staging_and_on_restore() {
     let ordered = b"folded";
     let storage = b"Lossless";
     let rows = [Mutation::delete_row(ordered, Some(storage), storage)];
-    let mut redo = log::encode(
+    let mut redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         writer.id(),
         1,
         log::Event::Redo {
@@ -2539,7 +2589,7 @@ fn rejects_invalid_tombstone_sizes_before_staging_and_on_restore() {
     );
     for invalid in [1u32 << 31, (1u32 << 31) | (storage.len() as u32 + 1)] {
         redo[len_at..len_at + size_of::<u32>()].copy_from_slice(&invalid.to_le_bytes());
-        assert!(matches!(log::decode(&redo), Err(Error::InvalidLog)));
+        assert!(matches!(log::decode(wal::MAX_LOG_BODY_SIZE, &redo), Err(Error::InvalidLog)));
     }
 
     fixture_write(&engine, &writer, TEST_TABLET, &rows).unwrap();
@@ -3303,10 +3353,7 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
     ));
     standby_wal.set_local_append_enabled(true).unwrap();
     assert_eq!(standby_wal.progress().unwrap().end_lsn, latest_end);
-    for service in [7, 8] {
-        standby_wal.append(&service_header(service), 0).unwrap();
-    }
-    // Preparing timestamps and IDs does not publish any recovered decision.
+    // Enabling local append leaves imported transactions undecided until promotion.
     assert_eq!(
         recovery.outcome(later.id()),
         Ok(Some(Outcome::Committed { version: later_version }))
@@ -3341,13 +3388,6 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
         vec![Some(b"first".to_vec()), Some(b"second".to_vec()), None],
     );
     assert!(new_primary.begin(Isolation::ReadCommitted, false).unwrap().id() > redo_only.id());
-}
-
-fn service_header(service: u16) -> [u8; 16] {
-    let mut header = [0; 16];
-    header[..2].copy_from_slice(&1u16.to_be_bytes());
-    header[2..4].copy_from_slice(&service.to_be_bytes());
-    header
 }
 
 #[test]
@@ -3452,11 +3492,10 @@ fn recovery_rejects_a_checkpoint_inside_a_wal_record() {
 }
 
 #[test]
-fn sealed_recovery_rejects_unreplayed_services() {
+fn sealed_recovery_rejects_unreplayed_records() {
     for payload in [
-        crate::log::encode(TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),
-        service_header(1).into(),
-        service_header(7)[..4].into(),
+        crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),
+        b"non-transaction record".to_vec(),
     ] {
         let fixture = Fixture::new();
         let wal = fixture.create_wal();
@@ -3964,7 +4003,7 @@ fn encoded_redo_prefix_is_maximal_for_wide_rows() {
     let prefix = log::redo_prefix(&rows);
     assert!(prefix > 0 && prefix < rows.len());
     let encode = |rows| {
-        log::encode(
+        log::encode(wal::MAX_LOG_BODY_SIZE,
             TxId(1),
             1,
             log::Event::Redo {
@@ -3981,7 +4020,7 @@ fn encoded_redo_prefix_is_maximal_for_wide_rows() {
         let count = log::redo_prefix(remaining);
         assert!(count > 0);
         let encoded = encode(&remaining[..count]).unwrap();
-        let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(&encoded).unwrap() else {
+        let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(wal::MAX_LOG_BODY_SIZE, &encoded).unwrap() else {
             panic!("expected redo");
         };
         for (decoded, original) in rows.iter().zip(remaining) {
@@ -4672,7 +4711,7 @@ fn change_stream_retries_and_restarts_with_an_open_transaction() {
     let aborted = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &aborted, TEST_TABLET, &[put(b"abort", b"value")]).unwrap();
     engine.abort(&aborted).unwrap();
-    wal.append(&service_header(7), 0).unwrap();
+    wal.append(b"non-transaction record", 0).unwrap();
 
     fixture_write(&engine, &quick, TEST_TABLET, &[put(b"quick suffix", b"value")]).unwrap();
     let version = engine.commit(&quick).unwrap();
@@ -4741,10 +4780,10 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
     let wal = fixture.create_wal();
     let budget = std::num::NonZeroUsize::new(128).unwrap();
     let mut stream = ChangeStream::open(wal.clone(), ChangeCheckpoint::default()).unwrap();
-    let reserve = log::encode(TxId(0), 0, Event::ReserveIds(10)).unwrap();
+    let reserve = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, Event::ReserveIds(10)).unwrap();
     wal.append(&reserve, 0).unwrap();
     let id = TxId(1);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         Event::Redo {
@@ -4765,7 +4804,7 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
         Ok(ChangePoll::Yielded)
     );
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
-    let commit = log::encode(id, 2, Event::Decision(Decision::Commit)).unwrap();
+    let commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, Event::Decision(Decision::Commit)).unwrap();
     let receipt = wal.submit_for_apply(&commit, 0).unwrap().wait().unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     receipt.mark_applied().unwrap();
@@ -4840,7 +4879,7 @@ fn change_stream_retains_durable_checkpoint_until_idle_progress_is_confirmed() {
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     let superseded = stream.checkpoint().unwrap();
     assert!(superseded.replay_lsn >= wal::BLOCK_SIZE);
-    wal.append(&service_header(7), 0).unwrap();
+    wal.append(b"non-transaction record", 0).unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     assert_eq!(stream.confirm_checkpoint(superseded), Err(Error::InvalidCheckpoint));
     assert_eq!(wal.set_base_lsn(wal::BLOCK_SIZE).unwrap().base_lsn, 0);
@@ -4859,26 +4898,26 @@ fn reads_only_committed_catalog_boundaries_from_validated_records() {
     use std::num::NonZeroU64;
 
     let id = TxId(7);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &[put(KEY, b"value")] },
     )
     .unwrap();
-    assert_eq!(log::committed_schema_version(&redo), Ok(None));
-    let plain_commit = log::encode(id, 2, log::Event::Decision(Decision::Commit)).unwrap();
-    assert_eq!(log::committed_schema_version(&plain_commit), Ok(None));
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &redo), Ok(None));
+    let plain_commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::Decision(Decision::Commit)).unwrap();
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &plain_commit), Ok(None));
 
     let mut effects = log::EffectBatch::default();
     for version in [321, 123] {
         effects
-            .push(StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &u64::to_be_bytes(version) })
+            .push(wal::MAX_LOG_BODY_SIZE, StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &u64::to_be_bytes(version) })
             .unwrap();
     }
-    let mut commit = log::encode(id, 2, log::Event::CommitEffects(&effects)).unwrap();
-    assert_eq!(log::committed_schema_version(&commit), Ok(Some((id, NonZeroU64::new(321).unwrap()))));
+    let mut commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::CommitEffects(&effects)).unwrap();
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &commit), Ok(Some((id, NonZeroU64::new(321).unwrap()))));
     commit.pop();
-    assert_eq!(log::committed_schema_version(&commit), Err(Error::InvalidLog));
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &commit), Err(Error::InvalidLog));
 }
 
 #[test]
@@ -4890,7 +4929,7 @@ fn catalog_subscription_ignores_non_transaction_records_and_reopens_past_recycle
     let wal = fixture.create_wal();
     let budget = NonZeroUsize::new(128).unwrap();
     let id = TxId(3);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &[put(KEY, b"old redo")] },
@@ -4905,8 +4944,8 @@ fn catalog_subscription_ignores_non_transaction_records_and_reopens_past_recycle
     let first = wal.append(&legacy, 0).unwrap();
     let mut effects = log::EffectBatch::default();
     let version = NonZeroU64::new(321).unwrap();
-    effects.push(StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &version.get().to_be_bytes() }).unwrap();
-    let catalog = log::encode(id, 2, log::Event::CommitEffects(&effects)).unwrap();
+    effects.push(wal::MAX_LOG_BODY_SIZE, StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &version.get().to_be_bytes() }).unwrap();
+    let catalog = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::CommitEffects(&effects)).unwrap();
     let local = wal.submit_for_apply(&catalog, 0).unwrap().wait().unwrap();
     let last = wal.append(&legacy, 0).unwrap();
 
@@ -4954,13 +4993,15 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     let later = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &catalog, TEST_TABLET, &[put(KEY, b"schema")]).unwrap();
     fixture_write(&engine, &later, TEST_TABLET, &[put(b"later", b"row")]).unwrap();
-    assert_eq!(
-        engine.stage_storage_effect(
-            &catalog,
-            StorageEffect { kind: EffectKind::CreateTablets, payload: &[] },
-        ),
-        Err(Error::InvalidBatch)
-    );
+    for payload in [&[][..], &b"tablet"[..], &[0; 8][..]] {
+        assert_eq!(
+            engine.stage_storage_effect(
+                &catalog,
+                StorageEffect { kind: EffectKind::CreateTablets, payload },
+            ),
+            Err(Error::InvalidBatch)
+        );
+    }
     assert_eq!(
         engine.stage_storage_effect(
             &catalog,
@@ -4970,10 +5011,10 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     );
     let schema_version = NonZeroU64::new(1234).unwrap();
     let schema_change = schema_version.get().to_be_bytes();
-    let effects = [
+    let effects: [StorageEffect<&[u8]>; 2] = [
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"tablet"[..],
+            payload: &TabletId(2).0.to_le_bytes(),
         },
         StorageEffect {
             kind: EffectKind::DdlSignal,
@@ -5066,7 +5107,7 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
 
 #[test]
 fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
-    use crate::{CommitProgress, EffectKind, StorageEffect};
+    use crate::{CommitProgress, EffectKind, ExternalEffectId, StorageEffect};
     use std::sync::Arc;
 
     let fixture = Fixture::new();
@@ -5082,13 +5123,18 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     engine.seal_freeze_boundary(wal_snapshot).unwrap();
 
     let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_storage_effect(&ddl, StorageEffect {
-        kind: EffectKind::CreateTablets,
-        payload: &b"physical effect"[..],
-    }).unwrap();
+    let effects = [
+        StorageEffect { kind: EffectKind::External(ExternalEffectId::new(42).unwrap()), payload: &[][..] },
+        StorageEffect { kind: EffectKind::External(ExternalEffectId::new(43).unwrap()), payload: &[0xff][..] },
+    ];
+    for effect in effects {
+        engine.stage_storage_effect(&ddl, effect).unwrap();
+    }
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
         panic!("missing effect receipt");
     };
+    assert!(receipt.effects().iter().map(|e| (e.kind, e.payload.as_ref()))
+        .eq(effects.iter().map(|e| (e.kind, e.payload))));
     let cutoff = receipt.version();
     let rows = receipt.committed_source_rows(TEST_TABLET, 0, source_version).unwrap();
     assert_eq!(rows.len(), 1);
@@ -5117,7 +5163,15 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     let lsn = recovery.pending_effect_commit().unwrap().lsn;
     assert_eq!(recovery.committed_source_rows(lsn, TEST_TABLET, 0, source_version), Ok(rows));
     assert_eq!(recovery.committed_source_rows(lsn, TEST_TABLET, 0, wal_snapshot), Ok(wal_rows));
-    recovery.acknowledge_effect_commit(lsn).unwrap();
+    recovery.apply_record_with_effects(lsn, cutoff, cursor.payload(), |receipt| {
+        assert!(receipt.effects.iter().map(|e| (e.kind, e.payload.as_slice()))
+            .eq(effects.iter().map(|e| (e.kind, e.payload))));
+        let rows: Vec<_> = receipt.stream_source_rows(TEST_TABLET, 0, source_version)?
+            .collect::<crate::Result<_>>()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data.payload(), b"source");
+        Ok::<_, Error>(())
+    }).unwrap();
     assert_eq!(
         recovery.committed_source_rows(lsn, TEST_TABLET, 0, source_version),
         Err(Error::InvalidHandle)
@@ -5176,14 +5230,14 @@ fn replay_restores_unpublished_effects_before_catalog_is_visible() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let catalog = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &catalog, TEST_TABLET, &[put(KEY, b"catalog")]).unwrap();
-    let effects = [
+    let effects: [StorageEffect<&[u8]>; 2] = [
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"first"[..],
+            payload: &TabletId(2).0.to_le_bytes(),
         },
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"second"[..],
+            payload: &TabletId(3).0.to_le_bytes(),
         },
     ];
     for effect in effects {
@@ -5405,6 +5459,11 @@ fn checkpoint_reclaims_retired_tablet_rows_only_after_snapshot_release() {
     let restored =
         replay_wal(Stream::open(&fixture.0).unwrap(), Some(image.bytes()), &[])
             .unwrap();
+    // The selected image retained all 4097 versions while the old snapshot was
+    // live. Recovery applies the same 4096-version budget and outcome sweep.
+    restored.checkpoint().unwrap();
+    assert!(restored.outcome(writer_id).unwrap().is_some());
+    restored.checkpoint().unwrap();
     restored.checkpoint().unwrap();
     assert_eq!(restored.outcome(writer_id), Ok(None));
     let writer = restored.begin(Isolation::ReadCommitted, false).unwrap();
@@ -5579,7 +5638,7 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     };
 
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, other_id).unwrap();
+    engine.stage_hold_snapshot(&tx, other_id, crate::SnapshotPoint::Commit).unwrap();
     engine.abort(&tx).unwrap();
     assert!(engine.open_held_snapshot(other_id).unwrap().is_none());
 
@@ -5587,13 +5646,13 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before")]).unwrap();
     engine.commit(&tx).unwrap();
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"held")]).unwrap();
     assert!(engine.open_held_snapshot(id).unwrap().is_none());
     let version = commit(&engine, &tx);
 
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     let stmt = engine.begin_statement(&tx).unwrap();
     engine.stage_release_snapshot(&tx, id).unwrap();
     engine.end_statement(&tx, &stmt, true).unwrap();
@@ -5646,6 +5705,124 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
 }
 
 #[test]
+fn historical_snapshot_hold_survives_checkpoint_before_its_commit() {
+    use crate::{CommitProgress, SnapshotId};
+    use std::{num::NonZeroU64, sync::Arc};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before retirement")]).unwrap();
+    let version = engine.commit(&tx).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+
+    let tx = begin();
+    engine.stage_tablet_removal(&tx, &[TEST_TABLET]).unwrap();
+    let CommitProgress::Install(retirement) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("missing retirement receipt");
+    };
+    retirement.publish().unwrap();
+    let image_before_staging = engine.checkpoint().unwrap();
+
+    let hold = SnapshotId(NonZeroU64::new(1).unwrap());
+    let task = begin();
+    engine.stage_hold_snapshot(&task, hold, crate::SnapshotPoint::At(version)).unwrap();
+    drop(snapshot);
+    let image_before_commit = engine.checkpoint().unwrap();
+    assert!(engine.open_held_snapshot(hold).unwrap().is_none());
+    assert!(!engine.can_release_tablet(TEST_TABLET).unwrap());
+
+    let CommitProgress::Published(commit) = engine.commit_with_storage(&task).unwrap() else {
+        panic!("snapshot hold requires no storage installation");
+    };
+    assert!(commit > version);
+    let image_after_commit = engine.checkpoint().unwrap();
+    drop(engine);
+
+    for image in [
+        None,
+        Some(image_before_staging.bytes()),
+        Some(image_before_commit.bytes()),
+        Some(image_after_commit.bytes()),
+    ] {
+        let mut recovery = Recovery::open(wal.clone(), image).unwrap();
+        let progress = wal.progress().unwrap();
+        let mut cursor = wal.cursor(recovery.checkpoint_lsn(), false);
+        while cursor.next(progress.end_scn).unwrap() == Next::Entry {
+            recovery
+                .apply_record_with_effects(cursor.lsn(), cursor.scn(), cursor.payload(), |_| Ok::<_, Error>(()))
+                .unwrap();
+        }
+        recovery.seal(progress.end_lsn).unwrap();
+        let recovered = recovery.promote().unwrap();
+        let old = recovered.open_held_snapshot(hold).unwrap().unwrap();
+        assert_eq!(old.version(), version);
+        assert_eq!(read(&recovered, &old), Some(b"before retirement".to_vec()));
+        assert_eq!(read(&recovered, &recovered.snapshot(None).unwrap()), None);
+        assert!(!recovered.can_release_tablet(TEST_TABLET).unwrap());
+    }
+
+    let recovered = Arc::new(replay_wal(wal, Some(image_after_commit.bytes()), &[]).unwrap());
+    let old = recovered.open_held_snapshot(hold).unwrap().unwrap();
+    let release = recovered.begin(Isolation::ReadCommitted, false).unwrap();
+    recovered.stage_release_snapshot(&release, hold).unwrap();
+    assert!(matches!(recovered.commit_with_storage(&release), Ok(CommitProgress::Published(_))));
+    assert!(recovered.open_held_snapshot(hold).unwrap().is_none());
+    assert!(!recovered.can_release_tablet(TEST_TABLET).unwrap());
+    drop(old);
+    assert!(recovered.can_release_tablet(TEST_TABLET).unwrap());
+}
+
+#[test]
+fn historical_snapshot_hold_releases_its_pin_on_rollback() {
+    use crate::{CommitProgress, SnapshotId, SnapshotPoint};
+    use std::{num::NonZeroU64, sync::Arc};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let id = SnapshotId(NonZeroU64::new(1).unwrap());
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"after")]).unwrap();
+    let latest = engine.commit(&tx).unwrap();
+
+    let task = begin();
+    assert_eq!(
+        engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(u64::MAX)),
+        Err(Error::SnapshotNotYetReadable)
+    );
+    let statement = engine.begin_statement(&task).unwrap();
+    engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(snapshot.version())).unwrap();
+    let retry = begin();
+    engine.stage_hold_snapshot(&retry, id, SnapshotPoint::At(snapshot.version())).unwrap();
+    let old = snapshot.version();
+    drop(snapshot);
+
+    engine.end_statement(&task, &statement, true).unwrap();
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(old));
+    engine.abort(&retry).unwrap();
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(latest));
+    assert_eq!(
+        engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(old)),
+        Err(Error::SnapshotExpired)
+    );
+    assert!(matches!(engine.commit_with_storage(&task), Ok(CommitProgress::Published(_))));
+    assert!(engine.open_held_snapshot(id).unwrap().is_none());
+    drop(engine);
+
+    let recovered = replay_wal(wal, None, &[]).unwrap();
+    assert!(recovered.open_held_snapshot(id).unwrap().is_none());
+    assert_eq!(read(&recovered, &recovered.snapshot(None).unwrap()), Some(b"after".to_vec()));
+}
+
+#[test]
 fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     use crate::{CommitProgress, EffectKind, SnapshotId, StorageEffect};
     use std::{num::NonZeroU64, sync::Arc};
@@ -5655,10 +5832,10 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let id = SnapshotId(NonZeroU64::new(1).unwrap());
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     let root = TEST_TABLET.0.to_le_bytes();
     engine
-        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateNativeTablets, payload: &root })
+        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateTablets, payload: &root })
         .unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"created")]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
@@ -5677,7 +5854,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
         if cursor.scn() == version {
             assert_eq!(result, Err(Error::EffectsPending));
             let pending = replay.pending_effect_commit().unwrap();
-            assert_eq!(pending.effects[1].kind, EffectKind::CreateNativeTablets);
+            assert_eq!(pending.effects[1].kind, EffectKind::CreateTablets);
             assert_eq!(pending.effects[1].payload, root);
             break;
         }
@@ -5693,8 +5870,8 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
 }
 
 #[test]
-fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
-    use crate::{CommitProgress, EffectKind, StorageEffect};
+fn replay_skips_tablet_creation_already_covered_by_checkpoint() {
+    use crate::CommitProgress;
     use std::sync::Arc;
 
     let fixture = Fixture::new();
@@ -5702,13 +5879,7 @@ fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &ddl, TEST_TABLET, &[put(KEY, b"catalog")]).unwrap();
-    for (kind, payload) in [
-        (EffectKind::CreateTablets, &b"tablet"[..]),
-        (EffectKind::CompleteTabletDdl, &b"merge"[..]),
-        (EffectKind::TabletBinding, &b"unbind"[..]),
-    ] {
-        engine.stage_storage_effect(&ddl, StorageEffect { kind, payload }).unwrap();
-    }
+    engine.stage_tablet_creation(&ddl, &[TabletId(2)]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
         panic!("missing storage receipt");
     };
@@ -5724,29 +5895,10 @@ fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(progress.base_lsn, false);
     while cursor.next(progress.end_scn).unwrap() == Next::Entry {
-        let result = replay.apply_record(cursor.lsn(), cursor.scn(), cursor.payload());
         if cursor.scn() == ddl_version {
             assert!(cursor.lsn() < checkpoint.replay_lsn());
-            // The LS must finish replaying SSTable redo before it freezes those slices.
-            assert_eq!(&cursor.payload()[4..8], &0x4000_0000_u32.to_be_bytes());
-            assert_eq!(result, Err(Error::EffectsPending));
-            let pending = replay.pending_effect_commit().unwrap();
-            assert_eq!(pending.transaction, ddl.id());
-            assert_eq!(pending.version, ddl_version);
-            assert_eq!(pending.effects.len(), 2);
-            assert_eq!(pending.effects[0].kind, EffectKind::CompleteTabletDdl);
-            assert_eq!(pending.effects[0].payload, b"merge");
-            assert_eq!(pending.effects[1].kind, EffectKind::TabletBinding);
-            assert_eq!(pending.effects[1].payload, b"unbind");
-            assert_eq!(replay.acknowledge_effect_commit(cursor.lsn() + 1), Err(Error::InvalidHandle));
-            assert_eq!(replay.seal(progress.end_lsn), Err(Error::EffectsPending));
-            assert!(matches!(replay.admit_read(ddl_version), Err(Error::EffectsPending)));
-            replay.acknowledge_effect_commit(cursor.lsn()).unwrap();
-            let view = replay.admit_read(ddl_version).unwrap();
-            assert_eq!(view.reader().read_batch(&view, TEST_TABLET, &[KEY]), Ok(vec![Some(b"catalog".to_vec())]));
-        } else {
-            result.unwrap();
         }
+        replay.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()).unwrap();
     }
     replay.seal(progress.end_lsn).unwrap();
     let engine = replay.promote().unwrap();
@@ -5822,7 +5974,7 @@ fn object_locks_keep_their_claims_through_installation_and_restart() {
     engine.wait_for_object_locks(&tx, targets.to_vec(), owner, false, Some(ObjectLockAction::Acquire), 0, std::time::Duration::ZERO).unwrap();
     engine.stage_storage_effect(&tx, StorageEffect {
         kind: EffectKind::CreateTablets,
-        payload: b"physical effect".as_slice(),
+        payload: TabletId(2).0.to_le_bytes().as_slice(),
     }).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected an installation receipt");
@@ -5924,4 +6076,82 @@ fn ended_statement_and_aborted_transaction_cannot_pin_physical_tables() {
     engine.abort(&transaction).unwrap();
     assert_eq!(current.can_read_physical_only(TEST_TABLET, None), Err(Error::InvalidSnapshot));
     assert!(matches!(current.pin_physical(TEST_TABLET, None), Err(Error::InvalidSnapshot)));
+}
+
+#[test]
+fn native_recovery_records_keep_unchanged_transactions_across_deltas_and_retries() {
+    use crate::{CheckpointRecords, CommitProgress, SnapshotId};
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let hold = |number| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let id = SnapshotId(NonZeroU64::new(number).unwrap());
+        engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
+        let CommitProgress::Published(version) = engine.commit_with_storage(&tx).unwrap() else { panic!() };
+        (tx, id, version)
+    };
+    let (tx1, id1, first_version) = hold(1);
+    let base = engine.checkpoint_records(None).unwrap();
+    assert!(!base.is_transaction_delta());
+    let mut stored: BTreeMap<_, _> = base.entries().map(|(key, value)| (key.to_vec(), value.to_vec())).collect();
+    assert_eq!(stored.keys().filter(|key| CheckpointRecords::is_transaction_key(key)).count(), 1);
+
+    // A durable change between capture and publication belongs to the next cut.
+    let (tx2, id2, second_version) = hold(2);
+    engine.acknowledge_checkpoint_records(&base).unwrap();
+    let failed = engine.checkpoint_records(None).unwrap();
+    assert!(failed.is_transaction_delta());
+    let tx_updates = |r: &CheckpointRecords| r.entries().filter(|(k, _)| CheckpointRecords::is_transaction_key(k))
+        .map(|(key, value)| (key.to_vec(), value.to_vec())).collect::<Vec<_>>();
+    let changes = tx_updates(&failed);
+    assert_eq!(changes.len(), 1);
+    assert!(!stored.contains_key(&changes[0].0));
+    drop(failed);
+
+    let retry = engine.checkpoint_records(None).unwrap();
+    assert_eq!(tx_updates(&retry), changes);
+    stored.extend(retry.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
+    let image = CheckpointRecords::restore_image(retry.head(), stored.clone()).unwrap();
+    let restored = replay_wal(wal, Some(&image), &[]).unwrap();
+    assert_eq!(restored.open_held_snapshot(id1).unwrap().unwrap().version(), first_version);
+    assert_eq!(restored.open_held_snapshot(id2).unwrap().unwrap().version(), second_version);
+    let mut corrupt = stored.clone();
+    let value = corrupt.get_mut(&changes[0].0).unwrap();
+    *value.last_mut().unwrap() ^= 1;
+    assert_eq!(CheckpointRecords::restore_image(retry.head(), corrupt), Err(Error::InvalidCheckpoint));
+    engine.acknowledge_checkpoint_records(&retry).unwrap();
+    assert!(tx_updates(&engine.checkpoint_records(None).unwrap()).is_empty());
+
+    drop(tx1);
+    assert!(engine.has_reclaimable_checkpoint_outcomes());
+    let collected = engine.checkpoint_records(None).unwrap();
+    assert_eq!(collected.removed_transaction_keys().count(), 1);
+    assert!(tx_updates(&collected).is_empty());
+    // Failure after the in-memory sweep still schedules the durable deletion.
+    drop(collected);
+    assert!(engine.has_reclaimable_checkpoint_outcomes());
+    let retry = engine.checkpoint_records(None).unwrap();
+    assert_eq!(retry.removed_transaction_keys().count(), 1);
+    for key in retry.removed_transaction_keys() { assert!(stored.remove(key).is_some()); }
+    assert!(CheckpointRecords::restore_image(retry.head(), stored).is_ok());
+    engine.acknowledge_checkpoint_records(&retry).unwrap();
+    assert!(!engine.has_reclaimable_checkpoint_outcomes());
+    drop(tx2);
+}
+
+#[test]
+fn native_recovery_records_require_durable_tablet_coverage_for_rows() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"durable")]).unwrap();
+    engine.commit(&writer).unwrap();
+    assert!(matches!(engine.checkpoint_records(None), Err(Error::CheckpointRowsPending)));
+    let portable = engine.checkpoint().unwrap();
+    let restored = replay_wal(wal, Some(portable.bytes()), &[]).unwrap();
+    assert_eq!(read(&restored, &restored.snapshot(None).unwrap()), Some(b"durable".to_vec()));
 }

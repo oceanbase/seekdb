@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod instance;
 mod postgres;
-mod maintenance;
+mod storage_maintenance;
 mod rows;
 mod session;
-mod settings_view;
+mod system_view;
 mod shutdown;
 
 use std::env;
@@ -27,30 +28,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
-use engine_runtime::{Instance, Standby};
+use native_catalog::Catalog;
+use instance::Instance;
+use row_store::RowStore;
 
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if let [command, action, primary, standby] = args.as_slice() {
-        if command == "replica" {
-            let primary = Path::new(primary);
-            let standby = Path::new(standby);
-            return match action.to_str() {
-                Some("seed") => Instance::open_existing(primary)
-                    .and_then(|instance| instance.capture_baseline()?.seed(standby)),
-                Some("catch-up") => Standby::open(standby)
-                    .and_then(|mut receiver| receiver.catch_up_from(primary))
-                    .map(|_| ()),
-                Some("switchover") => Standby::open(standby)
-                    .and_then(|receiver| receiver.switchover(primary))
-                    .map(|_| ()),
-                _ => return Err(usage()),
-            }
-            .map_err(|error| io::Error::other(format!("replica {action:?}: {error:?}")));
-        }
-    }
     let (install, options) = match args.split_first() {
         Some((command, options)) if command == "init" => (true, options),
         _ => (false, args.as_slice()),
@@ -75,27 +60,29 @@ fn main() -> io::Result<()> {
         ));
     }
     shutdown::install()?;
-    let instance = Arc::new(
-        Instance::open(Path::new("."))
-            .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
-    );
-    let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
+    let instance = Instance::open(Path::new("."))
+        .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
+    let database = &instance.main;
+    Catalog::new(database)
+        .validate_storage_references()
+        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
+    let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
-    let maintenance = maintenance::Worker::start(Arc::clone(&instance), Arc::clone(&config))?;
+    let maintenance = storage_maintenance::StorageMaintenanceWorker::start(database.clone(), Arc::clone(&config))?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut connections = Connections(Vec::new());
-    let result = connections.accept(&listener, &instance, &config, &authentication);
+    let result = connections.accept(&listener, database, &config, &authentication);
     drop(listener);
-    let admission = instance.engine().close_admission();
+    let admission = database.transaction_engine().close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
-    let drained = instance
-        .engine()
+    let drained = database
+        .transaction_engine()
         .transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
     if !drained {
@@ -123,7 +110,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 
 fn usage() -> io::Error {
     io::Error::other(
-        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
+        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]",
     )
 }
 
@@ -138,7 +125,7 @@ impl Connections {
     fn accept(
         &mut self,
         listener: &TcpListener,
-        instance: &Arc<Instance>,
+        instance: &RowStore,
         config: &Arc<Config>,
         authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
@@ -166,7 +153,7 @@ impl Connections {
             if self.0.len() < MAX_CONNECTIONS {
                 if let Err(error) = self.spawn(
                     stream,
-                    Arc::clone(instance),
+                    instance.clone(),
                     Arc::clone(config),
                     Arc::clone(authentication),
                     next_id,
@@ -182,7 +169,7 @@ impl Connections {
     fn spawn(
         &mut self,
         stream: TcpStream,
-        instance: Arc<Instance>,
+        instance: RowStore,
         config: Arc<Config>,
         authentication: Arc<postgres::Authentication>,
         id: u32,

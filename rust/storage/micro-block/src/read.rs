@@ -173,6 +173,7 @@ pub(crate) struct RowRef<'a> {
 
 /// A validated, uncompressed PAX micro-block borrowing its input storage.
 pub struct Block<'a> {
+    decode_limit: usize,
     bytes: &'a [u8],
     pub(crate) header: Header,
     columns: Cow<'a, [ColumnHeader]>,
@@ -246,6 +247,7 @@ impl PaxLayout {
         }
         let (prefix, row_data) = bytes.split_at(self.header.row_data_offset);
         Ok(Block {
+            decode_limit: usize::MAX,
             bytes,
             header: self.header,
             columns: Cow::Borrowed(&self.columns),
@@ -312,6 +314,13 @@ impl<'a> StringDiffMeta<'a> {
 }
 
 impl<'a> Block<'a> {
+    /// Limit the total string reconstruction buffer for a projection,
+    /// including values reconstructed for cross-column references.
+    pub fn with_decode_limit(mut self, bytes: usize) -> Self {
+        self.decode_limit = bytes;
+        self
+    }
+
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         Self::open_expanded(bytes, read_record_header(bytes)?, ExpandedSource::Unchecked)
     }
@@ -384,6 +393,7 @@ impl<'a> Block<'a> {
             (index_offset, index_offset)
         };
         let block = Self {
+            decode_limit: usize::MAX,
             bytes,
             header,
             columns: Cow::Owned(columns),
@@ -1399,6 +1409,9 @@ impl<'a> Block<'a> {
             return Err(Error::InvalidData);
         }
         let output_offset = decoded.len();
+        if decoded_len > self.decode_limit.saturating_sub(output_offset) {
+            return Err(Error::SizeOverflow);
+        }
         decoded
             .try_reserve(decoded_len)
             .map_err(|_| Error::SizeOverflow)?;
@@ -1478,6 +1491,9 @@ impl<'a> Block<'a> {
             return Err(Error::InvalidData);
         }
         let output_offset = decoded.len();
+        if meta.string_size > self.decode_limit.saturating_sub(output_offset) {
+            return Err(Error::SizeOverflow);
+        }
         decoded
             .try_reserve(meta.string_size)
             .map_err(|_| Error::SizeOverflow)?;
@@ -1607,6 +1623,9 @@ impl<'a> Block<'a> {
             return Err(Error::InvalidData);
         }
         let output_offset = decoded.len();
+        if decoded_length > self.decode_limit.saturating_sub(output_offset) {
+            return Err(Error::SizeOverflow);
+        }
         decoded
             .try_reserve(decoded_length)
             .map_err(|_| Error::SizeOverflow)?;

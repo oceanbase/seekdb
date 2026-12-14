@@ -23,11 +23,6 @@ def target_platform(ctx):
                 os = name,
                 apple = name in ["macos", "ios"],
                 ios_sdk = ("iphonesimulator" if simulator else "iphoneos") if name == "ios" else "",
-                rust_target = {
-                    "ios": "aarch64-apple-ios-sim" if simulator else "aarch64-apple-ios",
-                    "android": "aarch64-linux-android",
-                    "emscripten": "wasm32-unknown-emscripten",
-                }.get(name, ""),
             )
     fail("Unsupported target platform for %s" % ctx.label)
 

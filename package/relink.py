@@ -75,17 +75,17 @@ cpio, m4 and the normal SeekDB build prerequisites:
   # Edit work/gcc-12.4.0/libquadmath as desired, then:
   python3 rebuild.py library --jobs 16
   python3 rebuild.py engine --jobs 16
-  test -x work/seekdb/build/bin/rust/service/server/seekdb
+  test -x work/seekdb/target/release/seekdb
 
 The library step builds a replacement static libquadmath from the supplied
 source. CC and CFLAGS can select a suitable C compiler and compiler flags.
 The engine step uses the supplied SeekDB source and its pinned build.py,
-deps.lock.json, Cargo.lock and MODULE.bazel.lock. It initializes the declared
+deps.lock.json and Cargo.lock. It initializes the declared
 dependencies, installs the replacement library AFTER initialization, and builds
 SeekDB with the recorded configuration. It does not modify the dependency lock
 or require credentials for a private source repository. Initialization needs
 network access to the public dependency/toolchain downloads named in that source.
-Extra Bazel options can be passed after `--` to the engine command.
+Extra Cargo options can be passed after `--` to the engine command.
 
 Use a compatible Linux build environment. To preserve a release's glibc baseline,
 set SEEKDB_SYSROOT to the matching sysroot documented by the supplied
@@ -216,10 +216,8 @@ def engine(root, jobs, options):
     source = work / "seekdb"
     subprocess.run([sys.executable, "build.py", "init"], cwd=source, check=True)
     shutil.copyfile(replacement, source / "deps/prebuilt/native/lib/libquadmath_static.a")
-    manifest = json.loads((root / "manifest.json").read_text())
-    configs = ["--config=" + value for value in manifest["relink"]["build_config"].split(",") if value]
-    subprocess.run([sys.executable, "build.py", "build", "--lockfile_mode=error",
-                    "-j" + str(jobs), *configs, *options, "seekdb"], cwd=source, check=True)
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "server",
+                    "--jobs", str(jobs), *options], cwd=source, check=True)
 
 
 def main():
@@ -228,7 +226,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     args, options = parser.parse_known_args()
     if args.jobs < 1 or (options and args.command != "engine"):
-        parser.error("positive --jobs required; extra Bazel options are only accepted by engine")
+        parser.error("positive --jobs required; extra Cargo options are only accepted by engine")
     root = Path(__file__).resolve().parent
     if args.command == "verify":
         verify(root)

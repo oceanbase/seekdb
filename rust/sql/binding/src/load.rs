@@ -92,7 +92,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
         return Ok(options.bind(value, None));
     }
-    if let Some((function, values, charset)) = input.charset_function() {
+    if let Some(parser::expression::CharsetFunction { function, values, charset }) = input.charset_function() {
         let mut operands = Vec::with_capacity(values.len() + 1);
         for value in values {
             let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };

@@ -117,7 +117,7 @@ impl TabletStore {
         let mut slot = match self.major_sum_build.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(storage_metadata::Error::Poisoned.into()),
         };
         if slot.is_none() {
             *slot = self.start_major_sum(tablet, version, column)?;
@@ -215,9 +215,9 @@ impl PhysicalTablet {
         &self,
         upper: u64,
     ) -> Result<impl Iterator<Item = Result<MajorColumnSum, Error>> + '_, Error> {
-        let range = kv::Range {
+        let range = storage_metadata::Range {
             start: Bound::Included(sum_key(self.tablet, upper.min(self.published_through()))),
-            ..kv::Range::prefix(&Key::MajorSum.for_tablet(self.tablet))
+            ..storage_metadata::Range::prefix(&Key::MajorSum.for_tablet(self.tablet))
         };
         Ok(self.snapshot.scan(range)?.map(|row| {
             let (key, value) = row?;

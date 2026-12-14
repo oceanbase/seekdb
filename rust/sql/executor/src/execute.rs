@@ -142,9 +142,13 @@ pub fn execute<R: StatementReader>(
         ..eval
     };
     let ordered = crate::projection::needs_row_order(&plan.root);
+    let slots = crate::projection::scan_slots(&plan.root);
     instantiate(
         &plan.root,
-        parameters,
+        Inputs {
+            parameters,
+            scan_slots: slots.as_deref(),
+        },
         reader,
         control,
         eval,
@@ -168,19 +172,26 @@ pub fn execute<R: StatementReader>(
     )
 }
 
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    parameters: &'a [Value],
+    scan_slots: Option<&'a [usize]>,
+}
+
 fn instantiate<R: StatementReader>(
     node: &PhysicalNode<R::Table, R::Index>,
-    params: &[Value],
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
     match node {
         PhysicalNode::Filter { input, predicates } => {
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
                     collect_batches(max, |request| {
                         check()?;
@@ -194,7 +205,7 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Projection { input, expressions } => {
             let projection = Project::new(expressions);
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
                     child(max)?
                         .map(|batch| projection.apply(batch, params, eval))
@@ -225,7 +236,7 @@ fn instantiate<R: StatementReader>(
             )
         }
         PhysicalNode::ScalarSubquery { input } => {
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut pending = true;
                 run(&mut |_| {
                     if !std::mem::take(&mut pending) {
@@ -247,17 +258,17 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Scan { table, access } => scan(table, access, params, reader, control, run),
+        PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, run),
         PhysicalNode::IndexNestedLoopJoin(join) => {
-            join_rows(join, params, reader, control, eval, memory, run)
+            join_rows(join, inputs, reader, control, eval, memory, run)
         }
         PhysicalNode::Sort { input, keys } => {
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 send_rows(Sort::new(Rows(child), keys, &check, memory), run)
             })
         }
         PhysicalNode::Distinct { input, keys } => {
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 crate::groups::distinct(child, keys, memory, run)
             })
         }
@@ -265,14 +276,14 @@ fn instantiate<R: StatementReader>(
             input,
             keys,
             expressions,
-        } => instantiate(input, params, reader, control, eval, memory, &mut |child| {
+        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
             crate::groups::aggregate(child, keys, expressions, &check, memory, run)
         }),
         PhysicalNode::RowNumber {
             input,
             partition,
             output,
-        } => instantiate(input, params, reader, control, eval, memory, &mut |child| {
+        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
             crate::groups::row_number(child, partition, *output, memory, run)
         }),
         PhysicalNode::Limit { input, count: 0 } => {
@@ -281,7 +292,7 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Limit { input, count } => {
             let mut remaining = *count;
-            instantiate(input, params, reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| limited(child, &mut remaining, max))
             })
         }
@@ -342,12 +353,17 @@ fn index_rows<'a, R: IndexReader>(
 fn scan<R: StatementReader>(
     table: &R::Table,
     access: &ScanAccess<R::Index>,
-    params: &[Value],
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let params = inputs.parameters;
     control.check()?;
+    let prepare = || match inputs.scan_slots {
+        Some(slots) => reader.prepare_selected(table, slots),
+        None => reader.prepare(table),
+    };
     match access {
         ScanAccess::Fulltext(search) => {
             let source = reader.fulltext(table, search)?;
@@ -358,7 +374,7 @@ fn scan<R: StatementReader>(
             retrieval_rows(AnnScan::new(candidates, source, control), run)
         }
         ScanAccess::Table(PrimaryScan::Serial(selection)) => {
-            let storage = reader.prepare(table)?;
+            let storage = prepare()?;
             let Some(selection) = crate::access::resolve(*selection, params)? else {
                 return run(&mut |_| Ok(None));
             };
@@ -393,7 +409,7 @@ fn scan<R: StatementReader>(
             })
         }
         ScanAccess::Secondary { index, key } => {
-            let storage = reader.prepare(table)?;
+            let storage = prepare()?;
             let source = index_rows(reader, &storage, index, key, control)?;
             send_rows(source, run)
         }
@@ -446,7 +462,7 @@ fn retrieval_rows<E: From<Error>>(
 
 fn join_rows<R: StatementReader>(
     join: &IndexNestedLoopJoin<R::Table, R::Index>,
-    params: &[Value],
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
@@ -455,7 +471,7 @@ fn join_rows<R: StatementReader>(
 ) -> Result<(), R::Error> {
     instantiate(
         &join.outer,
-        params,
+        inputs,
         reader,
         control,
         eval,

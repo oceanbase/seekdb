@@ -144,7 +144,7 @@ def run_startup_validation(binary, work):
     assert not tablets.exists(), "recovery must leave the missing tablet directory absent"
     saved.rename(tablets)
 
-    metadata = tablets / "data"
+    metadata = tablets / "tablet" / "manifest"
     saved_metadata = work / "saved-tablet-metadata"
     metadata.rename(saved_metadata)
     reject_start(binary, directory, password, "NotFound")
@@ -258,11 +258,6 @@ def run_streamed_lobs(binary, work):
                 assert cursor.fetchall() == [(b"\x02",),]
 
 
-def replica(binary, action, primary, standby):
-    return subprocess.run([binary, "replica", action, primary, standby],
-                          capture_output=True, text=True, timeout=60)
-
-
 def expect_error(cursor, sql, code, message=None):
     try:
         cursor.execute(sql)
@@ -332,6 +327,122 @@ def run_databases(binary, work):
             expect_error(cursor, "SELECT id FROM events", '42P01')
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY)")
             cursor.execute("INSERT INTO events VALUES (1)")
+
+
+def run_catalog(binary, work):
+    directory = work / "catalog"
+    log = work / "catalog.log"
+    lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
+    query = "SELECT payload FROM public.renamed_events WHERE id = %s"
+    update = "UPDATE public.renamed_events SET payload = 'stale' WHERE id = %s"
+    with server(binary, directory, None, log) as (_, port):
+        with closing(connect(port, "")) as client:
+            client.prepare_threshold = 5
+            client.execute(
+                "CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) DEFAULT 'kept')"
+            )
+            client.execute("INSERT INTO public.events (id) VALUES (1)")
+            assert client.execute(
+                "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'public'"
+            ).fetchone() == (2200,)
+            relation = client.execute(lookup, ("events",), prepare=True).fetchone()
+            assert relation is not None and relation[1:] == (2200, "r")
+            client.execute("CREATE TABLE public.taken (id BIGINT PRIMARY KEY)")
+            with client.cursor() as cursor:
+                expect_error(cursor, "ALTER TABLE public.events RENAME TO taken", "42P07")
+            assert client.execute(lookup, ("events",), prepare=True).fetchone() == relation
+            with closing(connect(port, "")) as reader:
+                reader.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+                reader.execute("START TRANSACTION")
+                assert reader.execute(lookup, ("events",)).fetchone() == relation
+                client.execute("ALTER TABLE public.events RENAME TO renamed_events")
+                assert reader.execute(lookup, ("events",)).fetchone() == relation
+                assert reader.execute("SELECT payload FROM public.events").fetchone() == ("kept",)
+                reader.execute("ROLLBACK")
+                assert reader.execute(lookup, ("events",)).fetchone() is None
+            assert client.execute(lookup, ("events",), prepare=True).fetchone() is None
+            assert client.execute(lookup, ("renamed_events",), prepare=True).fetchone() == relation
+            assert client.execute(query, (1,)).fetchone() == ("kept",)
+
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
+            client.prepare_threshold = 5
+            assert client.execute(lookup, ("renamed_events",)).fetchone() == relation
+            assert client.execute(query, (1,), prepare=True).fetchone() == ("kept",)
+            client.execute(update, (99,), prepare=True)
+            ddl.execute("DROP TABLE public.renamed_events")
+            ddl.execute(
+                "CREATE TABLE public.renamed_events (id BIGINT PRIMARY KEY, payload VARCHAR(30))"
+            )
+            ddl.execute("INSERT INTO public.renamed_events VALUES (1, 'replacement')")
+            new_relation = client.execute(lookup, ("renamed_events",)).fetchone()
+            assert new_relation is not None and new_relation[0] > relation[0]
+            for statement in (query, update):
+                try:
+                    client.execute(statement, (1,), prepare=True)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "0A000" and "changed relation" in str(error), error
+                else:
+                    raise AssertionError(f"prepared statement reused a replaced relation: {statement}")
+            assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
+
+
+def run_column_changes(binary, work):
+    directory = work / "column-changes"
+    log = work / "column-changes.log"
+    select = "SELECT id, payload, score FROM public.events ORDER BY id"
+    with server(binary, directory, None, log) as (_, port):
+        with closing(connect(port, "")) as client, closing(connect(port, "")) as old:
+            client.execute("CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) NOT NULL)")
+            client.execute("INSERT INTO public.events VALUES (1, 'old')")
+            point_read = "SELECT payload FROM events WHERE id=1"
+            assert client.execute(point_read).fetchone() == ("old",)
+            old.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+            old.execute("START TRANSACTION")
+            assert old.execute("SELECT * FROM public.events").fetchall() == [(1, "old")]
+
+            client.execute("ALTER TABLE public.events ADD COLUMN score BIGINT NOT NULL DEFAULT 7")
+            assert client.execute(select).fetchall() == [(1, "old", 7)]
+            client.execute("INSERT INTO public.events VALUES (2, 'new', 19)")
+            client.execute("INSERT INTO public.events (id, payload) VALUES (3, 'default')")
+            assert client.execute(select).fetchall() == [
+                (1, "old", 7), (2, "new", 19), (3, "default", 7),
+            ]
+            client.execute("CREATE INDEX by_score ON public.events(score)")
+            with client.cursor() as cursor:
+                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN score BIGINT", "42701")
+                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN missing", "42703")
+                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN id", "0A000")
+                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN invalid BIGINT NOT NULL", "0A000")
+            client.execute("ALTER TABLE public.events ADD COLUMN indexed BIGINT DEFAULT 12")
+            client.execute("CREATE INDEX by_indexed ON public.events(indexed)")
+            client.execute("ALTER TABLE public.events DROP COLUMN indexed")
+            with client.cursor() as cursor:
+                expect_error(cursor, "DROP INDEX by_indexed ON public.events", "42704")
+            client.execute("ALTER TABLE public.events DROP COLUMN payload")
+            assert client.execute("SELECT * FROM public.events ORDER BY id").fetchall() == [
+                (1, 7), (2, 19), (3, 7),
+            ]
+            with client.cursor() as cursor:
+                expect_error(cursor, point_read, "42703")
+            client.execute("ALTER TABLE public.events ADD COLUMN payload BIGINT")
+            client.execute("INSERT INTO public.events VALUES (4, 8, 44)")
+            client.execute("UPDATE public.events SET score = 9 WHERE id = 1")
+            assert old.execute(point_read).fetchone() == ("old",)
+            old.execute("ROLLBACK")
+            assert client.execute(point_read).fetchone() == (None,)
+            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == [(2,)]
+            assert client.execute(select).fetchall() == [
+                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
+            ]
+
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, "")) as client:
+            assert client.execute(select).fetchall() == [
+                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
+            ]
+            client.execute("DELETE FROM public.events WHERE id = 2")
+            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == []
 
 
 def run_prepared_statements(binary, work):
@@ -420,6 +531,8 @@ def run_utf8_collations(binary, work):
                 "SELECT _binary'x'",
                 "SELECT _binary X'FF'",
                 "SELECT CONVERT('a' USING binary)",
+                "CREATE DATABASE bad CHARACTER SET binary",
+                "CREATE TABLE bad(id INT PRIMARY KEY) CHARACTER SET binary",
                 "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
             ]:
                 expect_error(first, statement, "0A000")
@@ -432,6 +545,7 @@ def run_utf8_collations(binary, work):
             first.execute("CREATE TABLE words.items(id BIGINT PRIMARY KEY, "
                           "name VARCHAR(12), code VARCHAR(4) COLLATE utf8_bin)")
             first.execute("INSERT INTO words.items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
+            first.execute("CREATE TABLE words.labels(id INT PRIMARY KEY) COLLATE utf8_bin")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password, "words")) as client:
@@ -440,6 +554,20 @@ def run_utf8_collations(binary, work):
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == [(1,), (2,)]
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
+            client.execute("ALTER TABLE labels ADD COLUMN code VARCHAR(4)")
+            client.execute("ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE utf8_unicode_ci")
+            client.execute("INSERT INTO labels VALUES (1, 'A', 'straße'), (2, 'a', 'STRASSE')")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password, "words")) as client:
+            assert client.execute("SELECT id FROM labels WHERE code = 'a'").fetchall() == [(2,)]
+            assert client.execute("SELECT id * 2 FROM labels WHERE name = 'strasse' ORDER BY id").fetchall() == [
+                (2,), (4,),
+            ]
+            assert client.execute("SELECT CHARSET(code), COLLATION(code), COLLATION(name) FROM labels WHERE id=1").fetchone() == (
+                "utf8mb4", "utf8mb4_bin", "utf8mb4_unicode_ci",
+            )
 
 
 def run_transaction_modes(binary, work):
@@ -717,8 +845,8 @@ def increment_with_retry(cursor):
             return
 
 
-def run(binary, work, single_node):
-    primary, standby = work / "primary", work / "standby"
+def run(binary, work):
+    primary = work / "primary"
     password = secrets.token_hex(16)
     log = work / "server.log"
     payload = b"\x00\xff" * (512 * 1024)
@@ -760,12 +888,6 @@ def run(binary, work, single_node):
             old.execute("SELECT id, amount FROM events ORDER BY id")
             assert old.fetchall() == [(1, 11), (2, 200)]
 
-    if not single_node:
-        for action in ("seed", "catch-up"):
-            result = replica(binary, action, primary, standby)
-            assert result.returncode == 0, result.stderr
-        reject_start(binary, standby, password, "StandbyRole")
-
     with server(binary, primary, password, log) as (_, port):
         def increment(_):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
@@ -774,17 +896,7 @@ def run(binary, work, single_node):
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(increment, range(8)))
-        if not single_node:
-            assert replica(binary, "switchover", primary, standby).returncode != 0
-
-    active = primary
-    if not single_node:
-        result = replica(binary, "switchover", primary, standby)
-        assert result.returncode == 0, result.stderr
-        reject_start(binary, primary, password, "DemotedRole")
-        active = standby
-
-    with server(binary, active, password, log) as (_, port):
+    with server(binary, primary, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200)]
@@ -796,13 +908,13 @@ def run(binary, work, single_node):
             cursor.execute("INSERT INTO events VALUES (3, 30)")
 
     with ExitStack() as sessions:
-        with server(binary, active, password, log, stop=signal.SIGTERM) as (_, port):
+        with server(binary, primary, password, log, stop=signal.SIGTERM) as (_, port):
             client = sessions.enter_context(closing(connect(port, password)))
             with client.cursor() as cursor:
                 cursor.execute("START TRANSACTION")
                 cursor.execute("INSERT INTO events VALUES (4, 40)")
 
-    with server(binary, active, password, log) as (_, port):
+    with server(binary, primary, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200), (3, 30)]
@@ -811,7 +923,6 @@ def run(binary, work, single_node):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--single-node", action="store_true", help="exercise recovery on a single server")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
@@ -821,6 +932,8 @@ def main():
         run_streamed_lobs(binary, Path(directory))
         run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
+        run_catalog(binary, Path(directory))
+        run_column_changes(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
@@ -828,11 +941,10 @@ def main():
         run_utf8_collations(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
-        run(binary, Path(directory), options.single_node)
-    recovery = "single-node recovery" if options.single_node else "switchover"
+        run(binary, Path(directory))
     print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
-          f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
+          "namespaces, catalog identity, column changes, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
+          "WAL recycling with a near-limit LOB, single-node recovery, and shutdown passed")
 
 
 if __name__ == "__main__":

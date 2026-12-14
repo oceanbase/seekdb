@@ -46,15 +46,7 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
 
 fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
     let metadata = field.metadata();
-    // Older Arrow Binary exports tagged the raw bytes with "binary" for both
-    // keys. Accept these markers on byte arrays only, without resolving text.
-    if ["seekdb.sql.charset", "seekdb.sql.collation"]
-        .into_iter()
-        .any(|key| {
-            metadata
-                .get(key)
-                .is_some_and(|s| !s.eq_ignore_ascii_case(sql_types::column::BINARY_COLLATION_NAME))
-        })
+    if metadata.contains_key("seekdb.sql.charset") || metadata.contains_key("seekdb.sql.collation")
     {
         return Err(invalid(
             "Arrow Binary cannot have a text encoding or collation",

@@ -15,10 +15,14 @@
 mod env;
 mod format;
 pub mod replay;
+mod recovery_log;
+#[cfg(test)]
+mod segment_tests;
 mod stream;
 
 pub use env::Env;
-pub use format::{crc64, Error, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
+pub use recovery_log::RecoveryLog;
+pub use format::{crc64, Error, SegmentSize, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
 pub use stream::{
     AppendResult, ApplyProgress, BaseInfo, CheckpointRecycleBoundary, Cursor, DurableAppend,
     DurableApply, EntryCursor, EntryPosition, GroupCursor, ImportedGroup, LogEntry, LogGroup,

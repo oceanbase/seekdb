@@ -9,6 +9,3 @@ crate-type = ["rlib"]
 
 [dependencies]
 kv = { workspace = true }
-
-[dev-dependencies]
-file-io = { workspace = true }

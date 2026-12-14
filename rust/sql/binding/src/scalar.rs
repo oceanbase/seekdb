@@ -364,7 +364,7 @@ impl<'sql> OperandInput<'sql> {
             let value = Self::read_array_operand(value, context, depth + 1)?;
             return Some(Self::WeightString(Box::new(value), options));
         }
-        if let Some((function, values, charset)) = node.charset_function() {
+        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
             let values = values.iter()
                 .map(|value| Self::read_array_operand(value, context, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;

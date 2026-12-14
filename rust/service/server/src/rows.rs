@@ -12,389 +12,155 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::{
-    Bound::{Included, Unbounded},
-    RangeInclusive,
-};
-
-use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
-use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
-use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex};
+use sql_types::TextCollation;
+use catalog_metadata::native_table::VersionedColumns;
+use catalog_metadata::FulltextIndex;
 use executor::{
-    CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader, StatementWriter,
+    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
+    PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader, StatementWriter,
 };
 use fulltext::{
     bm25::{CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
 use physical_plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
+use row_data::{OwnedRow, Row, RowLayout, Value};
+use row_store::{PinnedTable, RowStore, Table};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
-use tablet_storage::TabletScan;
-use transaction::{ScanRange, Snapshot, TabletId, Transaction};
+use std::cell::RefCell;
+use std::ops::RangeInclusive;
+use transaction::{Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
+use native_catalog::Catalog;
 
-pub(crate) struct TableLayout {
-    layout: RowLayout,
-    columns: Vec<Column>,
-    defaults: Vec<Option<Value>>,
-}
-
-#[derive(Clone)]
-pub(crate) struct Table {
-    tablet: TabletId,
-    write_target: transaction::WriteTarget,
-    revision: i64,
-    indexes: Vec<engine_runtime::Index>,
-    layout: RowLayout,
-    columns: Vec<Column>,
-    defaults: Vec<Option<Value>>,
-}
-
-impl Table {
-    pub(crate) fn identity(&self) -> (TabletId, u64) {
-        (self.tablet, self.revision as u64)
-    }
-
-    pub(crate) fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.ty {
-            SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
-            _ => None,
+impl From<row_store::Error> for QueryError {
+    fn from(error: row_store::Error) -> Self {
+        match error {
+            row_store::Error::Unsupported => Self::Unsupported,
+            row_store::Error::InvalidRow => Self::InvalidRow,
+            row_store::Error::RowTooLarge => Self::RowTooLarge,
+            row_store::Error::Tablet(error) => Self::tablet(error),
+            row_store::Error::Transaction(error) => Self::Transaction(error),
+            row_store::Error::RowConflict(release) => Self::RowConflict(release),
         }
-    }
-
-    pub(crate) fn layout_for(
-        columns: Vec<ColumnDefinition>,
-    ) -> Result<TableLayout, QueryError> {
-        if columns
-            .first()
-            .is_none_or(|column| column.key_position != 1)
-            || columns
-                .iter()
-                .skip(1)
-                .any(|column| column.key_position != 0)
-        {
-            return Err(QueryError::Unsupported);
-        }
-        let mut typed = Vec::new();
-        let mut metadata = Vec::new();
-        let mut defaults = Vec::new();
-        for (slot, c) in columns.into_iter().enumerate() {
-            if c.generated
-                || !c.visible
-                || c.storage.autoincrement
-                || c.storage.descending
-                || c.storage.current_default_is_expression
-            {
-                return Err(QueryError::Unsupported);
-            }
-            let (scalar, collation, chars) = match c.data_type {
-                ColumnKind::Signed(width) => {
-                    (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
-                }
-                ColumnKind::Utf8mb4(text) if slot != 0 => (ScalarType::Varchar, text.catalog_id(), true),
-                ColumnKind::Utf8mb4Char(text) if slot != 0 => (ScalarType::Character, text.catalog_id(), true),
-                ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind, text) if slot != 0 => (lob_scalar(kind), text.catalog_id(), false),
-                ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
-                _ => return Err(QueryError::Unsupported),
-            };
-            let nullable = c.nullable && slot != 0;
-            let ty = ColumnType {
-                scalar,
-                nullable,
-                precision: c.storage.precision,
-                scale: c.storage.scale,
-                length: i32::try_from(c.size).map_err(|_| QueryError::Unsupported)?,
-                length_in_characters: chars,
-                collation,
-            };
-            let sql_type = ty
-                .sql_type(CollationCoercibility::Implicit)
-                .ok_or(QueryError::Unsupported)?;
-            typed.push(ColumnDesc { ty: sql_type, nullable });
-            let default = if c.storage.has_current_default {
-                let raw = &c.storage.current_default;
-                let value = match sql_type {
-                    SqlType::Integer(kind) => match decode_integer(kind, raw) {
-                        Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
-                        _ => return Err(QueryError::Unsupported),
-                    },
-                    SqlType::Varchar(ty) | SqlType::Char(ty) if std::str::from_utf8(raw).is_ok() => {
-                        Value::Text(raw.as_slice().into(), ty.text)
-                    }
-                    _ => return Err(QueryError::Unsupported),
-                };
-                Some(value)
-            } else {
-                None
-            };
-            defaults.push(default);
-            metadata.push(Column {
-                id: c.storage.id,
-                name: c.name,
-                visibility: ColumnVisibility::Visible,
-                not_null_for_read: !nullable,
-                auto_increment: false,
-                generated: false,
-                ty,
-            });
-        }
-        Ok(TableLayout {
-            layout: RowLayout::new(typed),
-            columns: metadata,
-            defaults,
-        })
-    }
-
-    pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
-        self.write_target
-            .schema_version
-            .expect("catalog tables have a revision")
-    }
-
-    pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
-        for (slot, column) in self.columns.iter().enumerate().skip(1) {
-            if catalog_metadata::name_matches(false, &column.name, name)
-                && matches!(
-                    self.layout.column(slot).map(|column| column.ty),
-                    Some(SqlType::Integer(IntegerType::Signed(_)))
-                )
-            {
-                return Ok(column.id);
-            }
-        }
-        Err(QueryError::Unsupported)
-    }
-
-    pub(crate) fn backfill_key(
-        &self,
-        column: u64,
-        unique: bool,
-        primary: &[u8],
-        row: &[u8],
-    ) -> Result<Option<Vec<u8>>, engine_runtime::Error> {
-        let row = self
-            .decode(row)
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
-        self.index_key(column, unique, primary, row.values())
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)
-    }
-
-    fn index_key(
-        &self,
-        column: u64,
-        unique: bool,
-        primary: &[u8],
-        row: &[Value],
-    ) -> Result<Option<Vec<u8>>, QueryError> {
-        let slot = self
-            .columns
-            .iter()
-            .position(|item| item.id == column)
-            .ok_or(QueryError::InvalidRow)?;
-        match row.get(slot) {
-            Some(Value::Null) => Ok(None),
-            Some(Value::Signed(value)) => {
-                let mut encoded = Vec::with_capacity(16);
-                encoded.extend_from_slice(&key(*value));
-                if !unique {
-                    encoded.extend_from_slice(primary);
-                }
-                Ok(Some(encoded))
-            }
-            _ => Err(QueryError::InvalidRow),
-        }
-    }
-
-    fn metadata(&self) -> catalog_metadata::Table {
-        catalog_metadata::Table {
-            id: self.tablet.0,
-            version: self.revision,
-            has_triggers: false,
-            columns: self.columns.clone(),
-        }
-    }
-
-    fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
-        let mut encoded = Vec::new();
-        for (slot, value) in values.iter().enumerate() {
-            let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
-            if matches!(value, Value::Null) && column.nullable {
-                encoded.push(0);
-                continue;
-            }
-            encoded.push(1);
-            match (column.ty, value) {
-                (SqlType::Integer(IntegerType::Signed(width)), Value::Signed(value))
-                    if (*value << (64 - width as u32)) >> (64 - width as u32) == *value =>
-                {
-                    encoded.extend_from_slice(&value.to_le_bytes());
-                }
-                (SqlType::Varchar(ty) | SqlType::Char(ty), Value::Text(value, _)) => {
-                    let text = std::str::from_utf8(value).map_err(|_| QueryError::InvalidRow)?;
-                    if text.chars().count() > ty.max_chars as usize {
-                        return Err(QueryError::InvalidRow);
-                    }
-                    let stored = if matches!(column.ty, SqlType::Char(_)) {
-                        text.trim_end_matches(' ')
-                    } else {
-                        text
-                    };
-                    append_bytes(&mut encoded, stored.as_bytes())?;
-                }
-                (SqlType::Text(ty), Value::Text(value, _))
-                    if value.len() <= ty.kind.max_bytes() as usize
-                        && std::str::from_utf8(value).is_ok() =>
-                {
-                    append_bytes(&mut encoded, value)?
-                }
-                (SqlType::Blob(kind), Value::Binary(value))
-                    if value.len() <= kind.max_bytes() as usize =>
-                {
-                    append_bytes(&mut encoded, value)?
-                }
-                (SqlType::Varbinary(ty), Value::Binary(value))
-                    if value.len() <= ty.max_bytes as usize =>
-                {
-                    append_bytes(&mut encoded, value)?
-                }
-                _ => return Err(QueryError::InvalidRow),
-            }
-            if encoded.len() > tablet_storage::MAX_ROW_BYTES {
-                return Err(QueryError::RowTooLarge);
-            }
-        }
-        Ok(encoded)
-    }
-
-    fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
-        let mut values = Vec::with_capacity(self.layout.len());
-        for slot in 0..self.layout.len() {
-            let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
-            let (&tag, rest) = bytes.split_first().ok_or(QueryError::InvalidRow)?;
-            bytes = rest;
-            let value = match (tag, column.ty) {
-                (0, _) if column.nullable => Value::Null,
-                (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
-                (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
-                (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
-                (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => {
-                    Value::Binary(read_bytes(&mut bytes)?.into())
-                }
-                _ => return Err(QueryError::InvalidRow),
-            };
-            values.push(value);
-        }
-        if !bytes.is_empty() {
-            return Err(QueryError::InvalidRow);
-        }
-        OwnedRow::new(&self.layout, values).map_err(|_| QueryError::InvalidRow)
     }
 }
 
-fn lob_scalar(kind: LobKind) -> ScalarType {
-    match kind {
-        LobKind::Tiny => ScalarType::TinyText,
-        LobKind::Regular => ScalarType::Text,
-        LobKind::Medium => ScalarType::MediumText,
-        LobKind::Long => ScalarType::LongText,
-    }
-}
-
-fn append_bytes(encoded: &mut Vec<u8>, value: &[u8]) -> Result<(), QueryError> {
-    if encoded.len().saturating_add(4).saturating_add(value.len()) > tablet_storage::MAX_ROW_BYTES {
-        return Err(QueryError::RowTooLarge);
-    }
-    let len = u32::try_from(value.len()).map_err(|_| QueryError::RowTooLarge)?;
-    encoded.extend_from_slice(&len.to_le_bytes());
-    encoded.extend_from_slice(value);
-    Ok(())
-}
-
-fn read_bytes<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], QueryError> {
-    let size = u32::from_le_bytes(take(bytes)?) as usize;
-    let (value, rest) = bytes.split_at_checked(size).ok_or(QueryError::InvalidRow)?;
-    *bytes = rest;
-    Ok(value)
-}
-
-fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], QueryError> {
-    let (head, tail) = bytes.split_first_chunk().ok_or(QueryError::InvalidRow)?;
-    *bytes = tail;
-    Ok(*head)
-}
-
-fn key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
-}
-
-fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
-    match row.first() {
-        Some(Value::Signed(value)) => Ok(key(*value)),
-        _ => Err(QueryError::InvalidRow),
-    }
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RelationDependency {
+    database: String,
+    name: String,
+    id: native_catalog::RelationId,
 }
 
 pub(crate) struct Access<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a RowStore,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
+    pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
 }
 
 pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
-) -> Result<engine_runtime::TableName<'a>, QueryError> {
-    Ok(engine_runtime::TableName {
-        database: std::str::from_utf8(source.database.unwrap_or(selected))
-            .map_err(|_| QueryError::Syntax)?,
+) -> Result<native_catalog::TableName<'a>, QueryError> {
+    let qualifier = source.database;
+    if qualifier.is_some_and(crate::system_view::reserved_schema) {
+        return Err(QueryError::UnknownTable);
+    }
+    Ok(native_catalog::TableName {
+        database: std::str::from_utf8(
+            qualifier
+                .filter(|schema| !schema.eq_ignore_ascii_case(b"public"))
+                .unwrap_or(selected),
+        )
+        .map_err(|_| QueryError::Syntax)?,
         table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
     })
 }
 
+pub(crate) fn database_collation(options: native_catalog::DatabaseOptions) -> Result<TextCollation, QueryError> {
+    match options.collation_id {
+        Some(id) => TextCollation::from_catalog_id(id).ok_or(QueryError::InvalidRow),
+        None => Ok(TextCollation::DEFAULT),
+    }
+}
+
+pub(crate) fn table_columns(
+    definition: &[u8],
+    options: native_catalog::DatabaseOptions,
+) -> Result<VersionedColumns, QueryError> {
+    if let Some(columns) = VersionedColumns::decode(definition).map_err(|_| QueryError::InvalidRow)? {
+        return Ok(columns);
+    }
+
+    // Instances created before typed definitions stored their CREATE TABLE SQL.
+    let parsed = sql_engine::parse_statement(
+        definition,
+        sql_engine::StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+        Default::default(),
+    )
+    .map_err(|_| QueryError::Unsupported)?;
+    let sql_engine::Statement::Ddl(sql_engine::DdlStatement::CreateTable(create)) = parsed
+        .classify::<()>()
+        .map_err(|_| QueryError::InvalidRow)?
+    else {
+        return Err(QueryError::InvalidRow);
+    };
+    let elements = create
+        .bind_elements_with_default::<()>(true, database_collation(options)?)
+        .map_err(|_| QueryError::InvalidRow)?;
+    Ok(VersionedColumns {
+        default_collation: elements.default_collation,
+        ..VersionedColumns::initial(elements.columns)
+    })
+}
+
 impl Access<'_> {
+    pub(crate) fn check_dependencies(
+        &self,
+        dependencies: &[RelationDependency],
+    ) -> Result<(), QueryError> {
+        for dependency in dependencies {
+            let name = native_catalog::TableName {
+                database: &dependency.database,
+                table: &dependency.name,
+            };
+            let table = Catalog::new(self.instance).find_table(&self.snapshot, name);
+            match table {
+                Ok(Some(table)) if table.id == dependency.id => {}
+                Ok(_) | Err(native_catalog::Error::DatabaseNotFound) => {
+                    return Err(QueryError::ChangedRelation);
+                }
+                Err(error) => return Err(QueryError::catalog(error)),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
-        let (table, database) = self
-            .instance
-            .find_table_with_options(&self.snapshot, table_name(self.database, source)?)
-            .map_err(QueryError::storage)?
-            .ok_or(QueryError::UnknownTable)?;
-        let parsed = sql_engine::parse_statement(
-            &table.definition,
-            sql_engine::StackBounds { low: 0, high: usize::MAX },
-            Default::default(),
-        ).map_err(|_| QueryError::Unsupported)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(create),
-            ..
-        } = parsed
-            .classify::<()>()
-            .map_err(|_| QueryError::InvalidRow)?
-        else {
-            return Err(QueryError::InvalidRow);
-        };
-        let inherited = match database.collation_id {
-            Some(id) => sql_types::TextCollation::from_catalog_id(id).ok_or(QueryError::InvalidRow)?,
-            None => sql_types::TextCollation::DEFAULT,
-        };
-        let columns = create
-            .bind_elements_with_default::<()>(true, inherited)
-            .map_err(|_| QueryError::InvalidRow)?;
-        let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns.columns)?;
-        Ok(Table {
-            tablet: table.tablet,
-            write_target: table.write_target(),
-            revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
-            layout,
-            columns,
-            defaults,
-            indexes: table.indexes,
-        })
+        let name = table_name(self.database, source)?;
+        let (table, options) = Catalog::new(self.instance)
+            .find_table_with_options(&self.snapshot, name)
+            .map_err(QueryError::catalog)?;
+        let table = table.ok_or(QueryError::UnknownTable)?;
+        if let Some(dependencies) = self.dependencies {
+            let dependency = RelationDependency {
+                database: name.database.into(),
+                name: name.table.into(),
+                id: table.id,
+            };
+            let mut dependencies = dependencies.borrow_mut();
+            if !dependencies.contains(&dependency) {
+                dependencies.push(dependency);
+            }
+        }
+        let schema = table_columns(&table.definition, options)?;
+        Ok(Table::new(table, schema)?)
     }
 
     pub(crate) fn write_table(
@@ -403,14 +169,15 @@ impl Access<'_> {
     ) -> Result<WriteTable<Table>, QueryError> {
         let table = self.table(source)?;
         let columns = table
-            .columns
+            .columns()
             .iter()
             .enumerate()
             .map(|(slot, column)| WriteColumn {
                 id: column.id,
-                ty: table.layout.column(slot).unwrap().ty,
-                default: table.defaults[slot]
-                    .clone()
+                ty: table.layout().column(slot).unwrap().ty,
+                default: table
+                    .default_value(slot)
+                    .cloned()
                     .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
             })
             .collect();
@@ -441,8 +208,8 @@ impl ReadCatalog for Access<'_> {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
             columns: table.metadata(),
-            slots: table.columns.iter().map(|c| c.id).collect(),
-            primary_key: Some(table.columns[0].id),
+            slots: table.columns().iter().map(|c| c.id).collect(),
+            primary_key: Some(table.columns()[0].id),
             ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
@@ -468,91 +235,32 @@ impl ReadCatalog for Access<'_> {
         mut match_column: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<(TabletId, V)>, QueryError> {
         Ok(table
-            .indexes
+            .indexes()
             .iter()
             .filter(|index| allowed(&index.name))
             .find_map(|index| match_column(index.column).map(|value| (index.tablet, value))))
     }
 }
 
-pub(crate) struct PinnedTable {
-    table: Table,
-    rows: PinnedRows,
+fn scan(
+    table: &PinnedTable,
+    selection: ScanBounds,
+) -> Result<row_store::RowCursor<'_>, QueryError> {
+    let (first, last) = match selection {
+        ScanBounds::Full => (None, None),
+        ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
+        ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
+    };
+    Ok(table.scan(first, last)?)
 }
 
-impl PinnedTable {
-    fn scan(&self, selection: ScanBounds) -> Result<RowCursor<'_>, QueryError> {
-        let (first, last) = match selection {
-            ScanBounds::Full => (None, None),
-            ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
-            ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
-        };
-        let first = first.map(key);
-        let last = last.map(key);
-        let lower = first
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let upper = last
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let rows = self
-            .rows
-            .table
-            .scan(ScanRange {
-                lower,
-                upper,
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
-        Ok(RowCursor {
-            table: &self.table,
-            rows,
-            index_key: None,
-        })
-    }
-}
+pub(crate) struct QueryCursor<'a>(row_store::RowCursor<'a>);
 
-static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
-    RowLayout::new(vec![
-        ColumnDesc {
-            ty: SqlType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
-            nullable: false,
-        };
-        2
-    ])
-});
-
-pub(crate) struct RowCursor<'a> {
-    table: &'a Table,
-    rows: TabletScan<'a>,
-    index_key: Option<i64>,
-}
-
-impl Cursor for RowCursor<'_> {
+impl Cursor for QueryCursor<'_> {
     type Error = QueryError;
+
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
-        let Some((_, row)) = self.rows.next().transpose().map_err(QueryError::tablet)? else {
-            return Ok(None);
-        };
-        if let Some(secondary) = self.index_key {
-            let primary = u64::from_be_bytes(
-                row.value
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| QueryError::InvalidRow)?,
-            );
-            return OwnedRow::new(
-                &INDEX_LAYOUT,
-                vec![
-                    Value::Signed(secondary),
-                    Value::Signed((primary ^ (1 << 63)) as i64),
-                ],
-            )
-            .map(Some)
-            .map_err(|_| QueryError::InvalidRow);
-        }
-        self.table.decode(&row.value).map(Some)
+        Ok(self.0.advance()?)
     }
 }
 
@@ -563,28 +271,27 @@ impl ReadTypes for Access<'_> {
 
 impl ScanReader for Access<'_> {
     type Storage = PinnedTable;
-    type Cursor<'a> = RowCursor<'a> where Self: 'a;
+    type Cursor<'a>
+        = QueryCursor<'a>
+    where
+        Self: 'a;
 
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
-        let rows = self
-            .instance
-            .pin_table(&self.snapshot, table.tablet, &table.indexes)
-            .map_err(QueryError::storage)?;
-        Ok(PinnedTable {
-            table: table.clone(),
-            rows,
-        })
+        Ok(self.instance.pin(&self.snapshot, table)?)
+    }
+
+    fn prepare_selected(&self, table: &Table, slots: &[usize]) -> Result<PinnedTable, QueryError> {
+        Ok(self.instance.pin_selected(&self.snapshot, table, Some(slots))?)
     }
 
     fn scan<'a>(
         &'a self,
         table: &'a PinnedTable,
         selection: ScanBounds,
-    ) -> Result<RowCursor<'a>, QueryError> {
-        table.scan(selection)
+    ) -> Result<QueryCursor<'a>, QueryError> {
+        Ok(QueryCursor(scan(table, selection)?))
     }
-
- }
+}
 
 impl IndexReader for Access<'_> {
     type Index = TabletId;
@@ -595,35 +302,13 @@ impl IndexReader for Access<'_> {
         table: &'a PinnedTable,
         index: &'a TabletId,
         value: &Value,
-    ) -> Result<RowCursor<'a>, QueryError> {
+    ) -> Result<QueryCursor<'a>, QueryError> {
         let Value::Signed(value) = value else {
             return Err(QueryError::Unsupported);
         };
-        let (_, index) = table
-            .rows
-            .indexes
-            .iter()
-            .find(|(id, _)| id == index)
-            .ok_or(QueryError::InvalidRow)?;
-        let mut upper = [u8::MAX; 16];
-        let prefix = key(*value);
-        upper[..8].copy_from_slice(&prefix);
-        let rows = index
-            .scan(ScanRange {
-                lower: Included(&prefix),
-                upper: Included(&upper),
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
-        Ok(RowCursor {
-            table: &table.table,
-            rows,
-            index_key: Some(*value),
-        })
+        Ok(QueryCursor(table.lookup(*index, *value)?))
     }
-
- }
+}
 
 impl AnnReader for Access<'_> {
     fn ann(
@@ -633,8 +318,7 @@ impl AnnReader for Access<'_> {
     ) -> Result<(Vec<u64>, impl CandidateLookup<Error = QueryError>), QueryError> {
         Err::<(Vec<u64>, NoIndex), _>(QueryError::Unsupported)
     }
-
- }
+}
 
 impl FulltextReader for Access<'_> {
     fn fulltext(
@@ -644,14 +328,13 @@ impl FulltextReader for Access<'_> {
     ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }
-
- }
+}
 
 impl PartitionedReader for Access<'_> {
     const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
 
     fn layout(storage: &PinnedTable) -> &RowLayout {
-        &storage.table.layout
+        storage.table().layout()
     }
     fn snapshot<'a>(
         &'a self,
@@ -667,7 +350,7 @@ impl PartitionReader for NoIndex {
         &self,
         _: RangeInclusive<i64>,
     ) -> Result<impl Cursor<Error = QueryError> + '_, QueryError> {
-        Err::<RowCursor<'_>, _>(QueryError::Unsupported)
+        Err::<QueryCursor<'_>, _>(QueryError::Unsupported)
     }
 }
 
@@ -711,31 +394,9 @@ impl FulltextSource for NoIndex {
 }
 
 pub(crate) struct Writer<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a RowStore,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
-}
-
-impl From<engine_runtime::Error> for QueryError {
-    fn from(error: engine_runtime::Error) -> Self {
-        Self::storage(error)
-    }
-}
-
-fn index_keys<'a>(
-    table: &'a Table,
-    primary: &'a [u8],
-    before: Option<&'a [Value]>,
-    after: Option<&'a [Value]>,
-) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
-    table.indexes.iter().map(move |index| {
-        let encode = |row| table.index_key(index.column, index.unique, primary, row);
-        Ok(IndexKeys {
-            index,
-            before: before.map(encode).transpose()?.flatten(),
-            after: after.map(encode).transpose()?.flatten(),
-        })
-    })
 }
 
 impl StatementWriter for Writer<'_> {
@@ -743,10 +404,10 @@ impl StatementWriter for Writer<'_> {
     type Row<'row> = OwnedRow<'row>;
     type Error = QueryError;
     fn layout(storage: &PinnedTable) -> &RowLayout {
-        &storage.table.layout
+        storage.table().layout()
     }
     fn column_id(storage: &PinnedTable, slot: usize) -> u64 {
-        storage.table.columns[slot].id
+        storage.table().columns()[slot].id
     }
 
     fn visit(
@@ -755,42 +416,23 @@ impl StatementWriter for Writer<'_> {
         selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
-        let mut rows = storage.scan(selection)?;
-        for item in &mut rows.rows {
-            let (_, row) = item.map_err(QueryError::tablet)?;
-            consume(storage.table.decode(&row.value)?)?;
+        let mut rows = scan(storage, selection)?;
+        while let Some(row) = rows.advance()? {
+            consume(row)?;
         }
         Ok(())
     }
 
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        let key = row_key(row)?;
-        let value = storage.table.encode(row)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
-            RowWrite::Insert {
-                key: &key,
-                value: &value,
-            },
-            index_keys(&storage.table, &key, None, Some(row)),
-        )
+        Ok(self
+            .instance
+            .insert(self.tx, self.statement, storage.table(), row)?)
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        let key = row_key(row)?;
-        let old = storage.table.encode(row)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
-            RowWrite::Delete {
-                key: &key,
-                before: &old,
-            },
-            index_keys(&storage.table, &key, Some(row), None),
-        )
+        Ok(self
+            .instance
+            .delete(self.tx, self.statement, storage.table(), row)?)
     }
 
     fn update(
@@ -798,21 +440,10 @@ impl StatementWriter for Writer<'_> {
         storage: &PinnedTable,
         before: &[Value],
         after: &[Value],
-        _: &[u64],
+        assigned: &[u64],
     ) -> Result<(), QueryError> {
-        let key = row_key(before)?;
-        let old = storage.table.encode(before)?;
-        let new = storage.table.encode(after)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
-            RowWrite::Update {
-                key: &key,
-                before: &old,
-                after: &new,
-            },
-            index_keys(&storage.table, &key, Some(before), Some(after)),
-        )
+        Ok(self
+            .instance
+            .update(self.tx, self.statement, storage.table(), before, after, assigned)?)
     }
 }

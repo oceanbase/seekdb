@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 env:
-  SEEKDB_BINARY_PATH: build/bin/rust/service/server/seekdb
+  CARGO_TARGET_DIR: target
+  SEEKDB_BINARY_PATH: target/ci/seekdb
   SEEKDB_CACHE_NFS_ROOT: /data/storage/jenkins_on_k8s/results/seekdb/_cache
 
 jobs:
@@ -105,7 +106,7 @@ jobs:
 
           prepare_cache() {
             local root="$1" dir probe
-            for dir in "$root/deps" "$root/bazel" "$root/cargo" "$root/rustup/$RUST_CONFIG"; do
+            for dir in "$root/deps" "$root/cargo" "$root/rustup/$RUST_CONFIG"; do
               mkdir -p "$dir" || return 1
               probe=$(mktemp "$dir/.seekdb-write.XXXXXX") || return 1
               rm -- "$probe" || return 1
@@ -129,7 +130,6 @@ jobs:
           fi
           {
             echo "DEP_CACHE_DIR=$CACHE_ROOT/deps"
-            echo "BAZEL_DISK_CACHE=$CACHE_ROOT/bazel"
             echo "CARGO_HOME=$CACHE_ROOT/cargo"
             echo "RUSTUP_HOME=$CACHE_ROOT/rustup/$RUST_CONFIG"
           } >> "$GITHUB_ENV"

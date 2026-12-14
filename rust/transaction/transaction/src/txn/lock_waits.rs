@@ -398,7 +398,7 @@ impl Engine {
                 let result = if blocked {
                     Err(Error::Conflict)
                 } else if let Some(effect) = &effect {
-                    Self::stage_effect(&mut state, tx.id, StorageEffect { kind: effect.kind, payload: &effect.payload })
+                    self.stage_effect(&mut state, tx.id, StorageEffect { kind: effect.kind, payload: &effect.payload })
                 } else {
                     Self::acquire_transient_locks(&mut state, tx.id, &locks, match_held_owner.then_some(owner))
                 };

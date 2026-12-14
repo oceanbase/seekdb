@@ -1,0 +1,18 @@
+[package]
+name = "sstable"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+compression = { workspace = true }
+micro-block = { workspace = true }
+storage-io = { workspace = true }
+storage-row = { workspace = true }
+transaction = { workspace = true }
+
+[dev-dependencies]
+checksum = { workspace = true }
+libc = "=0.2.189"
+file-io = { workspace = true }
+wal = { workspace = true }

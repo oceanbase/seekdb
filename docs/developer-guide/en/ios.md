@@ -1,5 +1,8 @@
 # Build seekdb for iOS
 
+> Historical instructions for the retired Bazel product target. See the
+> [Cargo build guide](build-and-run.md) for the standalone server.
+
 Cross-compile seekdb on an Apple Silicon Mac into `SeekDB.framework`, a dynamic framework that runs the engine inside an iOS app, for arm64 devices or the arm64 simulator. An iOS app cannot start another process, so apps embed the framework.
 
 ## Prerequisites

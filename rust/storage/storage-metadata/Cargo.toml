@@ -1,0 +1,9 @@
+[package]
+name = "storage-metadata"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+file-io = { workspace = true }
+checksum = { workspace = true }

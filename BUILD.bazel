@@ -1,7 +1,1 @@
-exports_files(["Cargo.lock", "Cargo.toml"])
-
-alias(
-    name = "seekdb",
-    actual = "//rust/service/server:seekdb",
-    visibility = ["//visibility:public"],
-)
+# Keep the workspace root as a Bazel package for C++ build definitions.

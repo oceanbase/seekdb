@@ -27,6 +27,37 @@ use crate::{
     backfill_log, metadata::Key, sstable, table_set,
 };
 
+/// Owns the new blocks until the metadata transaction selects them. Pin the
+/// exact input generation without retaining a KV snapshot across other writes.
+pub(super) struct StagedFlush {
+    prior: Arc<crate::TabletView>,
+    expected: Vec<storage_io::BlockObjectRef>,
+    tables: Vec<Arc<sstable::Sstable>>,
+    coverage: TabletPublication,
+    boundary: TabletFreezeBoundary,
+}
+
+impl StagedFlush {
+    fn tablet(&self) -> TabletId {
+        self.coverage.tablet
+    }
+
+    pub(super) fn new_bytes(&self) -> u64 {
+        // A flush appends at most one table. A coverage-only publication
+        // keeps exactly the prior manifest, regardless of its total size.
+        self.tables
+            .get(self.expected.len())
+            .map_or(0, |t| t.encoded_bytes())
+    }
+
+    fn installed(self) -> InstalledFlush {
+        InstalledFlush {
+            coverage: self.coverage,
+            boundary: self.boundary,
+        }
+    }
+}
+
 struct StagedBackfill {
     expected: Vec<storage_io::BlockObjectRef>,
     tables: Vec<Arc<sstable::Sstable>>,
@@ -101,6 +132,30 @@ pub struct TabletRestorePoint {
 
 
 impl crate::TabletView {
+    fn pending_delta_base(
+        &self,
+        key: &[u8],
+        earlier: Option<(transaction::TxId, u64)>,
+        through: u64,
+    ) -> Result<Arc<[u8]>, Error> {
+        let data = if let Some((transaction, sequence)) = earlier {
+            let mut encoded = crate::row_prefix(self.tablet, key);
+            crate::append_pending_identity(&mut encoded, transaction, sequence);
+            let range = storage_metadata::Range {
+                start: std::ops::Bound::Included(encoded.clone()),
+                end: std::ops::Bound::Included(encoded),
+            };
+            self.tables.iter().rev().find_map(|table| table.version_rows(range.clone(), false).next())
+                .transpose()?.map(|row| row.data)
+        } else {
+            self.read_version_at(key, through)?.map(|row| row.data)
+        };
+        match data {
+            Some(FrozenTabletData::Value(base)) => Ok(base),
+            _ => Err(Error::Transaction(transaction::Error::PhysicalMergeRequired)),
+        }
+    }
+
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
         Ok(self.major_baseline)
     }
@@ -109,7 +164,7 @@ impl crate::TabletView {
     /// snapshot floor has passed it. History compaction retains that anchor.
     pub fn major_row(&self, key: &[u8]) -> Result<Option<crate::VisibleRow>, Error> {
         match self.major_baseline()? {
-            Some(version) => Ok(self.read_version_at(key, version)?.and_then(PhysicalRow::into_visible)),
+            Some(version) => Ok(self.read_version_at(key, version)?.and_then(crate::visible_row)),
             None => Ok(None),
         }
     }
@@ -126,24 +181,13 @@ impl crate::TabletView {
 }
 
 impl TabletStore {
-    /// Record a major cutoff only after its rows have been published.
-    pub fn install_major_baseline(&self, tablet: TabletId, version: u64) -> Result<(), Error> {
-        if version == 0 {
-            return Err(Error::InvalidExport);
+    pub fn bind_pending_transactions(&self, reader: &transaction::Reader) -> Result<(), Error> {
+        for tablet in self.pin_all()? {
+            for table in &tablet.tables {
+                table.bind_transactions(reader).map_err(Error::Transaction)?;
+            }
         }
-        let _guard = self.lock_publisher(tablet)?;
-        let physical = self.pin(tablet)?;
-        if physical.major_baseline()?.is_some_and(|installed| installed >= version) {
-            return Ok(());
-        }
-        if physical.published_through() < version {
-            return Err(Error::CutoffPending);
-        }
-        physical.check_history(version)?;
-        self.tables.update_metadata(&[tablet], |write| {
-            write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
-            Ok(())
-        })
+        Ok(())
     }
 
     /// Freeze and atomically publish applied versions for one tablet.
@@ -154,29 +198,55 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<Option<InstalledFlush>, Error> {
         let _guard = self.lock_publisher(tablet)?;
+        self.flush_locked(engine, tablet)
+    }
+
+    pub(crate) fn flush_locked(&self, engine: &transaction::Engine, tablet: TabletId) -> Result<Option<InstalledFlush>, Error> {
+        self.stage_flush_locked(engine, tablet)?
+            .map(|staged| self.install_one_locked(staged))
+            .transpose()
+    }
+
+    pub(super) fn stage_flush_locked(
+        &self,
+        engine: &transaction::Engine,
+        tablet: TabletId,
+    ) -> Result<Option<StagedFlush>, Error> {
         let physical = self.pin(tablet)?;
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Ok(None);
         }
         let lower = physical.published_through();
-        let (boundary, rows) = engine
-            .freeze_committed_tablet(tablet, lower)
-            .map_err(Error::Transaction)?
-            .into_rows();
+        let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::Transaction)?;
         if boundary.applied_position().prev_scn == lower {
             return Ok(None);
         }
-        self.publish_locked(boundary, rows, physical).map(Some)
+        // The snapshot is taken after freeze. Newer layouts retain all older
+        // column lifetimes, including the generations in this export.
+        let layout = match self.layout.root {
+            Some((root, fixed)) if tablet == root => fixed.cloned().map(Arc::new),
+            Some((root, _)) => {
+                let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
+                self.read_layout(root, tablet, &snapshot)?.map(Arc::new)
+            }
+            None => None,
+        };
+        self.stage_rows(boundary, rows, physical, Some(engine.reader()), layout)
+            .map(Some)
     }
 
     pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
+        if !frozen.boundary.includes_retired_history() {
+            return Err(Error::InvalidExport);
+        }
         let tablet = frozen.tablet_id();
         let _guard = self.lock_publisher(tablet)?;
         let physical = self.pin(tablet)?;
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Err(Error::StaleRoot);
         }
-        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical)
+        let staged = self.stage_rows(frozen.boundary, frozen.rows.map(Ok), physical, None, None)?;
+        self.install_one_locked(staged)
     }
 
     /// Reserve an unavailable index before its DDL task holds a snapshot.
@@ -280,7 +350,7 @@ impl TabletStore {
                     let tablet = coverage.tablet;
                     write.put(&Key::HistoryFloor.for_tablet(tablet), &staged.floor.to_be_bytes())?;
                     if staged.clear_attempt && !write.delete(&Key::BackfillAttempt.for_tablet(tablet))? {
-                        return Err(kv::Error::Corrupt("missing finishing backfill attempt"));
+                        return Err(storage_metadata::Error::Corrupt("missing finishing backfill attempt"));
                     }
                     let complete = Backfill::Published { source: attempt.source, version: attempt.base_version };
                     let root = TabletRoot { coverage: Some(*coverage), backfill: Some(complete) };
@@ -356,6 +426,42 @@ impl TabletStore {
         major_sums: &[crate::MajorColumnSum],
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
     ) -> Result<(), Error> {
+        let tablet = point.tablet;
+        let attempt = point.attempt;
+        let through = point.coverage.map_or(0, |root| root.through);
+        self.restore_tablet_tables(point, sequence, major_baseline, major_sums, || {
+            let mut writer = self.row_writer(tablet)?;
+            let mut previous: Option<(Vec<u8>, u64)> = None;
+            for row in rows {
+                let row = row?;
+                let valid = if let Some(attempt) = attempt {
+                    row.version == attempt.base_version.get() && matches!(&row.data, FrozenTabletData::Value(_))
+                } else {
+                    row.version != 0 && row.version <= through
+                };
+                if !valid || previous.as_ref().is_some_and(|(key, version)| {
+                    key > &row.key || (key == &row.key && *version <= row.version)
+                }) {
+                    return Err(Error::InvalidExport);
+                }
+                if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
+                    return Err(Error::UnsupportedRow);
+                }
+                writer.append(&row)?;
+                previous = Some((row.key, row.version));
+            }
+            Ok(writer.finish()?.map(Arc::new).into_iter().collect())
+        })
+    }
+
+    pub(crate) fn restore_tablet_tables(
+        &self,
+        point: TabletRestorePoint,
+        sequence: u64,
+        major_baseline: Option<u64>,
+        major_sums: &[crate::MajorColumnSum],
+        materialize: impl FnOnce() -> Result<Vec<Arc<crate::sstable::Sstable>>, Error>,
+    ) -> Result<(), Error> {
         let TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt } = point;
         let through = coverage.map_or(0, |root| root.through);
         if sequence == 0 || history_floor > through
@@ -379,27 +485,7 @@ impl TabletStore {
         }
         drop(snapshot);
 
-        let mut writer = self.row_writer(tablet)?;
-        let mut previous: Option<(Vec<u8>, u64)> = None;
-        for row in rows {
-            let row = row?;
-            let valid = if let Some(attempt) = attempt {
-                row.version == attempt.base_version.get() && matches!(&row.data, FrozenTabletData::Value(_))
-            } else {
-                row.version != 0 && row.version <= through
-            };
-            if !valid || previous.as_ref().is_some_and(|(key, version)| {
-                key > &row.key || (key == &row.key && *version <= row.version)
-            }) {
-                return Err(Error::InvalidExport);
-            }
-            if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
-                return Err(Error::UnsupportedRow);
-            }
-            writer.append(&row)?;
-            previous = Some((row.key, row.version));
-        }
-        let tables = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
+        let tables = materialize()?;
         let root = TabletRoot { coverage, backfill }.encode();
         self.tables.publish(tablet, &[], &tables, |write| {
             if let Some(attempt) = attempt {
@@ -424,7 +510,7 @@ impl TabletStore {
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         // A second flush must observe the published root before capturing rows.
-        self.publisher(tablet)?.lock().map_err(|_| kv::Error::Poisoned.into())
+        self.publisher(tablet)?.lock().map_err(|_| storage_metadata::Error::Poisoned.into())
     }
 
     pub(crate) fn publisher(&self, tablet: TabletId) -> Result<&std::sync::Mutex<()>, Error> {
@@ -444,7 +530,7 @@ impl TabletStore {
             .iter()
             .zip(selected)
             .filter(|(_, selected)| *selected)
-            .map(|(publisher, _)| publisher.lock().map_err(|_| kv::Error::Poisoned.into()))
+            .map(|(publisher, _)| publisher.lock().map_err(|_| storage_metadata::Error::Poisoned.into()))
             .collect()
     }
 
@@ -455,12 +541,14 @@ impl TabletStore {
         Ok(tablet.0 as usize % self.publishers.len())
     }
 
-    fn publish_locked(
+    fn stage_rows(
         &self,
         boundary: TabletFreezeBoundary,
         rows: impl Iterator<Item = transaction::Result<FrozenTabletRow>>,
         old: PhysicalTablet,
-    ) -> Result<InstalledFlush, Error> {
+        reader: Option<&transaction::Reader>,
+        layout: Option<Arc<storage_row::Layout>>,
+    ) -> Result<StagedFlush, Error> {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
         let position = boundary.applied_position();
@@ -478,22 +566,86 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
 
-        let mut writer = self.row_writer(tablet)?;
+        let mut writer = self.row_writer(tablet)?.with_layout(layout)?;
         for row in rows {
-            writer.append(&prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?)?;
+            let row = row.map_err(Error::Transaction)?;
+            if matches!(row.version, FrozenRowVersion::Pending { .. }) {
+                let data = match &row.data {
+                    FrozenTabletData::Delta(delta) => {
+                        let base = old.pending_delta_base(&row.key, row.physical_base, coverage.through)?;
+                        let value = transaction::apply_column_delta(&base, delta).map_err(Error::Transaction)?;
+                        FrozenTabletData::Value(value.into())
+                    }
+                    _ => row.data,
+                };
+                writer.append_version(&row.key, row.version, &data)?;
+            } else {
+                writer.append(&prepare_row(&old, row, lower, coverage.through)?)?;
+            }
         }
         let expected = old.table_references();
-        let root = TabletRoot { coverage: Some(coverage), backfill: old.backfill }.encode();
         let mut tables = old.tables.clone();
         if let Some(table) = writer.finish()? {
+            if table.has_pending() {
+                table.bind_transactions(reader.ok_or(Error::InvalidExport)?).map_err(Error::Transaction)?;
+            }
             tables.push(Arc::new(table));
         }
-        self.tables.publish(tablet, &expected, &tables, |write| {
-            write.put(&Key::Root.for_tablet(tablet), &root)
-        })?;
-        Ok(InstalledFlush { coverage, boundary })
+        Ok(StagedFlush {
+            prior: old.view,
+            expected,
+            tables,
+            coverage,
+            boundary,
+        })
     }
 
+    fn install_one_locked(&self, staged: StagedFlush) -> Result<InstalledFlush, Error> {
+        self.install_locked(std::slice::from_ref(&staged))?;
+        Ok(staged.installed())
+    }
+
+    fn install_locked(&self, staged: &[StagedFlush]) -> Result<(), Error> {
+        self.tables.publish_group(
+            staged
+                .iter()
+                .map(|s| (s.tablet(), s.expected.as_slice(), s.tables.as_slice())),
+            |write| {
+                for s in staged {
+                    let root = TabletRoot {
+                        coverage: Some(s.coverage),
+                        backfill: s.prior.backfill,
+                    };
+                    write.put(&Key::Root.for_tablet(s.tablet()), &root.encode())?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Recheck under the publisher locks. Another flush may have advanced
+    /// coverage without changing the manifest, so comparing SSTables alone
+    /// would allow a stale batch to overwrite the new root.
+    pub(super) fn install_batch(
+        &self,
+        staged: &mut Vec<StagedFlush>,
+    ) -> Result<(Vec<InstalledFlush>, Vec<TabletId>), Error> {
+        let guards = self.lock_publishers(staged.iter().map(StagedFlush::tablet))?;
+        let mut retry = Vec::new();
+        for i in (0..staged.len()).rev() {
+            let tablet = staged[i].tablet();
+            if !Arc::ptr_eq(&staged[i].prior, &self.tables.pin(tablet)?) {
+                retry.push(tablet);
+                staged.swap_remove(i);
+            }
+        }
+        if !staged.is_empty() {
+            self.install_locked(staged)?;
+        }
+        drop(guards);
+        Ok((staged.drain(..).map(StagedFlush::installed).collect(), retry))
+    }
 }
 
 fn prepare_row(
@@ -513,8 +665,8 @@ fn prepare_row(
         FrozenTabletData::Delta(delta) => {
             old.check_history(lower)?;
             let base = old
-                .read_version_at(&row.key, lower)?
-                .and_then(PhysicalRow::into_visible)
+                .read_version_at(&row.key, version)?
+                .and_then(crate::visible_row)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;

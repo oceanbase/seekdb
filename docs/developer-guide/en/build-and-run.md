@@ -16,38 +16,33 @@ cd seekdb
 Build the standalone Rust server on Linux or macOS with the pinned Rust toolchain.
 
 ```bash
-./build.py build seekdb
+./build.py init
+cargo build --locked --release -p server
 ```
 
-Bazel invokes Cargo with the pinned Rust SDK and publishes the binary at
-`build/bin/rust/service/server/seekdb`. Run `./build.py init` to prepare the
-toolchain and platform dependencies. Use `--offline` after the Cargo registry
-cache has been populated. The launcher streams Cargo's progress and diagnostics
-over a local loopback connection while the build runs.
+Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
+or use `--target-dir` to select a different output directory. After populating
+the registry cache, add `--offline` for a local build.
 
 ## Rust build declarations
 
-The server's Rust dependencies are declared in `rust/service/server/Cargo.toml`.
-Commit the updated `Cargo.lock` when dependencies change. Cargo tracks the
-server's source files, build scripts and cached compilation artifacts. The
-Bazel target publishes the executable and can also publish Cargo's artifact
-messages with `--output_groups=+cargo_messages`.
+Declare server dependencies in `rust/service/server/Cargo.toml` and update
+`Cargo.lock` when dependencies change. Check local crate boundaries with
+`python3 rust/check_dependencies.py` against `rust/dependencies.txt`.
+Cargo runs `rust/runtime/variables/build.rs` when the variable registry changes.
 
-Edit `rust/runtime/variables/variables.yaml` to define an instance or session variable. Cargo and Bazel run `rust/runtime/variables/build.rs` before compiling the variable registry.
+To collect the artifact list and dependencies for `package/package.py binary`,
+pass the resulting file to `--cargo-output`.
 
-Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and the patched standard library prepared by `init --wasm`. Cargo target dependencies select the community dependencies for each platform. Ordinary builds track manifest and lockfile changes without another init.
+```bash
+cargo build --locked --release -p server --bin seekdb --message-format=json-render-diagnostics > seekdb.cargo.jsonl
+```
 
 ## Set build concurrency
 
-Set the concurrency limit for a local server build:
-
 ```bash
-./build.py build -j32 seekdb
+cargo build --locked --release -p server -j 32
 ```
-
-`-j32`, `-j 32`, and `--jobs=32` are equivalent. The launcher forwards an explicit limit to both Bazel and Cargo for the server. With local execution it also sets Bazel's CPU scheduling budget. An explicit `--local_resources=cpu=N` overrides that budget.
-
-To pass a job option to another tool, use an equals sign, such as `--test_arg=-j32`. Program arguments after `run --` are forwarded unchanged.
 
 ## Use remote C++ compilation
 
@@ -57,15 +52,14 @@ Specify your REAPI service address and concurrency:
 ./build.py build --remote_executor=grpc://HOST:PORT --jobs=100 //unittest/oblib:test_jemalloc_hook
 ```
 
-The default strategies in `.bazelrc` prefer remote execution for C++ compilation and use local execution when no remote executor is configured. Set `--remote_executor` without adding `--config=remote`. Rust compilation, generators, and linking run locally. The default local strategy order is `worker,sandboxed,local` on Linux and macOS, and `worker,local` on Windows, where Bazel does not support sandboxing. Explicit execution strategies on the command line override these defaults. If the service requires an SSH tunnel, establish the tunnel separately.
+The default strategies in `.bazelrc` prefer remote execution for C++ compilation and use local execution when no remote executor is configured. Set `--remote_executor` without adding `--config=remote`. Generators and linking run locally. The default local strategy order is `worker,sandboxed,local` on Linux and macOS, and `worker,local` on Windows, where Bazel does not support sandboxing. Explicit execution strategies on the command line override these defaults. If the service requires an SSH tunnel, establish the tunnel separately.
 
 With `--config=remote` or a nonempty `--remote_executor` on the command line, `--jobs` only controls total concurrency. Bazel still detects the local CPU budget automatically unless you set it separately with `--local_resources=cpu=N`.
 
 ## Build directories
 
-Bazel uses `build/` as its working directory. Its `build/bin` link exposes `rust/service/server/seekdb`.
-
-Use `./build.py build -o build3 seekdb` to write the server binary to `build3/bin/rust/service/server/seekdb`. Relative paths start at the project root.
+Cargo uses `target/` by default. Use `cargo clean` to remove its artifacts.
+The remaining C++ Bazel targets use `build/` by default.
 
 Run `./build.py info output_base` to locate the working directory and `./build.py clean --expunge` to remove it. For a custom directory, use `./build.py info -o build3 output_base` or `./build.py clean -o build3 --expunge`. Exclude build directories when searching source files, for example: `find . -path './build' -prune -o -type f -name '*.cpp' -print`.
 
@@ -79,7 +73,7 @@ To share build action results between checkouts, enable the disk cache in your u
 build --disk_cache=/absolute/path/to/bazel-actions
 ```
 
-You can override that path for one invocation with `./build.py build --disk_cache=PATH //bazel:rust_dependency_check`. Cargo keeps incremental server artifacts in the build output directory for each checkout. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
+You can override that path for one invocation with `./build.py build --disk_cache=PATH //unittest/oblib:test_jemalloc_hook`. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
 
 To change dependency download settings, use Bazel's `--registry=URL` or `--downloader_config=PATH` after the command.
 
@@ -116,7 +110,7 @@ client and check that `psql --version` works.
 Start the server in a terminal. Use a new data directory for a fresh instance.
 
 ```bash
-seekdb_bin="$PWD/build/bin/rust/service/server/seekdb"
+seekdb_bin="$PWD/target/release/seekdb"
 mkdir -p ./data
 cd ./data
 "$seekdb_bin" init --listen-address=127.0.0.1 --pg-port=5432

@@ -438,7 +438,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
         .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
         .unwrap();
     let held = SnapshotId(NonZeroU64::new(41).unwrap());
-    engine.stage_hold_snapshot(&with_effect, held).unwrap();
+    engine.stage_hold_snapshot(&with_effect, held, transaction::SnapshotPoint::Commit).unwrap();
 
     let replacement = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let attempt = [Mutation::insert(b"row", b"replacement")];
@@ -786,6 +786,11 @@ fn tablet_release_waits_for_checkpoint_selection_and_old_readers() {
     engine.acknowledge_checkpoint(&replacement).unwrap();
     assert_eq!(engine.can_release_tablet(tablet), Ok(false));
     drop(old);
+    // The selected checkpoint was captured while the old read could still
+    // become a durable hold. Move its floor past retirement before deletion.
+    assert_eq!(engine.can_release_tablet(tablet), Ok(false));
+    let final_checkpoint = engine.checkpoint().unwrap();
+    engine.acknowledge_checkpoint(&final_checkpoint).unwrap();
     assert_eq!(engine.can_release_tablet(tablet), Ok(true));
     assert_eq!(engine.acknowledge_checkpoint(&first_checkpoint), Err(Error::InvalidCheckpoint));
     assert_eq!(engine.evict_published_tablet_rows(&export.boundary, coverage, NonZeroUsize::MAX), Ok((0, false)));
@@ -1409,8 +1414,10 @@ fn rust_savepoint_and_statement_rollback_discard_staged_tablet_effects() {
             },
         )
     };
-    let discarded = vec![42; wal::MAX_LOG_BODY_SIZE / 2];
-    stage(b"first").unwrap();
+    let discarded = vec![42; wal::MAX_LOG_BODY_SIZE / 16 * 8];
+    let first = TabletId(8).0.to_le_bytes();
+    let second = TabletId(9).0.to_le_bytes();
+    stage(&first).unwrap();
     engine.savepoint_named(&tx, b"keep").unwrap();
     stage(&discarded).unwrap();
     assert_eq!(stage(&discarded), Err(Error::InvalidBatch));
@@ -1429,7 +1436,7 @@ fn rust_savepoint_and_statement_rollback_discard_staged_tablet_effects() {
     engine.end_statement(&tx, &statement, true).unwrap();
     stage(&discarded).unwrap();
     engine.rollback_to_named(&tx, b"keep").unwrap();
-    stage(b"second").unwrap();
+    stage(&second).unwrap();
     fixture_insert(&engine, &tx, tablet, &[Mutation::insert(b"published", b"catalog")])
         .unwrap();
 
@@ -1441,7 +1448,7 @@ fn rust_savepoint_and_statement_rollback_discard_staged_tablet_effects() {
         .iter()
         .map(|effect| effect.payload.as_ref())
         .collect();
-    assert_eq!(effects, [b"first".as_slice(), b"second".as_slice()]);
+    assert_eq!(effects, [first.as_slice(), second.as_slice()]);
     receipt.publish().unwrap();
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(
@@ -1458,7 +1465,7 @@ fn rust_savepoint_and_statement_rollback_discard_staged_tablet_effects() {
             &row_only,
             StorageEffect {
                 kind: EffectKind::CreateTablets,
-                payload: b"abandoned",
+                payload: &TabletId(10).0.to_le_bytes(),
             },
         )
         .unwrap();
@@ -1481,7 +1488,7 @@ fn restart_aborts_catalog_writes_with_only_staged_tablet_effects() {
             &tx,
             StorageEffect {
                 kind: EffectKind::CreateTablets,
-                payload: b"new tablet",
+                payload: &TabletId(8).0.to_le_bytes(),
             },
         )
         .unwrap();

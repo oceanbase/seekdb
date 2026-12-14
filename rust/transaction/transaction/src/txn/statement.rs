@@ -462,10 +462,11 @@ impl Engine {
         } else {
             self.flush_buffered_redo(tx.id)?;
             let part = part.checked_add(1).ok_or(Error::Exhausted)?;
-            let apply = self.append(log::encode(tx.id, part, Event::Undo { after, through })?)?;
+            let apply = self.append(self.encode_log(tx.id, part, Event::Undo { after, through })?)?;
             (Some(part), Some(apply))
         };
         let mut state = self.reader.state.write().unwrap();
+        if part.is_some() || after < through { state.transactions.records.mark(tx.id); }
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         if after < through {
             entry.undo(after, through);
@@ -484,6 +485,9 @@ impl Engine {
             Arc::get_mut(entry.workspace_mut().effects.as_mut().unwrap())
                 .unwrap()
                 .truncate(effect_count);
+        }
+        if discarded_effects {
+            entry.workspace_mut().snapshot_holds.retain(|(index, _)| *index < effect_count);
         }
         // Views issued after the target inherit at least its clock. Views
         // issued after this rollback use a new clock outside the invalid range.

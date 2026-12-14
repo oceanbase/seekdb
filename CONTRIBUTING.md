@@ -29,10 +29,10 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 Install the supported toolchain first, then build the Release target:
 
 ```bash
-./build.py build seekdb
+cargo build --locked --release -p server
 ```
 
-The seekdb binary is generated at `build/bin/rust/service/server/seekdb`.
+The seekdb binary is generated at `target/release/seekdb`.
 
 Build the existing C++ test on Linux without running it:
 

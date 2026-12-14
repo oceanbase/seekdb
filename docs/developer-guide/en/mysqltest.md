@@ -1,29 +1,24 @@
-# Run SQL regression tests
+# Run legacy MySQL regression tests
 
-`sqltest` runs the repository's mysqltest cases against disposable seekdb instances.
+The cases in `tests/mysqltest` use the historical MySQL test runner and
+server. For the current Rust server, follow the
+[PostgreSQL regression test guide](../../../tools/sqltest/README.md).
 
-## Prepare the binaries
-
-Build seekdb using the [build and run guide](build-and-run.md). On Linux x86_64, add the bundled `sqltest` to your path from the repository root.
-
-```bash
-export PATH="$PWD/tools/sqltest/bin/linux-amd64:$PATH"
-```
-
-On other platforms, put a `sqltest` binary for your platform on your path.
+Set `mysql_sqltest` and `mysql_seekdb` to the paths of the MySQL runner and
+server binaries from the corresponding historical build.
 
 ## Select and run cases
 
 Run these commands from the seekdb repository root. List discovered cases with `--list-cases`.
 
 ```bash
-sqltest --test-root tests/mysqltest --list-cases
+"$mysql_sqltest" --test-root tests/mysqltest --list-cases
 ```
 
 Run one case by its qualified name.
 
 ```bash
-sqltest --seekdb build/bin/rust/service/server/seekdb \
+"$mysql_sqltest" --seekdb "$mysql_seekdb" \
   --test-root tests/mysqltest --run-dir "$(mktemp -d "$PWD/build/sqltest.XXXXXX")" \
   expr.expr_ceil
 ```
@@ -35,7 +30,3 @@ Use a selector such as `expr/` to run a suite. Omit the selector to run all enab
 Put a suite's tests under `cases/<suite>/t/` and expected results under `cases/<suite>/r/`. Put cases outside a suite under `cases/t/` and `cases/r/`.
 
 For a new case, create an empty `.result` with the same basename as the `.test` file. Run the case. When the actual output differs, `sqltest` writes the full output to a `.reject` file under `tests/mysqltest/rejects/`. Review it, copy it over the expected `.result`, and rerun the case to confirm the result.
-
-## GitHub Actions
-
-The `build-and-test` job runs all enabled cases with 24 workers. The job summary gives the NFS path to `sqltest.log` and any available failure diagnostics.

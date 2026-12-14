@@ -15,15 +15,17 @@
 //! Durable committed tablet versions and their publication boundary.
 
 mod backfill_log;
+mod effects;
 mod committed_scan;
 mod flush;
 pub use flush::FlushOutcome;
 mod fork;
 pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 mod history;
+mod space;
 mod metadata;
 mod image;
-pub mod macro_block;
+pub use sstable::macro_block;
 mod major_sum;
 pub use major_sum::{MajorColumnSum, MajorSumBuild};
 mod publication;
@@ -32,8 +34,12 @@ pub use verification::{IndexCheck, IndexColumn, IndexVerification, RowDigest};
 mod sequence;
 mod disk_rows;
 pub mod row_merge;
-pub mod sstable;
+pub use ::sstable;
+pub use sstable::{PhysicalRow, MAX_ROW_BYTES};
+use sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 pub mod sstable_manifest;
+mod checkpoint_records;
+pub use checkpoint_records::RecoveryRecords;
 pub mod table_set;
 pub use publication::{Backfill, TabletRestorePoint};
 
@@ -49,13 +55,13 @@ use std::{
 
 use metadata::Key;
 use transaction::{
-    CommitProgress, EffectCommit, EffectCommitError, Engine, FrozenTabletData, Isolation, PointChange, ScanRange,
-    StorageEffect, TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
+    FrozenTabletData, PointChange, ScanRange,
+    TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
 #[derive(Debug)]
 pub enum Error {
-    Store(kv::Error),
+    Store(storage_metadata::Error),
     Sstable(sstable::Error),
     Manifest(sstable_manifest::Error),
     Transaction(transaction::Error),
@@ -71,8 +77,8 @@ pub enum Error {
     Corrupt,
 }
 
-impl From<kv::Error> for Error {
-    fn from(error: kv::Error) -> Self {
+impl From<storage_metadata::Error> for Error {
+    fn from(error: storage_metadata::Error) -> Self {
         Self::Store(error)
     }
 }
@@ -95,19 +101,68 @@ impl From<sstable_manifest::Error> for Error {
     }
 }
 
-/// Largest logical row that leaves room for its physical record tag.
-pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
 const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 
-// A wide encoded key can appear in both the row and its macroblock index.
-const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
+// Wide keys use chained objects. Common point reads verify just a small block.
+const TABLE_BLOCK_BYTES: u64 = 64 * 1024;
+
+/// Physical file geometry for one instance. It applies equally to flush and merge.
+#[derive(Clone, Copy)]
+pub struct TableLayout {
+    policy: BlockPolicy,
+    block_bytes: u64,
+    growth_bytes: u64,
+    root: Option<(TabletId, Option<&'static storage_row::Layout>)>,
+}
+
+pub use sstable::{BlockPolicy, Compression, RowStoreType};
+
+impl TableLayout {
+    pub fn with_policy(mut self, policy: BlockPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
+        self.root = Some((id, layout));
+        self
+    }
+
+    pub fn compact() -> Self {
+        Self { policy: BlockPolicy::default(), block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 0, root: None }
+    }
+}
+
+impl Default for TableLayout {
+    fn default() -> Self {
+        Self { policy: BlockPolicy::default(), block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 4 * 1024 * 1024, root: None }
+    }
+}
+
+pub const LAYOUT_PREFIX: u8 = 3;
+
+pub fn layout_key(tablet: TabletId) -> [u8; 9] {
+    let mut key = [LAYOUT_PREFIX; 9];
+    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
+    key
+}
+
+impl TabletStore {
+    pub fn read_layout(&self, root: TabletId, tablet: TabletId, snapshot: &transaction::Snapshot)
+        -> Result<Option<storage_row::Layout>, Error>
+    {
+        self.pin_read(root, snapshot)?.get_many(&[&layout_key(tablet)])?
+            .pop().flatten().map(|row| storage_row::Layout::decode(&row.value).ok_or(Error::Corrupt)).transpose()
+    }
+}
 
 pub struct TabletStore {
-    store: kv::Store,
+    store: storage_metadata::Store,
+    recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
+    layout: TableLayout,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<()>; 64],
-    history_next_after: Mutex<Option<TabletId>>,
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -136,7 +191,7 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub struct PhysicalTablet {
-    snapshot: Arc<kv::Snapshot>,
+    snapshot: Arc<storage_metadata::Snapshot>,
     view: Arc<TabletView>,
 }
 
@@ -160,9 +215,11 @@ pub struct TabletView {
 }
 
 /// A read pins the physical generation and the matching transaction lease together.
+#[derive(Clone)]
 pub struct TabletRead {
+    columns: Option<Arc<[u32]>>,
     physical: Arc<TabletView>,
-    overlay: transaction::PhysicalReadLease,
+    overlay: Arc<transaction::PhysicalReadLease>,
     version: u64,
 }
 
@@ -188,7 +245,7 @@ struct ScanWindow {
 
 impl ScanWindow {
     fn contains(self, version: u64) -> bool {
-        self.after < version && version <= self.through
+        (version == u64::MAX && !self.base_only) || (self.after < version && version <= self.through)
     }
 }
 
@@ -196,7 +253,7 @@ pub struct BlockSampleScan {
     read: Arc<TabletRead>,
     window: ScanWindow,
     ranges: Vec<BlockSampleRange>,
-    current: Option<BlockSampleRange>,
+    current: Option<TabletScan>,
     reverse: bool,
 }
 
@@ -235,30 +292,23 @@ impl BlockSampleScan {
         mut row: impl FnMut(&[u8], VisibleRow),
     ) -> Result<(), Error> {
         while limit != 0 {
-            let Some(mut range) = self.current.take().or_else(|| self.ranges.pop()) else {
-                break;
-            };
-            let mut resume = None;
-            for entry in self.read.scan_in_window(ScanRange {
-                lower: range.lower.as_ref().map(Vec::as_slice),
-                upper: range.upper.as_ref().map(Vec::as_slice),
-                reverse: self.reverse,
-                limit,
-            }, self.window)? {
+            if self.current.is_none() {
+                let Some(range) = self.ranges.pop() else { break };
+                self.current = Some(self.read.scan_in_window(ScanRange {
+                    lower: range.lower.as_ref().map(Vec::as_slice),
+                    upper: range.upper.as_ref().map(Vec::as_slice),
+                    reverse: self.reverse,
+                    limit: usize::MAX,
+                }, self.window)?);
+            }
+            let scan = self.current.as_mut().unwrap();
+            for entry in scan.take(limit) {
                 let (key, value) = entry?;
                 row(&key, value);
                 limit -= 1;
-                if limit == 0 {
-                    resume = Some(key);
-                }
             }
-            if let Some(key) = resume {
-                if self.reverse {
-                    range.upper = Bound::Excluded(key);
-                } else {
-                    range.lower = Bound::Excluded(key);
-                }
-                self.current = Some(range);
+            if limit != 0 {
+                self.current = None;
             }
         }
         Ok(())
@@ -266,6 +316,8 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
+
     pub fn overlay(&self) -> &transaction::PhysicalReadLease {
         &self.overlay
     }
@@ -293,15 +345,18 @@ impl TabletRead {
         let Some(change) = change else {
             return Ok(self
                 .physical_row(key, self.version)?
-                .and_then(PhysicalRow::into_visible));
+                .and_then(visible_row));
         };
+        if let Some(row) = self.newer_physical_row(key, change.version)? {
+            return Ok(visible_row(row));
+        }
+        self.materialize_change(key, change)
+    }
+
+    fn materialize_change(&self, key: &[u8], change: PointChange) -> Result<Option<VisibleRow>, Error> {
         let value = if change.is_delta {
-            // Disk versions are committed, so an own-write delta can use
-            // any visible base, and a committed delta needs an older SCN.
-            let upper = change.base_version.checked_sub(1).unwrap_or(self.version);
-            let base = self
-                .physical_row(key, upper)?
-                .and_then(PhysicalRow::into_visible)
+            let base = self.physical_delta_base(key, &change, true)?
+                .and_then(visible_row)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;
@@ -323,18 +378,18 @@ impl TabletRead {
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
     /// The limit counts visible rows, excluding tombstones.
-    pub fn scan<'a>(&'a self, range: ScanRange<'_>) -> Result<TabletScan<'a>, Error> {
+    pub fn scan(&self, range: ScanRange<'_>) -> Result<TabletScan, Error> {
         self.scan_in_scope(range, ScanScope::All)
     }
 
-    pub fn scan_in_scope<'a>(&'a self, range: ScanRange<'_>, scope: ScanScope) -> Result<TabletScan<'a>, Error> {
+    pub fn scan_in_scope(&self, range: ScanRange<'_>, scope: ScanScope) -> Result<TabletScan, Error> {
         self.scan_in_window(range, self.scan_window(scope)?)
     }
 
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
             after: 0,
-            through: self.physical.published_through().min(self.version),
+            through: if self.physical.coverage.is_some() { self.version } else { 0 },
             base_only: false,
         };
         match scope {
@@ -348,18 +403,17 @@ impl TabletRead {
         Ok(window)
     }
 
-    fn scan_in_window<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
+    fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
         let live = self
             .overlay
             .read_live_changes(&[])
             .map_err(Error::Transaction)?
             .is_some();
-        let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.disk_rows(bounds, range.reverse);
         Ok(TabletScan {
-            read: self,
+            read: self.clone(),
+            include_values: true,
             window,
-            disk: disk.peekable(),
+            disk: None,
             lower: range.lower.map(<[u8]>::to_vec),
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
@@ -374,6 +428,13 @@ impl TabletRead {
         })
     }
 
+    /// Return visible keys without materializing SSTable overflow values.
+    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<KeyScan, Error> {
+        let mut scan = self.scan(range)?;
+        scan.include_values = false;
+        Ok(KeyScan(scan))
+    }
+
     pub fn count_rows(&self, row_budget: usize) -> Result<Option<usize>, Error> {
         let (rows, complete) = self.count_range_rows(Bound::Unbounded, Bound::Unbounded, row_budget)?;
         Ok(complete.then_some(rows))
@@ -386,32 +447,42 @@ impl TabletRead {
         upper: Bound<&[u8]>,
         row_budget: usize,
     ) -> Result<(usize, bool), Error> {
-        let mut scan = self.scan(ScanRange {
-            lower,
-            upper,
-            reverse: false,
-            limit: usize::MAX,
+        let scan = self.scan_keys(ScanRange {
+            lower, upper, reverse: false, limit: usize::MAX,
         })?;
         let mut rows = 0;
-        while let Some(candidate) = scan.next_change()? {
-            let present = match candidate.change.as_ref() {
-                Some(change) => self.resolve_presence(&candidate.key, change)?,
-                None => candidate.disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
-            };
-            if present {
-                if rows == row_budget {
-                    return Ok((rows, false));
-                }
-                rows += 1;
+        for key in scan {
+            key?;
+            if rows == row_budget {
+                return Ok((rows, false));
             }
+            rows += 1;
         }
         Ok((rows, true))
     }
 
+    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
+        let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
+        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+            return Ok(None);
+        }
+        Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
+    }
+
+    fn physical_delta_base(&self, key: &[u8], change: &PointChange, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
+        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+            return self.physical_row_projection(key, change.base_version.checked_sub(1).unwrap_or(self.version), include_values);
+        }
+        let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
+        let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values, self.columns.clone())
+            .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
+            .transpose()
+    }
+
     fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
         if change.is_delta {
-            let version = change.base_version.checked_sub(1).unwrap_or(self.version);
-            if !self.physical.has_row_at(key, version.min(self.version))? {
+            if !self.physical_delta_base(key, change, false)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }
             if change.value.is_none() {
@@ -448,7 +519,10 @@ impl TabletRead {
         let mut starts = Vec::new();
         if window.through > window.after {
             let bounds = self.physical.key_range(lower, upper);
-            let keep = |key: &[u8]| key_version(key).map_or(true, |version| window.contains(version));
+            let keep = |key: &[u8]| match decode_key(key) {
+                Ok((_, transaction::FrozenRowVersion::Committed { version })) => window.contains(version),
+                _ => true,
+            };
             starts = self.physical.native_estimate(&bounds, keep)?.split_keys;
             let lower = bounds.start.as_ref().map(Vec::as_slice);
             let upper = bounds.end.as_ref().map(Vec::as_slice);
@@ -468,7 +542,7 @@ impl TabletRead {
                     let Some(encoded) = leaves.next() else {
                         break range_upper.clone();
                     };
-                    let key = match decode_key(&encoded) {
+                    let key = match decode_key(&encoded).map_err(|_| Error::Corrupt) {
                         Ok((key, _)) => key,
                         Err(error) => return Some(Err(error)),
                     };
@@ -499,14 +573,40 @@ impl TabletRead {
         key: &[u8],
         upper_version: u64,
     ) -> Result<Option<PhysicalRow>, Error> {
-        self.physical.get(key, upper_version.min(self.version))
+        self.physical_row_projection(key, upper_version, true)
+    }
+
+    fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
+        let upper = upper_version.min(self.version);
+        self.physical.check_history(upper)?;
+        if self.physical.coverage.is_none() {
+            return Ok(None);
+        }
+        if !self.physical.tables.iter().any(|table| table.has_pending()) {
+            let upper = upper.min(self.physical.published_through());
+            if upper == 0 { return Ok(None); }
+            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
+                .next().transpose();
+        }
+        let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
+            row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
+        }).transpose()
     }
 }
 
-pub struct TabletScan<'a> {
-    read: &'a TabletRead,
+pub struct KeyScan(TabletScan);
+
+impl Iterator for KeyScan {
+    type Item = Result<Vec<u8>, Error>;
+    fn next(&mut self) -> Option<Self::Item> { self.0.next_key() }
+}
+
+pub struct TabletScan {
+    include_values: bool,
+    read: TabletRead,
     window: ScanWindow,
-    disk: std::iter::Peekable<disk_rows::Rows<'a>>,
+    disk: Option<std::iter::Peekable<disk_rows::Rows>>,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
@@ -520,28 +620,36 @@ pub struct TabletScan<'a> {
     returned: usize,
 }
 
-struct ScanCandidate {
-    key: Vec<u8>,
-    disk: Option<PhysicalRow>,
-    change: Option<PointChange>,
+enum ScanCandidate {
+    Disk(PhysicalRow),
+    Memory(Vec<u8>, PointChange),
 }
 
-impl TabletScan<'_> {
+impl TabletScan {
     fn advance_disk(&mut self) -> Result<(), Error> {
         if self.disk_done || self.disk_row.is_some() {
             return Ok(());
         }
-        while let Some(row) = self.disk.next().transpose()? {
+        let disk = self.disk.get_or_insert_with(|| {
+            let bounds = self.read.physical.key_range(
+                self.lower.as_ref().map(Vec::as_slice),
+                self.upper.as_ref().map(Vec::as_slice),
+            );
+            self.read.physical.project_disk_rows(
+                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values, self.read.columns.clone(),
+            ).peekable()
+        });
+        while let Some(row) = disk.next().transpose()? {
             if !self.window.contains(row.version) {
                 continue;
             }
             // Select the latest eligible version of this key in either
             // traversal direction before merging it with the memtable.
             let mut latest = row;
-            while self.disk.peek().is_some_and(|next| {
+            while disk.peek().is_some_and(|next| {
                 next.as_ref().is_ok_and(|next| next.key == latest.key)
             }) {
-                let row = self.disk.next().unwrap()?;
+                let row = disk.next().unwrap()?;
                 if row.version > latest.version && self.window.contains(row.version) {
                     latest = row;
                 }
@@ -574,7 +682,7 @@ impl TabletScan<'_> {
         let page = self
             .read
             .overlay
-            .scan_point_changes(range)
+            .project_point_changes(range, self.include_values)
             .map_err(Error::Transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
         self.resume = page.last().map(|(key, _)| key.clone());
@@ -605,41 +713,67 @@ impl TabletScan<'_> {
                     return Ok(None);
                 }
             };
-            let disk = if order != Ordering::Greater { self.disk_row.take() } else { None };
-            let (key, change) = if order == Ordering::Less {
-                (disk.as_ref().unwrap().key.clone(), None)
-            } else {
-                let (key, change) = self.overlay.next().unwrap();
-                (key, Some(change))
-            };
-            if matches!(change.as_ref().map(|change| change.version),
-                Some(VisibleVersion::Committed { version }) if version <= self.window.after)
-            {
+            if order == Ordering::Less {
+                return Ok(self.disk_row.take().map(ScanCandidate::Disk));
+            }
+            let (key, change) = self.overlay.next().unwrap();
+            if order == Ordering::Equal {
+                // advance_disk resolved pending writes against this snapshot.
+                // Keep the overlay for ties and the reader's own writes.
+                let disk = self.disk_row.take().unwrap();
+                if matches!(change.version, VisibleVersion::Committed { version } if disk.version > version) {
+                    return Ok(Some(ScanCandidate::Disk(disk)));
+                }
+            }
+            if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
                 continue;
             }
-            return Ok(Some(ScanCandidate { key, disk, change }));
+            return Ok(Some(ScanCandidate::Memory(key, change)));
         }
+    }
+
+    fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        if self.done {
+            return None;
+        }
+        let result = self.advance_key().transpose();
+        self.done = !matches!(result, Some(Ok(_)));
+        result
+    }
+
+    fn advance_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        while self.returned < self.limit {
+            let key = match self.next_change()? {
+                Some(ScanCandidate::Disk(row)) if matches!(row.data, FrozenTabletData::Value(_)) => row.key,
+                Some(ScanCandidate::Memory(key, change)) if self.read.resolve_presence(&key, &change)? => key,
+                Some(_) => continue,
+                None => return Ok(None),
+            };
+            self.returned += 1;
+            return Ok(Some(key));
+        }
+        Ok(None)
     }
 
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         while self.returned < self.limit {
-            let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
-                return Ok(None);
+            let row = match self.next_change()? {
+                Some(ScanCandidate::Disk(row)) => visible_entry(row),
+                Some(ScanCandidate::Memory(key, change)) => {
+                    self.read.materialize_change(&key, change)?.map(|row| (key, row))
+                }
+                None => return Ok(None),
             };
-            let row = match change {
-                Some(change) => self.read.resolve(&key, Some(change))?,
-                None => disk.and_then(PhysicalRow::into_visible),
-            };
-            if let Some(row) = row {
+            if row.is_some() {
                 self.returned += 1;
-                return Ok(Some((key, row)));
+                return Ok(row);
             }
         }
         Ok(None)
     }
 }
 
-impl Iterator for TabletScan<'_> {
+impl Iterator for TabletScan {
     type Item = Result<(Vec<u8>, VisibleRow), Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -652,25 +786,18 @@ impl Iterator for TabletScan<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct PhysicalRow {
-    pub key: Vec<u8>,
-    pub version: u64,
-    pub data: FrozenTabletData,
+fn visible_row(row: PhysicalRow) -> Option<VisibleRow> {
+    visible_entry(row).map(|(_, row)| row)
 }
 
-impl PhysicalRow {
-    fn into_visible(self) -> Option<VisibleRow> {
-        match self.data {
-            FrozenTabletData::Value(value) => Some(VisibleRow {
-                version: VisibleVersion::Committed {
-                    version: self.version,
-                },
-                value,
-            }),
-            _ => None,
-        }
-    }
+fn visible_entry(row: PhysicalRow) -> Option<(Vec<u8>, VisibleRow)> {
+    let FrozenTabletData::Value(value) = row.data else { return None };
+    let version = if row.version == u64::MAX {
+        VisibleVersion::OwnWrite
+    } else {
+        VisibleVersion::Committed { version: row.version }
+    };
+    Some((row.key, VisibleRow { version, value }))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -680,69 +807,54 @@ pub struct VisibleRow {
 }
 
 impl TabletStore {
-    fn commit_storage_effect(
-        &self,
-        engine: &Arc<Engine>,
-        deadline: std::time::Instant,
-        effect: StorageEffect<&[u8]>,
-        install: impl FnOnce(&EffectCommit) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let tx = engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false)
-            .map_err(Error::Transaction)?;
-        if let Err(error) = engine.stage_storage_effect(&tx, effect) {
-            let _ = engine.abort(&tx);
-            return Err(Error::Transaction(error));
-        }
-        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::Transaction)? else {
-            return Err(Error::Corrupt);
-        };
-        commit
-            .install(install)
-            .map(|_| ())
-            .map_err(|error| {
-                let cause = match error {
-                    EffectCommitError::Install(error) => error,
-                    EffectCommitError::Transaction(error) => Error::Transaction(error),
-                };
-                Error::CommitUnknown(Box::new(cause))
-            })
-    }
-
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
-        Self::open_with_store(directory, kv::Store::open(directory)?)
+        Self::open_with_store(directory, storage_metadata::Store::open(directory)?)
     }
 
     pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
-        Self::open_with_store(directory, kv::Store::open_existing(directory)?)
+        Self::open_with_store(directory, storage_metadata::Store::open_existing(directory)?)
     }
 
-    fn open_with_store(directory: &Path, store: kv::Store) -> Result<Self, Error> {
+    /// Open the tablet files using the instance's already-open metadata store.
+    pub fn open_with_store(directory: &Path, store: storage_metadata::Store) -> Result<Self, Error> {
+        Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
+    }
+
+    pub fn open_with_layout(
+        directory: &Path,
+        store: storage_metadata::Store,
+        layout: TableLayout,
+        durability: file_io::DirectoryDurability,
+        summary: &mut file_io::DirectorySyncSummary,
+    ) -> Result<Self, Error> {
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),
             storage_io::BlockConfig {
-                block_size: TABLE_BLOCK_BYTES,
-                initial_size: storage_io::FileSize::Bytes(2 * TABLE_BLOCK_BYTES),
+                block_size: layout.block_bytes,
+                initial_size: storage_io::FileSize::Bytes(2 * layout.block_bytes),
                 direct_io: false,
                 punch_holes: true,
             },
             storage_io::SpaceBudget::default(),
+            durability, summary,
         )?;
         Ok(Self {
             store,
+            recovery_publisher: Mutex::new(()),
+            layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
-            history_next_after: Mutex::new(None),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })
     }
 
     pub fn is_empty(&self) -> Result<bool, Error> {
-        Ok(self.store.snapshot()?.scan(kv::Range::all())?.next_key().transpose()?.is_none())
+        Ok(self.store.snapshot()?.scan_keys(Key::storage_range())?.next().transpose()?.is_none())
     }
 
     /// Select this store as the physical owner before admitting operations.
@@ -809,7 +921,7 @@ impl TabletStore {
     }
 
     fn root_coverage(
-        snapshot: &kv::Snapshot,
+        snapshot: &storage_metadata::Snapshot,
         tablet: TabletId,
     ) -> Result<Option<TabletPublication>, Error> {
         Ok(snapshot
@@ -856,7 +968,7 @@ impl TabletStore {
             .map(|row| {
                 let present = read
                     .physical_row(row.key(), snapshot.version())?
-                    .and_then(PhysicalRow::into_visible)
+                    .and_then(visible_row)
                     .is_some();
                 Ok(if present {
                     transaction::BaseRow::Present
@@ -888,6 +1000,19 @@ impl TabletStore {
             .map(|(read, ())| read)
     }
 
+    /// Keep IDs fixed for the lifetime of both input streams. The generation
+    /// travels with the selected values so readers can resolve missing fields.
+    pub fn pin_columns(&self, tablet: TabletId, snapshot: &transaction::Snapshot, ids: &[u32]) -> Result<TabletRead, Error> {
+        let mut read = self.pin_read(tablet, snapshot)?;
+        let mut columns = ids.to_vec();
+        columns.push(storage_row::Layout::GENERATION);
+        columns.sort_unstable();
+        columns.dedup();
+        Arc::get_mut(&mut read.overlay).ok_or(Error::InvalidExport)?.set_projection(&columns);
+        read.columns = Some(columns.into());
+        Ok(read)
+    }
+
     fn pin_read_with<T>(
         &self,
         snapshot: &transaction::Snapshot,
@@ -898,8 +1023,9 @@ impl TabletStore {
             match physical.pin_overlay(snapshot) {
                 Ok(overlay) => {
                     return Ok((TabletRead {
+                        columns: None,
                         physical,
-                        overlay,
+                        overlay: Arc::new(overlay),
                         version: snapshot.version(),
                     }, metadata));
                 }
@@ -923,13 +1049,13 @@ impl TabletView {
     fn load(
         tablet: TabletId,
         tables: Vec<Arc<sstable::Sstable>>,
-        mut get: impl FnMut(&[u8]) -> kv::Result<Option<Vec<u8>>>,
+        mut get: impl FnMut(Key) -> storage_metadata::Result<Option<Vec<u8>>>,
     ) -> Result<Option<Self>, Error> {
-        let Some(root) = get(&Key::Root.for_tablet(tablet))? else {
+        let Some(root) = get(Key::Root)? else {
             return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };
         };
         let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
-        let history_floor = history::decode_floor(get(&Key::HistoryFloor.for_tablet(tablet))?)?;
+        let history_floor = history::decode_floor(get(Key::HistoryFloor)?)?;
         if history_floor > coverage.map_or(0, |root| root.through) {
             return Err(Error::Corrupt);
         }
@@ -937,7 +1063,7 @@ impl TabletView {
             return Err(Error::Corrupt);
         }
         let attempt = if let Some(Backfill::Pending(source)) = backfill {
-            get(&Key::BackfillAttempt.for_tablet(tablet))?.map(|bytes| {
+            get(Key::BackfillAttempt)?.map(|bytes| {
                 let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
                 if !rest.is_empty() || attempt.tablet != tablet || attempt.source != source {
                     return Err(Error::Corrupt);
@@ -947,7 +1073,7 @@ impl TabletView {
         } else {
             None
         };
-        let major_baseline = get(&Key::MajorBaseline.for_tablet(tablet))?.map(|value| {
+        let major_baseline = get(Key::MajorBaseline)?.map(|value| {
             let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
             let version = u64::from_be_bytes(bytes);
             if version == 0 || version > coverage.map_or(0, |root| root.through) {
@@ -991,7 +1117,7 @@ impl TabletView {
         let mut split_rows = Vec::new();
         let mut previous = None;
         for encoded in estimate.split_keys {
-            let (key, _) = decode_key(&encoded)?;
+            let (key, _) = decode_key(&encoded).map_err(|_| Error::Corrupt)?;
             if previous.as_ref() == Some(&key)
                 || matches!(lower, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() <= bound)
                 || matches!(upper, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() >= bound)
@@ -1051,7 +1177,8 @@ impl TabletView {
 
     pub fn get(&self, key: &[u8], version: u64) -> Result<Option<PhysicalRow>, Error> {
         self.check_history(version)?;
-        self.read_version_at(key, version.min(self.published_through()))
+        if self.coverage.is_none() { return Ok(None); }
+        self.read_version_at(key, version)
     }
 
     fn read_version_at(&self, key: &[u8], upper: u64) -> Result<Option<PhysicalRow>, Error> {
@@ -1059,12 +1186,6 @@ impl TabletView {
             return Ok(None);
         }
         self.disk_rows(point_range(self.tablet, key, upper), false).next().transpose()
-    }
-
-    fn has_row_at(&self, key: &[u8], version: u64) -> Result<bool, Error> {
-        self.check_history(version)?;
-        Ok(self.read_version_at(key, version.min(self.published_through()))?
-            .is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))))
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {
@@ -1099,8 +1220,8 @@ impl TabletView {
         }))
     }
 
-    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> kv::Range {
-        let mut range = kv::Range::prefix(&row_namespace(self.tablet));
+    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> storage_metadata::Range {
+        let mut range = storage_metadata::Range::prefix(&row_namespace(self.tablet));
         range.start = match lower {
             Bound::Unbounded => range.start,
             Bound::Included(key) => Bound::Included(row_prefix(self.tablet, key)),
@@ -1115,7 +1236,7 @@ impl TabletView {
     }
 }
 
-fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<usize> {
+fn scan_task_ends(ranges: &[storage_metadata::Range], weights: &[u64], parts: usize) -> Vec<usize> {
     // Tablet key ranges are half-open and have finite bounds after encoding.
     let mut intervals = ranges.iter().enumerate().filter_map(|(index, range)| {
         match (&range.start, &range.end) {
@@ -1171,27 +1292,11 @@ fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<us
     ends
 }
 
-fn row_namespace(tablet: TabletId) -> [u8; 9] {
-    metadata::tablet_prefix(1, tablet)
-}
-
-fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut key = row_namespace(tablet).to_vec();
-    for &byte in row {
-        key.push(byte);
-        if byte == 0 {
-            key.push(255);
-        }
-    }
-    key.extend_from_slice(&[0, 0]);
-    key
-}
-
-fn point_range(tablet: TabletId, key: &[u8], version: u64) -> kv::Range {
+fn point_range(tablet: TabletId, key: &[u8], version: u64) -> storage_metadata::Range {
     let mut start = row_prefix(tablet, key);
     let end = Bound::Excluded(row_end(tablet, key));
     start.extend_from_slice(&(!version).to_be_bytes());
-    kv::Range {
+    storage_metadata::Range {
         start: Bound::Included(start),
         end,
     }
@@ -1234,36 +1339,6 @@ impl TabletRoot {
         let backfill = Backfill::decode(bytes[16..].try_into().unwrap())?;
         Ok(Self { coverage, backfill })
     }
-}
-
-fn key_version(encoded: &[u8]) -> Result<u64, Error> {
-    if encoded.len() < 19 {
-        return Err(Error::Corrupt);
-    }
-    Ok(!u64::from_be_bytes(*encoded.last_chunk().unwrap()))
-}
-
-fn decode_key(key: &[u8]) -> Result<(Vec<u8>, u64), Error> {
-    let mut encoded_key = key.get(9..).ok_or(Error::Corrupt)?.iter();
-    let mut key = Vec::new();
-    loop {
-        match encoded_key.next().copied() {
-            Some(0) => match encoded_key.next().copied() {
-                Some(0) => break,
-                Some(255) => key.push(0),
-                _ => return Err(Error::Corrupt),
-            },
-            Some(byte) => key.push(byte),
-            None => return Err(Error::Corrupt),
-        }
-    }
-    let version = !u64::from_be_bytes(
-        encoded_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| Error::Corrupt)?,
-    );
-    Ok((key, version))
 }
 
 #[cfg(test)]

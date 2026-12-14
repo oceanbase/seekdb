@@ -133,6 +133,20 @@ pub fn bind_columns_with_lobs<'a>(
 pub fn bind_columns_with_default<'a>(
     elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, inherited: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
+    bind_column_definitions(elements, allow_lobs, inherited, 1)
+}
+
+pub fn bind_added_column(definition: &Node, inherited: TextCollation) -> Result<ColumnDefinition, ColumnError> {
+    let mut columns = bind_column_definitions([definition], true, inherited, 0)?;
+    columns.pop().ok_or(ColumnError::Unsupported)
+}
+
+fn bind_column_definitions<'a>(
+    elements: impl IntoIterator<Item = &'a Node>,
+    allow_lobs: bool,
+    inherited: TextCollation,
+    primary_keys: usize,
+) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
@@ -271,7 +285,7 @@ pub fn bind_columns_with_default<'a>(
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() != 1 {
+    if columns.iter().filter(|column| column.key_position != 0).count() != primary_keys {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {

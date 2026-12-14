@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::io;
-use std::sync::Arc;
 
 use row_data::Value;
 use std::time::{Duration, Instant};
@@ -23,7 +22,7 @@ use transaction::Isolation;
 use variables::{Key, Value as Setting};
 
 use super::{compile_write, QueryError, Reply, Session};
-use crate::rows::{Access, Writer};
+use crate::rows::{Access, RelationDependency, Writer};
 
 #[derive(Clone, Copy)]
 enum WriteTimeout {
@@ -67,8 +66,10 @@ impl Session {
         database: &[u8],
         write: sql_engine::WriteSource<'_>,
         parameters: Option<&[Value]>,
+        dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
         self.with_statement(database, |access, writer, control| {
+            access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
                 return Err(QueryError::Transaction(transaction::Error::ReadOnly));
@@ -102,8 +103,8 @@ impl Session {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
-        let instance = Arc::clone(&self.instance);
-        let engine = instance.engine();
+        let instance = self.instance.clone();
+        let engine = instance.transaction_engine();
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),
             statement: self
@@ -132,6 +133,7 @@ impl Session {
                     instance: &instance,
                     snapshot,
                     database,
+                    dependencies: None,
                 };
                 let mut writer = Writer {
                     instance: &instance,

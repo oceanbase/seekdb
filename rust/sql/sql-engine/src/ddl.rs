@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+use parser::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
@@ -23,11 +23,38 @@ use crate::{StatementError, TableReference};
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
+    AlterColumn { table: TableReference<'sql>, change: ColumnChange<'sql> },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool, collation: TextCollation },
     DropDatabase { name: &'sql [u8], if_exists: bool },
+}
+
+pub enum ColumnChange<'sql> {
+    Add(AddedColumn<'sql>),
+    Drop(&'sql [u8]),
+}
+
+/// Validate the declaration before DDL commits the active transaction. A table
+/// with a different default needs its own binding for implicit text columns.
+pub struct AddedColumn<'sql> {
+    definition: &'sql Node,
+    column: ColumnDefinition,
+}
+
+impl AddedColumn<'_> {
+    pub fn name(&self) -> &[u8] {
+        &self.column.name
+    }
+
+    pub fn bind<E>(self, default: TextCollation) -> Result<ColumnDefinition, StatementError<E>> {
+        if default == TextCollation::DEFAULT {
+            return Ok(self.column);
+        }
+        binding::ddl::bind_added_column(self.definition, default).map_err(|_| StatementError::Unsupported)
+    }
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
@@ -49,6 +76,39 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 collation: ddl.collation,
                 elements: syntax.elements,
             })
+        }
+        NodeKind::AlterTable => {
+            let alter = node.alter_table().ok_or(StatementError::Unsupported)?;
+            let [action] = alter.actions else {
+                return Err(StatementError::Unsupported);
+            };
+            if !alter.hints.is_empty() {
+                return Err(StatementError::Unsupported);
+            }
+            let database = alter.name.database.map(Node::as_text);
+            let table = TableReference { database, name: alter.name.table.as_text() };
+            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
+                if to.database.is_some() {
+                    return Err(StatementError::Unsupported);
+                }
+                DdlStatement::RenameTable {
+                    from: table,
+                    to: TableReference { database, name: to.table.as_text() },
+                }
+            } else if let Some(AlterColumnDeclarationSyntax::Add {
+                definitions: [definition], json_storage: None,
+            }) = action.alter_column_declarations() {
+                let column = binding::ddl::bind_added_column(definition, TextCollation::DEFAULT)
+                    .map_err(|_| StatementError::Unsupported)?;
+                DdlStatement::AlterColumn { table, change: ColumnChange::Add(AddedColumn { definition, column }) }
+            } else if let Some(AlterColumnMutationSyntax::Drop { column, cascade: false }) = action.alter_column_mutation() {
+                let [name] = parser::name_parts(column) else {
+                    return Err(StatementError::Unsupported);
+                };
+                DdlStatement::AlterColumn { table, change: ColumnChange::Drop(name.as_text()) }
+            } else {
+                return Err(StatementError::Unsupported);
+            }
         }
         NodeKind::DropTable => {
             let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
@@ -103,6 +163,7 @@ pub struct CreateTable<'sql> {
 }
 
 pub struct CreateTableElements {
+    pub default_collation: TextCollation,
     pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
 }
@@ -127,12 +188,13 @@ impl CreateTable<'_> {
     {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_columns_with_default(columns, allow_lobs, self.collation.unwrap_or(database_collation)).map_err(|error| match error {
+        let default_collation = self.collation.unwrap_or(database_collation);
+        let columns = binding::ddl::bind_columns_with_default(columns, allow_lobs, default_collation).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
         let indexes = bind_inline_indexes(&indexes, &columns)?;
-        Ok(CreateTableElements { columns, indexes })
+        Ok(CreateTableElements { default_collation, columns, indexes })
     }
 }
 

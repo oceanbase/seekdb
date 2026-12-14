@@ -141,6 +141,14 @@ impl DirectorySyncSummary {
     pub fn count(&self) -> u64 {
         self.count
     }
+    /// Add observations from a nested operation which owns its own summary.
+    pub fn extend(&mut self, later: Self) {
+        self.count = self.count.saturating_add(later.count);
+        if self.first.is_none() {
+            self.first = later.first;
+        }
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

@@ -17,12 +17,12 @@ use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
-use transaction::{EffectKind, Engine, StorageEffect, TabletId};
+use transaction::{Engine, StorageEffect, TabletId};
 
-use crate::{Error, TabletStore, metadata::Key};
+use crate::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
 
-pub(crate) fn next_sequence(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
+pub(crate) fn next_sequence(snapshot: &storage_metadata::Snapshot, tablet: TabletId) -> Result<u64, Error> {
     snapshot.get(&Key::Sequence.for_tablet(tablet))?
         .map_or(Ok(1), |bytes| decode_sequence(&bytes))
 }
@@ -72,7 +72,7 @@ impl TabletStore {
 
     fn lock_sequence(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         let shard = tablet.0 as usize % self.sequence_reservations.len();
-        self.sequence_reservations[shard].lock().map_err(|_| kv::Error::Poisoned.into())
+        self.sequence_reservations[shard].lock().map_err(|_| storage_metadata::Error::Poisoned.into())
     }
 
     fn commit_sequence_upper_bound(
@@ -82,8 +82,7 @@ impl TabletStore {
         payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
         payload[8..].copy_from_slice(&end.to_be_bytes());
         self.commit_storage_effect(engine, deadline,
-            StorageEffect { kind: EffectKind::ReserveTabletSequence, payload: &payload },
-            |_| self.apply_sequence_reservation(&payload))
+            StorageEffect { kind: RESERVE_SEQUENCE, payload: &payload })
     }
 
     pub fn apply_sequence_reservation(&self, payload: &[u8]) -> Result<(), Error> {
@@ -94,15 +93,15 @@ impl TabletStore {
             return Err(Error::InvalidExport);
         }
 
-        let mut write = self.store.begin()?;
-        if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
-            let key = Key::Sequence.for_tablet(tablet);
-            let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
-            if reserved > current {
-                write.put(&key, &reserved.to_be_bytes())?;
+        self.tables.update_metadata(&[], |write| {
+            if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+                let key = Key::Sequence.for_tablet(tablet);
+                let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
+                if reserved > current {
+                    write.put(&key, &reserved.to_be_bytes())?;
+                }
             }
-        }
-        write.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 }

@@ -203,23 +203,10 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap(),
         ValueRef::Binary(&[0xff, 0x20])
     );
-    let mut legacy = schema.field(0).metadata().clone();
-    legacy.insert("seekdb.sql.charset", "binary");
-    legacy.insert("seekdb.sql.collation", "binary");
-    let legacy = Arc::new(Schema::new(vec![schema
-        .field(0)
-        .clone()
-        .with_metadata(legacy)]));
-    let imported =
-        Batch::from_arrow(&RecordBatch::try_new(legacy, arrow.columns().to_vec()).unwrap())
-            .unwrap();
-    assert_eq!(
-        imported.column(0).unwrap().get(0).unwrap(),
-        ValueRef::Binary(&[0xff, 0x20])
-    );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
         ("seekdb.sql.charset", "utf8"),
+        ("seekdb.sql.charset", "binary"),
         ("seekdb.sql.collation", "utf8_bin"),
     ] {
         let mut meta = schema.field(0).metadata().clone();

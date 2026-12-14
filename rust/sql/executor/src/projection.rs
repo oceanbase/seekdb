@@ -59,6 +59,51 @@ pub(super) fn needs_row_order<T, I>(mut node: &physical_plan::PhysicalNode<T, I>
     }
 }
 
+// Only the projection nearest the scan and filters below it name table slots.
+// A blocking operator or join in between needs the complete input layout.
+pub(super) fn scan_slots<T, I>(mut node: &physical_plan::PhysicalNode<T, I>) -> Option<Vec<usize>> {
+    use physical_plan::PhysicalNode;
+    let mut selected = None;
+    loop {
+        match node {
+            PhysicalNode::Projection { expressions, .. } => {
+                let mut slots = Vec::new();
+                match expressions {
+                    Projection::Prefix(width) => slots.extend(0..*width),
+                    Projection::Expressions { items, .. } => {
+                        for item in items {
+                            match item {
+                                ProjectionItem::Forward(slot) => slots.push(slot.0),
+                                ProjectionItem::Constant(_) => (),
+                                ProjectionItem::Compute { expr, .. } => {
+                                    expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                                }
+                            }
+                        }
+                    }
+                }
+                selected = Some(slots);
+            }
+            PhysicalNode::Filter { predicates, .. } => {
+                if let Some(slots) = &mut selected {
+                    for expr in predicates {
+                        expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                    }
+                }
+            }
+            PhysicalNode::Scan { .. } => {
+                let mut slots = selected?;
+                slots.sort_unstable();
+                slots.dedup();
+                return Some(slots);
+            }
+            PhysicalNode::IndexNestedLoopJoin(join) => return scan_slots(&join.outer),
+            _ => selected = None,
+        }
+        node = node.unary_input()?;
+    }
+}
+
 fn simple_predicate(expr: &PhysicalExpr) -> bool {
     use PhysicalExprKind::*;
     let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));

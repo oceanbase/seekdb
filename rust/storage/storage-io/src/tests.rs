@@ -255,7 +255,7 @@ fn indices(blocks: &[BlockId]) -> Vec<u64> {
 }
 
 #[test]
-fn allocation_is_fifo_and_returns_short_batches() {
+fn allocation_prefers_lower_offsets_and_returns_short_batches() {
     let directory = Directory::new();
     let owner = directory.open(4, false).finish_marking().unwrap();
     assert_eq!(owner.allocate_many(0).unwrap(), []);
@@ -267,7 +267,7 @@ fn allocation_is_fifo_and_returns_short_batches() {
         owner.release(allocated[0]),
         Err(BlockError::NotAllocated(1))
     ));
-    assert_eq!(indices(&owner.allocate_many(20).unwrap()), [2, 1]);
+    assert_eq!(indices(&owner.allocate_many(20).unwrap()), [1, 2]);
     assert!(matches!(
         owner.release(id(u32::MAX as u64 + 2)),
         Err(BlockError::InvalidBlock(_))
@@ -586,10 +586,10 @@ fn growth_preserves_free_order_and_data() {
     owner.release(first).unwrap();
     owner.grow(BLOCK * 6, SpaceBudget::default()).unwrap();
     let allocated = owner.allocate_many(9).unwrap();
-    assert_eq!(indices(&allocated), [2, 3, 1, 4, 5]);
+    assert_eq!(indices(&allocated), [1, 2, 3, 4, 5]);
     let mut bytes = [0; 4];
     owner
-        .region(allocated[2], 0..BLOCK)
+        .region(allocated[0], 0..BLOCK)
         .unwrap()
         .read_at(&mut bytes, 0)
         .result
@@ -1245,7 +1245,67 @@ fn failed_group_hold_does_not_keep_earlier_blocks() {
     let later = BlockId::new(2, first.generation()).unwrap();
     assert!(matches!(owner.hold(&[data_member(first), data_member(later)]), Err(BlockError::NotAllocated(2))));
     drop(writer);
-    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [2, 1]);
+    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [1, 2]);
+}
+
+#[test]
+fn relocated_suffix_is_bound_to_the_new_allocation() {
+    let directory = Directory::new();
+    let block_size = 16 * BLOCK;
+    let file = UnmarkedBlockFile::open(
+        &directory.path(),
+        BlockConfig {
+            block_size,
+            initial_size: FileSize::Bytes(block_size * 4),
+            direct_io: false,
+            punch_holes: false,
+        },
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    let write = || {
+        let mut writer = BlockObjectWriter::new(
+            &file,
+            GrowthPolicy {
+                max_bytes: 0,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+            BlockKind::Data,
+        )
+        .unwrap();
+        writer.append(&[42; 16000]).unwrap();
+        writer.finish_with_suffix(5000).unwrap()
+    };
+    let hole = write();
+    let source = write();
+    let limit = hole.physical_end();
+    let old = hole.reference().first;
+    let mut stale = vec![0; HEADER_PAGE_SIZE];
+    let tail = 3 * BLOCK..4 * BLOCK;
+    file.region(old, tail.clone())
+        .unwrap()
+        .read_at(&mut stale, 0)
+        .result
+        .unwrap();
+    drop(hole);
+
+    let moved = source.relocate_before(&file, limit).unwrap();
+    let new = moved.reference().first;
+    assert_eq!(old.offset(), new.offset());
+    assert_ne!(old.generation(), new.generation());
+    assert_eq!(moved.read_suffix().unwrap().unwrap(), vec![42; 5000]);
+    file.region(new, tail)
+        .unwrap()
+        .write_at(&stale, 0)
+        .result
+        .unwrap();
+    assert!(matches!(moved.read_suffix(), Err(BlockError::ChecksumMismatch)));
+    assert_eq!(source.read_suffix().unwrap().unwrap(), vec![42; 5000]);
 }
 
 #[test]
@@ -1535,4 +1595,179 @@ fn reopening_ignores_creation_percentage_and_reservation() {
     )
     .unwrap();
     assert_eq!(reopened.snapshot().capacity, BLOCK * 4);
+}
+
+#[test]
+fn suffix_trim_respects_io_leases_and_reopens() {
+    let directory = Directory::new();
+    let file = directory.open(8, false).finish_marking().unwrap();
+    let ids = file.allocate_many(7).unwrap();
+    let read = file.region(ids[5], 0..BLOCK).unwrap();
+    for &id in &ids[1..] {
+        file.release(id).unwrap();
+    }
+    assert_eq!(file.trim_tail(0).unwrap(), BLOCK);
+    drop(read);
+    assert_eq!(file.trim_tail(0).unwrap(), 5 * BLOCK);
+    drop(file);
+    assert_eq!(directory.open(8, false).snapshot().capacity, 2 * BLOCK);
+}
+
+#[test]
+fn packed_objects_recover_and_reuse_coalesced_space() {
+    let dir = Directory::new();
+    let config = BlockConfig {
+        block_size: 16 * BLOCK,
+        initial_size: FileSize::Bytes(32 * BLOCK),
+        direct_io: false,
+        punch_holes: false,
+    };
+    let file = UnmarkedBlockFile::open(
+        &dir.path(),
+        config,
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    let write = |file: &BlockFile, len| {
+        let mut writer =
+            BlockObjectWriter::new(file, growth_policy(32), SpaceBudget::default(), BlockKind::Data).unwrap();
+        writer.append(&vec![42; len]).unwrap();
+        writer.finish().unwrap()
+    };
+    let a = write(&file, 32);
+    let b = write(&file, 4100);
+    let c = write(&file, 16);
+    assert_eq!(file.snapshot().free_blocks, 27);
+    let refs = [a.reference(), b.reference(), c.reference()];
+    drop((a, b, c, file));
+    let mut recovery = UnmarkedBlockFile::open_existing(&dir.path(), config).unwrap();
+    let [a, b, c] = refs.map(|r| recovery.recover_object(r, BlockKind::Data).unwrap());
+    let file = recovery.finish_marking().unwrap();
+    drop((a, b));
+    let d = write(&file, 11000);
+    assert_eq!(d.reference().first.offset(), refs[0].first.offset());
+    assert_ne!(d.reference().first.generation(), refs[0].first.generation());
+    let mut out = [0; 16];
+    c.read_at(0, &mut out).unwrap();
+    assert_eq!(out, [42; 16]);
+}
+
+#[test]
+fn a_batch_pins_fragments_in_stream_order_and_readers_release_independently() {
+    let dir = Directory::new();
+    let file = dir.open(12, false).finish_marking().unwrap();
+    let write = |bytes: &[u8]| {
+        let mut writer = BlockObjectWriter::new(
+            &file,
+            GrowthPolicy {
+                max_bytes: BLOCK * 12,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+            BlockKind::Data,
+        )
+        .unwrap();
+        writer.append(bytes).unwrap();
+        writer.finish().unwrap()
+    };
+    let payload: Vec<_> = (0..9000).map(|i| (i % 251) as u8).collect();
+    let long = write(&payload);
+    let short = write(b"second");
+    let references = [short.reference(), long.reference()];
+    assert!(BlockBatch::pin([&short, &short].into_iter()).is_err());
+    let batch = BlockBatch::pin([&short, &long].into_iter()).unwrap();
+    drop((long, short));
+    assert!(batch.objects().take(references[1]).is_err());
+    let mut reader = batch.objects();
+    let one = reader.take(references[0]).unwrap().open().unwrap();
+    let two = reader.take(references[1]).unwrap().open().unwrap();
+    reader.finish().unwrap();
+    drop(batch);
+    let mut data = [0; 6];
+    one.read_at(0, &mut data).unwrap();
+    assert_eq!(&data, b"second");
+    drop(one);
+    let replacement = write(b"reused");
+    assert_eq!(
+        replacement.reference().first.offset(),
+        references[0].first.offset()
+    );
+    let mut data = vec![0; payload.len()];
+    two.read_at(0, &mut data).unwrap();
+    assert_eq!(data, payload);
+}
+
+#[test]
+fn managed_reservations_and_regions_outlive_independent_publications() {
+    use crate::bitmap::Bitmap;
+    let dir = Directory::new();
+    let mut raw = dir.open(5, false);
+    raw.use_bitmap(0, Default::default(), |_| unreachable!())
+        .unwrap();
+    let file = raw.finish_marking().unwrap();
+    let policy = GrowthPolicy {
+        max_bytes: 5 * BLOCK,
+        next_bytes: 0,
+    };
+    let reserve = || file.allocate_owned(policy, Default::default()).unwrap();
+    let (a, first) = reserve();
+    let (b, second) = reserve();
+    let mut bits = Bitmap::empty();
+    bits.change(2, 3, true).unwrap();
+    file.verify_reservations(&[b]).unwrap();
+    file.install_bitmap(vec![(0, bits.summary(), bits)], &[b]);
+    assert!(file.verify_reservations(&[b]).is_err());
+    assert!(file.verify_reservations(&[a]).is_ok());
+    let io = second.region(b, 0..BLOCK).unwrap();
+    let delayed = io.subregion(0..8).unwrap();
+    drop((io, first, second));
+    assert!(file.pages_in_use(2, 3));
+    assert!(!file.pages_in_use(1, 2));
+    let (c, _hold) = reserve();
+    assert_eq!(c.offset(), a.offset());
+    assert_ne!(c.generation(), a.generation());
+    drop(delayed);
+    assert!(!file.pages_in_use(2, 3));
+    assert_eq!(file.snapshot().free_blocks, 2);
+}
+
+#[test]
+fn stale_bitmap_fill_cannot_overwrite_a_concurrent_selection() {
+    use crate::bitmap::Bitmap;
+    use std::sync::{Arc, Barrier};
+    let dir = Directory::new();
+    let mut raw = dir.open(5, false);
+    let mut base = Bitmap::empty();
+    base.change(1, 2, true).unwrap();
+    let mut current = base.clone();
+    current.change(2, 3, true).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let gate = barrier.clone();
+    raw.use_bitmap(2, [(0, base.summary())].into(), move |_| {
+        gate.wait();
+        gate.wait();
+        Ok(base.clone())
+    })
+    .unwrap();
+    let file = raw.finish_marking().unwrap();
+    std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            file.allocate_owned(
+                GrowthPolicy {
+                    max_bytes: 5 * BLOCK,
+                    next_bytes: 0,
+                },
+                Default::default(),
+            )
+            .unwrap()
+        });
+        barrier.wait();
+        file.install_bitmap(vec![(0, current.summary(), current)], &[]);
+        barrier.wait();
+        assert_eq!(writer.join().unwrap().0.offset(), 3 * BLOCK);
+    });
 }

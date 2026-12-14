@@ -23,10 +23,11 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `optimizer` builds the initial logical tree from the rewritten query. Its dependencies are logical types and SQL types.
 - `codegen` lowers that tree to a `PhysicalPlan` containing the operator root and output layout. It selects access paths and join implementations, assigns physical slots and identifies shared expressions within projections.
 - `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout. Adjacent row operators borrow storage input and produce owned values when a batch crosses the executor boundary.
+- `row-store` opens the main storage engine and uses resolved table descriptors to encode and decode rows, scan primary and secondary keys, and stage row and index mutations in the same statement.
 - `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
 - `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
 
-Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. Build and test with the same direct dependencies in Cargo and Bazel.
+Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. The approved direct dependencies are listed in [the dependency policy](../../../rust/dependencies.txt).
 
 ## Service dependencies
 
@@ -39,11 +40,41 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 - `server/src/session.rs` owns statement dispatch, session variables, and the
   transaction handle. The session supplies catalog and storage access to
   `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
-- `engine-runtime` owns the instance catalog and coordinates storage and WAL.
+- `server/src/rows.rs` looks up table definitions in the statement snapshot and adapts `row-store` reads and writes to the executor interfaces.
+- `server/src/session/ddl.rs` owns DDL execution and its transaction boundary,
+  including the lifecycle lock and online index backfill. It stages SQL
+  metadata changes and storage effects in the same transaction.
+- `native-catalog` owns database, table, and index definitions, relation
+  identity and revision checks, and staging catalog records.
+- `storage-engine` opens the storage directory, recovers WAL, and coordinates
+  tablet creation, retirement, and write fences. It installs storage effects
+  before publishing commits and reclaims retired tablets after the selected
+  checkpoint and snapshot floor cover the retirement.
+- `server/src/storage_maintenance.rs` schedules maintenance and stops its thread
+  on shutdown. Storage policy and progress belong to `storage-engine`.
 
 The old `mysql-service` and `sql-session` paths are documented in the
 [SQL pipeline history](rust-sql-pipeline.md). Archived C++ BUILD files
 reference incompatible bridge targets.
+
+## MVCC reclamation diagnostics TODO
+
+Add a read-only diagnostic that answers these questions:
+
+- What sets the instance read floor? Show the latest committed SCN, the
+  configured history floor, the oldest live snapshot, and the oldest durable
+  snapshot holds. Identify every constraint at the effective floor and show the
+  holder ID where available.
+- Has history compaction reached the target for this tablet? Show the published
+  cutoff, the installed history floor, and the last compaction outcome and
+  number of row versions removed.
+- What happened to the storage space after compaction? Show which superseded
+  blocks are still referenced and distinguish reusable space from disk space
+  returned to the filesystem.
+
+Use the same cutoff calculations as reclamation. A read-only WAL viewer can
+help trace the hold and release records for a snapshot ID. The live floor and
+active holds come from the engine's current state.
 
 ## Where to make a change
 
@@ -64,12 +95,13 @@ When an interface changes, update its consumers together before starting work th
 
 ## Verify a change
 
-Use Cargo to build the smallest crate that owns the changed interface. Use the standalone Bazel build to check production integration.
+Use Cargo to build the smallest crate that owns the changed interface. Build the standalone server with Cargo to check production integration.
 
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
 cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
-./build.py build seekdb //bazel:rust_dependency_check
+python3 rust/check_dependencies.py
+cargo build --locked --release -p server
 ```
 
 For an entry or transport refactor, run the PostgreSQL client tests in

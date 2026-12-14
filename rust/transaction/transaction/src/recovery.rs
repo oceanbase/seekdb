@@ -29,7 +29,16 @@ pub struct ReplayEffectCommit {
     pub version: u64,
     pub effects: Vec<StorageEffect<Vec<u8>>>,
     part: u64,
-    storage_only: bool,
+    reader: Arc<Reader>,
+}
+
+impl ReplayEffectCommit {
+    /// Read earlier committed row versions during installation of this WAL record.
+    pub fn stream_source_rows(
+        &self, tablet: TabletId, lower: u64, through: u64,
+    ) -> Result<crate::CommittedRows> {
+        self.reader.stream_effect_source_rows(self.version, tablet, lower, through)
+    }
 }
 
 struct PartialRedo {
@@ -138,6 +147,11 @@ impl Recovery {
         self.reader.state.read().unwrap().physical_dependencies.keys().copied().collect()
     }
 
+    /// Native tablets required to exist at the current replay position.
+    pub fn live_tablets(&self) -> Vec<TabletId> {
+        self.reader.state.read().unwrap().live_tablets.iter().copied().collect()
+    }
+
     /// Verify coverage against the destination's durably installed tablet roots.
     /// Restore may retry with a fresh view after more physical data arrives.
     pub fn validate_physical_coverage(&mut self, installed: &[crate::TabletPublication]) -> Result<()> {
@@ -188,12 +202,7 @@ impl Recovery {
             return Err(Error::EffectsPending);
         }
         if lsn < self.replay_from {
-            let result = self.apply_storage_prefix(lsn, scn, payload);
-            match result {
-                Ok(()) | Err(Error::EffectsPending) => {}
-                Err(error) => self.fail_replay(error),
-            }
-            return result;
+            return Ok(());
         }
         self.verify_imported_checkpoint()?;
         let result = self.apply_record_inner(lsn, scn, payload);
@@ -228,40 +237,6 @@ impl Recovery {
             .map_err(EffectCommitError::Transaction)
     }
 
-    fn apply_storage_prefix(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
-        if !log::is_effect_commit(payload) {
-            return Ok(());
-        }
-        let (transaction, part, Decoded::CommitEffects(effects)) = log::decode(payload)? else {
-            return Err(Error::InvalidLog);
-        };
-        let effects: Vec<_> = effects
-            .into_iter()
-            .filter(|effect| effect.kind.has_independent_checkpoint())
-            .map(|effect| StorageEffect { kind: effect.kind, payload: effect.payload.to_vec() })
-            .collect();
-        if effects.is_empty() {
-            return Ok(());
-        }
-        if scn == 0
-            || scn > self.checkpoint_scn
-            || self
-                .last_applied
-                .is_some_and(|(last_lsn, last_scn)| lsn <= last_lsn || scn <= last_scn)
-        {
-            return Err(Error::InvalidLog);
-        }
-        self.effect_commit = Some(ReplayEffectCommit {
-            transaction,
-            lsn,
-            version: scn,
-            effects,
-            part,
-            storage_only: true,
-        });
-        Err(Error::EffectsPending)
-    }
-
     fn apply_record_inner(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
         if self
             .last_applied
@@ -271,7 +246,7 @@ impl Recovery {
         {
             return Err(Error::InvalidLog);
         }
-        let (id, part, event) = log::decode(payload)?;
+        let (id, part, event) = log::decode(self.wal.max_log_body_size(), payload)?;
         let mut state = self.reader.state.write().unwrap();
         if let Decoded::RedoChunk(chunk) = event {
             if id.0 > state.reserved_until {
@@ -314,6 +289,10 @@ impl Recovery {
                 || last_part.checked_add(1) != Some(part)
                 || outcome != Outcome::Active
                 || scn <= state.latest_version
+                || effects.iter().any(|effect| {
+                    matches!(effect.snapshot_retention(), Some(log::SnapshotRetention::HoldAt(_, version))
+                        if version.get() < state.checkpoint_read_floor || version.get() >= scn)
+                })
             {
                 return Err(Error::InvalidLog);
             }
@@ -322,6 +301,7 @@ impl Recovery {
                 return Ok(());
             }
             self.effect_commit = Some(ReplayEffectCommit {
+                reader: Arc::clone(&self.reader),
                 transaction: id,
                 lsn,
                 version: scn,
@@ -333,7 +313,6 @@ impl Recovery {
                     })
                     .collect(),
                 part,
-                storage_only: false,
             });
             Err(Error::EffectsPending)
         } else {
@@ -343,15 +322,6 @@ impl Recovery {
 
     pub fn pending_effect_commit(&self) -> Option<&ReplayEffectCommit> {
         self.effect_commit.as_ref()
-    }
-
-    /// Return the source boundary for a pending effect. A storage-only replay
-    /// already has the row coverage established by the original publication.
-    pub fn effect_source_version(&self, lsn: u64) -> Result<Option<u64>> {
-        self.check_replay()?;
-        let commit = self.effect_commit.as_ref().filter(|commit| commit.lsn == lsn)
-            .ok_or(Error::InvalidHandle)?;
-        Ok((!commit.storage_only).then(|| self.reader.state.read().unwrap().latest_version))
     }
 
     /// Export the source versions needed to install the pending effect on this replica.
@@ -374,7 +344,7 @@ impl Recovery {
         self.check_replay()?;
         let effect = self.effect_commit.as_ref().filter(|effect| effect.lsn == lsn)
             .ok_or(Error::InvalidHandle)?;
-        self.reader.stream_effect_source_rows(effect.version, tablet, lower, through)
+        effect.stream_source_rows(tablet, lower, through)
     }
 
     pub fn effect_source_snapshot(&self, lsn: u64, version: u64) -> Result<crate::Snapshot> {
@@ -396,13 +366,11 @@ impl Recovery {
             .filter(|commit| commit.lsn == lsn)
             .ok_or(Error::InvalidHandle)?;
         let version = commit.version;
-        if !commit.storage_only {
-            // Admission validated the decision before exposing any effects. No
-            // subsequent record can change the transaction until this acknowledgement.
-            self.reader.state.write().unwrap().apply_decision(
-                commit.transaction, commit.part, Decision::Commit, version, &commit.effects,
-            );
-        }
+        // Admission validated the decision before exposing any effects. No
+        // subsequent record can change the transaction until acknowledgement.
+        self.reader.state.write().unwrap().apply_decision(
+            commit.transaction, commit.part, Decision::Commit, version, &commit.effects,
+        );
         self.effect_commit = None;
         self.last_applied = Some((lsn, version));
         Ok(())
@@ -458,6 +426,10 @@ impl Recovery {
     fn fail_replay(&mut self, error: Error) {
         self.replay_error = Some(error);
         self.reader.fence();
+    }
+
+    pub fn reader(&self) -> &Arc<Reader> {
+        &self.reader
     }
 
     pub fn pending_row_outcome(&self, transaction: TxId, sequence: u64) -> Result<Outcome> {
@@ -518,19 +490,10 @@ impl Recovery {
         if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
-        if sealed_lsn < bounds.retained_lsn || sealed_lsn > bounds.durable_end_lsn {
+        if sealed_lsn < bounds.retained_lsn || sealed_lsn != bounds.durable_end_lsn {
             return Err(Error::ReplayIncomplete);
         }
-        let mut cursor = self.wal.cursor(sealed_lsn, false);
-        loop {
-            match cursor.next(bounds.durable_end_scn).map_err(Error::Wal)? {
-                Next::Entry
-                    if cursor.end_lsn() <= bounds.durable_end_lsn
-                        && log::is_primary_metadata(cursor.payload()) => {}
-                Next::End => return Ok(()),
-                _ => return Err(Error::ReplayIncomplete),
-            }
-        }
+        Ok(())
     }
 
     /// The coordinator calls this after the primary role is durable and ID

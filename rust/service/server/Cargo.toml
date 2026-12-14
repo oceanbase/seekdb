@@ -9,8 +9,11 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+kv = { workspace = true }
+storage-metadata = { workspace = true }
 variables = { workspace = true }
-engine-runtime = { workspace = true }
+storage-engine = { workspace = true }
+native-catalog = { workspace = true }
 libc = "0.2"
 parser = { workspace = true }
 async-trait = "0.1"
@@ -26,6 +29,7 @@ catalog-metadata = { workspace = true }
 executor = { workspace = true }
 fulltext = { workspace = true }
 physical-plan = { workspace = true }
+row-store = { workspace = true }
 row-data = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
@@ -33,3 +37,4 @@ tablet-storage = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+wal = { workspace = true }

@@ -25,6 +25,13 @@ use crate::ast::{
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
 
+/// CHAR can omit USING to construct bytes. CONVERT always names an encoding.
+pub struct CharsetFunction<'a> {
+    pub function: StringEditFunction,
+    pub values: &'a [Node],
+    pub charset: Option<&'a [u8]>,
+}
+
 /// A borrowed expression in the parsed SQL syntax tree.
 #[derive(Clone, Copy)]
 pub struct AstExpr<'a>(pub(crate) &'a Node);
@@ -519,7 +526,7 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn charset_function(&self) -> Option<(StringEditFunction, &[Node], Option<&[u8]>)> {
+    pub fn charset_function(&self) -> Option<CharsetFunction<'_>> {
         let (name, arguments) = self.unqualified_function()?;
         let (charset, values) = arguments.split_last()?;
         let function = if name.eq_ignore_ascii_case("char") && !values.is_empty() {
@@ -534,7 +541,7 @@ impl Node {
         } else {
             Some(charset.function_charset()?)
         };
-        Some((function, values, charset))
+        Some(CharsetFunction { function, values, charset })
     }
 
     fn function_charset(&self) -> Option<&[u8]> {

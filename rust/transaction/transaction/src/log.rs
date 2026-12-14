@@ -19,22 +19,8 @@ use wal::MAX_LOG_BODY_SIZE;
 
 use crate::{txn::Decision, Dml, Error, Mutation, Result, RowData, TabletId, TxId};
 
-const MAGIC: [u8; 4] = *b"TXN2";
-// ObLogBaseHeader consists of the version, service type, replay flags, and
-// replay hint in big-endian order. A common hint keeps these records ordered
-// in one replay queue. Barriers on other services still apply.
-const LOG_BASE_HEADER: [u8; 16] = [
-    0, 1, // version
-    0, 64, // RUST_TRANS_SERVICE_LOG_BASE_TYPE
-    0, 0, 0, 0, // replay flags
-    0, 0, 0, 0, 0, 0, 0, 0, // replay hint
-];
-const PRE_REPLAY_BARRIER_HEADER: [u8; 16] = {
-    let mut header = LOG_BASE_HEADER;
-    header[4] = 1 << 6; // NEED_PRE_REPLAY_BARRIER_FLAG in ObLogBaseHeader
-    header
-};
-const HEADER_LEN: usize = LOG_BASE_HEADER.len() + MAGIC.len() + 1 + 8 + 8;
+const MAGIC: [u8; 4] = *b"TXN1";
+const HEADER_LEN: usize = MAGIC.len() + 1 + 2 * size_of::<u64>();
 const REDO_DELETE_FLAG: u64 = 1 << 31;
 const REDO: u8 = 0;
 const REDO_WITH_DML: u8 = 6;
@@ -44,10 +30,13 @@ const BRANCH_UNDO: u8 = 9;
 const HISTORY_FLOOR: u8 = 10;
 const REDO_CHUNK: u8 = 11;
 const REDO_CHUNK_HEADER_LEN: usize = HEADER_LEN + 2 * size_of::<u64>() + 2 * size_of::<u32>();
-pub(crate) const REDO_CHUNK_SIZE: usize = MAX_LOG_BODY_SIZE - REDO_CHUNK_HEADER_LEN;
+pub(crate) fn redo_chunk_size(max_body: usize) -> usize {
+    max_body - REDO_CHUNK_HEADER_LEN
+}
 const MAX_SINGLE_ROW_REDO_SIZE: usize = 128 * 1024 * 1024;
-pub(crate) const MAX_BRANCH_UNDO_RANGES: usize =
-    (MAX_LOG_BODY_SIZE - HEADER_LEN - size_of::<u32>()) / (2 * size_of::<u64>());
+pub(crate) fn max_branch_undo_ranges(max_body: usize) -> usize {
+    (max_body - HEADER_LEN - size_of::<u32>()) / (2 * size_of::<u64>())
+}
 #[cfg(test)]
 const REDO_HEADER_LEN: usize = HEADER_LEN + 2 * size_of::<u64>() + size_of::<u32>();
 
@@ -110,61 +99,72 @@ pub(crate) fn redo_prefix(rows: &[Mutation<'_>]) -> usize {
 }
 
 pub(crate) fn is_transaction_record(payload: &[u8]) -> bool {
-    payload.get(2..4) == Some(&LOG_BASE_HEADER[2..4])
+    payload.starts_with(&MAGIC)
 }
 
-fn service_type(payload: &[u8]) -> Option<u16> {
-    let tag = payload.get(2..4)?;
-    Some(u16::from_be_bytes([tag[0], tag[1]]))
-}
+/// Wire identifier for an operation interpreted by the storage installer.
+/// Tags from 8 through 127 are reserved for these operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalEffectId(u8);
 
-pub(crate) fn is_primary_metadata(payload: &[u8]) -> bool {
-    const TIMESTAMP: u16 = 7;
-    const TRANS_ID: u16 = 8;
-    payload.len() >= LOG_BASE_HEADER.len()
-        && payload[..2] == LOG_BASE_HEADER[..2]
-        && matches!(service_type(payload), Some(TIMESTAMP | TRANS_ID))
+impl ExternalEffectId {
+    pub const fn new(tag: u8) -> Option<Self> {
+        if tag >= 8 && tag <= 127 { Some(Self(tag)) } else { None }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
 }
 
 /// Operation the storage coordinator installs at a durable commit version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum EffectKind {
-    CreateTablets = 1,
+    CreateTablets,
     /// Classifies a commit for Change Stream. It has no physical installation.
-    DdlSignal = 2,
-    DropTablets = 3,
+    DdlSignal,
+    DropTablets,
     /// Prevent older write schemas from modifying the specified Tablets.
-    WriteSchema = 4,
-    SnapshotRetention = 5,
-    /// DDL merge metadata with an independent Tablet checkpoint.
-    CompleteTabletDdl = 6,
-    WriteReservation = 7,
-    TabletBinding = 8,
-    ForkTabletMetadata = 9,
-    ObjectLocks = 10,
-    CreateForkTablets = 11,
-    TruncateIndex = 12,
-    CreateNativeTablets = 13,
-    StageTabletBackfill = 14,
-    FinishTabletBackfill = 15,
-    ReserveTabletSequence = 16,
+    WriteSchema,
+    SnapshotRetention,
+    WriteReservation,
+    ObjectLocks,
+    /// The installer validates and applies the opaque payload before publication.
+    External(ExternalEffectId),
 }
 
 impl EffectKind {
-    /// Tablet metadata can require replay even before the Rust image boundary.
-    pub(crate) fn has_independent_checkpoint(self) -> bool {
-        matches!(self, Self::CompleteTabletDdl | Self::TabletBinding | Self::ForkTabletMetadata | Self::TruncateIndex)
+    fn tag(self) -> u8 {
+        match self {
+            Self::CreateTablets => 1,
+            Self::DdlSignal => 2,
+            Self::DropTablets => 3,
+            Self::WriteSchema => 4,
+            Self::SnapshotRetention => 5,
+            Self::WriteReservation => 6,
+            Self::ObjectLocks => 7,
+            Self::External(id) => id.get(),
+        }
+    }
+
+    fn from_tag(tag: u8) -> Option<Self> {
+        Some(match tag {
+            1 => Self::CreateTablets,
+            2 => Self::DdlSignal,
+            3 => Self::DropTablets,
+            4 => Self::WriteSchema,
+            5 => Self::SnapshotRetention,
+            6 => Self::WriteReservation,
+            7 => Self::ObjectLocks,
+            tag => Self::External(ExternalEffectId::new(tag)?),
+        })
     }
 
     pub(crate) fn accepts(self, payload: &[u8]) -> bool {
         match self {
-            Self::CreateTablets | Self::CompleteTabletDdl | Self::TabletBinding
-            | Self::ForkTabletMetadata | Self::CreateForkTablets | Self::TruncateIndex
-            | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
-            Self::ReserveTabletSequence => payload.len() == 16,
+            Self::External(_) => true,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
-            Self::DropTablets | Self::CreateNativeTablets => valid_tablet_ids(payload),
+            Self::DropTablets | Self::CreateTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
             Self::SnapshotRetention => decode_snapshot_retention(payload).is_some(),
             Self::WriteReservation => decode_write_reservation(payload).is_some(),
@@ -179,26 +179,35 @@ impl EffectKind {
 pub(crate) enum SnapshotRetention {
     Hold(crate::SnapshotId),
     Release(crate::SnapshotId),
+    HoldAt(crate::SnapshotId, NonZeroU64),
 }
 
 impl SnapshotRetention {
-    pub(crate) fn encode(self) -> StorageEffect<[u8; 9]> {
-        let (id, tag) = match self {
-            Self::Hold(id) => (id, 0),
-            Self::Release(id) => (id, 1),
+    pub(crate) fn encode(self, buffer: &mut [u8; 17]) -> StorageEffect<&[u8]> {
+        let (id, len, tag) = match self {
+            Self::Hold(id) => (id, 9, 0),
+            Self::Release(id) => (id, 9, 1),
+            Self::HoldAt(id, version) => {
+                buffer[8..16].copy_from_slice(&version.get().to_le_bytes());
+                (id, 17, 2)
+            }
         };
-        let mut payload = [tag; 9];
-        payload[..8].copy_from_slice(&id.0.get().to_le_bytes());
-        StorageEffect { kind: EffectKind::SnapshotRetention, payload }
+        buffer[..8].copy_from_slice(&id.0.get().to_le_bytes());
+        buffer[len - 1] = tag;
+        StorageEffect { kind: EffectKind::SnapshotRetention, payload: &buffer[..len] }
     }
 }
 
 fn decode_snapshot_retention(payload: &[u8]) -> Option<SnapshotRetention> {
     let (tag, bytes) = payload.split_last()?;
-    let id = crate::SnapshotId(NonZeroU64::new(u64::from_le_bytes(bytes.try_into().ok()?))?);
-    match tag {
-        0 => Some(SnapshotRetention::Hold(id)),
-        1 => Some(SnapshotRetention::Release(id)),
+    let (id, version) = bytes.split_first_chunk::<8>()?;
+    let id = crate::SnapshotId(NonZeroU64::new(u64::from_le_bytes(*id))?);
+    match (*tag, version) {
+        (0, []) => Some(SnapshotRetention::Hold(id)),
+        (1, []) => Some(SnapshotRetention::Release(id)),
+        (2, version) => Some(SnapshotRetention::HoldAt(
+            id, NonZeroU64::new(u64::from_le_bytes(version.try_into().ok()?))?,
+        )),
         _ => None,
     }
 }
@@ -260,8 +269,8 @@ impl<T: AsRef<[u8]>> StorageEffect<T> {
         matches!(self.kind, EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
     }
 
-    pub fn created_native_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
-        if self.kind != EffectKind::CreateNativeTablets {
+    pub fn created_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
+        if self.kind != EffectKind::CreateTablets {
             return None;
         }
         let ids = self.payload.as_ref();
@@ -306,12 +315,12 @@ pub(crate) struct EffectBatch {
 }
 
 impl EffectBatch {
-    pub fn push(&mut self, effect: StorageEffect<&[u8]>) -> Result<()> {
+    pub fn push(&mut self, max_body: usize, effect: StorageEffect<&[u8]>) -> Result<()> {
         let bytes = self
             .bytes
             .saturating_add(EFFECT_HEADER_LEN)
             .saturating_add(effect.payload.len());
-        if !effect.kind.accepts(effect.payload) || bytes > MAX_LOG_BODY_SIZE - HEADER_LEN - EFFECT_COUNT_LEN {
+        if !effect.kind.accepts(effect.payload) || bytes > max_body - HEADER_LEN - EFFECT_COUNT_LEN {
             return Err(Error::InvalidBatch);
         }
         self.effects.push(StorageEffect {
@@ -362,10 +371,11 @@ pub(crate) struct RedoChunk<'a> {
 }
 
 impl RedoChunk<'_> {
-    fn is_valid(&self) -> bool {
-        self.first > 0 && (MAX_LOG_BODY_SIZE + 1..=MAX_SINGLE_ROW_REDO_SIZE).contains(&self.total)
-            && self.offset < self.total && self.offset % REDO_CHUNK_SIZE == 0
-            && self.bytes.len() == REDO_CHUNK_SIZE.min(self.total - self.offset)
+    fn is_valid(&self, max_body: usize) -> bool {
+        let chunk = redo_chunk_size(max_body);
+        self.first > 0 && (max_body + 1..=MAX_SINGLE_ROW_REDO_SIZE).contains(&self.total)
+            && self.offset < self.total && self.offset.is_multiple_of(chunk)
+            && self.bytes.len() == chunk.min(self.total - self.offset)
     }
 
     pub(crate) fn is_last(&self) -> bool {
@@ -378,6 +388,7 @@ pub(crate) struct RedoAssembly {
     first: u64,
     total: usize,
     offset: usize,
+    pub(crate) through: u64,
 }
 
 impl RedoAssembly {
@@ -385,7 +396,23 @@ impl RedoAssembly {
         if chunk.offset != 0 {
             return Err(Error::InvalidLog);
         }
-        Ok(Self { tablet: chunk.tablet, first: chunk.first, total: chunk.total, offset: 0 })
+        // The first fragment contains the logical redo header. Change Stream
+        // can track the entire batch's sequence without retaining its values.
+        if !chunk.bytes.starts_with(&MAGIC)
+            || !matches!(chunk.bytes.get(REDO_TAG_OFFSET).copied(), Some(REDO | REDO_WITH_DML))
+        {
+            return Err(Error::InvalidLog);
+        }
+        let mut fields = Decoder(chunk.bytes.get(HEADER_LEN..REDO_ROWS_OFFSET).ok_or(Error::InvalidLog)?);
+        if fields.u64()? != chunk.tablet.0 || fields.u64()? != chunk.first {
+            return Err(Error::InvalidLog);
+        }
+        let count = fields.u32()? as usize;
+        if count == 0 || count > (chunk.total - REDO_ROWS_OFFSET) / 9 || (count > 1 && chunk.total > MAX_LOG_BODY_SIZE) {
+            return Err(Error::InvalidLog);
+        }
+        let through = chunk.first.checked_add(count as u64 - 1).ok_or(Error::InvalidLog)?;
+        Ok(Self { tablet: chunk.tablet, first: chunk.first, total: chunk.total, offset: 0, through })
     }
 
     pub(crate) fn append(&mut self, chunk: RedoChunk<'_>) -> Result<()> {
@@ -418,7 +445,7 @@ pub(crate) enum Event<'a> {
     HistoryFloor(u64),
 }
 
-const REDO_TAG_OFFSET: usize = LOG_BASE_HEADER.len() + MAGIC.len();
+const REDO_TAG_OFFSET: usize = MAGIC.len();
 const REDO_ROW_COUNT_OFFSET: usize = HEADER_LEN + 2 * size_of::<u64>();
 const REDO_ROWS_OFFSET: usize = REDO_ROW_COUNT_OFFSET + size_of::<u32>();
 
@@ -543,7 +570,7 @@ impl RedoBuffer {
     }
 }
 
-pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
+pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
     let redo_limit = match event {
         Event::Redo { rows, .. } if rows.len() == 1 => MAX_SINGLE_ROW_REDO_SIZE,
         _ => MAX_LOG_BODY_SIZE,
@@ -561,11 +588,6 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         _ => HEADER_LEN,
     };
     let mut data = Vec::with_capacity(capacity);
-    let needs_pre_barrier = matches!(
-        event,
-        Event::CommitEffects(effects) if effects.effects.iter().any(|effect| effect.kind.has_independent_checkpoint())
-    );
-    data.extend(if needs_pre_barrier { PRE_REPLAY_BARRIER_HEADER } else { LOG_BASE_HEADER });
     data.extend(MAGIC);
     let tag = match event {
         Event::Redo { rows, .. } if rows.iter().any(|row| row.dml.is_some()) => REDO_WITH_DML,
@@ -629,7 +651,7 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
             }
         }
         Event::RedoChunk(chunk) => {
-            if !chunk.is_valid() {
+            if !chunk.is_valid(max_body) {
                 return Err(Error::InvalidBatch);
             }
             data.extend(chunk.tablet.0.to_le_bytes());
@@ -643,7 +665,7 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
             data.extend(through.to_le_bytes());
         }
         Event::BranchUndo(ranges) => {
-            if ranges.is_empty() || ranges.len() > MAX_BRANCH_UNDO_RANGES {
+            if ranges.is_empty() || ranges.len() > max_branch_undo_ranges(max_body) {
                 return Err(Error::InvalidBatch);
             }
             data.extend((ranges.len() as u32).to_le_bytes());
@@ -659,10 +681,13 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         }
         Event::ReserveIds(through) | Event::HistoryFloor(through) => data.extend(through.to_le_bytes()),
         Event::CommitEffects(effects) => {
+            if HEADER_LEN + EFFECT_COUNT_LEN + effects.bytes > max_body {
+                return Err(Error::InvalidBatch);
+            }
             data.reserve(EFFECT_COUNT_LEN + effects.bytes);
             data.extend((effects.len() as u32).to_le_bytes());
             for effect in &effects.effects {
-                data.push(effect.kind as u8);
+                data.push(effect.kind.tag());
                 data.extend((effect.payload.len() as u32).to_le_bytes());
                 data.extend(effect.payload.as_ref());
             }
@@ -691,8 +716,8 @@ pub(crate) enum Decoded<'a> {
     HistoryFloor(u64),
 }
 
-pub(crate) fn decode(data: &[u8]) -> Result<(TxId, u64, Decoded<'_>)> {
-    decode_record(data, MAX_LOG_BODY_SIZE)
+pub(crate) fn decode(max_body: usize, data: &[u8]) -> Result<(TxId, u64, Decoded<'_>)> {
+    decode_record(data, max_body)
 }
 
 pub(crate) fn decode_joined_redo<'a>(
@@ -701,7 +726,7 @@ pub(crate) fn decode_joined_redo<'a>(
     let (id, part, event) = decode_record(data, MAX_SINGLE_ROW_REDO_SIZE)?;
     if id != expected_id || part != expected_part || data.len() != chunk.total
         || !matches!(&event, Decoded::Redo { tablet, first, rows }
-            if *tablet == chunk.tablet && *first == chunk.first && rows.len() == 1)
+            if *tablet == chunk.tablet && *first == chunk.first && (rows.len() == 1 || data.len() <= MAX_LOG_BODY_SIZE))
     {
         return Err(Error::InvalidLog);
     }
@@ -713,17 +738,12 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
         return Err(Error::InvalidLog);
     }
     let mut data = Decoder(data);
-    let header = data.take(LOG_BASE_HEADER.len())?;
-    let has_pre_barrier = header == PRE_REPLAY_BARRIER_HEADER;
-    if (header != LOG_BASE_HEADER && !has_pre_barrier) || data.take(MAGIC.len())? != MAGIC {
+    if data.take(MAGIC.len())? != MAGIC {
         return Err(Error::InvalidLog);
     }
     let tag = data.take(1)?[0];
     let id = TxId(data.u64()?);
     let part = data.u64()?;
-    if has_pre_barrier && tag != COMMIT_EFFECTS {
-        return Err(Error::InvalidLog);
-    }
     let stream_record = matches!(tag, 5 | FREEZE_BOUNDARY | HISTORY_FLOOR);
     if (stream_record && (id.0 != 0 || part != 0)) || (!stream_record && (id.0 == 0 || part == 0)) {
         return Err(Error::InvalidLog);
@@ -775,7 +795,7 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                 offset: data.u32()? as usize,
                 bytes: data.take(data.0.len())?,
             };
-            if !chunk.is_valid() {
+            if !chunk.is_valid(size_limit) {
                 return Err(Error::InvalidLog);
             }
             Decoded::RedoChunk(chunk)
@@ -808,39 +828,18 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
         HISTORY_FLOOR => Decoded::HistoryFloor(data.u64()?),
         COMMIT_EFFECTS => {
             let count = data.u32()? as usize;
-            if count == 0 || count > data.0.len() / (EFFECT_HEADER_LEN + 1) {
+            if count == 0 || count > data.0.len() / EFFECT_HEADER_LEN {
                 return Err(Error::InvalidLog);
             }
             let mut effects = Vec::with_capacity(count);
             for _ in 0..count {
-                let kind = match data.take(1)?[0] {
-                    1 => EffectKind::CreateTablets,
-                    2 => EffectKind::DdlSignal,
-                    3 => EffectKind::DropTablets,
-                    4 => EffectKind::WriteSchema,
-                    5 => EffectKind::SnapshotRetention,
-                    6 => EffectKind::CompleteTabletDdl,
-                    7 => EffectKind::WriteReservation,
-                    8 => EffectKind::TabletBinding,
-                    9 => EffectKind::ForkTabletMetadata,
-                    10 => EffectKind::ObjectLocks,
-                    11 => EffectKind::CreateForkTablets,
-                    12 => EffectKind::TruncateIndex,
-                    13 => EffectKind::CreateNativeTablets,
-                    14 => EffectKind::StageTabletBackfill,
-                    15 => EffectKind::FinishTabletBackfill,
-                    16 => EffectKind::ReserveTabletSequence,
-                    _ => return Err(Error::InvalidLog),
-                };
+                let kind = EffectKind::from_tag(data.take(1)?[0]).ok_or(Error::InvalidLog)?;
                 let len = data.u32()? as usize;
                 let payload = data.take(len)?;
                 if !kind.accepts(payload) {
                     return Err(Error::InvalidLog);
                 }
                 effects.push(StorageEffect { kind, payload });
-            }
-            if has_pre_barrier != effects.iter().any(|effect| effect.kind.has_independent_checkpoint()) {
-                return Err(Error::InvalidLog);
             }
             Decoded::CommitEffects(effects)
         }
@@ -852,21 +851,18 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
     Ok((id, part, event))
 }
 
-pub(crate) fn is_effect_commit(record: &[u8]) -> bool {
-    record.get(LOG_BASE_HEADER.len() + MAGIC.len()) == Some(&COMMIT_EFFECTS)
+fn is_effect_commit(record: &[u8]) -> bool {
+    record.get(MAGIC.len()) == Some(&COMMIT_EFFECTS)
 }
 
-pub(crate) fn committed_schema_version(record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
-    if record.len() < HEADER_LEN
-        || !(record.starts_with(&LOG_BASE_HEADER) || record.starts_with(&PRE_REPLAY_BARRIER_HEADER))
-        || !record[LOG_BASE_HEADER.len()..].starts_with(&MAGIC)
-    {
+pub(crate) fn committed_schema_version(max_body: usize, record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
+    if record.len() < HEADER_LEN || !is_transaction_record(record) {
         return Err(Error::InvalidLog);
     }
     if !is_effect_commit(record) {
         return Ok(None);
     }
-    let (id, _, Decoded::CommitEffects(effects)) = decode(record)? else {
+    let (id, _, Decoded::CommitEffects(effects)) = decode(max_body, record)? else {
         return Err(Error::InvalidLog);
     };
     Ok(max_schema_version(&effects).map(|version| (id, version)))

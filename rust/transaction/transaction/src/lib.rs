@@ -14,7 +14,7 @@
 
 mod change_stream;
 mod checkpoint;
-mod column_row;
+use storage_row as column_row;
 mod log;
 mod mvcc;
 mod recovery;
@@ -25,9 +25,9 @@ pub use change_stream::{
     ChangedRow, CommittedChanges, NetChanges,
 };
 pub use checkpoint::{
-    Checkpoint, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
+    Checkpoint, CheckpointRecords, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
 };
-pub use log::{EffectKind, StorageEffect};
+pub use log::{EffectKind, ExternalEffectId, StorageEffect};
 pub use mvcc::{
     Dml, FrozenRowVersion, FrozenTabletData, FrozenTabletRow, Mutation, PhysicalRowVersion, PointChange, RowData,
     RowSource, ScanChange, ScanRange, TabletId, VisibleVersion,
@@ -36,8 +36,8 @@ pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     BaseRow, CommitProgress, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
-    ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
-    Snapshot, SnapshotId, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
+    ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, PhysicalTxPin, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
+    Snapshot, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };
 
 #[cfg(test)]
@@ -59,8 +59,7 @@ pub fn visit_column_row<'a>(
     mut visit: impl FnMut(u32, Option<&'a [u8]>),
 ) -> Result<()> {
     let mut fields = column_row::Fields::new(row).ok_or(Error::InvalidBatch)?;
-    while let Some((id, field)) = fields.next().ok_or(Error::InvalidBatch)? {
-        let bytes = if field[4..8] == [0; 4] { None } else { Some(&field[8..]) };
+    while let Some((id, bytes)) = fields.next_value().ok_or(Error::InvalidBatch)? {
         visit(id, bytes);
     }
     Ok(())

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::format::{Error, Result};
+use crate::format::{Error, Result, SegmentSize};
 use crate::stream::{directory_is_empty, sync_directory, BaseInfo, Stream};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,15 @@ impl Env {
     }
 
     pub fn create(&self, base: BaseInfo, ref_scn: u64) -> Result<Stream> {
+        self.create_with_segment_size(base, ref_scn, SegmentSize::Standard)
+    }
+
+    pub fn create_with_segment_size(
+        &self,
+        base: BaseInfo,
+        ref_scn: u64,
+        segment: SegmentSize,
+    ) -> Result<Stream> {
         let mut state = self.lock()?;
         if !state.running {
             return Err(Error::Closed);
@@ -96,7 +105,7 @@ impl Env {
         if !directory_is_empty(&directory)? {
             return Err(Error::Duplicate);
         }
-        let stream = match Stream::create(&directory, base, ref_scn) {
+        let stream = match Stream::create_with_segment_size(&directory, base, ref_scn, segment) {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = clear_directory(&directory);
