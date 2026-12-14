@@ -52,10 +52,11 @@ impl SqlType {
     }
 }
 
-/// Opaque within its owning table. Built-in type numbers are shared by all plans.
+/// A reference to a complete declaration in a plan's type table.
+/// Only built-in handles can be resolved across plans.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
-pub struct SqlTypeId(u32);
+pub struct TypeHandle(u32);
 
 const BUILTINS: &[SqlType] = &[
     SqlType::Null,
@@ -77,9 +78,9 @@ pub struct TypeTable {
 }
 
 impl TypeTable {
-    pub fn intern(&mut self, ty: SqlType) -> Option<SqlTypeId> {
+    pub fn intern(&mut self, ty: SqlType) -> Option<TypeHandle> {
         if let Some(i) = BUILTINS.iter().position(|t| *t == ty) {
-            return Some(SqlTypeId(i as u32));
+            return Some(TypeHandle(i as u32));
         }
         let index = self
             .declarations
@@ -90,10 +91,10 @@ impl TypeTable {
         if index == self.declarations.len() {
             self.declarations.push(ty);
         }
-        Some(SqlTypeId(id))
+        Some(TypeHandle(id))
     }
 
-    pub fn get(&self, id: SqlTypeId) -> Option<SqlType> {
+    pub fn get(&self, id: TypeHandle) -> Option<SqlType> {
         let i = id.0 as usize;
         BUILTINS
             .get(i)

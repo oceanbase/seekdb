@@ -36,7 +36,7 @@ pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
-    PhysicalType, SqlType, SqlTypeId, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    PhysicalType, SqlType, TypeHandle, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.

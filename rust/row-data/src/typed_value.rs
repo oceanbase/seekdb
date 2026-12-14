@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{Value, ValueRef};
-use sql_types::SqlTypeId;
+use sql_types::TypeHandle;
 use std::sync::Arc;
 
 /// An independently typed scalar in a compiled expression. The owner retains
@@ -24,21 +24,21 @@ pub struct TypedValue(Repr);
 #[derive(Clone, Debug)]
 #[repr(u8)]
 enum Repr {
-    Null(SqlTypeId),
-    Signed(SqlTypeId, i64),
-    Unsigned(SqlTypeId, u64),
-    Float32(SqlTypeId, f32),
-    Float64(SqlTypeId, f64),
+    Null(TypeHandle),
+    Signed(TypeHandle, i64),
+    Unsigned(TypeHandle, u64),
+    Float32(TypeHandle, f32),
+    Float64(TypeHandle, f64),
     Short {
         len: u8,
         data: [u8; 10],
-        ty: SqlTypeId,
+        ty: TypeHandle,
     },
-    Shared(SqlTypeId, Arc<Value>),
+    Shared(TypeHandle, Arc<Value>),
 }
 
 impl TypedValue {
-    pub fn new(ty: SqlTypeId, value: Value) -> Self {
+    pub fn new(ty: TypeHandle, value: Value) -> Self {
         Self(match value {
             Value::Null => Repr::Null(ty),
             Value::Signed(x) => Repr::Signed(ty, x),
@@ -58,7 +58,7 @@ impl TypedValue {
         })
     }
 
-    pub fn type_id(&self) -> SqlTypeId {
+    pub fn type_handle(&self) -> TypeHandle {
         match self.0 {
             Repr::Null(ty)
             | Repr::Signed(ty, _)

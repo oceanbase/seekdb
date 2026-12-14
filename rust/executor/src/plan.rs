@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlTypeId, TypeTable, TypedValue};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, TypeHandle, TypeTable, TypedValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -100,7 +100,7 @@ pub enum Projection {
 pub enum ProjectionItem {
     Forward(InputSlot),
     Constant(TypedValue),
-    Compute { expr: Arc<PhysicalExpr>, result_type: SqlTypeId, nullable: bool },
+    Compute { expr: Arc<PhysicalExpr>, result_type: TypeHandle, nullable: bool },
 }
 
 impl Projection {

@@ -112,10 +112,10 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let id = types.intern(bigint).unwrap();
     let value = TypedValue::new(id, Value::Signed(-7));
-    assert_eq!(types.get(value.type_id()), Some(bigint));
+    assert_eq!(types.get(value.type_handle()), Some(bigint));
     assert_eq!(value.as_ref(), ValueRef::Signed(-7));
     let null = TypedValue::new(id, Value::Null);
-    assert_eq!(null.type_id(), value.type_id());
+    assert_eq!(null.type_handle(), value.type_handle());
     assert_eq!(null.as_ref(), ValueRef::Null);
     #[cfg(target_pointer_width = "64")]
     assert_eq!(size_of::<TypedValue>(), 16);
