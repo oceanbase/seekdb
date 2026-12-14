@@ -119,8 +119,6 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 pub struct BindingContext<'a> {
     pub(crate) native_parallel_hint: bool,
     defer_predicate_rewrite: bool,
-    pub decimal_literals: bool,
-    pub mysql_dates: bool,
     pub sql_auto_is_null: bool,
     pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub view_definitions: Option<&'a ViewDefinitions>,
@@ -173,8 +171,6 @@ impl Default for BindingContext<'_> {
         Self {
             native_parallel_hint: false,
             defer_predicate_rewrite: false,
-            decimal_literals: false,
-            mysql_dates: false,
             sql_auto_is_null: false,
             temporal_converter: None,
             view_definitions: None,

@@ -17,7 +17,7 @@ use parser::{Node, NodeKind, expression::StringEditFunction};
 use crate::{
     ColumnType, BoundExpr, BindingContext,
     scalar::encoding_input_width,
-    types::{ScalarType, BINARY_COLLATION},
+    types::{LogicalTypeId, BINARY_COLLATION},
 };
 
 // The weight transform consumes these flag bits in the character set runtime.
@@ -146,7 +146,7 @@ impl WeightString {
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
         Some(ColumnType {
-            scalar: ScalarType::Varchar,
+            scalar: LogicalTypeId::Varchar,
             nullable: true,
             precision: -1,
             scale: -1,
@@ -159,9 +159,9 @@ impl WeightString {
 
 fn temporal_width(column_type: ColumnType) -> Option<u64> {
     let base = match column_type.scalar {
-        ScalarType::Date | ScalarType::MysqlDate => return Some(10),
-        ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp => 19,
-        ScalarType::Time => 10,
+        LogicalTypeId::Date => return Some(10),
+        LogicalTypeId::DateTime | LogicalTypeId::Timestamp => 19,
+        LogicalTypeId::Time => 10,
         _ => return None,
     };
     let scale = u64::try_from(column_type.scale.max(0)).ok()?;

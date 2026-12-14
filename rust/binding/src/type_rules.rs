@@ -20,7 +20,7 @@ use crate::bound::{
 };
 use sql_types::{
     BinaryStringType, CollationCoercibility, LogicalType, TextCollation,
-    column::{ColumnType, ScalarType, BINARY_COLLATION},
+    column::{ColumnType, LogicalTypeId, BINARY_COLLATION},
 };
 
 pub(crate) fn bind_comparison(
@@ -143,7 +143,7 @@ pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
 
 pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
     ColumnType {
-        scalar: ScalarType::Varchar,
+        scalar: LogicalTypeId::Varchar,
         nullable: true,
         precision: -1,
         scale: -1,
@@ -242,12 +242,12 @@ pub(crate) fn comparable_columns(left: BoundColumnRef, right: BoundColumnRef) ->
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 
-fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
+fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
     // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: ScalarType| {
+    let comparable = |other: LogicalTypeId| {
         other.is_enum_or_set()
             || other.is_numeric()
-            || matches!(other, ScalarType::Character | ScalarType::Varchar)
+            || matches!(other, LogicalTypeId::Char | LogicalTypeId::Varchar)
     };
     (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
 }
@@ -263,25 +263,24 @@ fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
         || (left.scalar.is_numeric() && right.scalar.is_numeric())
         || (left.scalar == right.scalar
             && left.collation == right.collation
-            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character))
+            && matches!(left.scalar, LogicalTypeId::Varchar | LogicalTypeId::Char))
         || (left.scalar == right.scalar
             && matches!(
                 left.scalar,
-                ScalarType::Time
-                    | ScalarType::DateTime
-                    | ScalarType::MysqlDateTime
-                    | ScalarType::Timestamp
+                LogicalTypeId::Time
+                    | LogicalTypeId::DateTime
+                    | LogicalTypeId::Timestamp
             ))
         || (left.collation == crate::types::BINARY_COLLATION
             && right.collation == crate::types::BINARY_COLLATION
             && matches!(
                 (left.scalar, right.scalar),
                 (
-                    ScalarType::HexString,
-                    ScalarType::Varchar | ScalarType::Character
+                    LogicalTypeId::Varbinary,
+                    LogicalTypeId::Varchar | LogicalTypeId::Char
                 ) | (
-                    ScalarType::Varchar | ScalarType::Character,
-                    ScalarType::HexString
+                    LogicalTypeId::Varchar | LogicalTypeId::Char,
+                    LogicalTypeId::Varbinary
                 )
             ))
 }

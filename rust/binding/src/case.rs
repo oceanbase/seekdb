@@ -16,7 +16,7 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, LogicalTypeId};
 use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::BoundCase;
@@ -158,7 +158,7 @@ pub(crate) fn result_type<'a>(
         }
         let mut arm_type = value.scalar_type()?;
         if let Some(collation) = collation {
-            if arm_type.scalar == ScalarType::Varchar
+            if arm_type.scalar == LogicalTypeId::Varchar
                 && crate::scalar::same_utf8mb4_charset(arm_type.collation, collation.catalog_id())
             {
                 arm_type.collation = collation.catalog_id();
@@ -167,9 +167,9 @@ pub(crate) fn result_type<'a>(
         let exact = arm_type.scalar.integer().is_some()
             || matches!(
                 arm_type.scalar,
-                ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+                LogicalTypeId::Decimal
             );
-        if (!exact && arm_type.scalar != ScalarType::Varchar)
+        if (!exact && arm_type.scalar != LogicalTypeId::Varchar)
             || merged.is_some_and(|previous| previous.scalar.is_numeric() != exact)
         {
             return None;
@@ -194,9 +194,6 @@ pub(crate) fn result_type<'a>(
         if merged_type.scalar.is_numeric() {
             merged_type.scalar = promote_small_integer(merged_type.scalar);
             let precision = integral.checked_add(fractional)?;
-            if merged_type.scalar == ScalarType::CompactDecimal && precision > 65 {
-                return None;
-            }
             merged_type.precision = precision.min(65);
             merged_type.scale = fractional.min(30);
         }

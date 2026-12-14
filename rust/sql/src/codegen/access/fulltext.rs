@@ -14,7 +14,7 @@
 
 use catalog_metadata::FulltextIndex;
 use binding::bound::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, OutputColumn, RelationId, BoundColumnRef};
-use sql_types::{column::ScalarType, IntegerType};
+use sql_types::IntegerType;
 
 use crate::logical_plan::Unsupported;
 use super::AccessStrategy;
@@ -29,7 +29,7 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.column_type.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
+        || !matches!(output.column_type.scalar.integer(), Some(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;

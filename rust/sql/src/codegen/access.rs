@@ -24,7 +24,7 @@ use binding::bound::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundPredicate, RelationId,
     BoundColumnRef,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION};
+use sql_types::column::{LogicalTypeId, BINARY_COLLATION};
 use sql_types::{CollationCoercibility, TextCollation, TextType};
 
 pub(super) enum AccessStrategy<I> {
@@ -132,7 +132,7 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         BoundExpr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
         BoundExpr::Literal(literal)
-            if column.column_type.scalar == ScalarType::Varchar
+            if column.column_type.scalar == LogicalTypeId::Varchar
                 && column.column_type.collation == literal.column_type.collation =>
         {
             match (literal.column_type.collation, literal.form) {
@@ -191,7 +191,7 @@ mod tests {
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
             let column_type = ColumnType {
-                scalar: ScalarType::Varchar,
+                scalar: LogicalTypeId::Varchar,
                 nullable: false,
                 precision: -1,
                 scale: -1,

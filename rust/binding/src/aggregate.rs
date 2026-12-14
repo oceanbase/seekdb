@@ -18,7 +18,7 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, LogicalTypeId};
 use crate::{
     BindError, BoundOrder, BoundParameter, ColumnScope, BoundExpr, Namespace, ParameterType,
     BindingContext,
@@ -192,7 +192,7 @@ pub(crate) fn result_type(
     };
     if let Some(integer) = integer {
         return Some(ColumnType {
-            scalar: ScalarType::Integer(integer),
+            scalar: sql_types::LogicalType::integer(integer).id(),
             nullable: true,
             precision: 20,
             scale: 0,
@@ -204,8 +204,8 @@ pub(crate) fn result_type(
     let argument = argument?;
     if function.is_statistical() {
         let scalar = match argument.scalar_type().map(|argument_type| argument_type.scalar) {
-            Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,
-            _ => ScalarType::Float64,
+            Some(LogicalTypeId::UnsignedDouble) => LogicalTypeId::UnsignedDouble,
+            _ => LogicalTypeId::Double,
         };
         return Some(ColumnType {
             scalar, nullable: true, precision: -1, scale: -1,
@@ -225,7 +225,7 @@ pub(crate) fn result_type(
             ) =>
         {
             return Some(ColumnType {
-                scalar: ScalarType::Float64,
+                scalar: LogicalTypeId::Double,
                 nullable: true,
                 precision: -1,
                 scale: if function == Avg {
@@ -253,13 +253,13 @@ pub(crate) fn result_type(
 }
 
 fn numeric_result(mut result_column_type: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
-    use ScalarType::*;
+    use LogicalTypeId::*;
 
     let increment = if average { div_precision_increment } else { 0 };
     let width = match result_column_type.scalar {
-        Integer(integer) => crate::types::integer_display_precision(integer),
-        Float32 | UnsignedFloat32 | Float64 | UnsignedFloat64 => {
-            result_column_type.scalar = Float64;
+        id if let Some(integer) = id.integer() => crate::types::integer_display_precision(integer),
+        Float | UnsignedFloat | Double | UnsignedDouble => {
+            result_column_type.scalar = Double;
             if result_column_type.scale >= 0 {
                 result_column_type.scale = result_column_type.scale.saturating_add(increment);
                 result_column_type.precision = if average {
@@ -275,8 +275,8 @@ fn numeric_result(mut result_column_type: ColumnType, average: bool, div_precisi
             }
             return result_column_type;
         }
-        Character | Varchar | TinyText | Text | MediumText | LongText | Json | HexString => {
-            result_column_type.scalar = Float64;
+        Char | Varchar | TinyText | Text | MediumText | LongText | Json | Varbinary => {
+            result_column_type.scalar = Double;
             result_column_type.scale = if result_column_type.scale >= 0 {
                 result_column_type.scale.saturating_add(increment)
             } else {

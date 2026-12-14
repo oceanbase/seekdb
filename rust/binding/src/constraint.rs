@@ -15,7 +15,7 @@
 use crate::{
     BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, BoundExpr, BindingContext, RelationId,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
-    types::ScalarType,
+    types::LogicalTypeId,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,7 +130,7 @@ fn is_integer_expression(expression: &BoundExpr) -> bool {
     match expression {
         BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
         BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|column_type| matches!(column_type.scalar, ScalarType::Integer(_))),
+            .is_some_and(|column_type| column_type.scalar.integer().is_some()),
         BoundExpr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
             && is_integer_expression(&arithmetic.right),
         _ => false,
@@ -142,7 +142,7 @@ fn supported_operand(expression: &BoundExpr) -> bool {
         BoundExpr::Null | BoundExpr::Boolean(_)
         | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
         BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))) || is_text(expression),
+            .is_some_and(|column| column.scalar.integer().is_some()) || is_text(expression),
         BoundExpr::Literal(_) => is_text(expression),
         BoundExpr::StringLength { operands, .. } => operands.iter()
             .all(|operand| matches!(operand, BoundExpr::Null) || is_text(operand)),
@@ -155,8 +155,8 @@ fn supported_operand(expression: &BoundExpr) -> bool {
 
 fn is_text(expression: &BoundExpr) -> bool {
     expression.scalar_type().is_some_and(|column_type| matches!(column_type.scalar,
-        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
-        | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText))
+        LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary
+        | LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText))
 }
 
 #[cfg(test)]

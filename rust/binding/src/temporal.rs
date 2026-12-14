@@ -32,12 +32,10 @@ pub enum TemporalConversionError {
     System(i32),
 }
 
-pub(crate) fn literal_kind(kind: LiteralKind, mysql_dates: bool) -> Option<TemporalKind> {
+pub(crate) fn literal_kind(kind: LiteralKind) -> Option<TemporalKind> {
     Some(match kind {
-        LiteralKind::Date if mysql_dates => TemporalKind::MysqlDate,
         LiteralKind::Date => TemporalKind::Date,
         LiteralKind::Time => TemporalKind::Time,
-        LiteralKind::Timestamp if mysql_dates => TemporalKind::MysqlDateTime,
         LiteralKind::Timestamp => TemporalKind::DateTime,
         _ => return None,
     })

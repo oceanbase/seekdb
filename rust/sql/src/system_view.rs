@@ -26,7 +26,7 @@ use executor::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, LogicalType};
+use sql_types::{column::LogicalTypeId, CollationCoercibility, LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
@@ -79,7 +79,7 @@ impl Relation {
         match (self, slot) {
             (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
                 ColumnType {
-                    scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+                    scalar: LogicalTypeId::BigInt,
                     ..text_type(false)
                 }
             }
@@ -123,7 +123,7 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
 
 fn text_type(nullable: bool) -> ColumnType {
     ColumnType {
-        scalar: ScalarType::Varchar,
+        scalar: LogicalTypeId::Varchar,
         nullable,
         precision: 0,
         scale: 0,

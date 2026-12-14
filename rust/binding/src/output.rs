@@ -18,7 +18,7 @@ use parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::{BindError, BindingContext, types::{ColumnType, ScalarType}};
+use crate::{BindError, BindingContext, types::{ColumnType, LogicalTypeId}};
 
 pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
     if nested {
@@ -47,14 +47,14 @@ pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E
 pub(crate) fn variable_projection_type(column_type: ColumnType, collation: u16) -> ColumnType {
     if !matches!(
         column_type.scalar,
-        ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
-            | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
+        LogicalTypeId::DateTime | LogicalTypeId::Timestamp | LogicalTypeId::Date | LogicalTypeId::Time
+            | LogicalTypeId::Year
     ) {
         return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
     ColumnType {
-        scalar: ScalarType::Varchar,
+        scalar: LogicalTypeId::Varchar,
         precision: -1,
         scale: -1,
         length: 64,

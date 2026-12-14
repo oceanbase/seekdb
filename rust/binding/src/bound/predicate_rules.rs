@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, ParameterType, BoundPredicate};
-use sql_types::column::{ColumnType, ScalarType};
+use sql_types::column::{ColumnType, LogicalTypeId};
 
 impl BoundPredicate {
     pub fn membership(
@@ -143,7 +143,7 @@ fn same_decimal_bound_type(left: ColumnType, right: ColumnType) -> bool {
     // The decimal comparison type is independent of the scale of either constant.
     matches!(
         left.scalar,
-        ScalarType::Decimal | ScalarType::CompactDecimal
+        LogicalTypeId::Decimal
     ) && left.scalar == right.scalar
         && left.collation == right.collation
 }

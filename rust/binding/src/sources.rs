@@ -30,7 +30,7 @@ use parser::{
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
 use crate::predicate::{Comparison, Conditions, BoundPredicate};
 use crate::type_rules::comparable_columns;
-use crate::types::ScalarType;
+use crate::types::LogicalTypeId;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
     table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
@@ -585,9 +585,7 @@ impl<'sql> SourceInput<'sql> {
                             generated: false, not_null_for_read: false,
                             auto_increment: false,
                             column_type: ColumnType {
-                                scalar: ScalarType::Integer(sql_types::IntegerType::Signed(
-                                    sql_types::IntegerWidth::Bits64,
-                                )),
+                                scalar: LogicalTypeId::BigInt,
                                 nullable: true,
                                 precision: 20,
                                 scale: 0,
@@ -961,7 +959,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
     use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
 
     let mut column_type = ColumnType {
-        scalar: ScalarType::Untyped,
+        scalar: LogicalTypeId::Null,
         nullable: true,
         precision: -1,
         scale: -1,
@@ -970,7 +968,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
         length_in_characters: false,
     };
     if kind == JsonColumnKind::Ordinality {
-        column_type.scalar = ScalarType::Integer(Signed(Bits64));
+        column_type.scalar = LogicalTypeId::BigInt;
         column_type.precision = crate::types::integer_display_precision(Signed(Bits32));
         column_type.scale = 0;
         column_type.length = i32::from(column_type.precision);
@@ -986,7 +984,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
         _ => return column_type,
     };
     let integer = if syntax.is_unsigned || syntax.zerofill { Unsigned(width) } else { Signed(width) };
-    column_type.scalar = ScalarType::Integer(integer);
+    column_type.scalar = sql_types::LogicalType::integer(integer).id();
     column_type.precision = if syntax.name == TypeName::Boolean {
         1
     } else if syntax.has_length && (1..=255).contains(&syntax.length) {
@@ -1034,7 +1032,7 @@ pub(crate) fn query_output_column(
     rollup: bool,
 ) -> Column {
     let mut column_type = output.expression.scalar_type().unwrap_or(ColumnType {
-        scalar: ScalarType::Untyped,
+        scalar: LogicalTypeId::Null,
         nullable: true,
         precision: -1,
         scale: -1,

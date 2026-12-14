@@ -14,13 +14,12 @@
 
 use crate::scalar::ExpressionScope;
 use crate::aggregate::BindAggregate;
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, LogicalTypeId};
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,
@@ -99,8 +98,8 @@ impl WindowResultType for WindowFunction {
         context: BindingContext<'_>,
     ) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self {
-            Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
-            Self::Ntile => (ScalarType::Integer(Signed(Bits64)), 20, 0, 20, true),
+            Self::PercentRank | Self::CumeDist => (LogicalTypeId::Double, -1, -1, -1, false),
+            Self::Ntile => (LogicalTypeId::BigInt, 20, 0, 20, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let mut result_column_type = arguments.first()?.scalar_type()?;
                 result_column_type.nullable = true;
@@ -110,7 +109,7 @@ impl WindowResultType for WindowFunction {
                 return aggregate::result_type(function, arguments.first(), context);
             }
             Self::RowNumber | Self::Rank | Self::DenseRank => {
-                (ScalarType::Integer(Unsigned(Bits64)), 20, 0, 20, false)
+                (LogicalTypeId::UnsignedBigInt, 20, 0, 20, false)
             }
         };
         Some(ColumnType {
@@ -364,7 +363,7 @@ fn offset_value_type(
     if left.into_iter().chain(right).any(|column_type| {
         !matches!(
             column_type.scalar,
-            ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+            LogicalTypeId::Decimal
         ) && column_type.scalar.integer().is_none()
     }) {
         return None;
@@ -374,10 +373,6 @@ fn offset_value_type(
         return Some(None);
     };
     result_column_type.scalar = crate::set::promote_small_integer(result_column_type.scalar);
-    // A compact decimal window result can exceed the set merge precision cap.
-    if result_column_type.scalar == ScalarType::CompactDecimal && result_column_type.precision >= 65 && left != right {
-        return None;
-    }
     result_column_type.nullable = true;
     Some(Some(result_column_type))
 }

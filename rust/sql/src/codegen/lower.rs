@@ -294,7 +294,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 #[cfg(test)]
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
-    use sql_types::column::{ColumnType, ScalarType};
+    use sql_types::column::{ColumnType, LogicalTypeId};
     use row_data::Value;
     use super::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
@@ -308,7 +308,7 @@ mod tests {
                 identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
                 generated: false,
                 column_type: ColumnType {
-                    scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
+                    scalar: LogicalTypeId::Varchar, nullable: true, precision: -1, scale: -1,
                     length: 20, length_in_characters: true, collation: rule.catalog_id(),
                 },
             }))

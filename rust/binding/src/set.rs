@@ -19,7 +19,7 @@ use parser::{
 
 use sql_types::{
     IntegerType::{self, Signed, Unsigned},
-    IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
+    IntegerWidth::{Bits32, Bits64},
 };
 
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
-    types::ScalarType,
+    types::LogicalTypeId,
 };
 
 pub use crate::bound::{BoundSet, SetInput, SetBranch};
@@ -334,7 +334,7 @@ pub(crate) fn merge_types(
         && left.length_in_characters == right.length_in_characters
         && left.precision == right.precision
         && left.scale == right.scale
-        && left.scalar == ScalarType::Varchar
+        && left.scalar == LogicalTypeId::Varchar
     {
         left.length = left.length.max(right.length);
     } else {
@@ -350,48 +350,28 @@ pub(crate) fn numeric_accuracy(column_type: ColumnType) -> (i16, i16) {
     }
 }
 
-pub(crate) fn promote_small_integer(scalar_type: ScalarType) -> ScalarType {
+pub(crate) fn promote_small_integer(scalar_type: LogicalTypeId) -> LogicalTypeId {
+    use LogicalTypeId::*;
     match scalar_type {
-        ScalarType::Integer(Signed(Bits8 | Bits16 | Bits24)) => ScalarType::Integer(Signed(Bits32)),
-        ScalarType::Integer(Unsigned(Bits8 | Bits16 | Bits24)) => {
-            ScalarType::Integer(Unsigned(Bits32))
-        }
+        TinyInt | SmallInt | MediumInt => Integer,
+        UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt => UnsignedInteger,
         _ => scalar_type,
     }
 }
 
-fn decimal_merge(left: ScalarType, right: ScalarType) -> Option<ScalarType> {
-    use ScalarType::*;
-    if matches!(left, Decimal | UnsignedDecimal | CompactDecimal) {
-        match right {
-            CompactDecimal if left == CompactDecimal => Some(CompactDecimal),
-            Decimal | UnsignedDecimal | CompactDecimal => {
-                Some(if left == UnsignedDecimal && right == UnsignedDecimal {
-                    UnsignedDecimal
-                } else {
-                    Decimal
-                })
-            }
-            Integer(integer) => Some(match left {
-                UnsignedDecimal if matches!(integer, Signed(_)) => Decimal,
-                decimal => decimal,
-            }),
-            _ => None,
-        }
-    } else if left.integer().is_some() {
-        decimal_merge(right, left)
-    } else {
-        None
-    }
+fn decimal_merge(left: LogicalTypeId, right: LogicalTypeId) -> Option<LogicalTypeId> {
+    use LogicalTypeId::Decimal;
+    ((left == Decimal && (right == Decimal || right.integer().is_some()))
+        || (right == Decimal && left.integer().is_some())).then_some(Decimal)
 }
 
 fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnType> {
-    let (mut string, integer) = if left.scalar == ScalarType::Varchar {
+    let (mut string, integer) = if left.scalar == LogicalTypeId::Varchar {
         (left, right)
     } else {
         (right, left)
     };
-    if string.scalar != ScalarType::Varchar || integer.scalar.integer().is_none() {
+    if string.scalar != LogicalTypeId::Varchar || integer.scalar.integer().is_none() {
         return None;
     }
     string.length = string.length.max(i32::from(numeric_accuracy(integer).0));
@@ -399,20 +379,20 @@ fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnTy
     Some(string)
 }
 
-fn merge_integers(left: IntegerType, right: IntegerType) -> ScalarType {
-    use ScalarType::{Decimal, Integer};
+fn merge_integers(left: IntegerType, right: IntegerType) -> LogicalTypeId {
+    use LogicalTypeId::*;
     if left == right {
-        return Integer(left);
+        return sql_types::LogicalType::integer(left).id();
     }
     match (left, right) {
-        (Signed(Bits64), Signed(_)) | (Signed(_), Signed(Bits64)) => Integer(Signed(Bits64)),
-        (Signed(_), Signed(_)) => Integer(Signed(Bits32)),
-        (Unsigned(Bits64), Unsigned(_)) | (Unsigned(_), Unsigned(Bits64)) => Integer(Unsigned(Bits64)),
-        (Unsigned(_), Unsigned(_)) => Integer(Unsigned(Bits32)),
+        (Signed(Bits64), Signed(_)) | (Signed(_), Signed(Bits64)) => LogicalTypeId::BigInt,
+        (Signed(_), Signed(_)) => LogicalTypeId::Integer,
+        (Unsigned(Bits64), Unsigned(_)) | (Unsigned(_), Unsigned(Bits64)) => LogicalTypeId::UnsignedBigInt,
+        (Unsigned(_), Unsigned(_)) => LogicalTypeId::UnsignedInteger,
         (Unsigned(Bits64), _) | (_, Unsigned(Bits64)) => Decimal,
         (Signed(Bits64) | Unsigned(Bits32), _) | (_, Signed(Bits64) | Unsigned(Bits32)) => {
-            Integer(Signed(Bits64))
+            LogicalTypeId::BigInt
         }
-        _ => Integer(Signed(Bits32)),
+        _ => LogicalTypeId::Integer,
     }
 }

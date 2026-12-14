@@ -26,7 +26,7 @@ use binding::bound::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
     BoundPredicate, RelationId, BoundColumnRef,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION};
+use sql_types::column::{BINARY_COLLATION};
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
@@ -142,7 +142,7 @@ impl<'a> Lowering<'a> {
             }
             BoundExpr::Arithmetic(operation)
                 if operation.result_column_type.is_some_and(|column_type| {
-                    matches!(column_type.scalar, ScalarType::Integer(IntegerType::Signed(_)))
+                    matches!(column_type.scalar.integer(), Some(IntegerType::Signed(_)))
                 }) =>
             {
                 let operator = match operation.operator {

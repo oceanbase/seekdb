@@ -17,7 +17,7 @@ use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
-use sql_types::column::{ScalarType, BINARY_COLLATION};
+use sql_types::column::{BINARY_COLLATION};
 use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalTypeId};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
@@ -124,11 +124,11 @@ impl Table {
             }
             let (scalar, collation, chars) = match c.data_type {
                 ColumnKind::Signed(width) => {
-                    (ScalarType::Integer(IntegerType::Signed(width)), BINARY_COLLATION, false)
+                    (sql_types::LogicalType::integer(IntegerType::Signed(width)).id(), BINARY_COLLATION, false)
                 }
-                ColumnKind::Utf8mb4(rule) if slot != 0 => (ScalarType::Varchar, rule.catalog_id(), true),
-                ColumnKind::Utf8mb4Char(rule) if slot != 0 => (ScalarType::Character, rule.catalog_id(), true),
-                ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, BINARY_COLLATION, false),
+                ColumnKind::Utf8mb4(rule) if slot != 0 => (LogicalTypeId::Varchar, rule.catalog_id(), true),
+                ColumnKind::Utf8mb4Char(rule) if slot != 0 => (LogicalTypeId::Char, rule.catalog_id(), true),
+                ColumnKind::Varbinary if slot != 0 => (LogicalTypeId::Varchar, BINARY_COLLATION, false),
                 ColumnKind::Text(kind, rule) if slot != 0 => (lob_scalar(kind), rule.catalog_id(), false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), BINARY_COLLATION, false),
                 _ => return Err(Error::Unsupported),
@@ -469,12 +469,12 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<Valu
     })
 }
 
-fn lob_scalar(kind: LobKind) -> ScalarType {
+fn lob_scalar(kind: LobKind) -> LogicalTypeId {
     match kind {
-        LobKind::Tiny => ScalarType::TinyText,
-        LobKind::Regular => ScalarType::Text,
-        LobKind::Medium => ScalarType::MediumText,
-        LobKind::Long => ScalarType::LongText,
+        LobKind::Tiny => LogicalTypeId::TinyText,
+        LobKind::Regular => LogicalTypeId::Text,
+        LobKind::Medium => LogicalTypeId::MediumText,
+        LobKind::Long => LogicalTypeId::LongText,
     }
 }
 

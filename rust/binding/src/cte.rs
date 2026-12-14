@@ -29,7 +29,7 @@ use crate::{
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
-    types::{ColumnType, ScalarType},
+    types::{ColumnType, LogicalTypeId},
 };
 
 pub use crate::bound::{BoundCommonTable, CommonTableRef};
@@ -341,7 +341,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
             column.column_type = ColumnType {
-                scalar: ScalarType::Varchar,
+                scalar: LogicalTypeId::Varchar,
                 nullable: true,
                 precision: -1,
                 scale: -1,
@@ -349,7 +349,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
                 length_in_characters: false,
                 collation: 63,
             };
-        } else if column.column_type.scalar == ScalarType::Untyped {
+        } else if column.column_type.scalar == LogicalTypeId::Null {
             return Ok(None);
         }
         column.column_type.nullable = true;

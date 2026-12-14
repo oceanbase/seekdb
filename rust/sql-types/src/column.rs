@@ -14,6 +14,7 @@
 
 //! SQL type declarations and their qualifiers, shared by schemas and expressions.
 
+pub use crate::LogicalTypeId;
 use crate::{
     LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
     LogicalType, TemporalType, TextCollation, TextType,
@@ -36,7 +37,7 @@ pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnType {
-    pub scalar: ScalarType,
+    pub scalar: LogicalTypeId,
     pub nullable: bool,
     pub precision: i16,
     pub scale: i16,
@@ -49,22 +50,22 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `LogicalType`.
     pub fn logical_type(self, coercibility: CollationCoercibility) -> Option<LogicalType> {
         Some(match self.scalar {
-            ScalarType::Integer(integer_type) => LogicalType::integer(integer_type),
-            ScalarType::Decimal => LogicalType::decimal(DecimalType::new(
+            id if let Some(integer_type) = id.integer() => LogicalType::integer(integer_type),
+            LogicalTypeId::Decimal => LogicalType::decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
             ).ok()?),
-            ScalarType::DateTime | ScalarType::MysqlDateTime => LogicalType::temporal(TemporalType::DateTime(
+            LogicalTypeId::DateTime => LogicalType::temporal(TemporalType::DateTime(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),
-            ScalarType::Timestamp => LogicalType::temporal(TemporalType::Timestamp(
+            LogicalTypeId::Timestamp => LogicalType::temporal(TemporalType::Timestamp(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),
-            ScalarType::Character | ScalarType::Varchar => {
+            LogicalTypeId::Char | LogicalTypeId::Varchar => {
                 let length = u32::try_from(self.length).ok()?;
                 if self.collation == BINARY_COLLATION {
                     let binary_string_type = BinaryStringType { max_bytes: length, coercibility };
-                    if self.scalar == ScalarType::Character {
+                    if self.scalar == LogicalTypeId::Char {
                         LogicalType::binary(binary_string_type)
                     } else {
                         LogicalType::varbinary(binary_string_type)
@@ -81,18 +82,18 @@ impl ColumnType {
                             coercibility,
                         },
                     };
-                    if self.scalar == ScalarType::Character {
+                    if self.scalar == LogicalTypeId::Char {
                         LogicalType::char(character_type)
                     } else {
                         LogicalType::varchar(character_type)
                     }
                 }
             }
-            ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText => {
+            LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText => {
                 let kind = match self.scalar {
-                    ScalarType::TinyText => LobKind::Tiny,
-                    ScalarType::Text => LobKind::Regular,
-                    ScalarType::MediumText => LobKind::Medium,
+                    LogicalTypeId::TinyText => LobKind::Tiny,
+                    LogicalTypeId::Text => LobKind::Regular,
+                    LogicalTypeId::MediumText => LobKind::Medium,
                     _ => LobKind::Long,
                 };
                 if self.collation == BINARY_COLLATION {
@@ -111,69 +112,11 @@ impl ColumnType {
             return self;
         }
         Self {
-            scalar: ScalarType::Varchar,
+            scalar: LogicalTypeId::Varchar,
             precision: -1,
             scale: -1,
             length_in_characters: self.collation != BINARY_COLLATION,
             ..self
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ScalarType {
-    Untyped,
-    Integer(IntegerType),
-    Float32,
-    Float64,
-    UnsignedFloat32,
-    UnsignedFloat64,
-    Decimal,
-    UnsignedDecimal,
-    CompactDecimal,
-    DateTime,
-    Timestamp,
-    Date,
-    Time,
-    Year,
-    MysqlDate,
-    MysqlDateTime,
-    Character,
-    Varchar,
-    TinyText,
-    Text,
-    MediumText,
-    LongText,
-    Bit,
-    Enum,
-    Set,
-    Json,
-    HexString,
-}
-
-impl ScalarType {
-    pub fn is_enum_or_set(self) -> bool {
-        matches!(self, Self::Enum | Self::Set)
-    }
-
-    pub fn is_numeric(self) -> bool {
-        self.integer().is_some()
-            || matches!(
-                self,
-                Self::Float32
-                    | Self::Float64
-                    | Self::UnsignedFloat32
-                    | Self::UnsignedFloat64
-                    | Self::Decimal
-                    | Self::UnsignedDecimal
-                    | Self::CompactDecimal
-            )
-    }
-
-    pub fn integer(self) -> Option<IntegerType> {
-        match self {
-            Self::Integer(integer_type) => Some(integer_type),
-            _ => None,
         }
     }
 }

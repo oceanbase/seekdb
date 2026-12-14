@@ -27,7 +27,7 @@ use executor::{
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use sql_types::{IntegerType, IntegerWidth, LogicalType, column::{BINARY_COLLATION, ScalarType}};
+use sql_types::{LogicalType, column::{BINARY_COLLATION, LogicalTypeId}};
 
 use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
@@ -77,7 +77,7 @@ impl ReadCatalog for LocalCatalog {
                     auto_increment: false,
                     generated: false,
                     column_type: ColumnType {
-                        scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+                        scalar: LogicalTypeId::Integer,
                         nullable: false, precision: 11, scale: 0, length: 11, length_in_characters: false,
                         collation: BINARY_COLLATION,
                     },

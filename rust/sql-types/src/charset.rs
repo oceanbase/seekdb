@@ -136,7 +136,7 @@ impl TextCollation {
 mod tests {
     use super::*;
     use crate::{
-        column::{ColumnType, ScalarType, BINARY_COLLATION},
+        column::{ColumnType, LogicalTypeId, BINARY_COLLATION},
         CollationCoercibility,
     };
 
@@ -181,7 +181,7 @@ mod tests {
             assert_eq!(TextCollation::from_sql_name(name), None);
         }
         let column = ColumnType {
-            scalar: ScalarType::Varchar,
+            scalar: LogicalTypeId::Varchar,
             nullable: true,
             precision: -1,
             scale: -1,

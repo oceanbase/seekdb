@@ -84,6 +84,33 @@ pub enum PhysicalType {
 }
 
 impl LogicalTypeId {
+    pub const fn is_enum_or_set(self) -> bool {
+        matches!(self, Id::Enum | Id::Set)
+    }
+
+    pub const fn is_numeric(self) -> bool {
+        self.integer().is_some()
+            || matches!(self, Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble | Id::Decimal)
+    }
+
+    pub const fn integer(self) -> Option<IntegerType> {
+        use IntegerType::{Signed, Unsigned};
+        use IntegerWidth::*;
+        Some(match self {
+            Id::TinyInt => Signed(Bits8),
+            Id::SmallInt => Signed(Bits16),
+            Id::MediumInt => Signed(Bits24),
+            Id::Integer => Signed(Bits32),
+            Id::BigInt => Signed(Bits64),
+            Id::UnsignedTinyInt => Unsigned(Bits8),
+            Id::UnsignedSmallInt => Unsigned(Bits16),
+            Id::UnsignedMediumInt => Unsigned(Bits24),
+            Id::UnsignedInteger => Unsigned(Bits32),
+            Id::UnsignedBigInt => Unsigned(Bits64),
+            _ => return None,
+        })
+    }
+
     pub const fn physical_type(self) -> PhysicalType {
         use LogicalTypeId::*;
         match self {
@@ -225,21 +252,7 @@ impl LogicalType {
     }
 
     pub const fn as_integer(&self) -> Option<IntegerType> {
-        use IntegerType::{Signed, Unsigned};
-        use IntegerWidth::*;
-        Some(match self.id() {
-            Id::TinyInt => Signed(Bits8),
-            Id::SmallInt => Signed(Bits16),
-            Id::MediumInt => Signed(Bits24),
-            Id::Integer => Signed(Bits32),
-            Id::BigInt => Signed(Bits64),
-            Id::UnsignedTinyInt => Unsigned(Bits8),
-            Id::UnsignedSmallInt => Unsigned(Bits16),
-            Id::UnsignedMediumInt => Unsigned(Bits24),
-            Id::UnsignedInteger => Unsigned(Bits32),
-            Id::UnsignedBigInt => Unsigned(Bits64),
-            _ => return None,
-        })
+        self.id().integer()
     }
 
     pub fn bit(bit_type: BitType) -> Self {

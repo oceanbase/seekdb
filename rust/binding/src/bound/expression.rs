@@ -19,10 +19,8 @@ use sql_types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
 };
 use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
+use sql_types::column::{ColumnType, LogicalTypeId, BINARY_COLLATION};
 use sql_types::{
-    IntegerType::{Signed, Unsigned},
-    IntegerWidth::{Bits32, Bits64, Bits8},
     CollationCoercibility, DecimalType, FractionalSecondsPrecision, LogicalType, TextCollation,
 };
 
@@ -405,8 +403,6 @@ pub enum TemporalKind {
     Date,
     Time,
     DateTime,
-    MysqlDate,
-    MysqlDateTime,
 }
 
 #[derive(Clone, PartialEq)]
@@ -516,12 +512,10 @@ impl TemporalKind {
 }
 
 impl BoundTemporalLiteral {
-    pub fn zero_date(scalar: ScalarType) -> Option<Self> {
+    pub fn zero_date(scalar: LogicalTypeId) -> Option<Self> {
         let kind = match scalar {
-            ScalarType::Date => TemporalKind::Date,
-            ScalarType::DateTime => TemporalKind::DateTime,
-            ScalarType::MysqlDate => TemporalKind::MysqlDate,
-            ScalarType::MysqlDateTime => TemporalKind::MysqlDateTime,
+            LogicalTypeId::Date => TemporalKind::Date,
+            LogicalTypeId::DateTime => TemporalKind::DateTime,
             _ => return None,
         };
         Some(Self {
@@ -533,8 +527,8 @@ impl BoundTemporalLiteral {
 
     pub fn string_length(&self) -> i32 {
         let length = match self.kind {
-            TemporalKind::Date | TemporalKind::MysqlDate => return 10,
-            TemporalKind::DateTime | TemporalKind::MysqlDateTime => 19,
+            TemporalKind::Date => return 10,
+            TemporalKind::DateTime => 19,
             TemporalKind::Time => {
                 let value = match self.value {
                     TemporalLiteralValue::Encoded(value) => value,
@@ -550,11 +544,9 @@ impl BoundTemporalLiteral {
     pub fn column_type(&self) -> ColumnType {
         ColumnType {
             scalar: match self.kind {
-                TemporalKind::Date => ScalarType::Date,
-                TemporalKind::Time => ScalarType::Time,
-                TemporalKind::DateTime => ScalarType::DateTime,
-                TemporalKind::MysqlDate => ScalarType::MysqlDate,
-                TemporalKind::MysqlDateTime => ScalarType::MysqlDateTime,
+                TemporalKind::Date => LogicalTypeId::Date,
+                TemporalKind::Time => LogicalTypeId::Time,
+                TemporalKind::DateTime => LogicalTypeId::DateTime,
             },
             nullable: false,
             precision: -1,
@@ -597,7 +589,7 @@ impl ConcatSyntax<&str> {
 
 fn result_text_coercibility<'a>(values: impl Iterator<Item = &'a BoundExpr>) -> CollationCoercibility {
     values.filter(|value| value.scalar_type().is_some_and(|column_type| {
-        matches!(column_type.scalar, ScalarType::Varchar | ScalarType::Character)
+        matches!(column_type.scalar, LogicalTypeId::Varchar | LogicalTypeId::Char)
     })).map(BoundExpr::collation_coercibility)
         .min().unwrap_or(CollationCoercibility::Implicit)
 }
@@ -728,7 +720,7 @@ impl BoundExpr {
             Self::InsertSelectColumn { result_column_type, .. } => return *result_column_type,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let column_type = value.column_type();
-                return (column_type.scalar != ScalarType::Untyped).then_some(column_type);
+                return (column_type.scalar != LogicalTypeId::Null).then_some(column_type);
             }
             Self::Parameter(BoundParameter::Value {
                 parameter_type: ParameterType::Scalar(column_type),
@@ -736,10 +728,10 @@ impl BoundExpr {
             }) => return Some(*column_type),
             Self::SignedInteger {
                 length, precision, ..
-            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
+            } => (LogicalTypeId::BigInt, *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
-            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
+            } => (LogicalTypeId::UnsignedBigInt, *length, *precision),
             Self::Arithmetic(expression) => return expression.result_column_type,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Collate { result_column_type, .. } => return *result_column_type,
@@ -760,7 +752,7 @@ impl BoundExpr {
             | Self::StringEdit { result_column_type, .. } => return *result_column_type,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
                 return Some(ColumnType {
-                    scalar: ScalarType::Float64,
+                    scalar: LogicalTypeId::Double,
                     nullable: true,
                     precision: -1,
                     scale: -1,
@@ -774,7 +766,7 @@ impl BoundExpr {
             Self::Literal(literal) => return Some(literal.column_type),
             Self::TemporalLiteral(literal) => return Some(literal.column_type()),
             Self::StatementTimestamp { utc, precision } => return Some(ColumnType {
-                scalar: ScalarType::DateTime,
+                scalar: LogicalTypeId::DateTime,
                 nullable: !utc,
                 precision: -1,
                 scale: i16::from(precision.digits()),
@@ -783,7 +775,7 @@ impl BoundExpr {
                 collation: BINARY_COLLATION,
             }),
             Self::FromUnixTime { precision, .. } => return Some(ColumnType {
-                scalar: ScalarType::DateTime,
+                scalar: LogicalTypeId::DateTime,
                 nullable: true,
                 precision: -1,
                 scale: i16::from(precision.digits()),
@@ -792,7 +784,7 @@ impl BoundExpr {
                 collation: BINARY_COLLATION,
             }),
             Self::UnixTimestamp { local, decimal } => return Some(ColumnType {
-                scalar: if decimal.is_some() { ScalarType::Decimal } else { ScalarType::Integer(Signed(Bits64)) },
+                scalar: if decimal.is_some() { LogicalTypeId::Decimal } else { LogicalTypeId::BigInt },
                 nullable: true,
                 precision: decimal.map_or(if local.is_some() { 12 } else { 20 }, |decimal_type| {
                     i16::from(decimal_type.precision())
@@ -808,7 +800,7 @@ impl BoundExpr {
             | Self::OuterOutput { result_column_type, .. }
             | Self::Subquery { result_column_type, .. } => return *result_column_type,
             Self::Predicate(predicate) => return Some(predicate.column_type()),
-            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
+            Self::Boolean(_) => (LogicalTypeId::TinyInt, 1, 1),
             Self::Null
             | Self::Negate(_)
             | Self::DateUnit(_)
@@ -859,7 +851,7 @@ impl BoundPredicate {
     pub fn column_type(&self) -> ColumnType {
         if let Self::Like([subject, pattern, _]) = self {
             return ColumnType {
-                scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
+                scalar: LogicalTypeId::BigInt,
                 nullable: [subject, pattern]
                     .iter()
                     .any(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable)),
@@ -885,7 +877,7 @@ impl BoundPredicate {
         ) && self
             .any_operand(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable));
         ColumnType {
-            scalar: ScalarType::Integer(Signed(Bits32)),
+            scalar: LogicalTypeId::Integer,
             nullable,
             precision: 1,
             scale: 0,

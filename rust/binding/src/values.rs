@@ -65,7 +65,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     context: crate::BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>, BindError<C::Error>> {
-    use crate::{types::ScalarType, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput};
+    use crate::{types::LogicalTypeId, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput};
     use parser::query::row_elements;
 
     let layout = bind_rows(rows.iter().map(|row| row_elements(row).len()), RowTarget::Query,
@@ -87,8 +87,8 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 nullable[index] = true;
             } else {
                 let Some(column_type) = value.scalar_type() else { return Ok(None) };
-                if !matches!(column_type.scalar, ScalarType::Integer(sql_types::IntegerType::Signed(_)))
-                    && !(column_type.scalar == ScalarType::Varchar && matches!(value, BoundExpr::Literal(_)))
+                if !matches!(column_type.scalar.integer(), Some(sql_types::IntegerType::Signed(_)))
+                    && !(column_type.scalar == LogicalTypeId::Varchar && matches!(value, BoundExpr::Literal(_)))
                 {
                     return Ok(None);
                 }

@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
+use sql_types::{IntegerType::Signed};
 use parser::BinaryOperator;
 
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, LogicalTypeId};
 use crate::{BoundParameter, BoundExpr, BindingContext};
 
 use crate::types::BINARY_COLLATION;
@@ -85,7 +85,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (ScalarType::Float64, -1, -1)
+                (LogicalTypeId::Double, -1, -1)
             }
             _ if matches!(
                 operator,
@@ -96,7 +96,7 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (ScalarType::Float64, -1, -1),
+            _ => (LogicalTypeId::Double, -1, -1),
         };
         let result_column_type = ColumnType {
             scalar,
@@ -129,7 +129,7 @@ fn exact_result(
     left: ExactNumber,
     right: ExactNumber,
     context: BindingContext<'_>,
-) -> Option<(ScalarType, i16, i16)> {
+) -> Option<(LogicalTypeId, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
@@ -141,10 +141,9 @@ fn exact_result(
         _ => left.signed || right.signed,
     };
     let scalar = match (integer, signed) {
-        (true, true) => ScalarType::Integer(Signed(Bits64)),
-        (true, false) => ScalarType::Integer(Unsigned(Bits64)),
-        (false, true) => ScalarType::Decimal,
-        (false, false) => ScalarType::UnsignedDecimal,
+        (true, true) => LogicalTypeId::BigInt,
+        (true, false) => LogicalTypeId::UnsignedBigInt,
+        (false, _) => LogicalTypeId::Decimal,
     };
     let scale = match operator {
         IntegerDivide => 0,
@@ -196,8 +195,7 @@ impl ArithmeticOperand {
         let integer = operand_type.scalar.integer().map(|integer_type| matches!(integer_type, Signed(_)));
         let exact = integer
             .or(match operand_type.scalar {
-                ScalarType::Decimal | ScalarType::CompactDecimal => Some(true),
-                ScalarType::UnsignedDecimal => Some(false),
+                LogicalTypeId::Decimal => Some(true),
                 _ => None,
             })
             .map(|signed| ExactNumber {
@@ -208,13 +206,13 @@ impl ArithmeticOperand {
             });
         let floating = matches!(
             operand_type.scalar,
-            ScalarType::Float32 | ScalarType::Float64 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
+            LogicalTypeId::Float | LogicalTypeId::Double | LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble
         );
-        if exact.is_some() || floating || operand_type.scalar == ScalarType::HexString
+        if exact.is_some() || floating || operand_type.scalar == LogicalTypeId::Varbinary
             || (matches!(
                 expression,
                 BoundExpr::Parameter(BoundParameter::Value { .. })
-            ) && matches!(operand_type.scalar, ScalarType::Character | ScalarType::Varchar))
+            ) && matches!(operand_type.scalar, LogicalTypeId::Char | LogicalTypeId::Varchar))
         {
             Some(Self {
                 exact,
