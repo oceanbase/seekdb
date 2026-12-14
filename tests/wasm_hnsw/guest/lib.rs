@@ -12,18 +12,41 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(not(feature = "shared"))]
 mod graph;
-use graph::Graph;
-use std::cell::RefCell;
-wit_bindgen::generate!({path:"search.wit",world:"plugin"});
-thread_local! { static INDEX: RefCell<Option<Graph>> = const {RefCell::new(None)}; }
-struct Hnsw;
-impl Guest for Hnsw {
-    fn load(index: Vec<u8>) {
-        INDEX.with(|slot| slot.replace(Some(Graph::load(&index))));
+#[cfg(not(feature = "shared"))]
+mod resident {
+    use super::graph::{Graph, Workspace};
+    use std::cell::RefCell;
+    wit_bindgen::generate!({path:"search.wit",world:"plugin"});
+    thread_local! { static INDEX: RefCell<Option<(Graph,Workspace)>> = const {RefCell::new(None)}; }
+    struct Hnsw;
+    impl Guest for Hnsw {
+        fn load(index: Vec<u8>) {
+            let graph = Graph::load(&index);
+            let state = graph.workspace();
+            INDEX.with(|slot| slot.replace(Some((graph, state))));
+        }
+        fn search(query: Vec<f32>) -> Vec<u32> {
+            INDEX.with(|slot| {
+                let mut index = slot.borrow_mut();
+                let (graph, state) = index.as_mut().unwrap();
+                graph.search(state, &query)
+            })
+        }
     }
-    fn search(query: Vec<f32>) -> Vec<u32> {
-        INDEX.with(|slot| slot.borrow_mut().as_mut().unwrap().search(&query))
-    }
+    export!(Hnsw);
 }
-export!(Hnsw);
+#[cfg(feature = "shared")]
+mod traversal;
+#[cfg(feature = "shared")]
+mod shared {
+    wit_bindgen::generate!({path:"search.wit",world:"shared"});
+    struct Shared;
+    impl Guest for Shared {
+        fn traverse(entry: u32, initial_distance: u32, levels: u32) -> Vec<u32> {
+            super::traversal::search(entry, initial_distance, levels, expand)
+        }
+    }
+    export!(Shared);
+}

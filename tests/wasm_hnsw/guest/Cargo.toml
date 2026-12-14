@@ -8,3 +8,6 @@ crate-type = ["cdylib"]
 [dependencies]
 wit-bindgen = "=0.46.0"
 [workspace]
+
+[features]
+shared = []

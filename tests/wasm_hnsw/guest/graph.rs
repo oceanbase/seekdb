@@ -12,16 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+#[path = "traversal.rs"]
+pub mod traversal;
 const DIM: usize = 768;
-const EF: usize = 64;
+
 pub struct Graph {
     vectors: Vec<f32>,
     links: Vec<Vec<Vec<u32>>>,
     entry: usize,
-    seen: Vec<u32>,
-    epoch: u32,
 }
 fn word(bytes: &[u8], pos: usize) -> usize {
     u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize
@@ -81,8 +79,6 @@ impl Graph {
             vectors,
             links,
             entry,
-            seen: vec![0; n],
-            epoch: 0,
         }
     }
     // Non-negative squared distances sort by their IEEE-754 bit pattern.
@@ -105,53 +101,57 @@ impl Graph {
         all.select_nth_unstable(10);
         all[..10].iter().map(|p| p.1 as u32).collect()
     }
-    pub fn search(&mut self, q: &[f32]) -> Vec<u32> {
-        assert_eq!(q.len(), DIM);
-        self.epoch += 1;
-        let mut current = self.entry;
-        let mut best = self.distance(current, q);
-        for layer in (1..self.links[current].len()).rev() {
-            loop {
-                let previous = current;
-                for &other in &self.links[previous][layer] {
-                    let dist = self.distance(other as usize, q);
-                    if dist < best {
-                        best = dist;
-                        current = other as usize;
-                    }
-                }
-                if previous == current {
-                    break;
-                }
-            }
+
+    pub fn workspace(&self) -> Workspace {
+        Workspace {
+            seen: vec![0; self.links.len()],
+            epoch: 0,
         }
-        let mut frontier = BinaryHeap::from([Reverse((best, current))]);
-        let mut hits = BinaryHeap::from([(best, current)]);
-        self.seen[current] = self.epoch;
-        while let Some(Reverse((dist, id))) = frontier.pop() {
-            if hits.len() == EF && dist > hits.peek().unwrap().0 {
-                break;
-            }
-            for &other in &self.links[id][0] {
-                let next = other as usize;
-                if self.seen[next] == self.epoch {
+    }
+    pub fn begin(&self, state: &mut Workspace, query: &[f32]) -> (u32, u32, u32) {
+        assert_eq!(query.len(), DIM);
+        if state.epoch == u32::MAX {
+            state.seen.fill(0);
+            state.epoch = 0;
+        }
+        state.epoch += 1;
+        (
+            self.entry as u32,
+            self.distance(self.entry, query),
+            self.links[self.entry].len() as u32,
+        )
+    }
+    pub fn expand(
+        &self,
+        state: &mut Workspace,
+        q: &[f32],
+        node: u32,
+        layer: u32,
+    ) -> Vec<(u32, u32)> {
+        let links = &self.links[node as usize][layer as usize];
+        let mut scored = Vec::with_capacity(links.len());
+        if layer == 0 {
+            state.seen[node as usize] = state.epoch;
+        }
+        for &id in links {
+            if layer == 0 {
+                if state.seen[id as usize] == state.epoch {
                     continue;
                 }
-                self.seen[next] = self.epoch;
-                let d = self.distance(next, q);
-                if hits.len() < EF || d < hits.peek().unwrap().0 {
-                    frontier.push(Reverse((d, next)));
-                    hits.push((d, next));
-                    if hits.len() > EF {
-                        hits.pop();
-                    }
-                }
+                state.seen[id as usize] = state.epoch;
             }
+            scored.push((id, self.distance(id as usize, q)));
         }
-        hits.into_sorted_vec()
-            .iter()
-            .take(10)
-            .map(|p| p.1 as u32)
-            .collect()
+        scored
     }
+    pub fn search(&self, state: &mut Workspace, q: &[f32]) -> Vec<u32> {
+        let (entry, best, levels) = self.begin(state, q);
+        traversal::search(entry, best, levels, |id, layer| {
+            self.expand(state, q, id, layer)
+        })
+    }
+}
+pub struct Workspace {
+    seen: Vec<u32>,
+    epoch: u32,
 }

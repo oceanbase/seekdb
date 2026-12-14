@@ -14,3 +14,7 @@ wasmtime = { version = "=38.0.4", default-features = false, features = ["std","r
 opt-level = 2
 codegen-units = 32
 [workspace]
+
+[[bin]]
+name = "parallel"
+path = "parallel.rs"

@@ -3,3 +3,9 @@ world plugin {
   export load: func(index: list<u8>);
   export search: func(query: list<f32>) -> list<u32>;
 }
+
+world shared {
+  // (neighbor ID, nonnegative squared L2 distance as f32 bits)
+  import expand: func(node: u32, layer: u32) -> list<tuple<u32, u32>>;
+  export traverse: func(entry: u32, initial-distance: u32, levels: u32) -> list<u32>;
+}

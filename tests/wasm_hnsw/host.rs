@@ -97,7 +97,7 @@ fn main() -> wasmtime::Result<()> {
             )
         })
         .collect();
-    let mut graph = graph::Graph::load(&index);
+    let graph = graph::Graph::load(&index);
     let start = Instant::now();
     plugin.call_load(&mut ctx, &index)?;
     println!(
@@ -105,7 +105,8 @@ fn main() -> wasmtime::Result<()> {
         start.elapsed().as_secs_f64() * 1000.
     );
     drop(index);
-    let native = run(&queries, |q| graph.search(q));
+    let mut state = graph.workspace();
+    let native = run(&queries, |q| graph.search(&mut state, q));
     let wasm = run(&queries, |q| plugin.call_search(&mut ctx, q).unwrap());
     assert!(native.iter().zip(&wasm).all(|(a, b)| a.1 == b.1));
     let truth: Vec<_> = queries
