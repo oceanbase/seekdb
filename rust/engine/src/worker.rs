@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Each owner drops its maintenance handle before closing the engine.
-use crate::{Error, MaintenanceControl, StorageEngine};
+use crate::{wake::MaintenanceControl, Error, StorageEngine};
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;

@@ -75,18 +75,10 @@ impl StorageEngine {
 
     /// Advance one pass of storage maintenance under the caller's retention policy.
     pub fn maintain(&self, history_floor: u64) -> Result<Option<MaintenanceReport>, Error> {
-        self.maintain_with_interval(history_floor, Duration::ZERO)
-    }
-
-    /// Pressure and continuation wakes can occur before the next timed pass.
-    /// Checkpoint publication remains eligible on every wake.
-    pub fn maintain_with_interval(
-        &self, history_floor: u64, interval: Duration,
-    ) -> Result<Option<MaintenanceReport>, Error> {
         self.maintenance
             .lock()
             .map_err(|_| std::io::Error::other("storage maintenance lock poisoned"))?
-            .tick(self, history_floor, interval)
+            .tick(self, history_floor, Duration::ZERO)
     }
 }
 

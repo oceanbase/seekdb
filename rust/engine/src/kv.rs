@@ -140,7 +140,7 @@ pub trait Backend: Send + Sync {
 pub struct Store(Arc<dyn Backend>);
 impl Store {
     /// Keep a weak reference without extending the lifetime of the backend.
-    pub fn downgrade(&self) -> std::sync::Weak<dyn Backend> {
+    pub(crate) fn downgrade(&self) -> std::sync::Weak<dyn Backend> {
         Arc::downgrade(&self.0)
     }
 

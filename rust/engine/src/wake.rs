@@ -55,7 +55,7 @@ impl StorageEngine {
     /// One listener per engine lifetime. The callback runs on WAL flush,
     /// before application may have caught up. Only the worker reads the
     /// applied watermark and selects durable coverage.
-    pub fn maintenance_channel(&self) -> std::io::Result<(MaintenanceControl, MaintenanceWait)> {
+    pub(super) fn maintenance_channel(&self) -> std::io::Result<(MaintenanceControl, MaintenanceWait)> {
         let (signal, receiver) = mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let meter = self.transaction_engine().reader().resident_meter();

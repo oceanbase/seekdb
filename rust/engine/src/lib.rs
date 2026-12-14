@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 mod access;
 pub use access::WriteError;
 pub use transaction::{
@@ -21,6 +24,7 @@ pub use transaction::{
 
 pub mod kv;
 mod tablet;
+use tablet::TabletStore;
 mod tablet_lifecycle;
 mod layout;
 mod checkpoint;
@@ -29,14 +33,12 @@ mod pool;
 mod worker;
 pub use worker::MaintenanceWorker;
 mod wake;
-pub use wake::{MaintenanceControl, MaintenanceWait};
 mod startup;
 
 pub use tablet::{
-    BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, PhysicalTablet,
-    ScanScope, TableLayout, TabletRead, TabletScan, TabletStore, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
+    BlockSampleRange, BlockSampleScan, Error as TabletError, KeyScan,
+    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
 };
-pub use storage::sstable::{BlockPolicy, Compression, RowStoreType};
 pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::{StorageDirectory, StorageOptions};
@@ -95,7 +97,7 @@ pub struct StorageEngine {
 }
 
 impl StorageEngine {
-    pub fn transaction_engine(&self) -> &Engine {
+    fn transaction_engine(&self) -> &Engine {
         &self.engine
     }
 
@@ -107,7 +109,7 @@ impl StorageEngine {
         self.engine.transactions_drained()
     }
 
-    pub fn tablets(&self) -> &TabletStore {
+    fn tablets(&self) -> &TabletStore {
         &self.tablets
     }
 

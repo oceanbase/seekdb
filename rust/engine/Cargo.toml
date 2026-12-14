@@ -14,6 +14,11 @@ storage = { workspace = true }
 transaction = { workspace = true }
 wal = { workspace = true }
 
+[features]
+test-support = []
+
 [dev-dependencies]
+# The lifecycle integration suite links the library without cfg(test).
+engine = { workspace = true, features = ["test-support"] }
 kv = { workspace = true }
 tempfile = "3"

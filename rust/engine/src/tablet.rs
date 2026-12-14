@@ -31,7 +31,6 @@ mod pinned_table;
 use pinned_table::PinnedTable;
 mod publication;
 mod verification;
-pub use verification::IndexColumn;
 mod sequence;
 mod disk_rows;
 pub use storage::sstable::{PhysicalRow, MAX_ROW_BYTES};
@@ -125,11 +124,6 @@ pub struct TableLayout {
 use storage::sstable::BlockPolicy;
 
 impl TableLayout {
-    pub fn with_policy(mut self, policy: BlockPolicy) -> Self {
-        self.policy = policy;
-        self
-    }
-
     pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
         self.root = Some((id, layout));
         self
@@ -324,10 +318,6 @@ impl BlockSampleScan {
 
 impl TabletRead {
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
-
-    pub fn overlay(&self) -> &transaction::PhysicalReadLease {
-        &self.overlay
-    }
 
     /// Resolve point reads in request order against the pinned transaction and root.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<VisibleRow>>, Error> {
@@ -576,7 +566,7 @@ impl TabletRead {
     /// Read the disk predecessor at or before this statement's snapshot.
     /// Delta callers may additionally restrict the version to the predecessor
     /// boundary returned by the transaction overlay.
-    pub fn physical_row(
+    fn physical_row(
         &self,
         key: &[u8],
         upper_version: u64,
