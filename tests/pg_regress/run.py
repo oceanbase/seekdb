@@ -430,7 +430,7 @@ def main() -> int:
     parser.add_argument("--database", default="", help="Existing PostgreSQL endpoint host:port")
     parser.add_argument("--seekdb", default=os.environ.get("SEEKDB_BIN", ""), help="Path to seekdb binary")
     parser.add_argument("--run-dir", default=os.environ.get("RUN_DIR", ""), help="Runtime directory for self-started seekdb and test output")
-    parser.add_argument("--pg-port", type=int, default=0, help="PostgreSQL port for self-started seekdb mode")
+    parser.add_argument("--port", type=int, default=0, help="PostgreSQL port for self-started seekdb mode")
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
@@ -514,9 +514,9 @@ def main() -> int:
             run_dir = Path(args.run_dir).resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
             host = "127.0.0.1"
-            port = args.pg_port if args.pg_port > 0 else find_free_port(host)
+            port = args.port if args.port > 0 else find_free_port(host)
             seekdb_bin = str(Path(args.seekdb).resolve())
-            seekdb_cmd = [seekdb_bin, f"--listen-address={host}", f"--pg-port={port}"] + list(args.seekdb_arg)
+            seekdb_cmd = [seekdb_bin, f"--listen-address={host}", f"--port={port}"] + list(args.seekdb_arg)
             server_log_path = run_dir / "seekdb_server.log"
             server_log_fh = server_log_path.open("w", encoding="utf-8")
             popen_kwargs: Dict[str, object] = {

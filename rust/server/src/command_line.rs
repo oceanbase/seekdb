@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::PathBuf;
 use std::{env, io};
 use variables::{instance::Values, Key, Settings};
 
@@ -22,10 +23,16 @@ const REVISION: &str = match option_env!("BUILD_REVISION") {
 };
 const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
+pub(crate) struct StartupOptions {
+    pub(crate) base_dir: Option<PathBuf>,
+    pub(crate) values: Values,
+}
+
 /// Handle informational requests before opening the configuration or locking an instance.
-pub(crate) fn startup_options() -> io::Result<Option<Values>> {
+pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
     let product_version = option_env!("PRODUCT_VERSION").unwrap_or_else(|| VERSION.trim());
     eprintln!("Starting seekdb (OceanBase seekdb {product_version}) source revision {REVISION}.");
+    let mut base_dir = None;
     let mut values = Values::new();
     let mut help = false;
     let mut version = false;
@@ -46,6 +53,16 @@ pub(crate) fn startup_options() -> io::Result<Option<Values>> {
                             .ok_or_else(usage)?,
                     ),
                 };
+                if name == "base-dir" {
+                    if value.trim().is_empty()
+                        || base_dir.is_some()
+                        || (!option.contains('=') && value.starts_with('-'))
+                    {
+                        return Err(usage());
+                    }
+                    base_dir = Some(PathBuf::from(value));
+                    continue;
+                }
                 let key = Key::named(name.replace('-', "_").as_bytes()).ok_or_else(usage)?;
                 if key == Key::Version {
                     return Err(usage());
@@ -70,7 +87,7 @@ pub(crate) fn startup_options() -> io::Result<Option<Values>> {
         }
     }
     if !help && !version {
-        return Ok(Some(values));
+        return Ok(Some(StartupOptions { base_dir, values }));
     }
 
     let path = env::current_exe()?;
@@ -84,7 +101,7 @@ pub(crate) fn startup_options() -> io::Result<Option<Values>> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP] [--data-dir PATH] [--help] [--version]")
+    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--listen-address IP] [--data-dir PATH] [--help] [--version]")
 }
 
 fn print_version(name: &str, version: &str) {
@@ -113,12 +130,16 @@ fn print_help(name: &str) {
     eprintln!("{COPYRIGHT}\n");
     eprintln!("Usage: {name} [OPTIONS]\n");
     eprintln!("Options:");
+    eprintln!(
+        "  {:<36}instance root (default current directory)",
+        "--base-dir <path>"
+    );
     let defaults = Settings::default();
     for key in Key::all() {
         let description = match key {
             Key::Autocommit => "commit each statement automatically",
             Key::DataDir => "data directory for the instance",
-            Key::ListenAddress => "IP address to listen on",
+            Key::ListenAddress => "IPv4 or IPv6 address to listen on",
             Key::MaintenanceIntervalMs => "storage maintenance interval in milliseconds",
             Key::MaintenanceWorkers => "number of storage maintenance workers",
             Key::MaxSyslogFileCount => "maximum number of server log files",
@@ -126,7 +147,7 @@ fn print_help(name: &str) {
             Key::QueryTimeout => "query timeout in microseconds",
             Key::TransactionLockTimeout => "transaction lock timeout in microseconds",
             Key::TransactionTimeout => "transaction timeout in microseconds",
-            Key::PgPort => "PostgreSQL port",
+            Key::Port => "PostgreSQL port",
             Key::SyslogLevel => "server log level",
             Key::TransactionIsolation => "transaction isolation level",
             Key::TransactionReadOnly => "start transactions in read-only mode",

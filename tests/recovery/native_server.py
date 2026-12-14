@@ -31,7 +31,7 @@ def wait_for_log(process, log, pattern):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz=None):
+def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz=None, base_dir=None):
     directory.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -43,14 +43,18 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
         environment["SEEKDB_ROOT_PASSWORD"] = password
+    root = directory
+    if base_dir is not None:
+        root = directory / base_dir
+        options = ("--base-dir", str(base_dir), *options)
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary, f"--pg-port={port}", *options], cwd=directory, stderr=stderr,
+            [binary, f"--port={port}", *options], cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
             match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
-            assert int((directory / "run/instance.lock").read_text()) == process.pid
+            assert int((root / "run/instance.lock").read_text()) == process.pid
             yield int(match[1])
         finally:
             if process.poll() is None:
@@ -86,6 +90,7 @@ def run_cli(binary, work):
     expected = os.environ.get("PACKAGE_VERSION") or version_file.read_text().strip()
     version = invoke("--version")
     assert version == invoke("-V") == invoke("--data-dir", "unused", "-V")
+    assert version == invoke("--base-dir=unused", "-V")
     assert re.fullmatch(
         rf"Starting seekdb \(OceanBase seekdb ({re.escape(expected)})\) "
         r"source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
@@ -97,13 +102,22 @@ def run_cli(binary, work):
     help_text = invoke("--help")
     assert help_text == invoke("-h") == invoke("-Vh") == invoke("--version", "--help")
     for text in (f"Usage: {binary.name} [OPTIONS]", "--version, -V", "--help, -h",
-                 "--pg-port", "--listen-address", "--data-dir"):
+                 "--port", "--listen-address", "--base-dir", "--data-dir"):
         assert text in help_text, help_text
-    for args in (("--version=1",), ("--version", "--bad-option"), ("-x",)):
+    assert "--pg-port" not in help_text
+    assert invoke("--base-dir", "unused", "--help") == help_text
+    for args in (("--version=1",), ("--version", "--bad-option"), ("-x",),
+                 ("--pg-port=5433", "--help"), ("--base-dir=",), ("--base-dir",),
+                 ("--base-dir", "--help"), ("--base-dir=a", "--base-dir=b")):
         result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
                                 text=True, timeout=10)
         assert result.returncode and "usage:" in result.stderr, result
     assert not list(directory.iterdir())
+    invalid_root = directory / "regular-file"
+    invalid_root.touch()
+    rejected = subprocess.run([binary, "--base-dir", str(invalid_root)], cwd=directory,
+                              capture_output=True, text=True, timeout=10)
+    assert rejected.returncode and "--base-dir" in rejected.stderr, rejected
 
     # Neither command should need an instance lock or even a readable configuration.
     (directory / "etc").mkdir()
@@ -141,6 +155,29 @@ def run_instance_lock(binary, work):
     with server(binary, directory, None, log, stop=signal.SIGTERM):
         assert lock.read_text() != pid
     assert lock.read_bytes() == b""
+
+
+def run_base_directory(binary, work):
+    launcher = work / "launcher"
+    root = launcher / "nested/instance files"
+    log = work / "base-dir.log"
+    with server(binary, launcher, None, log, base_dir=root.relative_to(launcher),
+                options=("--data-dir=records",)) as port:
+        with closing(connect(port, "")) as client:
+            client.execute("CREATE TABLE saved (id INT PRIMARY KEY)")
+            client.execute("INSERT INTO saved VALUES (42)")
+        assert (root / "etc/seekdb.conf").is_file()
+        assert (root / "log/seekdb.log").is_file()
+        assert (root / "records/2/sstables").is_file()
+        assert list(launcher.iterdir()) == [launcher / "nested"]
+        rejected = subprocess.run([binary, f"--base-dir={root}"], cwd=work, capture_output=True,
+                                  text=True, timeout=10)
+        assert rejected.returncode and "run/instance.lock" in rejected.stderr, rejected
+    with server(binary, work, None, log, base_dir=root, stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as client:
+            assert client.execute("SELECT * FROM saved").fetchone() == (42,)
+    assert (root / "run/instance.lock").read_bytes() == b""
+    assert not (work / "run").exists()
 
 
 def run_data_directory(binary, work):
@@ -690,6 +727,7 @@ def main():
         run_cli(binary, Path(directory))
         run_log_time(binary, Path(directory))
         run_instance_lock(binary, Path(directory))
+        run_base_directory(binary, Path(directory))
         run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))

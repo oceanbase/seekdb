@@ -32,13 +32,20 @@ use sql::RowStore;
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
-    let Some(values) = command_line::startup_options()? else {
+    let Some(options) = command_line::startup_options()? else {
         return Ok(());
     };
+    if let Some(base_dir) = options.base_dir {
+        std::fs::create_dir_all(&base_dir)
+            .and_then(|()| env::set_current_dir(&base_dir))
+            .map_err(|error| {
+                io::Error::new(error.kind(), format!("--base-dir {}: {error}", base_dir.display()))
+            })?;
+    }
     let _lock = InstanceLock::acquire()
         .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
-    let mut config = Config::open(configuration, values)
+    let mut config = Config::open(configuration, options.values)
         .map_err(|error| io::Error::other(format!("{}: {error}", configuration.display())))?;
     configure_logging(&mut config);
     let config = Arc::new(config);

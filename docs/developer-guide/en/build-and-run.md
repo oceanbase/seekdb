@@ -97,13 +97,12 @@ client and check that `psql --version` works.
 Start the server in a terminal. Use a new data directory for a fresh instance.
 
 ```bash
-seekdb_bin="$PWD/target/release/seekdb"
-mkdir -p ./data
-cd ./data
-"$seekdb_bin"
+target/release/seekdb --base-dir ./data
 ```
 
-The working directory is the instance root. The server creates
+Use `--base-dir` to select the instance root on each start. The server creates
+the directory if needed and uses it as its working directory. If omitted, the
+instance root is the current working directory. The server creates
 `etc/seekdb.conf` if missing and writes its PID to `run/instance.lock` after
 acquiring the exclusive lock. A normal exit clears the PID. After a crash the
 PID can be stale, so leave the lock file in place for the next start.
@@ -111,9 +110,10 @@ PID can be stale, so leave the lock file in place for the next start.
 Timestamps in `log/seekdb.log` use the server process's local time zone
 and include six digits of fractional seconds, as in `2026-12-14 21:00:14.735959`.
 
-The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
+The default listener is `127.0.0.1:5432`. Use `--listen-address=::1` for
+IPv6 loopback. Use `--port=5433`
 to override the port for one run. To change it on subsequent starts, set
-`pg_port = 5433` in that file or run `ALTER SYSTEM SET pg_port = 5433;` and
+`port = 5433` in `etc/seekdb.conf` or run `ALTER SYSTEM SET port = 5433;` and
 restart the server.
 
 Connect from another terminal. On a loopback address, `root` can connect
@@ -154,4 +154,4 @@ WHERE name = 'data_dir';
 
 ## Stop the local instance
 
-Press Control+C in the server terminal. Restart with the same data directory to use the existing data.
+Press Control+C in the server terminal. Restart with the same instance root to reuse the saved data directory.

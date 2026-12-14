@@ -85,7 +85,7 @@ still fails the case. Only `--start` is valid while the instance is stopped.
 The [script case](../../tests/pgtest/cases/runner/t/script.test) combines
 `--let`, `query_get_value`, `if`, `while`, `--eval`, file commands, `--source`,
 sorting and replacements. Session variables include `$current_connection`,
-`$pg_port` and `$sqlstate`. Legacy connection variable aliases refer to the
+`$port` and `$sqlstate`. Legacy connection variable aliases refer to the
 same worker. For SQL errors use PostgreSQL SQLSTATE codes. Metadata comes
 from RowDescription, notices from the server and transaction state changes
 from ReadyForQuery. Connections are limited to the worker's TCP endpoint.

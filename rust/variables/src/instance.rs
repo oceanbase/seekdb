@@ -371,12 +371,12 @@ mod tests {
     fn first_start_keeps_command_line_values_out_of_the_file() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".into())])).unwrap();
+        let config = Config::open(&path, Values::from([(Key::Port, "2882".into())])).unwrap();
         assert_eq!(config.snapshot().effective.port(), 2882);
         assert!(fs::read(&path).unwrap().is_empty());
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 5432);
-        assert_eq!(restarted.source(Key::PgPort), "DEFAULT");
+        assert_eq!(restarted.source(Key::Port), "DEFAULT");
     }
 
     #[test]
@@ -387,7 +387,7 @@ mod tests {
 
         let changes = [
             Change::new(Key::Autocommit, Some(Input::Text("off".to_owned()))),
-            Change::new(Key::PgPort, Some(Input::Text("70000".to_owned()))),
+            Change::new(Key::Port, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
         assert!(config.snapshot().effective.boolean(Key::Autocommit));
@@ -415,24 +415,24 @@ mod tests {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "pg_port = 2881\n").unwrap();
-        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".to_owned())])).unwrap();
+        fs::write(&path, "port = 2881\n").unwrap();
+        let config = Config::open(&path, Values::from([(Key::Port, "2882".to_owned())])).unwrap();
 
         config
             .update(&[Change::new(
-                Key::PgPort,
+                Key::Port,
                 Some(Input::Text("2883".to_owned())),
             )])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
-        assert_eq!(current.file_value(Key::PgPort), Some(&Value::Integer(2883)));
-        assert_eq!(current.source(Key::PgPort), "COMMAND_LINE");
-        assert!(current.pending_restart(Key::PgPort));
+        assert_eq!(current.file_value(Key::Port), Some(&Value::Integer(2883)));
+        assert_eq!(current.source(Key::Port), "COMMAND_LINE");
+        assert!(current.pending_restart(Key::Port));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 2883);
-        assert!(!restarted.pending_restart(Key::PgPort));
+        assert!(!restarted.pending_restart(Key::Port));
     }
 
     #[test]

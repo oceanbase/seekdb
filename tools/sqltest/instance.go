@@ -76,7 +76,7 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 	for _, param := range parameters {
 		key, value, _ := strings.Cut(param, "=")
 		key = strings.ReplaceAll(strings.ToLower(key), "-", "_")
-		if !parameterPattern.MatchString(param) || key == "pg_port" || key == "listen_address" {
+		if !parameterPattern.MatchString(param) || key == "port" || key == "listen_address" {
 			return nil, fmt.Errorf("invalid or reserved seekdb parameter %q", param)
 		}
 		entry := key + "=" + value
@@ -165,7 +165,7 @@ func (s *instance) Start(ctx context.Context) error {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(s.binary, "--listen-address=127.0.0.1", "--pg-port="+strconv.Itoa(s.port))
+	cmd := exec.Command(s.binary, "--listen-address=127.0.0.1", "--port="+strconv.Itoa(s.port))
 	cmd.Dir = s.dir
 	isolateProcess(cmd)
 	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)

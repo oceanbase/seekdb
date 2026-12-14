@@ -92,7 +92,7 @@ settings! {
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false };
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1);
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000);
-    PgPort => pg_port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
+    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO"));
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::RepeatableRead);
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false);
@@ -322,7 +322,7 @@ impl Settings {
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::PgPort)
+        self.integer(Key::Port)
             .try_into()
             .expect("validated port")
     }
@@ -397,6 +397,6 @@ mod tests {
         first.set(Key::Autocommit, Value::Bool(false));
         assert!(!first.boolean(Key::Autocommit));
         assert!(second.boolean(Key::Autocommit));
-        assert!(first.get(Key::PgPort).is_none());
+        assert!(first.get(Key::Port).is_none());
     }
 }
