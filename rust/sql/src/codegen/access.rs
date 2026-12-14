@@ -181,3 +181,45 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
     let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
     Ok((*outer_key, inner_column.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use binding::bound::{BoundLiteral, CatalogColumnId, ColumnIdentity, ComparisonType};
+    use sql_types::column::ColumnType;
+
+    #[test]
+    fn text_index_lookup_preserves_the_supported_collation() {
+        let lookup = |rule: TextCollation| {
+            let ty = ColumnType {
+                scalar: ScalarType::Varchar,
+                nullable: false,
+                precision: -1,
+                scale: -1,
+                length: 12,
+                length_in_characters: true,
+                collation: rule.catalog_id(),
+            };
+            let predicate = BoundPredicate::Compare {
+                operator: Comparison::Equal,
+                comparison_type: ComparisonType::Text(rule),
+                left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+                    relation: RelationId(0),
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
+                    ty,
+                    generated: false,
+                })),
+                right: BoundExpr::Literal(Box::new(BoundLiteral {
+                    bytes: "É".as_bytes().into(),
+                    ty,
+                    form: LiteralForm::Text,
+                })),
+            };
+            index_search_key(&[predicate], 17)
+        };
+        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi), Some(Value::Text(bytes, ty))
+            if bytes.as_ref() == "É".as_bytes() && ty.collation == TextCollation::Utf8mb4GeneralCi));
+        assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
+        assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
+    }
+}

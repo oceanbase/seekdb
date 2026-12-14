@@ -1061,7 +1061,8 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
                           'x' COLLATE utf8_bin = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else { panic!("expected a single row"); };
     for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
-        assert!(matches!(label, Value::Text(bytes, _) if bytes.as_ref() == expected.as_bytes()));
+        assert!(matches!(label, Value::Text(bytes, ty)
+            if bytes.as_ref() == expected.as_bytes() && ty.collation == sql_types::TextCollation::DEFAULT));
     }
     assert_eq!(&row[4..], [Value::Null, Value::Null, Value::Null, Value::Signed(1), Value::Signed(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
