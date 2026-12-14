@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE recovery(id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO recovery VALUES (1, 10);
+BEGIN;
+INSERT INTO recovery VALUES (2, 20);
+SELECT id FROM recovery ORDER BY id;
+--kill
+--start
+SELECT id, value FROM recovery ORDER BY id;
+INSERT INTO recovery VALUES (2, 30);
+--kill
+--start
+SELECT id, value FROM recovery ORDER BY id;
+INSERT INTO recovery VALUES (3, 40);
+BEGIN;
+UPDATE recovery SET value=50 WHERE id=1;
+INSERT INTO recovery VALUES (4, 60);
+--shutdown
+--start
+SELECT id, value FROM recovery ORDER BY id;
+
+DROP TABLE recovery;

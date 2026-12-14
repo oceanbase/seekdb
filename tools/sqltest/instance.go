@@ -9,114 +9,199 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"sqltest/internal/pgtest"
 )
 
+// An instance owns one data directory across cases and explicit restarts.
 type instance struct {
-	endpoint endpoint
-	cmd      *exec.Cmd
-	done     chan struct{}
-	exitErr  error
-	logPath  string
+	binary   string
+	password string
+	dir      string
+	port     int
+	starts   int
+	process  *process
 }
 
-// openInstance starts SeekDB in a fresh caller-owned directory and waits for
-// its listener log. The matching log prevents running a case against another
-// server if it takes the selected port before SeekDB binds it.
-func openInstance(ctx context.Context, binary, dir string) (_ *instance, err error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	defer listener.Close()
+type process struct {
+	cmd     *exec.Cmd
+	done    chan struct{}
+	exitErr error
+	logPath string
+}
 
+// A worker keeps its port across restarts, even while its server is stopped.
+// Keep all probes open until the OS has assigned a distinct port to each worker.
+func workerPorts(count int) ([]int, error) {
+	ports := make([]int, count)
+	for i := range ports {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer listener.Close()
+		ports[i] = listener.Addr().(*net.TCPAddr).Port
+	}
+	return ports, nil
+}
+
+var parameterPattern = regexp.MustCompile("^[A-Za-z_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_./:+-]+$")
+
+func openInstance(ctx context.Context, binary, dir string, port int, parameters []string, password string) (*instance, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	data := filepath.Join(dir, "instance")
 	if err := os.Mkdir(data, 0700); err != nil {
 		return nil, err
 	}
-	init := exec.CommandContext(ctx, binary, "init", "--listen-address=127.0.0.1", "--pg-port="+strconv.Itoa(port))
-	init.Dir = data
-	if output, err := init.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("initialize SeekDB in %s: %w\n%s", data, err, output)
+	args := []string{"init", "--listen-address=127.0.0.1", "--pg-port=" + strconv.Itoa(port)}
+	positions := map[string]int{}
+	for _, param := range parameters {
+		key, value, _ := strings.Cut(param, "=")
+		key = strings.ReplaceAll(strings.ToLower(key), "-", "_")
+		if !parameterPattern.MatchString(param) || key == "pg_port" || key == "listen_address" {
+			return nil, fmt.Errorf("invalid or reserved seekdb parameter %q", param)
+		}
+		flag := "--" + key + "=" + value
+		if pos, ok := positions[key]; ok {
+			args[pos] = flag
+		} else {
+			positions[key] = len(args)
+			args = append(args, flag)
+		}
 	}
-
-	logPath := filepath.Join(dir, "console.log")
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	log, err := os.Create(filepath.Join(dir, "console.log"))
 	if err != nil {
 		return nil, err
 	}
+	init := exec.CommandContext(ctx, binary, args...)
+	init.Dir = data
+	init.Stdout, init.Stderr = log, log
+	if err := errors.Join(init.Run(), log.Close()); err != nil {
+		return nil, fmt.Errorf("initialize SeekDB: %w, see %s", err, log.Name())
+	}
+	db := &instance{binary: binary, dir: data, port: port, password: password}
+	if err := db.Start(ctx); err != nil {
+		return nil, errors.Join(err, db.CloseAfterFailure())
+	}
+	return db, nil
+}
+
+func (s *instance) config() pgtest.Config {
+	return pgtest.Config{Port: uint16(s.port), User: "root", Password: s.password, Database: "test"}
+}
+func (s *instance) Running() bool { return s.process != nil }
+func (s *instance) Close() error {
+	if !s.Running() {
+		return nil
+	}
+	return s.Stop(context.Background(), false)
+}
+
+// An unexpected exit is already part of the failed attempt. Only report
+// errors from releasing the child, so a crash cannot prevent the retry.
+func (s *instance) CloseAfterFailure() error {
+	p := s.process
+	if p == nil {
+		return nil
+	}
+	s.process = nil
+	err := p.cmd.Process.Kill()
+	<-p.done
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
+}
+
+func (s *instance) Start(ctx context.Context) error {
+	if s.process != nil {
+		return errors.New("instance is already running")
+	}
+	s.starts++
+	// Never match a listener message from a previous start.
+	path := filepath.Join(filepath.Dir(s.dir), fmt.Sprintf("console-%d.log", s.starts))
+	log, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
 	defer log.Close()
-	cmd := exec.Command(binary)
-	cmd.Dir = data
-	cmd.Env = setEnv(os.Environ(), "SEEKDB_ROOT_PASSWORD", "")
+	cmd := exec.Command(s.binary)
+	cmd.Dir = s.dir
+	isolateProcess(cmd)
+	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)
 	cmd.Stdout, cmd.Stderr = log, log
-	if err := listener.Close(); err != nil {
-		return nil, err
-	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return err
 	}
-
-	server := &instance{
-		endpoint: endpoint{host: "127.0.0.1", port: port, user: "root", database: "test", sslmode: "disable"},
-		cmd:      cmd,
-		done:     make(chan struct{}),
-		logPath:  logPath,
-	}
+	p := &process{cmd: cmd, done: make(chan struct{}), logPath: path}
+	s.process = p
 	go func() {
-		server.exitErr = cmd.Wait()
-		close(server.done)
-	}()
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, server.close())
-		}
+		p.exitErr = cmd.Wait()
+		close(p.done)
 	}()
 
-	ready := []byte(fmt.Sprintf("listening on 127.0.0.1:%d\n", port))
+	ready := []byte(fmt.Sprintf("listening on 127.0.0.1:%d\n", s.port))
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for SeekDB: %w, see %s", ctx.Err(), logPath)
-		case <-server.done:
-			return nil, fmt.Errorf("SeekDB exited before listening, see %s", logPath)
+			return fmt.Errorf("wait for SeekDB: %w, see %s", ctx.Err(), path)
+		case <-p.done:
+			s.process = nil
+			return fmt.Errorf("SeekDB exited before listening (%v), see %s", p.exitErr, path)
 		case <-ticker.C:
-			output, err := os.ReadFile(logPath)
+			output, err := os.ReadFile(path)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if bytes.Contains(output, ready) {
-				return server, nil
+				return pgtest.Ping(ctx, s.config())
 			}
 		}
 	}
 }
 
-func (s *instance) close() error {
+func (s *instance) Stop(ctx context.Context, force bool) error {
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
+	p := s.process
+	if p == nil {
+		return errors.New("instance is stopped")
+	}
+	s.process = nil
 	select {
-	case <-s.done:
-		return fmt.Errorf("SeekDB exited unexpectedly (%v), see %s", s.exitErr, s.logPath)
+	case <-p.done:
+		return fmt.Errorf("SeekDB exited unexpectedly (%v), see %s", p.exitErr, p.logPath)
 	default:
 	}
-	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		killErr := s.cmd.Process.Kill()
-		<-s.done
-		return errors.Join(err, killErr)
-	}
-	select {
-	case <-s.done:
-		if s.exitErr != nil {
-			return fmt.Errorf("SeekDB shutdown: %w, see %s", s.exitErr, s.logPath)
+	err := p.cmd.Process.Signal(sig)
+	if err == nil {
+		select {
+		case <-p.done:
+			if sig == syscall.SIGTERM && p.exitErr == nil {
+				return nil
+			}
+			status := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if sig == syscall.SIGKILL && status.Signaled() && status.Signal() == sig {
+				return nil
+			}
+			return fmt.Errorf("expected %s, got %s, see %s", sig, p.cmd.ProcessState, p.logPath)
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(5 * time.Second):
+			err = errors.New("SeekDB shutdown timed out")
 		}
-		return nil
-	case <-time.After(5 * time.Second):
-		killErr := s.cmd.Process.Kill()
-		<-s.done
-		return errors.Join(fmt.Errorf("SeekDB shutdown timed out, see %s", s.logPath), killErr)
 	}
+	killErr := p.cmd.Process.Kill()
+	<-p.done
+	return errors.Join(err, killErr)
 }

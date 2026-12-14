@@ -1,0 +1,36 @@
+--disable_query_log
+--let $max = query_get_value("SELECT 3 AS n",n,1)
+--let $i = 1
+CREATE TABLE script_values(id BIGINT PRIMARY KEY, label VARCHAR(20));
+while ($i <= $max) {
+  --eval INSERT INTO script_values VALUES ($i, 'item-$i')
+  --inc $i
+}
+--let $found = `SELECT COUNT(*) FROM script_values`
+if ($found != 3) {
+  --die unexpected row count $found
+}
+--temp_dir scratch
+--write_file scratch/check.inc END
+--echo rows=$found
+--replace_regex /item-([0-9]+)/row-\1/
+--sorted_result
+SELECT label FROM script_values ORDER BY id DESC;
+END
+--source scratch/check.inc
+--remove_file scratch/check.inc
+--error 1
+--remove_file scratch/check.inc
+--replace_column 2 hidden
+SELECT id, label FROM script_values WHERE id=1;
+--replace_result item- changed-
+SELECT label FROM script_values WHERE id=2;
+--connect (reader,localhost,root,,test)
+--send_eval SELECT label FROM script_values WHERE id=$max
+--connection default
+--echo $current_connection
+--switch reader
+--reap
+--disconnect reader
+--switch default
+DROP TABLE script_values;

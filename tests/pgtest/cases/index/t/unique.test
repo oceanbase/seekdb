@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO events VALUES (1, 10), (2, 10), (3, NULL), (4, NULL);
+--error 23505
+CREATE UNIQUE INDEX by_value ON events(value);
+UPDATE events SET value=20 WHERE id=2;
+CREATE UNIQUE INDEX by_value ON events(value);
+--error 23505
+UPDATE events SET value=10 WHERE id=2;
+--error 23505
+INSERT INTO events VALUES (5, 50), (6, 10);
+SELECT id FROM events WHERE value=20;
+SELECT id FROM events WHERE value=50;
+SELECT id FROM events ORDER BY id;
+
+INSERT INTO events VALUES (7, 30);
+--kill
+--start
+SELECT id FROM events WHERE value=30;
+--error 23505
+INSERT INTO events VALUES (9, 30);
+START TRANSACTION;
+SAVEPOINT before_transfer;
+DELETE FROM events WHERE value=30;
+INSERT INTO events VALUES (9, 30);
+SELECT id FROM events WHERE value=30;
+ROLLBACK TO SAVEPOINT before_transfer;
+COMMIT;
+SELECT id FROM events WHERE value=30;
+DROP INDEX by_value ON events;
+INSERT INTO events VALUES (9, 30);
+SELECT id FROM events WHERE value=30 ORDER BY id;
+
+DROP TABLE events;

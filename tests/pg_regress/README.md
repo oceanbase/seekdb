@@ -4,6 +4,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
 
 ## Directory layout
 
+- `upstream/COPYRIGHT`: Verbatim PostgreSQL License copyright notice exported from the upstream PostgreSQL root directory.
 - `upstream/regress/`: Upstream PostgreSQL `src/test/regress` test cases (`sql/`, `expected/`, `data/`, `parallel_schedule`, `resultmap`).
 - `upstream/isolation/`: Upstream PostgreSQL `src/test/isolation` concurrency specs (`specs/`, `expected/`, `isolation_schedule`).
 - `upstream/contrib/`: Upstream PostgreSQL `contrib/*/sql`, `expected`, and `data` files across 54 modules.
@@ -15,7 +16,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
 - `run.py` / `run.sh`: Runner supporting both external endpoints (`--database`) and self-started `seekdb` instances (`--seekdb --run-dir`), producing `summary.json`, `pg_regress.log`, and `regression.diffs`.
 - `build_pg19_client.sh`: Builds a minimal PostgreSQL 19 client toolchain (`psql`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
 - `sync_from_pg.py`: Re-syncs `upstream/`, `schedules/full_regress.schedule`, and `UPSTREAM_VERSION` from a local PostgreSQL git checkout.
-- `UPSTREAM_VERSION`: Records the exact upstream PostgreSQL commit SHA and file counts.
+- `UPSTREAM_VERSION`: Records the exact upstream PostgreSQL commit SHA, license, and file counts.
 
 ## Prepare PostgreSQL 19 client binaries
 
@@ -81,3 +82,8 @@ Each run writes `summary.json`, `pg_regress.log`, `results/`, and (on diffs) `re
 ```bash
 python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
 ```
+
+## License & Attribution
+
+- Files under `tests/pg_regress/upstream/` (SQL test scripts, expected outputs, schedules, and test data) originate from PostgreSQL 19.0 (`REL_19_STABLE`) and are licensed under the **PostgreSQL License**. See the verbatim copyright and license notice in [`tests/pg_regress/upstream/COPYRIGHT`](upstream/COPYRIGHT) and [`licenses/postgresql/COPYRIGHT`](../../licenses/postgresql/COPYRIGHT).
+- The runner and sync scripts under `tests/pg_regress/` (`run.py`, `run.sh`, `sync_from_pg.py`, `build_pg19_client.sh`) are licensed under the Apache License, Version 2.0 (see repository root [`LICENSE`](../../LICENSE)).

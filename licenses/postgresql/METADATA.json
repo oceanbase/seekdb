@@ -1,0 +1,16 @@
+{
+  "name": "PostgreSQL",
+  "version": "19.0 (REL_19_STABLE, 154617c64ffb0c15522e166f726e59d0fe74ef6d)",
+  "source": "https://git.postgresql.org/git/postgresql.git",
+  "packaged_as": "Vendored upstream regression, isolation, and contrib SQL test suites in tests/pg_regress/upstream (not linked into the seekdb engine binary)",
+  "license": "PostgreSQL",
+  "modified": "No local modifications; verbatim test suite exports from upstream PostgreSQL",
+  "license_files": [
+    "COPYRIGHT"
+  ],
+  "redistribution": "Retain the copyright notice, permission paragraph, and the two disclaimer paragraphs in COPYRIGHT.",
+  "evidence": "tests/pg_regress/UPSTREAM_VERSION; tests/pg_regress/upstream/COPYRIGHT; licenses/postgresql/COPYRIGHT",
+  "shipped_in": [
+    "source repository (tests/pg_regress/upstream)"
+  ]
+}
