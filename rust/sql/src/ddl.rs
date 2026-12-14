@@ -50,7 +50,6 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                     name: syntax.name.table.as_text(),
                 },
                 if_not_exists: syntax.if_not_exists,
-                ignored_engines: ddl.ignored_engines,
                 elements: syntax.elements,
             })
         }
@@ -135,7 +134,6 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
 pub struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
-    pub ignored_engines: Vec<&'sql [u8]>,
     elements: &'sql [Node],
 }
 
@@ -146,15 +144,10 @@ pub struct CreateTableElements {
 
 pub struct InlineIndex {
     pub name: Vec<u8>,
-    pub slot: usize,
 }
 
 impl CreateTable<'_> {
     /// Bind column and inline index declarations after the caller authorizes the target.
-    pub fn bind_elements<E>(&self) -> Result<CreateTableElements, StatementError<E>> {
-        self.bind_elements_for_storage(false)
-    }
-
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
@@ -194,7 +187,7 @@ fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> R
         if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
             return Err(StatementError::Unsupported);
         }
-        indexes.push(InlineIndex { name: name.to_vec(), slot });
+        indexes.push(InlineIndex { name: name.to_vec() });
     }
     Ok(indexes)
 }

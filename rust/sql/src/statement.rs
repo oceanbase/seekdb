@@ -12,61 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
 
-use crate::{ddl, CompileSettings, DdlStatement, StatementError};
-
-/// The clocks captured when a request enters the SQL service. Elapsed time
-/// uses the monotonic clock while storage uses epoch microseconds.
-#[derive(Clone, Copy)]
-pub struct StatementTime {
-    received: Instant,
-    timestamp: i64,
-}
-
-#[derive(Clone, Copy)]
-pub struct StatementDeadline {
-    pub instant: Instant,
-    pub timestamp: i64,
-}
-
-impl StatementDeadline {
-    pub fn capped_at(self, instant: Instant) -> Self {
-        let instant = self.instant.min(instant);
-        let reduction = i64::try_from(self.instant.duration_since(instant).as_micros())
-            .unwrap_or(i64::MAX);
-        Self { instant, timestamp: self.timestamp.saturating_sub(reduction) }
-    }
-}
-
-impl StatementTime {
-    pub fn capture() -> Self {
-        let received = Instant::now();
-        let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(elapsed) => i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
-            Err(before) => -i64::try_from(before.duration().as_micros()).unwrap_or(i64::MAX),
-        };
-        Self { received, timestamp }
-    }
-
-    pub fn deadline(self, timeout: Duration) -> StatementDeadline {
-        let micros = i64::try_from(timeout.as_micros()).unwrap_or(i64::MAX);
-        StatementDeadline {
-            instant: self.received + timeout,
-            timestamp: self.timestamp.saturating_add(micros),
-        }
-    }
-
-    pub fn evaluation(self, time_zone: Option<&dyn scalar::TimestampTimeZone>) -> scalar::EvalContext<'_> {
-        scalar::EvalContext {
-            time_zone,
-            statement_timestamp: Some(self.timestamp),
-            ..scalar::EvalContext::default()
-        }
-    }
-}
+use crate::{ddl, CompileSettings, DdlStatement};
 
 pub struct StackBounds {
     pub low: usize,
@@ -191,6 +139,57 @@ fn parse(source: &[u8], bounds: StackBounds, mode: parser::SqlMode) -> Result<Pa
         low: bounds.low,
         high: bounds.high,
     }).map_err(|_| SyntaxError)
+}
+
+pub(crate) enum StatementError<E> {
+    Syntax,
+    Unsupported,
+    InvalidArgument,
+    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
+    NoDatabase,
+    UnknownColumn,
+    DuplicateIndex,
+    Catalog(E),
+    Evaluation(scalar::Error),
+}
+
+impl<E> From<codegen::LoweringError> for StatementError<E> {
+    fn from(error: codegen::LoweringError) -> Self {
+        match error {
+            codegen::LoweringError::Unsupported => Self::Unsupported,
+            codegen::LoweringError::Evaluation(error) => Self::Evaluation(error),
+        }
+    }
+}
+
+impl<E> From<optimizer::Unsupported> for StatementError<E> {
+    fn from(_: optimizer::Unsupported) -> Self {
+        Self::Unsupported
+    }
+}
+
+impl<E> From<binding::BindError<E>> for StatementError<E> {
+    fn from(error: binding::BindError<E>) -> Self {
+        Self::binding_error(error, Self::Catalog)
+    }
+}
+
+impl<E> StatementError<E> {
+    pub(crate) fn binding_error<C>(
+        error: binding::BindError<C>,
+        catalog: impl FnOnce(C) -> Self,
+    ) -> Self {
+        match error {
+            binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
+            binding::BindError::CollationConflict(left, right) => {
+                Self::CollationConflict(left, right)
+            }
+            binding::BindError::NoDatabase => Self::NoDatabase,
+            binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
+            binding::BindError::Catalog(error) => catalog(error),
+            _ => Self::Unsupported,
+        }
+    }
 }
 
 #[derive(Debug)]

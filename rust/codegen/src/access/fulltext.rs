@@ -16,7 +16,7 @@ use catalog_metadata::FulltextIndex;
 use binding::bound::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, OutputColumn, RelationId, BoundColumnRef};
 use sql_types::{column::ScalarType, IntegerType};
 
-use crate::logical_plan::Unsupported;
+use optimizer::Unsupported;
 use super::AccessStrategy;
 
 pub(crate) fn fulltext_search<I>(

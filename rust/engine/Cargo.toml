@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 30
-
 [dependencies]
 file-io = { workspace = true }
 storage-row = { workspace = true }
