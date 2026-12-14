@@ -25,7 +25,6 @@ use pgwire::messages::Message;
 use row_data::Value;
 use sql::SelectColumn;
 
-use sql::QueryError;
 
 use super::types;
 
@@ -62,7 +61,7 @@ impl<'a> Rows<'a> {
         &mut self,
         columns: &[SelectColumn],
         batch: Vec<Vec<Value>>,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         if self.encoder.is_none() {
             let fields = types::fields(columns, self.format)?;
             if let Some(expected) = self.expected {
@@ -72,7 +71,7 @@ impl<'a> Rows<'a> {
                         .zip(columns)
                         .any(|(old, new)| old.descriptor.ty != new.descriptor.ty)
                 {
-                    return Err(QueryError::ChangedResultType);
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED, "cached statement cannot change result type").into());
                 }
             } else {
                 self.send(&RowDescription::new(
@@ -91,15 +90,15 @@ impl<'a> Rows<'a> {
 
     // The handler flushes pgwire before entering SQL execution. It is the only
     // writer on this worker until the synchronous executor returns.
-    fn send(&mut self, message: &impl Message) -> Result<(), QueryError> {
+    fn send(&mut self, message: &impl Message) -> error::Result<()> {
         self.frame.clear();
         message
             .encode(&mut self.frame)
-            .map_err(|_| QueryError::InvalidRow)?;
+            .map_err(|_| sql_error::invalid_row())?;
         if let Err(error) = write_frame(self.socket, &self.frame) {
             // A partial frame cannot be followed by a protocol error response.
             let _ = self.socket.shutdown(Shutdown::Both);
-            return Err(error.into());
+            return Err(sql::OutputError(error).into());
         }
         Ok(())
     }

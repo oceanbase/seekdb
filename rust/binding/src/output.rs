@@ -18,13 +18,13 @@ use parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::{BindError, BindingContext, types::{ColumnType, ScalarType}};
+use crate::{BindingContext, types::{ColumnType, ScalarType}};
 
-pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
+pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Option<error::Error> {
     if nested {
-        Some(BindError::InappropriateInto)
+        Some(sql_error::syntax())
     } else if view_definition {
-        Some(BindError::ViewInto)
+        Some(sql_error::unsupported())
     } else {
         None
     }
@@ -32,13 +32,13 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
 
 pub use crate::bound::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
-pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E>> {
+pub(crate) fn variable_error(target: &OutputTarget<'_>) -> Option<error::Error> {
     match target {
-        OutputTarget::InvalidVariable(IntoVariableError::Undeclared(name)) => {
-            Some(BindError::UndeclaredIntoVariable(name.to_vec()))
+        OutputTarget::InvalidVariable(IntoVariableError::Undeclared(_)) => {
+            Some(sql_error::unsupported())
         }
         OutputTarget::InvalidVariable(IntoVariableError::UnsupportedPrepared) => {
-            Some(BindError::UnsupportedPreparedIntoVariable)
+            Some(sql_error::unsupported())
         }
         _ => None,
     }

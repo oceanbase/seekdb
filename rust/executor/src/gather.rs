@@ -28,7 +28,7 @@ struct Worker<R, E> {
 struct Gather<R, E> {
     workers: Vec<Worker<R, E>>,
     cancel: Arc<AtomicBool>,
-    unavailable: E,
+    unavailable: fn() -> E,
 }
 
 impl<R, E> Drop for Gather<R, E> {
@@ -37,7 +37,7 @@ impl<R, E> Drop for Gather<R, E> {
     }
 }
 
-impl<R, E: Clone> BatchSource for Gather<R, E> {
+impl<R, E> BatchSource for Gather<R, E> {
     type Row = R;
     type Error = E;
 
@@ -49,7 +49,7 @@ impl<R, E: Clone> BatchSource for Gather<R, E> {
                 worker
                     .request
                     .send(NonZeroUsize::new(demand).unwrap())
-                    .map_err(|_| self.unavailable.clone())?;
+                    .map_err(|_| (self.unavailable)())?;
             }
             let mut rows = Vec::new();
             let mut active = Vec::with_capacity(self.workers.len());
@@ -58,7 +58,7 @@ impl<R, E: Clone> BatchSource for Gather<R, E> {
                     match worker
                         .reply
                         .recv()
-                        .map_err(|_| self.unavailable.clone())??
+                        .map_err(|_| (self.unavailable)())??
                     {
                         Some(batch) => rows.extend(batch),
                         None => continue,
@@ -80,21 +80,21 @@ impl<R, E: Clone> BatchSource for Gather<R, E> {
 pub fn with_partitions<P, S, E, T>(
     partitions: impl IntoIterator<Item = P>,
     open: impl Fn(P, Arc<AtomicBool>) -> Result<S, E> + Sync,
-    unavailable: E,
+    unavailable: fn() -> E,
     run: impl FnOnce(&mut dyn BatchSource<Row = S::Row, Error = E>) -> Result<T, E>,
 ) -> Result<T, E>
 where
     P: Send,
     S: BatchSource<Error = E>,
     S::Row: Send,
-    E: Clone + Send,
+    E: Send,
 {
     let cancel = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
         let mut gather = Gather {
             workers: Vec::new(),
             cancel: cancel.clone(),
-            unavailable: unavailable.clone(),
+            unavailable,
         };
         for partition in partitions {
             let (request, requests) = sync_channel(1);
@@ -131,7 +131,7 @@ where
                         }
                     }
                 })
-                .map_err(|_| unavailable.clone())?;
+                .map_err(|_| unavailable())?;
             gather.workers.push(Worker { request, reply });
         }
         run(&mut gather)
@@ -168,7 +168,7 @@ mod tests {
                     Ok(Some((partition, position)))
                 }))
             },
-            (),
+            || (),
             |source| {
                 let three = NonZeroUsize::new(3).unwrap();
                 assert_eq!(
@@ -210,7 +210,7 @@ mod tests {
                     }
                 }))
             },
-            99,
+            || 99,
             |source| source.next_batch(NonZeroUsize::new(2).unwrap()),
         );
         assert_eq!(result, Err(42));

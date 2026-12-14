@@ -1,0 +1,72 @@
+--disable_query_log
+--let $log_setting = SELECT current_value, file_value, source, pending_restart FROM information_schema.instance_settings WHERE name='syslog_level'
+--connect observer
+--switch default
+--enable_command_tag ONCE
+ALTER SYSTEM SET syslog_level='WARN';
+--switch observer
+--eval $log_setting
+-- Persisting an unrelated setting must not save the worker's command-line port.
+SELECT source, file_value FROM information_schema.instance_settings WHERE name='pg_port';
+
+-- A bad assignment must leave the whole batch unapplied.
+--switch default
+--error 22023
+ALTER SYSTEM SET syslog_level='DEBUG', pg_port=70000;
+--error 22023
+ALTER SYSTEM SET syslog_level='bogus';
+--error 42704
+ALTER SYSTEM SET missing_parameter=1;
+--error 22023
+ALTER SYSTEM SET version='bogus';
+--error 22023
+ALTER SYSTEM SET syslog_level=NULL;
+--error 22023
+ALTER SYSTEM SET syslog_level='INFO,engine=DEBUG';
+--error 22023
+SET GLOBAL syslog_level='INFO,seekdb::postgres=DEBUG';
+--error 42601
+ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=MEMORY;
+--error 42601
+ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=BOTH;
+--error 42601
+ALTER SYSTEM RESET syslog_level SCOPE=SPFILE;
+--switch observer
+SELECT @@global.syslog_level AS level;
+
+-- Dynamic changes are visible to existing sessions and survive an abrupt restart.
+--switch default
+ALTER SYSTEM SET syslog_level='DEBUG';
+--switch observer
+--eval $log_setting
+--kill
+--start
+--eval $log_setting
+
+-- Existing sessions keep their transaction defaults. New sessions inherit the change.
+--connect observer
+--switch default
+ALTER SYSTEM SET syslog_level='WARN', transaction_read_only=true;
+--switch observer
+SELECT @@global.transaction_read_only AS global_ro, @@session.transaction_read_only AS session_ro;
+--connect new_session
+SELECT @@session.transaction_read_only AS session_ro;
+--switch default
+SET GLOBAL transaction_read_only=false;
+--switch observer
+--eval $log_setting
+--kill
+--start
+--eval $log_setting
+
+ALTER SYSTEM SET syslog_level=DEFAULT;
+--eval $log_setting
+SET GLOBAL syslog_level='DEBUG';
+--eval $log_setting
+ALTER SYSTEM SET syslog_level=@@global.syslog_level;
+--eval $log_setting
+ALTER SYSTEM RESET syslog_level, transaction_read_only;
+--eval $log_setting
+--kill
+--start
+--eval $log_setting

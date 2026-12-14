@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
 use std::cell::RefCell;
 
@@ -24,7 +25,7 @@ use crate::namespace::bind_catalog_column;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
-    matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
+    matches_qualifiers, qualified_name, BoundOrder, ColumnScope, BoundExpr, Namespace,
     OutputColumn, BindingContext, BoundColumnRef,
 };
 
@@ -79,12 +80,12 @@ impl<'sql> GroupingInput<'sql> {
         })
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundGrouping>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundGrouping>> {
         let mut keys = Vec::with_capacity(self.keys.len());
         let mut explicit_direction = false;
         let projection = scope.output.unwrap_or_default();
@@ -93,13 +94,13 @@ impl<'sql> GroupingInput<'sql> {
                 GroupKey::Position(position) => {
                     let index = usize::try_from(*position).unwrap_or(0).wrapping_sub(1);
                     let Some(column) = projection.get(index) else {
-                        return Err(BindError::UnknownColumn(
+                        return Err(LookupError::UnknownColumn(
                             position.to_string().into_bytes(),
                             ColumnScope::Group,
-                        ));
+                        ).into());
                     };
                     if column.expression.has_aggregate(scope) || column.expression.has_window(scope) {
-                        return Err(BindError::InvalidGroupKey(column.display_name.to_vec()));
+                        return Err(crate::diagnostic::grouping());
                     }
                     output(index, column)
                 }
@@ -111,10 +112,10 @@ impl<'sql> GroupingInput<'sql> {
                     };
                     expression
                 }
-                GroupKey::NestedRow => return Err(BindError::NestedGroupRow),
+                GroupKey::NestedRow => return Err(crate::diagnostic::grouping()),
             };
             if expression.has_window(scope) {
-                return Err(BindError::Window(crate::WindowError::InvalidUse));
+                return Err(crate::diagnostic::window("invalid use of a window function"));
             }
             let descending = sort.direction == SortDirection::Descending;
             explicit_direction |= sort.direction != SortDirection::Unspecified;
@@ -141,18 +142,18 @@ fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
     }
 }
 
-pub(crate) fn bind_column_reference<E>(
+pub(crate) fn bind_column_reference(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<BoundExpr>, BindError<E>> {
+    catalog: &impl crate::BindingCatalog,
+) -> error::Result<Option<BoundExpr>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
     let name = name.as_text();
-    let unknown = || BindError::UnknownColumn(qualified_name(path, 0, context), location);
+    let unknown = || LookupError::UnknownColumn(qualified_name(path, 0, context), location);
     let table_value = if location == ColumnScope::Having {
         let mut values = scope
             .grouping
@@ -161,20 +162,20 @@ pub(crate) fn bind_column_reference<E>(
             .filter_map(|key| matched_column(&key.expression, path, scope, context, catalog));
         let value = values.next();
         if value.is_some() && values.any(|other| Some(other) != value) {
-            return Err(BindError::AmbiguousColumn(
+            return Err(LookupError::AmbiguousColumn(
                 qualified_name(path, 0, context),
                 location,
-            ));
+            ).into());
         }
         value.ok_or_else(unknown)
     } else {
         bind_catalog_column(path, scope, context, location, catalog)
     };
-    if matches!(&table_value, Err(BindError::QualifiedUsingColumn)) {
-        return table_value.map(|value| Some(BoundExpr::Column(value)));
+    if matches!(&table_value, Err(LookupError::QualifiedUsingColumn)) {
+        return table_value.map(|value| Some(BoundExpr::Column(value))).map_err(Into::into);
     }
     if location == ColumnScope::HavingAggregate && table_value.is_ok() {
-        return table_value.map(|value| Some(BoundExpr::Column(value)));
+        return table_value.map(|value| Some(BoundExpr::Column(value))).map_err(Into::into);
     }
     let alias = if qualifier.is_empty() {
         catalog_output_column(scope, name, location, catalog)?
@@ -215,26 +216,26 @@ pub(crate) fn bind_column_reference<E>(
             Ok(Some(table))
         }
         Err(error) => {
-            if matches!(error, BindError::AmbiguousColumn(..)) && location != ColumnScope::Group {
-                return Err(error);
+            if matches!(error, LookupError::AmbiguousColumn(..)) && location != ColumnScope::Group {
+                return Err(error.into());
             }
             let Some(alias) = alias else {
-                return Err(error);
+                return Err(error.into());
             };
             if rejects_alias(&alias) {
-                return Err(BindError::InvalidGroupKey(name.to_vec()));
+                return Err(crate::diagnostic::grouping());
             }
             Ok(Some(alias))
         }
     }
 }
 
-fn matched_column<E>(
+fn matched_column(
     expression: &BoundExpr,
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
-    catalog: &impl crate::BindingCatalog<Error = E>,
+    catalog: &impl crate::BindingCatalog,
 ) -> Option<BoundColumnRef> {
     let BoundExpr::Column(value) = scope.target(expression) else {
         return None;

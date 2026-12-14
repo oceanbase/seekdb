@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
@@ -118,7 +119,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
         .unwrap();
     assert_eq!(
         engine.insert_statement_batch(&writer, &abandoned, index, &[index_row], base),
-        Err(Error::DuplicateKey { row: 0 })
+        Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 }))
     );
     engine.end_statement(&writer, &abandoned, true).unwrap();
     assert_eq!(
@@ -264,7 +265,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     let attempt = [Mutation::insert(b"row", b"replacement")];
     assert_eq!(
         insert(&engine, &replacement, tablet, &attempt),
-        Err(Error::Conflict)
+        Err(Error::Outcome(TxFailure::Conflict))
     );
     let statement = engine.begin_statement(&replacement).unwrap();
     let release = engine
@@ -284,7 +285,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
         .unwrap();
     // The owner has not called any operation since staging its writes.
     assert_eq!(engine.transaction_outcome(&expired), Ok(Outcome::Aborted));
-    assert_eq!(engine.commit(&expired), Err(Error::TimedOut));
+    assert_eq!(engine.commit(&expired), Err(Error::Outcome(TxFailure::TimedOut)));
     assert!(engine.abort(&expired).is_ok());
     assert_eq!(
         engine.transaction_outcome(&committed),
@@ -292,7 +293,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     );
     assert!(matches!(
         engine.commit_with_storage(&with_effect),
-        Err(Error::TimedOut)
+        Err(Error::Outcome(TxFailure::TimedOut))
     ));
     assert!(engine.open_held_snapshot(held).unwrap().is_none());
 
@@ -301,7 +302,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
         .unwrap();
     assert!(matches!(
         engine.snapshot(Some(&reader)),
-        Err(Error::TimedOut)
+        Err(Error::Outcome(TxFailure::TimedOut))
     ));
     assert_eq!(engine.transaction_outcome(&reader), Ok(Outcome::Aborted));
     insert(&engine, &replacement, tablet, &attempt).unwrap();
@@ -660,12 +661,12 @@ fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_v
         update(b"new");
         assert!(matches!(
             engine.watch_statement_write_blocker(&reader, &first, tablet, &[b"k"]),
-            Err(Error::StaleWrite)
+            Err(Error::Outcome(TxFailure::StaleWrite))
         ));
         assert_eq!(get(&first), b"initial");
         assert_eq!(
             engine.write_statement_batch(&reader, &first, tablet, &[Mutation::delete(b"k")]),
-            Err(Error::StaleWrite)
+            Err(Error::Outcome(TxFailure::StaleWrite))
         );
         engine.end_statement(&reader, &first, true).unwrap();
         let next = engine.begin_statement(&reader).unwrap();
@@ -696,7 +697,7 @@ fn closing_a_lock_cycle_releases_the_surviving_writer() {
     assert!(!waiting.is_ready());
     assert!(matches!(
         engine.watch_statement_write_blocker(&second, &b, table, &[b"a"]),
-        Err(Error::Deadlock)
+        Err(Error::Outcome(TxFailure::Deadlock))
     ));
     assert!(waiting.is_ready());
     assert_eq!(engine.transaction_outcome(&second), Ok(Outcome::Aborted));

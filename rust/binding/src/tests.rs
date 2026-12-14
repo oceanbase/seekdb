@@ -21,9 +21,49 @@ use crate::catalog::{Column, Table};
 use crate::types::ScalarType;
 use sql_types::cast::CastTarget;
 use parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
-use std::convert::Infallible;
+
+use crate::namespace::LookupError;
+use sql_error::{Diagnostic, SqlState};
+
+fn diagnostic(error: &error::Error) -> &Diagnostic {
+    error.downcast_ref().expect("expected SQL diagnostic")
+}
+
+fn missing_column(error: &error::Error, expected: &[u8], scope: ColumnScope) -> bool {
+    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(name, at))
+        if name == expected && *at == scope)
+}
 
 struct TestCatalog;
+
+#[test]
+fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
+    struct FailingCatalog;
+    impl CatalogSnapshot for FailingCatalog {
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
+            names.iter().map(|_| Err(std::io::Error::other("catalog read failed").into())).collect()
+        }
+    }
+
+    impl ParameterFacts for FailingCatalog {
+        fn parameter(&self, index: usize) -> ParameterLookup { TestCatalog.parameter(index) }
+        fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
+    }
+
+    let context = BindingContext::default();
+    for sql in [b"SELECT id FROM db.tab".as_slice(), b"UPDATE db.tab SET id = 1"] {
+        let parsed = parse_query(sql);
+        let node = parsed.root();
+        let error = if let Some(target) = write_target(node) {
+            let settings = StatementContext { query: context, safe_updates: false };
+            target.bind(node, sql, settings, &FailingCatalog).err()
+        } else {
+            bind_native_read(node, sql, context, &FailingCatalog).err()
+        }.expect("catalog failure must stop binding");
+        let cause = error.downcast::<std::io::Error>().expect("original catalog error");
+        assert_eq!(cause.to_string(), "catalog read failed");
+    }
+}
 
 #[test]
 fn round_binds_scientific_literals_and_floating_division() {
@@ -62,9 +102,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
     struct Heap;
     impl CatalogSnapshot for Heap {
-        type Error = Infallible;
-
-        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|&name| {
                 let RelationLookup::Table(mut table) = test_table(name) else {
                     return Ok(RelationLookup::Missing);
@@ -320,11 +358,11 @@ fn lambda_parameter_names_are_case_sensitive_and_duplicates_precede_arity() {
         if matches!(operands[0], BoundExpr::Case(_))));
     assert!(matches!(
         bind(b"SELECT array_map((a,a) -> (a), [1])"),
-        Err(BindError::DuplicateLambdaParameter)
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
     ));
     assert!(matches!(
         bind(b"SELECT array_map((a,b) -> (a), [1])"),
-        Err(BindError::LambdaArgumentCount)
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
     ));
 }
 
@@ -840,7 +878,7 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, context, &TestCatalog),
-            Err(BindError::ViewVariable)
+            Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
         ), "{}", String::from_utf8_lossy(sql));
     }
 
@@ -848,7 +886,7 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"missing"
+        Err(e) if missing_column(&e, b"missing", ColumnScope::FieldList)
     ));
 
     let sql = b"SELECT '?' AS spelling LIMIT ?";
@@ -868,9 +906,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 
     impl CatalogSnapshot for ViewCatalog {
-        type Error = Infallible;
-
-        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
                 let (id, definition): (_, &[u8]) = match (name.database, name.name) {
                     (b"db", b"v") => (915, b"SELECT id FROM tab"),
@@ -886,7 +922,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
 
         fn read_view_tables(
             &self, names: &[TableName<'_>], _include_hidden_rowid: bool,
-        ) -> Vec<Result<RelationLookup, Self::Error>> {
+        ) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
                 if name.name == b"tab" {
                     Ok(test_table(*name))
@@ -928,7 +964,8 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
 
     let creating_view = Some(TableName { database: b"db", name: b"v" });
     assert!(matches!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog),
-        Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v"));
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            && diagnostic(&e).table.as_deref() == Some("v")));
     let creating_view = Some(TableName { database: b"other", name: b"v" });
     assert!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog)
         .ok().flatten().is_some());
@@ -936,7 +973,8 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     let sql = b"SELECT id FROM db.v_cycle";
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, context, &ViewCatalog),
-        Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v_cycle"));
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            && diagnostic(&e).table.as_deref() == Some("v_cycle")));
 
     let sql = b"SELECT id FROM db.v_hybrid";
     let parsed = parse_query(sql);
@@ -947,6 +985,54 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
         panic!("expected a stored view");
     };
     assert!(definition.hints.enable_hidden_rowid);
+}
+
+#[test]
+fn values_source_checks_every_row_and_the_column_limit() {
+    for (sql, limit, supported) in [
+        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v", 2, true),
+        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v", 1, false),
+        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3)) AS v", 2, false),
+        ("SELECT v.* FROM (VALUES ROW(1), ROW(2,3)) AS v", 2, false),
+    ] {
+        let parsed = parse_query(sql.as_bytes());
+        let context = BindingContext { values_source_max_columns: limit, ..BindingContext::default() };
+        let query = bind_native_read(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap();
+        assert_eq!(query.is_some(), supported, "{sql}");
+    }
+}
+
+#[test]
+fn insert_reports_width_errors_after_the_valid_prefix() {
+    let context = || StatementContext { query: BindingContext::default(), safe_updates: false };
+    for (sql, prefix) in [
+        ("INSERT INTO db.tab(id) VALUES(1),(2,3),(4)", 1),
+        ("INSERT INTO db.tab(id,secret) VALUES(1)", 0),
+        ("INSERT INTO db.tab VALUES(),(2)", 1),
+        ("INSERT INTO db.tab VALUES(1),()", 1),
+    ] {
+        let parsed = parse_query(sql.as_bytes());
+        let Some(BoundStatement::Insert(insert)) =
+            bind_statement(parsed.root(), sql.as_bytes(), context(), &TestCatalog).unwrap()
+        else {
+            panic!("expected insert for {sql}");
+        };
+        let Some(BoundInsertSource::Rows(rows)) = insert.source else { panic!("expected rows") };
+        assert_eq!(rows.rows.len(), prefix + 1);
+        let InsertRow::Error { error, .. } = &rows.rows[prefix] else { panic!("expected width error") };
+        assert_eq!(diagnostic(error).state, SqlState::SYNTAX_ERROR);
+    }
+
+    let sql = b"INSERT INTO db.tab VALUES(),()";
+    let parsed = parse_query(sql);
+    let target = write_target(parsed.root()).unwrap();
+    let Some(bound::BoundWrite::Insert(rows)) =
+        target.bind(parsed.root(), sql, context(), &TestCatalog).unwrap()
+    else {
+        panic!("default rows should bind");
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(Vec::is_empty));
 }
 
 #[test]
@@ -1020,7 +1106,7 @@ fn generator_table_exposes_column_value_through_star_only() {
     let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::UnknownColumn(..))));
+        Err(e) if LookupError::missing(&e).is_some()));
     let sql = b"SELECT g.* FROM TABLE(GeNeRaToR(3)) g ORDER BY g.COLUMN_VALUE DESC";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
@@ -1117,7 +1203,7 @@ fn map_components_bind_key_type_and_preserve_nested_value_shape() {
     let sql = b"SELECT MAP(1,2,3)";
     let syntax = parse_query(sql);
     assert!(matches!(bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::MapArgumentCount)));
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED));
 }
 
 #[test]
@@ -1237,7 +1323,7 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::TemporalConversion(TemporalConversionError::Unavailable))
+        Err(e) if diagnostic(&e).state == SqlState::INVALID_DATETIME_FORMAT
     ));
     let context = BindingContext { temporal_converter: Some(&Converter), ..BindingContext::default() };
     for (mysql_dates, scalar) in [(false, ScalarType::Date), (true, ScalarType::MysqlDate)] {
@@ -1259,13 +1345,11 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::TemporalConversion(TemporalConversionError::System(-4013)))
+        Err(e) if diagnostic(&e).state == SqlState::INVALID_DATETIME_FORMAT
     ));
 }
 
 impl CatalogSnapshot for TestCatalog {
-    type Error = Infallible;
-
     fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
         match (id, name) {
             (910, b"parent") => Some(vec![81, 82]),
@@ -1274,7 +1358,7 @@ impl CatalogSnapshot for TestCatalog {
         }
     }
 
-    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
         names.iter().map(|name| Ok(test_table(*name))).collect()
     }
 }
@@ -1527,7 +1611,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::Window(WindowError::PositionalOrder))
+        Err(e) if diagnostic(&e).state == SqlState::WINDOWING_ERROR
     ));
 }
 
@@ -1598,7 +1682,7 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::UnknownColumn(name, ColumnScope::NamedWindow)) if name == b"missing"
+        Err(e) if missing_column(&e, b"missing", ColumnScope::NamedWindow)
     ));
 }
 
@@ -1657,7 +1741,7 @@ fn alias_shadows_original_table_name() {
     );
     assert!(matches!(
         failure,
-        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"tAb.Id"
+        Err(e) if missing_column(&e, b"tAb.Id", ColumnScope::FieldList)
     ));
 }
 
@@ -1760,7 +1844,7 @@ fn rejects_duplicate_unqualified_star() {
         },
         &TestCatalog,
     );
-    assert!(matches!(result, Err(BindError::DuplicateStar)));
+    assert!(matches!(result, Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
 }
 
 #[test]
@@ -1780,7 +1864,7 @@ fn unfiltered_delete_honors_safe_updates() {
     };
     assert!(matches!(
         bind(true),
-        Err(BindError::SafeUpdatesRequiresFilter)
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
     ));
     assert!(matches!(
         bind(false),
@@ -1798,9 +1882,7 @@ fn multi_delete_uses_the_default_database_for_physical_names_only() {
     struct MultiDatabaseCatalog;
 
     impl CatalogSnapshot for MultiDatabaseCatalog {
-        type Error = Infallible;
-
-        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
                 let mut table = test_table(TableName { database: b"db", name: name.name });
                 if let RelationLookup::Table(table) = &mut table {
@@ -1822,7 +1904,7 @@ fn multi_delete_uses_the_default_database_for_physical_names_only() {
     }
 
     fn bind<'sql>(sql: &'sql [u8], parsed: &'sql Parsed)
-        -> Result<Option<BoundStatement<'sql, Infallible>>, BindError<Infallible>>
+        -> error::Result<Option<BoundStatement<'sql>>>
     {
         bind_statement(
             parsed.root(), sql,
@@ -1840,7 +1922,8 @@ fn multi_delete_uses_the_default_database_for_physical_names_only() {
 
     let sql = b"DELETE x FROM db.tab x,other.tab x WHERE 1=1";
     let parsed = parse_query(sql);
-    assert!(matches!(bind(sql, &parsed), Err(BindError::UnknownDeleteTarget(name)) if name == b"x"));
+    assert!(matches!(bind(sql, &parsed), Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            && diagnostic(&e).table.as_deref() == Some("x")));
 }
 
 #[test]
@@ -1877,7 +1960,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     );
     assert!(matches!(
         result,
-        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"bad_filter"
+        Err(e) if missing_column(&e, b"bad_filter", ColumnScope::Where)
     ));
 }
 
@@ -1924,7 +2007,7 @@ fn join_on_scope_does_not_include_other_from_roots() {
     );
     assert!(matches!(
         result,
-        Err(BindError::UnknownColumn(name, ColumnScope::On)) if name == b"a.id"
+        Err(e) if missing_column(&e, b"a.id", ColumnScope::On)
     ));
 }
 
@@ -1981,14 +2064,16 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
         InsertRow::Values(first),
         InsertRow::Error {
             prefix,
-            error: BindError::GeneratedValuesTarget { table, column },
+            error,
         },
     ] if matches!(&first[..], [
         AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 7, .. }),
         AssignmentValue::Default,
     ]) && matches!(&prefix[..], [
         AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 8, .. })
-    ]) && table == b"tab" && column == b"secret"));
+    ]) && diagnostic(error).state == SqlState::GENERATED_ALWAYS
+        && diagnostic(error).table.as_deref() == Some("tab")
+        && diagnostic(error).column.as_deref() == Some("secret")));
 }
 
 #[test]
@@ -2007,8 +2092,7 @@ fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
         panic!("expected INSERT SET")
     };
     assert!(matches!(source.assignments.as_slice(), [first] if first.rejects_generated_write()));
-    assert!(matches!(source.error, Some(BindError::UnknownColumn(name, ColumnScope::FieldList))
-        if name == b"missing"));
+    assert!(matches!(source.error, Some(e) if missing_column(&e, b"missing", ColumnScope::FieldList)));
 }
 
 #[test]
@@ -2104,7 +2188,7 @@ fn binds_top_level_select_into_user_variables_in_projection_order() {
     let parsed = parse_query(nested);
     assert!(matches!(
         bind_query(parsed.root(), nested, BindingContext::default(), &TestCatalog),
-        Err(BindError::InappropriateInto),
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
     ));
 }
 
@@ -2200,7 +2284,7 @@ fn carries_found_rows_options_through_constant_and_compound_sets() {
     let misplaced = b"SELECT id FROM db.tab UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM db.tab";
     let parsed = parse_query(misplaced);
     assert!(matches!(bind_query(parsed.root(), misplaced, context, &TestCatalog),
-        Err(BindError::SelectOptions(SelectOptionError::MisplacedFoundRows))));
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
 }
 
 #[test]
@@ -2264,7 +2348,7 @@ fn full_join_using_disallows_qualifying_the_merged_key() {
             BindingContext::default(),
             &TestCatalog
         ),
-        Err(BindError::QualifiedUsingColumn)
+        Err(e) if matches!(e.downcast_ref(), Some(LookupError::QualifiedUsingColumn))
     ));
 }
 
@@ -2394,7 +2478,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     ));
     assert!(matches!(
         update.filter,
-        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
+        Err(e) if missing_column(&e, b"missing", ColumnScope::Where)
     ));
 }
 
@@ -2456,8 +2540,8 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
 }
 
 #[test]
-fn division_uses_session_precision_and_can_return_null() {
-    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3 FROM db.tab";
+fn integer_division_preserves_integer_results_and_decimal_division_uses_session_precision() {
+    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3, id/2.0 FROM db.tab";
     let parsed = parse_query(sql);
     let context = BindingContext {
         div_precision_increment: 2,
@@ -2471,12 +2555,11 @@ fn division_uses_session_precision_and_can_return_null() {
         .iter()
         .map(|output| output.expression.scalar_type().unwrap())
         .collect();
-    assert!(types[0].scalar == ScalarType::Decimal && types[0].scale == 2);
-    assert_eq!(types[0].precision, 13);
-    assert!(types[1..3]
+    assert!(types[..4]
         .iter()
         .all(|ty| ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.scale == 0));
-    assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
+    assert!(types[4].scalar == ScalarType::Decimal && types[4].scale == 2);
+    assert_eq!(types[4].precision, 14);
     assert!(types.iter().all(|ty| ty.nullable));
 }
 
@@ -2525,7 +2608,7 @@ fn checks_all_logical_operands_for_unknown_columns() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
+        Err(e) if missing_column(&e, b"missing", ColumnScope::Where)
     ));
 }
 
@@ -2577,7 +2660,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
             query: BindingContext::default(),
             safe_updates: true,
         }, &TestCatalog),
-        Err(BindError::SafeUpdatesRequiresFilter)
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
     ));
 }
 
@@ -2625,7 +2708,7 @@ fn checks_group_positions_and_having_visibility() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(BindError::UnknownColumn(_, location)) if location == scope
+            Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location)) if *location == scope)
         ));
     }
 }
@@ -2647,7 +2730,7 @@ fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
     let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::DistinctNotAllowed)));
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
 }
 
 #[test]
@@ -2668,7 +2751,7 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(bind_query(parsed.root(), sql, context, &TestCatalog),
-            Err(BindError::DistinctNotAllowed)));
+            Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
     }
 }
 
@@ -2752,7 +2835,8 @@ fn checks_derived_column_names_after_applying_the_alias_list() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
+            Err(e) if diagnostic(&e).state == SqlState::DUPLICATE_COLUMN
+                && diagnostic(&e).message == format!("column \"{}\" specified more than once", String::from_utf8_lossy(duplicate))
         ));
     }
 }
@@ -2831,11 +2915,13 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
     let sql = b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab t SET missing=unknown_col";
     let syntax = parse_query(sql);
     assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),
-        Err(BindError::NonUpdatableUpdateTarget(name)) if name == b"t"));
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            && diagnostic(&e).table.as_deref() == Some("t")));
     let sql = b"WITH tab AS (SELECT Id FROM db.tab) DELETE FROM tab t WHERE unknown_col=1";
     let syntax = parse_query(sql);
     assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),
-        Err(BindError::NonUpdatableDeleteTarget(name)) if name == b"t"));
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            && diagnostic(&e).table.as_deref() == Some("t")));
 }
 
 #[test]
@@ -2852,7 +2938,7 @@ fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::CommonTableColumnCount)
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
     ));
 }
 
@@ -2892,14 +2978,14 @@ fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::SetColumnCount)
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
     ));
 
     let sql = b"SELECT Id FROM db.tab UNION SELECT Id FROM db.tab ORDER BY db.tab.Id";
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(BindError::SetOrderTable(name)) if name == b"tab"
+        Err(e) if matches!(e.downcast_ref(), Some(LookupError::SetOrderTable(name)) if name == b"tab")
     ));
 }
 
@@ -2953,12 +3039,14 @@ fn constant_union_checks_the_write_target_before_later_rows() {
     let context = BindingContext { values_target: &columns, ..BindingContext::default() };
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::ValuesTargetColumnCount(1))
+        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
     ));
     let context = BindingContext { values_target: &columns[..1], ..context };
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::GeneratedValuesTarget { table, column }) if table == b"dst" && column == b"g"
+        Err(e) if diagnostic(&e).state == SqlState::GENERATED_ALWAYS
+            && diagnostic(&e).table.as_deref() == Some("dst")
+            && diagnostic(&e).column.as_deref() == Some("g")
     ));
 }
 
@@ -3009,18 +3097,15 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
 #[test]
 fn recursive_cte_validates_its_anchor_and_reference_position() {
     for (sql, expected) in [
-        (b"WITH RECURSIVE q(n) AS (SELECT n FROM q UNION ALL SELECT 1) SELECT n FROM q".as_slice(), 0),
-        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n FROM (SELECT n FROM q) t) SELECT n FROM q".as_slice(), 1),
-        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT r.n FROM db.tab t LEFT JOIN q r ON r.n=t.Id) SELECT n FROM q".as_slice(), 2),
+        (b"WITH RECURSIVE q(n) AS (SELECT n FROM q UNION ALL SELECT 1) SELECT n FROM q".as_slice(), "recursive reference in the non-recursive term"),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n FROM (SELECT n FROM q) t) SELECT n FROM q".as_slice(), "recursive reference inside a subquery"),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT r.n FROM db.tab t LEFT JOIN q r ON r.n=t.Id) SELECT n FROM q".as_slice(), "recursive reference on the nullable side of an outer join"),
     ] {
         let parsed = parse_query(sql);
         let result = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog);
-        assert!(matches!(
-            (expected, result),
-            (0, Err(BindError::RecursiveCteRequiresAnchor))
-                | (1, Err(BindError::RecursiveCteNestedReference))
-                | (2, Err(BindError::RecursiveCteJoin))
-        ));
+        let error = result.err().expect("invalid recursion");
+        assert_eq!(diagnostic(&error).state, SqlState::INVALID_RECURSION);
+        assert_eq!(diagnostic(&error).message, expected);
     }
 }
 
@@ -3059,7 +3144,8 @@ fn checks_query_operand_width_before_encoding() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(BindError::SubqueryColumnCount(n)) if n == width
+            Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
+                && diagnostic(&e).message == format!("subquery must return {width} column{}", if width == 1 { "" } else { "s" })
         ));
     }
 }

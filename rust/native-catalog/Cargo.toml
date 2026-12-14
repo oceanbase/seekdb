@@ -4,9 +4,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 30
-
 [dependencies]
+error = { workspace = true }
+thiserror = { workspace = true }
 engine = { workspace = true }
 catalog-metadata = { workspace = true }

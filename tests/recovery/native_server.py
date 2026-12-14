@@ -28,19 +28,12 @@ def wait_for_log(process, log, pattern):
     raise AssertionError(f"did not observe {pattern!r} in {log.read_text()}")
 
 
-def initialize(binary, directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    if not (directory / "etc" / "seekdb.conf").is_file():
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        subprocess.run([binary, "init", f"--pg-port={port}"], cwd=directory,
-                       capture_output=True, text=True, check=True, timeout=10)
-
-
 @contextmanager
 def server(binary, directory, password, log, stop=signal.SIGKILL):
-    initialize(binary, directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
     environment = os.environ.copy()
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
@@ -48,7 +41,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         environment["SEEKDB_ROOT_PASSWORD"] = password
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary], cwd=directory, stderr=stderr,
+            [binary, f"--pg-port={port}"], cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
@@ -172,8 +165,35 @@ def expect_error(cursor, sql, code, message=None):
         assert error.sqlstate == code, error
         if message is not None:
             assert error.diag.message_primary == message, error
+        return error.diag
     else:
         raise AssertionError(f"expected PostgreSQL SQLSTATE {code} executing {sql}")
+
+
+def run_error_fields(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            query = "   SELECT '测试', )"
+            diag = expect_error(cursor, query, "42601")
+            assert diag.statement_position == str(query.index(")") + 1)
+            expect_error(cursor, "SELECT * FROM items", "42P01", 'relation "items" does not exist')
+            cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
+            expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
+            cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
+            diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
+            assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
+            cursor.execute("UPDATE items SET amount=20 WHERE id=2")
+            cursor.execute("CREATE UNIQUE INDEX by_amount ON items(amount)")
+            diag = expect_error(cursor, "INSERT INTO items VALUES (1,30)", "23505")
+            assert (diag.table_name, diag.constraint_name) == ("items", "items_pkey")
+            assert diag.message_detail == "Key (id)=(1) already exists."
+            diag = expect_error(cursor, "UPDATE items SET amount=10 WHERE id=2", "23505")
+            assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
+            assert diag.message_detail == "Key (amount)=(10) already exists."
+            diag = expect_error(cursor, "INSERT INTO items VALUES (3,NULL)", "23502")
+            assert (diag.schema_name, diag.table_name, diag.column_name) == ("public", "items", "amount")
+            assert diag.severity_nonlocalized == "ERROR"
 
 
 def run_database_login(binary, work):
@@ -541,6 +561,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
+        run_error_fields(binary, Path(directory))
         run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))
         run_delete_tag(binary, Path(directory))

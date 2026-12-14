@@ -4,16 +4,14 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 20
-
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
+tracing = { workspace = true }
+error = { workspace = true }
 checksum = { workspace = true }
 file-io = { workspace = true }
-log = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

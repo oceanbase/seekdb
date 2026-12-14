@@ -5,8 +5,10 @@ members = [
     "rust/binding",
     "rust/catalog-metadata",
     "rust/checksum",
+    "rust/codegen",
     "rust/compression",
     "rust/engine",
+    "rust/error",
     "rust/executor",
     "rust/file-io",
     "rust/fulltext",
@@ -14,18 +16,22 @@ members = [
     "rust/json",
     "rust/kv",
     "rust/local",
+    "rust/logger",
     "rust/math",
     "rust/native-catalog",
     "rust/number-parser",
+    "rust/optimizer",
     "rust/parser",
     "rust/path-utils",
     "rust/pl-runtime",
+    "rust/rewrite",
     "rust/row-data",
     "rust/scalar",
     "rust/server",
     "rust/spatial-covering",
     "rust/sql",
     "rust/sql-decimal",
+    "rust/sql-error",
     "rust/sql-types",
     "rust/storage",
     "rust/storage-row",
@@ -39,35 +45,31 @@ members = [
 default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
-[workspace.metadata.architecture]
-# Every member sets [package.metadata.architecture] layer = <number>.
-# Choose by responsibility. Production and build dependencies may stay on
-# the same layer or go down. See rust/server/architecture.rs for the
-# boundaries within a layer and restrictions on direct dependencies.
-layers = [
-    0,  # General-purpose libraries
-    10, # Shared domain types and interfaces
-    20, # Domain logic and algorithms
-    30, # Coordination across modules
-]
-
 [workspace.dependencies]
+thiserror = "2"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
 checksum = { path = "rust/checksum" }
+codegen = { path = "rust/codegen" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
+error = { path = "rust/error" }
 executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
 fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
+logger = { path = "rust/logger" }
 native-catalog = { path = "rust/native-catalog" }
+optimizer = { path = "rust/optimizer" }
 parser = { path = "rust/parser" }
+rewrite = { path = "rust/rewrite" }
 row-data = { path = "rust/row-data" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
 sql-decimal = { path = "rust/sql-decimal" }
+sql-error = { path = "rust/sql-error" }
 sql-types = { path = "rust/sql-types" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }

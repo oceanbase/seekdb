@@ -16,6 +16,7 @@ mod effect_commit;
 pub use effect_commit::{CommitProgress, EffectCommit, EffectCommitError};
 
 mod reclamation;
+use error::transaction::Failure as TxFailure;
 use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
 mod parallel;
@@ -109,40 +110,49 @@ pub enum SchemaLockMode {
     Exclusive,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("{0}")]
+    Outcome(#[from] TxFailure),
+    #[error("invalid transaction handle")]
     InvalidHandle,
-    InvalidSavepoint,
+    #[error("invalid savepoint name")]
     InvalidSavepointName,
+    #[error("invalid snapshot")]
     InvalidSnapshot,
+    #[error("snapshot is not readable yet")]
     SnapshotNotYetReadable,
+    #[error("snapshot expired")]
     SnapshotExpired,
+    #[error("invalid statement")]
     InvalidStatement,
-    RollbackRequired,
-    /// A submitted commit could not be confirmed before this engine stopped publishing.
-    CommitUnknown,
+    #[error("invalid version")]
     InvalidVersion,
+    #[error("invalid write batch")]
     InvalidBatch,
+    #[error("invalid transaction log")]
     InvalidLog,
+    #[error("invalid transaction checkpoint")]
     InvalidCheckpoint,
     /// An applied, durable row still requires its resident image for recovery.
+    #[error("checkpoint rows pending")]
     CheckpointRowsPending,
+    #[error("replay incomplete")]
     ReplayIncomplete,
+    #[error("transaction effects pending")]
     EffectsPending,
+    #[error("transaction admission closed")]
     AdmissionClosed,
-    Conflict,
-    Deadlock,
-    StaleWrite,
-    StaleSchema,
-    /// Zero-based position of the conflicting row in the input insert batch.
-    DuplicateKey { row: usize },
-    ReadOnly,
+    #[error("physical merge required")]
     PhysicalMergeRequired,
+    #[error("transaction finished")]
     Finished,
-    TimedOut,
+    #[error("transaction engine fenced")]
     Fenced,
+    #[error("transaction resources exhausted")]
     Exhausted,
-    Wal(wal::Error),
+    #[error("transaction WAL failure: {0}")]
+    Wal(#[source] wal::Error),
 }
 
 impl Error {
@@ -254,8 +264,8 @@ impl Transaction {
     fn lock_operation(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
         let operation = self.lock_for_rollback()?;
         match *operation {
-            TransactionOperation::DeadlockVictim => Err(Error::Deadlock),
-            TransactionOperation::RollbackRequired => Err(Error::RollbackRequired),
+            TransactionOperation::DeadlockVictim => Err(Error::Outcome(TxFailure::Deadlock)),
+            TransactionOperation::RollbackRequired => Err(Error::Outcome(TxFailure::RollbackRequired)),
             _ => Ok(operation),
         }
     }
@@ -322,7 +332,7 @@ impl SnapshotReservations {
         let shard = SNAPSHOT_SHARD.with(|shard| *shard);
         let mut pins = self.0[shard].0.lock().unwrap();
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(Error::TimedOut);
+            return Err(TxFailure::TimedOut.into());
         }
         *pins.live.entry(version).or_default() += 1;
         Ok(self.reservation(shard, version, None))
@@ -803,7 +813,7 @@ impl ReadTransaction {
     /// Check whether a new operation may start. Rollback can always drop the handle.
     pub(crate) fn check_deadline(&self) -> Result<()> {
         if Instant::now() >= self.deadline {
-            Err(Error::TimedOut)
+            Err(Error::Outcome(TxFailure::TimedOut))
         } else {
             Ok(())
         }
@@ -882,7 +892,7 @@ impl ReadTransaction {
 
     fn savepoint_index(&self, name: &[u8]) -> Result<usize> {
         self.savepoints.iter().position(|point| point.as_ref() == name)
-            .ok_or(Error::InvalidSavepoint)
+            .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))
     }
 }
 
@@ -1320,16 +1330,16 @@ impl State {
     fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<()> {
         let tablet = target.tablet;
         if self.retired_tablets.contains_key(&tablet) {
-            return Err(Error::StaleWrite);
+            return Err(TxFailure::StaleWrite.into());
         }
         if self.held_write_reservations.contains_key(&tablet)
             || self.live.tablet_write_reservations.contains_key(&tablet)
             || self.tablet_object_lock_conflicts(tx.id, tablet, ObjectLockMode::RowExclusive)
         {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
         if self.write_schema_versions.get(&tablet).is_some_and(|&minimum| target.schema_version < Some(minimum)) {
-            return Err(Error::StaleSchema);
+            return Err(TxFailure::StaleSchema.into());
         }
         Ok(())
     }
@@ -1355,7 +1365,7 @@ impl State {
                         writer != tx.id && !matches!(outcome, Outcome::Committed { .. })
                     })
         }) {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
 
         let read_version = statement_version.or_else(|| {
@@ -1378,7 +1388,7 @@ impl State {
                         if committed > version
                 )
             }) {
-                return Err(Error::StaleWrite);
+                return Err(TxFailure::StaleWrite.into());
             }
         }
         Ok(())
@@ -1391,7 +1401,7 @@ impl State {
         advancing_write_schema: bool,
     ) -> Result<()> {
         if self.retired_tablets.contains_key(&tablet) {
-            return Err(Error::StaleWrite);
+            return Err(TxFailure::StaleWrite.into());
         }
         let lock_mode = if advancing_write_schema {
             ObjectLockMode::RowExclusive
@@ -1405,7 +1415,7 @@ impl State {
             || self.live.row_locks.get(&tablet).is_some_and(|locks| !locks.is_empty())
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
         Ok(())
     }
@@ -1545,13 +1555,13 @@ impl State {
                     && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
                         || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|&owner| owner != tx))))
             {
-                return Err(Error::Conflict);
+                return Err(TxFailure::Conflict.into());
             }
         }
         if self.live.transient_object_locks.iter().any(|(&owner, locks)| {
             owner != tx && locks.iter().any(|&(held, current)| held == object && !mode.compatible(current))
         }) {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
         Ok(())
     }
@@ -1564,7 +1574,7 @@ impl State {
                 if self.held_locks_for(lock.object).any(|&held| lock.conflicts(held))
                     || update.locks_for(lock.object).any(|other| lock.conflicts(other))
                 {
-                    return Err(Error::Conflict);
+                    return Err(TxFailure::Conflict.into());
                 }
             }
             for (owner, pending) in self.pending_object_locks() {
@@ -1574,7 +1584,7 @@ impl State {
                         owner != tx && lock == other
                     }
                 }) {
-                    return Err(Error::Conflict);
+                    return Err(TxFailure::Conflict.into());
                 }
             }
         }
@@ -2161,7 +2171,7 @@ impl CommitDelivery {
     fn waiter(&self) -> Result<Arc<CommitTurn>> {
         match self {
             Self::Wait(turn) => Ok(Arc::clone(turn)),
-            Self::Callback(_) => Err(Error::CommitUnknown),
+            Self::Callback(_) => Err(Error::Outcome(TxFailure::CommitUnknown)),
         }
     }
 }
@@ -2194,7 +2204,7 @@ impl CommitTurn {
         }).unwrap();
         match *status {
             CommitStatus::Published(outcome) => Ok(outcome),
-            CommitStatus::Fenced => Err(Error::CommitUnknown),
+            CommitStatus::Fenced => Err(Error::Outcome(TxFailure::CommitUnknown)),
             _ => unreachable!("wait returns only after a decision"),
         }
     }
@@ -2309,7 +2319,7 @@ impl CommitPublisher {
 
     fn report_unknown(callbacks: Vec<CommitCallback>) {
         for callback in callbacks {
-            callback(Err(Error::CommitUnknown));
+            callback(Err(Error::Outcome(TxFailure::CommitUnknown)));
         }
     }
 
@@ -2408,7 +2418,7 @@ impl CommitPublisher {
         drop(pending);
         drop(admission_guard);
         for (_, _, notify) in completions {
-            notify(Err(Error::CommitUnknown));
+            notify(Err(Error::Outcome(TxFailure::CommitUnknown)));
         }
     }
 
@@ -2421,7 +2431,7 @@ impl CommitPublisher {
         let mut ready = vec![self.await_rows(first)?];
         pending = self.pending.lock().unwrap();
         if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            return Err(Error::CommitUnknown);
+            return Err(TxFailure::CommitUnknown.into());
         }
         let mut following = Vec::new();
         for entry in pending.values_mut().skip(1).take(MAX_PUBLICATION_BATCH - 1) {
@@ -2437,7 +2447,7 @@ impl CommitPublisher {
 
         let mut retired = Vec::with_capacity(ready.len());
         let mut state = self.reader.state.write().unwrap();
-        state.running().map_err(|_| Error::CommitUnknown)?;
+        state.running().map_err(|_| TxFailure::CommitUnknown)?;
         let mut receipts = Vec::new();
         let mut completed = Vec::with_capacity(ready.len());
         for (id, part, mut apply) in ready {
@@ -2457,10 +2467,10 @@ impl CommitPublisher {
         let marked = decision.mark_applied_with(receipts);
         pending = self.pending.lock().unwrap();
         if marked.is_err() {
-            return Err(Error::CommitUnknown);
+            return Err(TxFailure::CommitUnknown.into());
         }
         if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            return Err(Error::CommitUnknown);
+            return Err(TxFailure::CommitUnknown.into());
         }
         let mut callbacks = Vec::new();
         for (_, outcome) in completed {
@@ -2479,7 +2489,7 @@ impl CommitPublisher {
     }
 
     fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
-        let (redo, decision) = rows.ticket.wait().map_err(|_| Error::CommitUnknown)?;
+        let (redo, decision) = rows.ticket.wait().map_err(|_| TxFailure::CommitUnknown)?;
         Ok((rows.id, rows.part, DurableCommit { decision, redo }))
     }
 }
@@ -2911,7 +2921,7 @@ impl Engine {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(Error::TimedOut);
+                return Err(TxFailure::TimedOut.into());
             }
             match self.applied_wal_position(minimum) {
                 Err(Error::Wal(wal::Error::ApplyPending)) => {
@@ -3294,8 +3304,8 @@ impl Engine {
                 }
                 TransactionOperation::InstallingEffects => return Err(Error::EffectsPending),
                 TransactionOperation::Committing => return Err(Error::Finished),
-                TransactionOperation::DeadlockVictim => return Err(Error::Deadlock),
-                TransactionOperation::RollbackRequired => return Err(Error::RollbackRequired),
+                TransactionOperation::DeadlockVictim => return Err(TxFailure::Deadlock.into()),
+                TransactionOperation::RollbackRequired => return Err(TxFailure::RollbackRequired.into()),
                 TransactionOperation::Parallel(_) => return Err(Error::InvalidStatement),
             }
             if let TransactionOperation::Unmodified(Some((reservation, access))) = &*operation {
@@ -3432,7 +3442,7 @@ impl Engine {
                     mode == SchemaLockMode::Exclusive || held == SchemaLockMode::Exclusive
                 })
         }) {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
         let held = state
             .live.schema_locks
@@ -3453,7 +3463,7 @@ impl Engine {
     // an earlier statement snapshot. Neither case grants the caller a lock.
     // Keep the watch while waiting and drop it before trying another batch.
     // One transaction may wait on one holder at a time. Closing a cycle
-    // durably aborts its youngest transaction, which observes `Error::Deadlock`.
+    // durably aborts its youngest transaction, which observes `Error::Outcome(TxFailure::Deadlock)`.
     pub(crate) fn watch_write_blocker(
         &self,
         tx: &Transaction,
@@ -3548,7 +3558,7 @@ impl Engine {
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
             return Err(Error::InvalidBatch);
@@ -3648,7 +3658,7 @@ impl Engine {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_write_operation(tx, parallel)?;
         let (part, first, through, statement_version, buffered) = {
@@ -3714,7 +3724,7 @@ impl Engine {
             state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
                 if mutations.iter().any(|row| locks.get(row.key).is_some_and(|owner| *owner != tx.id)) {
-                    return Err(Error::Conflict);
+                    return Err(TxFailure::Conflict.into());
                 }
             }
             let entry = &state.transactions[&tx.id];
@@ -3981,7 +3991,7 @@ impl Engine {
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4028,7 +4038,7 @@ impl Engine {
                         && pending.reserved_tablets().unwrap().any(|tablet| tablets.contains(&tablet))
                 });
                 if overlaps {
-                    return Err(Error::Conflict);
+                    return Err(TxFailure::Conflict.into());
                 }
             }
         }
@@ -4079,7 +4089,7 @@ impl Engine {
                         && update.locks_for(object).any(|lock| conflicts(&lock))
                 })
             {
-                return Err(Error::Conflict);
+                return Err(TxFailure::Conflict.into());
             }
         }
         let current = state.live.transient_object_locks.entry(id).or_default();
@@ -4133,7 +4143,7 @@ impl Engine {
     pub fn reserve_tablet_writes(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4381,7 +4391,7 @@ impl Engine {
         if tx.deadline.is_some_and(|deadline| Instant::now() >= deadline)
             && self.expire_locked(tx.id)? == Outcome::Aborted
         {
-            return Err(Error::TimedOut);
+            return Err(TxFailure::TimedOut.into());
         }
         Ok(())
     }
@@ -4460,6 +4470,7 @@ impl Engine {
         drop(state);
         drop(retired);
         self.check_append(apply.mark_applied())?;
+        tracing::debug!(tx_id = id.0, scn = position.scn, lsn = position.lsn, "transaction aborted");
         Ok(outcome)
     }
 
@@ -4518,7 +4529,7 @@ impl Engine {
 
     fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableCommit> {
         let ticket = self.reserve_commit(id, payload, |ticket| (PendingCommit::default(), ticket))?;
-        let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| Error::CommitUnknown)?;
+        let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
         Ok(DurableCommit { decision, redo })
     }
 
@@ -4541,7 +4552,7 @@ impl Engine {
             let mut pending = self.publisher.pending.lock().unwrap();
             // Retirement may fence the engine after a durable reservation was accepted.
             if self.reader.fenced.load(Ordering::Acquire) {
-                return Err(Error::CommitUnknown);
+                return Err(TxFailure::CommitUnknown.into());
             }
             let lsn = ticket.position().lsn;
             let (entry, result) = register(ticket);
@@ -4561,18 +4572,18 @@ impl Engine {
     ) -> Result<(MutexGuard<'_, PendingCommits>, RwLockWriteGuard<'_, State>)> {
         let mut pending = self.publisher.pending.lock().unwrap();
         if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            let turn = pending.get(&lsn).ok_or(Error::CommitUnknown)?.delivery.waiter()?;
+            let turn = pending.get(&lsn).ok_or(Error::Outcome(TxFailure::CommitUnknown))?.delivery.waiter()?;
             drop(pending);
             if !matches!(turn.wait(), CommitStatus::Head) {
-                return Err(Error::CommitUnknown);
+                return Err(TxFailure::CommitUnknown.into());
             }
             pending = self.publisher.pending.lock().unwrap();
             if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-                return Err(Error::CommitUnknown);
+                return Err(TxFailure::CommitUnknown.into());
             }
         }
         let state = self.reader.state.write().unwrap();
-        state.running().map_err(|_| Error::CommitUnknown)?;
+        state.running().map_err(|_| TxFailure::CommitUnknown)?;
         Ok((pending, state))
     }
 
@@ -4594,10 +4605,12 @@ impl Engine {
         drop(retired);
         if apply.decision.mark_applied_with(apply.redo).is_err() {
             self.publisher.fence_pending(&mut pending);
-            return Err(Error::CommitUnknown);
+            return Err(TxFailure::CommitUnknown.into());
         }
         pending.pop_first();
         self.publisher.wake_head(&pending);
+        drop(pending);
+        tracing::debug!(tx_id = id.0, scn = receipt.scn, lsn = receipt.lsn, "transaction committed");
         Ok(outcome)
     }
 

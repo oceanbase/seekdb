@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
 use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
 
@@ -19,7 +20,7 @@ use parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
-    sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
+    sources::{check_table_alias, query_output_column}, BindingCatalog, BoundRelation,
     BoundQuery, BoundTable, BoundExpr, OrderParameter, BindingContext, QueryUse, RelationId,
     ScopedTable, SourceName, BoundColumnRef,
 };
@@ -149,21 +150,21 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<RelationId>, BindError<C::Error>> {
+) -> error::Result<Option<RelationId>> {
     let Some(definitions) = frame.view.definitions else {
         return Ok(None);
     };
     if context.creating_view.is_some_and(|target| {
         target.database == source.database && target.name == source.name
     }) {
-        return Err(BindError::RecursiveView { database: source.database, name: source.name });
+        return Err(crate::diagnostic::unsupported_relation(&source.name, "recursive view definition"));
     }
     let name = source.alias.unwrap_or(&source.name);
     check_table_alias(scope, &source.database, name, context)?;
     let mut ancestor = frame.view.ancestor;
     while let Some(parent) = ancestor {
         if parent.id == view.id {
-            return Err(BindError::RecursiveView { database: source.database, name: source.name });
+            return Err(crate::diagnostic::unsupported_relation(&source.name, "recursive view definition"));
         }
         ancestor = parent.parent;
     }
@@ -198,8 +199,11 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         ViewScope { definitions: Some(definitions), ancestor: Some(&ancestor) }, QueryUse::Select,
     );
     let Some(query) = (match query {
-        Err(BindError::MissingTable { .. } | BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..)) => {
-            return Err(BindError::InvalidView { database: table.database, name: table.name });
+        Err(error) if matches!(
+            error.downcast_ref(),
+            Some(LookupError::MissingTable(_) | LookupError::UnknownColumn(..) | LookupError::AmbiguousColumn(..))
+        ) => {
+            return Err(crate::diagnostic::unsupported_relation(&table.name, "invalid view definition"));
         }
         other => other?,
     }) else {

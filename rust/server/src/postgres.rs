@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use sql::RowStore;
+use sql_error::SqlState;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
@@ -111,13 +112,12 @@ fn validate_account(
     }
     let database = database.unwrap_or(native_catalog::DEFAULT_DATABASE);
     if !instance.database_exists(database).map_err(errors::query_error)? {
-        return Err(PgWireError::UserError(Box::new(
-            pgwire::error::ErrorInfo::new(
-                "FATAL".into(),
-                "3D000".into(),
-                format!("database {database:?} does not exist"),
-            ),
-        )));
+        let mut diagnostic = sql_error::Diagnostic::error(
+            SqlState::INVALID_CATALOG_NAME,
+            format!("database {database:?} does not exist"),
+        );
+        diagnostic.severity = sql_error::Severity::Fatal;
+        return Err(errors::diagnostic(diagnostic));
     }
     Ok(())
 }
@@ -185,6 +185,10 @@ struct Connection {
 }
 
 impl PgWireServerHandlers for Connection {
+    fn error_handler(&self) -> Arc<impl pgwire::api::ErrorHandler> {
+        Arc::new(errors::ProtocolErrors)
+    }
+
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
         Arc::clone(&self.authentication)
     }
@@ -210,6 +214,18 @@ struct Prepared {
 }
 
 impl QueryHandler {
+    fn with_session<T>(
+        &self,
+        database: Option<&str>,
+        execute: impl FnOnce(&mut Session) -> error::Result<T>,
+    ) -> PgWireResult<T> {
+        let mut session = self.session.lock().unwrap();
+        session
+            .start(database)
+            .and_then(|_| execute(&mut session))
+            .map_err(errors::query_error)
+    }
+
     fn resume_at_savepoint(&self, client: &mut impl ClientInfo, sql: &str) {
         if client.transaction_status() == TransactionStatus::Error
             && self
@@ -232,21 +248,19 @@ impl QueryHandler {
         format: &Format,
         failed: bool,
     ) -> PgWireResult<Response> {
-        let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
-        let mut output = output::Rows::new(&self.output, format, expected);
-        let mut session = self.session.lock().unwrap();
-        session.start(database).map_err(errors::query_error)?;
-        let parameters =
-            prepared.map(|(statement, values)| (&statement.metadata, values));
-        match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
-            output.write(columns, batch)
-        }) {
-            Ok(Reply::Rows) => Ok(Response::Execution(
-                Tag::new("SELECT").with_rows(output.count()),
-            )),
-            Ok(reply) => Ok(response(reply)),
-            Err(error) => Err(errors::query_error(error)),
-        }
+        self.with_session(database, |session| {
+            let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
+            let mut output = output::Rows::new(&self.output, format, expected);
+            let parameters = prepared.map(|(statement, values)| (&statement.metadata, values));
+            match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
+                output.write(columns, batch)
+            })? {
+                Reply::Rows => Ok(Response::Execution(
+                    Tag::new("SELECT").with_rows(output.count()),
+                )),
+                reply => Ok(response(reply)),
+            }
+        })
     }
 }
 
@@ -320,17 +334,11 @@ impl QueryParser for QueryHandler {
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        let mut session = self.session.lock().unwrap();
-        session
-            .start(client.metadata().get("database").map(String::as_str))
-            .map_err(errors::query_error)?;
-        let metadata = session
-            .describe_prepared(sql.as_bytes())
-            .map_err(errors::query_error)?;
-        Ok(Some(Prepared {
-            sql: sql.to_owned(),
-            metadata,
-        }))
+        let database = client.metadata().get("database").map(String::as_str);
+        self.with_session(database, |session| {
+            let metadata = session.describe_prepared(sql.as_bytes())?;
+            Ok(Some(Prepared { sql: sql.to_owned(), metadata }))
+        })
     }
 
     fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {
@@ -407,7 +415,7 @@ impl ExtendedQueryHandler for QueryHandler {
     {
         if max_rows != 0 {
             return Err(errors::error(
-                "0A000",
+                SqlState::FEATURE_NOT_SUPPORTED,
                 "suspended PostgreSQL portals are not supported",
             ));
         }

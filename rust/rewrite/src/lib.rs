@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::bound::{BoundExpr, LogicalOperator, BoundQuery, BoundPredicate, Source};
+//! Normalize bound predicates and expressions before logical planning.
+
+use binding::bound::{BoundExpr, BoundPredicate, BoundQuery, LogicalOperator, Source};
 
 pub fn query(block: &mut BoundQuery<'_>) {
     for child in &mut block.subqueries { query(child); }

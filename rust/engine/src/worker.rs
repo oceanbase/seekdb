@@ -14,7 +14,7 @@
 
 //! Each owner drops its maintenance handle before closing the engine.
 use crate::{Error, MaintenanceControl, StorageEngine};
-use std::io::{self, Write};
+use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -37,17 +37,12 @@ impl Drop for MaintenanceWorker {
 // Returning from a failed background thread would leave the server accepting
 // writes without a working checkpoint or trustworthy storage metadata.
 pub(super) fn supervised(name: &str, run: impl FnOnce() -> Result<(), Error>) {
-    let mut stderr = io::stderr();
+    let _worker = tracing::error_span!("maintenance", worker = name).entered();
     match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => {
-            let _ = writeln!(stderr, "{name} failed: {error:?}");
-        }
-        Err(_) => {
-            let _ = writeln!(stderr, "{name} panicked");
-        }
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => logger::fatal!(?error, "maintenance failed"),
+        Err(_) => logger::fatal!("maintenance panicked"),
     }
-    std::process::abort();
 }
 
 impl StorageEngine {
@@ -61,7 +56,6 @@ impl StorageEngine {
         let mut pool = crate::pool::Pool::new(engine.clone(), name, stop.signal());
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
             supervised(name, || {
-                let mut last_recycled = 0;
                 loop {
                     let (interval, _) = settings();
                     if !receiver.wait(pool.idle_timeout(interval)) {
@@ -80,13 +74,6 @@ impl StorageEngine {
                         .map_err(|_| io::Error::other("maintenance lock poisoned"))?
                         .dispatch(&engine, floor, interval, &mut pool, completed);
                     match report {
-                        Ok(Some(report)) if report.recycled_through > last_recycled => {
-                            last_recycled = report.recycled_through;
-                            let _ = writeln!(
-                                io::stderr(),
-                                "{name} recycled WAL through {last_recycled}"
-                            );
-                        }
                         Ok(_) => {}
                         Err(error) if error.retry_maintenance() => continue,
                         Err(error) => return Err(error),

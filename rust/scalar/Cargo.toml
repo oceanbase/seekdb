@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 20
-
 [dependencies]
+thiserror = { workspace = true }
+sql-error = { workspace = true }
+error = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
 sql-types = { workspace = true }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use kv::KVStore;
 use std::{
     fs,
@@ -660,7 +661,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             old_target,
             &[Mutation::put(b"k", b"obsolete")]
         ),
-        Err(transaction::Error::StaleSchema)
+        Err(transaction::Error::Outcome(TxFailure::StaleSchema))
     );
     txns.end_statement(&stale, &stmt, true).unwrap();
     txns.abort(&stale).unwrap();

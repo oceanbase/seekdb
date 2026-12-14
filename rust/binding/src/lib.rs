@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod diagnostic;
 mod aggregate;
 mod statement;
 mod arithmetic;
@@ -59,6 +60,7 @@ mod window_frame;
 #[cfg(test)]
 mod tests;
 
+use crate::namespace::LookupError;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -115,7 +117,7 @@ pub use map::MapFunction;
 pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
-pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
+pub use window::{BoundWindowSpec, Window, WindowFunction};
 
 fn source_range(node: &Node) -> std::ops::Range<usize> {
     let span = node.span();
@@ -268,73 +270,12 @@ impl QueryUse {
     }
 }
 
-#[derive(Debug)]
-pub enum BindError<CatalogError> {
-    InvalidAnnArgument,
-    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
-    InvalidView { database: Vec<u8>, name: Vec<u8> },
-    RecursiveView { database: Vec<u8>, name: Vec<u8> },
-    InvalidSourceSpan,
-    MissingParameter,
-    ViewVariable,
-    JsonValueDefaultNull,
-    UndeclaredIntoVariable(Vec<u8>),
-    UnsupportedPreparedIntoVariable,
-    InappropriateInto,
-    ViewInto,
-    NoDatabase,
-    SafeUpdatesRequiresFilter,
-    MissingTable { database: Vec<u8>, name: Vec<u8> },
-    UnknownColumn(Vec<u8>, ColumnScope),
-    AmbiguousColumn(Vec<u8>, ColumnScope),
-    DuplicateTable(Vec<u8>),
-    UnknownDeleteTarget(Vec<u8>),
-    NonUpdatableUpdateTarget(Vec<u8>),
-    NonUpdatableDeleteTarget(Vec<u8>),
-    DuplicateWriteColumn(Vec<u8>),
-    DuplicateDerivedColumn(Vec<u8>),
-    DerivedColumnCount,
-    CommonTableColumnCount,
-    RecursiveCteRequiresUnion,
-    RecursiveCteRequiresAnchor,
-    RecursiveCteMultipleBranches,
-    RecursiveCteOneReference,
-    RecursiveCteNestedReference,
-    RecursiveCteDistinct,
-    RecursiveCteInvalidBranch,
-    RecursiveCteJoin,
-    SetColumnCount,
-    ValuesTargetColumnCount(usize),
-    EmptyValuesRow,
-    TooManyValuesColumns,
-    GeneratedValuesTarget { table: Vec<u8>, column: Vec<u8> },
-    SetOrderTable(Vec<u8>),
-    SubqueryColumnCount(usize),
-    NoTablesUsed,
-    DuplicateStar,
-    UnknownStarTable(Vec<u8>),
-    QualifiedUsingColumn,
-    UnsupportedNaturalJoinSource,
-    InvalidAggregate,
-    DistinctNotAllowed,
-    DuplicateLambdaParameter,
-    LambdaArgumentCount,
-    MapArgumentCount,
-    UnnestColumnCount,
-    InvalidGroupKey(Vec<u8>),
-    NestedGroupRow,
-    SelectOptions(SelectOptionError),
-    Window(WindowError),
-    Catalog(CatalogError),
-    TemporalConversion(TemporalConversionError),
-}
-
-pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: StatementContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundStatement<'sql, C::Error>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundStatement<'sql>>> {
     match syntax.kind() {
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
             .map(|query| query.map(BoundStatement::Query)),
@@ -380,9 +321,13 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     source: &'sql [u8],
     mut context: BindingContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     context.defer_predicate_rewrite = true;
-    let Some(mut bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
+    let Some(mut bound) = bind_query(node, source, context, catalog)
+        .map_err(namespace::finish_lookup)?
+    else {
+        return Ok(None);
+    };
     if node.with_clause().is_recursive()
         && matches!(bound.relations.as_slice(), [BoundRelation::CommonTable { .. }])
     {
@@ -395,7 +340,12 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         bound.ann = match vector::bind_native_ann(&bound) {
             Ok(order) => Some(order),
             Err(vector::AnnBindingError::Unsupported) => return Ok(None),
-            Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::InvalidAnnArgument),
+            Err(vector::AnnBindingError::InvalidArgument) => {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    "invalid argument",
+                ).into());
+            }
         };
     }
     Ok(Some(bound))
@@ -403,12 +353,12 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 /// Binds a query using the original SQL for field names.
 /// During migration, unsupported query shapes return `Ok(None)`.
-pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     bind_root_query(syntax, original_sql, context, catalog, None)
 }
 
@@ -417,8 +367,8 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     catalog: &C,
-    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    insert: Option<&mut insert::InsertSelect<'sql>>,
+) -> error::Result<Option<BoundQuery<'sql>>> {
     let output_target = if context.allow_into && insert.is_none() {
         let Some(target) = output::bind_target(syntax, context) else {
             return Ok(None);
@@ -452,7 +402,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     view: ViewScope<'_, 'sql>,
     usage: QueryUse,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     bind_query_with_output(
         syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
         view, usage, None, None,
@@ -471,9 +421,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     view: ViewScope<'_, 'sql>,
     usage: QueryUse,
-    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
+    insert: Option<&mut insert::InsertSelect<'sql>>,
     output_target: Option<OutputTarget<'sql>>,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     if depth >= 32 {
         return Ok(None);
     }
@@ -607,7 +557,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let options = bind_select_options(query.options(), allow_found_rows)
-        .map_err(BindError::SelectOptions)?;
+        .map_err(|_| sql_error::syntax())?;
     let local_ctes = CteScope::definitions(&common_tables, ctes);
     if !common_tables.is_empty() {
         query_scope.ctes = Some(&local_ctes);
@@ -711,10 +661,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             }
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
-                    return Err(BindError::DuplicateStar);
+                    return Err(sql_error::syntax());
                 }
                 if qualifiers.is_empty() && scope.is_empty() {
-                    return Err(BindError::NoTablesUsed);
+                    return Err(sql_error::unsupported());
                 }
                 if qualifiers.is_empty() {
                     if let Some(row) = &row {
@@ -748,7 +698,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     }
                 }
                 if !matched {
-                    return Err(BindError::UnknownStarTable(qualified_name(
+                    return Err(crate::diagnostic::undefined_table(&qualified_name(
                         qualifiers,
                         if context.lowercase_table_names {
                             qualifiers.len()
@@ -764,7 +714,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)
-            .ok_or(BindError::InvalidSourceSpan)?;
+            .ok_or_else(crate::diagnostic::invalid_span)?;
         let parameter_template = if expression.uses_parameter() {
             catalog.projection_template(item.node()).map(Box::new)
         } else {
@@ -799,7 +749,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         ..namespace
     };
     let Some((grouping, having, tail::BoundTail { order, limit })) =
-        (|| -> Result<_, BindError<C::Error>> {
+        (|| -> error::Result<_> {
             let grouping = if let Some(grouping) = grouping {
                 let Some(grouping) = grouping.bind(&output, context, catalog)? else {
                     return Ok(None);
@@ -928,7 +878,7 @@ impl<'sql> WriteScope<'sql> {
         frame: namespace::QueryScope<'_, 'sql>,
         context: BindingContext<'sql>,
         catalog: &C,
-    ) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
+    ) -> error::Result<Option<Vec<BoundCommonTable<'sql>>>> {
         let definitions = cte::bind_common_tables(syntax.with_clause(), frame, context, catalog);
         if self.deferred_child_checks.get() { Ok(None) } else { definitions }
     }
@@ -978,7 +928,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     catalog: &C,
-) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundFrom<'sql>>> {
     let named = match sources {
         [source] => source.as_named_table(),
         _ => None,
@@ -1020,7 +970,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     catalog: &C,
-) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<ScopedTable<'sql>>> {
     let Some(source) = source_names(target, context) else {
         return Ok(None);
     };
@@ -1055,13 +1005,13 @@ fn bind_source_partitions(
 
 fn bind_catalog_write_target<'sql, C: BindingCatalog>(
     source: SourceName<'sql>,
-    lookup: Result<RelationLookup, C::Error>,
+    lookup: error::Result<RelationLookup>,
     original_sql: &'sql [u8],
     view_scope: ViewScope<'_, 'sql>,
     context: BindingContext<'_>,
     mode: view::WriteTargetMode,
     catalog: &C,
-) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<ScopedTable<'sql>>> {
     let mut tables = Vec::with_capacity(1);
     match lookup {
         Ok(RelationLookup::View(view)) => {
@@ -1099,7 +1049,7 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     catalog: &C,
     in_view: bool,
     hidden_rowid_visible: bool,
-) -> Vec<Result<RelationLookup, C::Error>> {
+) -> Vec<error::Result<RelationLookup>> {
     let names: Vec<_> = sources.into_iter()
         .map(|source| TableName {
             database: &source.database,
@@ -1119,12 +1069,12 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     lookups
 }
 
-fn append_relation<'sql, E>(
+fn append_relation<'sql>(
     scope: &mut Vec<ScopedTable<'sql>>,
     source: SourceName<'sql>,
-    lookup: Result<RelationLookup, E>,
+    lookup: error::Result<RelationLookup>,
     context: BindingContext<'_>,
-) -> Result<Option<RelationId>, BindError<E>> {
+) -> error::Result<Option<RelationId>> {
     let SourceName {
         database,
         name,
@@ -1134,11 +1084,11 @@ fn append_relation<'sql, E>(
         sampling,
     } = source;
     if database.is_empty() {
-        return Err(BindError::NoDatabase);
+        return Err(crate::diagnostic::no_database());
     }
-    let table = match lookup.map_err(BindError::Catalog)? {
+    let table = match lookup? {
         RelationLookup::Table(table) => table,
-        RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
+        RelationLookup::Missing => return Err(LookupError::MissingTable(name).into()),
         RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
     if table
@@ -1154,7 +1104,7 @@ fn append_relation<'sql, E>(
         table_name_matches(&database, other.relation.database(), context)
             && table_name_matches(visible_name, other.relation.visible_name(), context)
     }) {
-        return Err(BindError::DuplicateTable(visible_name.to_vec()));
+        return Err(crate::diagnostic::duplicate_table(visible_name));
     }
     let id = RelationId(scope.len());
     scope.push(ScopedTable {

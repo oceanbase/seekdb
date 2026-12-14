@@ -23,7 +23,7 @@ use parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
     scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
-    Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
+    Arithmetic, ArithmeticOperator, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
     ColumnScope, Comparison, BoundExpr, Namespace, OperandInput, ParameterFacts,
     BoundPredicate, BindingContext,
 };
@@ -72,8 +72,8 @@ pub fn bind_load_set_value<C: CatalogSnapshot + ParameterFacts>(
     input: &Node,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<BoundExpr>, BindError<C::Error>> {
-    bind_set_value(input, context, catalog, 0)
+) -> error::Result<Option<BoundExpr>> {
+    bind_set_value(input, context, catalog, 0).map_err(crate::namespace::finish_lookup)
 }
 
 fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
@@ -81,7 +81,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
-) -> Result<Option<BoundExpr>, BindError<C::Error>> {
+) -> error::Result<Option<BoundExpr>> {
     if depth >= MAX_EXPRESSION_DEPTH {
         return Ok(None);
     }
@@ -117,7 +117,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     if let Some(input) = crate::scalar::json_value_input(input) {
         use crate::scalar::{JsonValueArgument, JsonValueInput};
         let JsonValueInput::Call { target, charset, arguments } = input else {
-            return if depth == 0 { Err(BindError::JsonValueDefaultNull) } else { Ok(None) };
+            return if depth == 0 { Err(sql_error::unsupported()) } else { Ok(None) };
         };
         let Some(collation) = crate::scalar::cast_target_collation(target, charset, context, catalog) else {
             return Ok(None);

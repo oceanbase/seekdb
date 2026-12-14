@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod access;
-pub use access::WriteError;
+pub use access::RowConflict;
 pub use transaction::{
     Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Snapshot, Statement,
     TabletId, Transaction, WriteTarget,
@@ -52,35 +52,56 @@ use wal::{Env, Stream};
 
 use checkpoint::CheckpointStore;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Io(io::Error),
-    DirectorySync(file_io::DirectorySyncError),
-    Wal(wal::Error),
-    Transaction(transaction::Error),
-    Tablet(TabletError),
+    #[error("storage I/O failure: {0}")]
+    Io(#[from] io::Error),
+    #[error("storage directory sync failure: {0}")]
+    DirectorySync(#[source] file_io::DirectorySyncError),
+    #[error("storage WAL failure: {0}")]
+    Wal(#[from] wal::Error),
+    #[error("transaction failure: {0}")]
+    Transaction(#[source] transaction::Error),
+    #[error("tablet failure: {0}")]
+    Tablet(#[source] TabletError),
+    #[error("tablet publication disagrees with WAL: {0:?}")]
     TabletWalMismatch(transaction::TabletPublication),
+    #[error("missing WAL")]
     MissingWal,
+    #[error("invalid tablet effect")]
     InvalidTabletEffect,
-    CommitUnknown(Box<Error>),
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<wal::Error> for Error {
-    fn from(error: wal::Error) -> Self {
-        Self::Wal(error)
-    }
+    #[error("commit outcome unknown: {0}")]
+    CommitUnknown(#[source] Box<Error>),
 }
 
 impl From<crate::kv::Error> for Error {
     fn from(error: crate::kv::Error) -> Self {
         Self::Tablet(error.into())
     }
+}
+
+/// Outcome of the caller's transaction. Never retry based on a nested
+/// metadata transaction or a cause hidden behind an uncertain commit.
+pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::Failure> {
+    use error::transaction::Failure;
+
+    for cause in error.chain() {
+        if cause.is::<kv::Error>() {
+            return None;
+        }
+        if matches!(cause.downcast_ref(), Some(Error::CommitUnknown(_)))
+            || matches!(cause.downcast_ref(), Some(TabletError::CommitUnknown(_)))
+        {
+            return Some(Failure::CommitUnknown);
+        }
+        if cause.is::<RowConflict>() {
+            return Some(Failure::Conflict);
+        }
+        if let Some(failure) = cause.downcast_ref::<Failure>() {
+            return Some(*failure);
+        }
+    }
+    None
 }
 
 pub struct StorageEngine {

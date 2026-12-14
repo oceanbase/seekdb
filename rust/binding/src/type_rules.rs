@@ -36,9 +36,9 @@ pub(crate) fn bind_comparison(
     Some(comparison_type(left, right))
 }
 
-pub(crate) fn explicit_collation<'a, E>(
+pub(crate) fn explicit_collation<'a>(
     values: impl IntoIterator<Item = &'a BoundExpr>,
-) -> Result<Option<sql_types::TextCollation>, crate::BindError<E>> {
+) -> error::Result<Option<sql_types::TextCollation>> {
     let mut chosen = None;
     for value in values {
         if value.collation_coercibility() != CollationCoercibility::Explicit {
@@ -51,7 +51,7 @@ pub(crate) fn explicit_collation<'a, E>(
         };
         if let Some(previous) = chosen {
             if previous != collation {
-                return Err(crate::BindError::CollationConflict(previous, collation));
+                return Err(crate::diagnostic::collation());
             }
         }
         chosen = Some(collation);

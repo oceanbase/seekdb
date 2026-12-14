@@ -12,234 +12,137 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::collections::{BTreeMap, BTreeSet};
 
 use refpact::{any_of, rule, Kind, Workspace};
 
-const SQL: &[&str] = &[
-    "sql",
-    "parser",
-    "binding",
-    "executor",
-    "scalar",
-    "pl_runtime",
-];
-const CATALOG: &[&str] = &["native_catalog", "catalog_metadata"];
-const SQL_DATA: &[&str] = &["sql_types", "sql_decimal", "row_data"];
-const STORAGE: &[&str] = &["wal", "transaction", "storage"];
-const ENGINE: &[&str] = &["wal", "transaction", "storage", "engine", "kv"];
-
-pub fn check(workspace: &Workspace, root: &Path) {
-    check_layers(workspace, root);
-
-    // Forbid a path through any production or build dependency.
-    let forbid_dependency = |name: &str, from: &[&str], to: &[&str]| {
-        dependencies(workspace, name, from, to, true);
-    };
-    // A facade may use its implementation internally. Its clients may not bypass it.
-    let forbid_direct = |name: &str, from: &[&str], to: &[&str]| {
-        dependencies(workspace, name, from, to, false);
-    };
-
-    forbid_dependency(
-        "shared data types stay independent of database services",
-        &[SQL_DATA, &["storage_row"]].concat(),
-        &[SQL, CATALOG, ENGINE].concat(),
-    );
-    forbid_dependency("catalog is independent of SQL processing", CATALOG, SQL);
-    forbid_dependency(
-        "storage does not interpret SQL or catalog definitions",
-        ENGINE,
-        &[SQL, CATALOG, SQL_DATA].concat(),
-    );
-    forbid_dependency(
-        "WAL is independent of its consumers",
-        &["wal"],
-        &["transaction", "storage"],
-    );
-    forbid_dependency(
-        "transaction is independent of storage",
-        &["transaction"],
-        &["storage"],
-    );
-    forbid_dependency(
-        "storage is independent of transaction",
-        &["storage"],
-        &["transaction"],
-    );
-    forbid_dependency("engine uses the KV contract", &["engine"], &["kv"]);
-    forbid_dependency(
-        "SQL processing uses caller-provided catalog and row access",
-        &["parser", "binding", "executor", "scalar", "pl_runtime"],
-        &[ENGINE, &["native_catalog", "local"]].concat(),
-    );
-    forbid_dependency(
-        "SQL and catalog operate on the main engine",
-        &["sql", "native_catalog"],
-        &["kv", "local"],
-    );
-    forbid_dependency(
-        "binding and execution are independent",
-        &["binding"],
-        &["executor"],
-    );
-    forbid_dependency(
-        "execution does not parse or bind SQL",
-        &["executor", "scalar"],
-        &["parser", "binding"],
-    );
-
-    forbid_direct(
-        "engine coordinates WAL, transactions and storage",
-        &["sql", "server", "native_catalog", "kv"],
-        STORAGE,
-    );
-    forbid_direct(
-        "server delegates SQL processing to sql",
-        &["server"],
-        &[
-            "parser",
-            "binding",
-            "executor",
-            "scalar",
-            "catalog_metadata",
-            "fulltext",
-            "pl_runtime",
-        ],
-    );
-
-    let forbid_use = |name: &str, from: &str, to: &[&str]| {
-        rule(name)
-            .modules(any_of([format!("{from}::**")]))
-            .must_not_use(any_of(to.iter().copied()))
-            .except_in_test_code()
-            .check(workspace);
-    };
-    forbid_use(
-        "protocol adapters use SQL sessions",
-        "server",
-        &["sql::compiler"],
-    );
-    forbid_use(
-        "rewrite precedes optimization",
-        "sql::rewrite",
-        &[
-            "sql::optimizer",
-            "sql::codegen",
-            "executor",
-            "engine",
-            "native_catalog",
-        ],
-    );
-    for module in ["sql::optimizer", "sql::logical_plan"] {
-        forbid_use(
-            "logical planning is independent of physical execution",
-            module,
-            &[
-                "sql::codegen",
-                "executor",
-                "engine",
-                "native_catalog",
-                "sql::session",
-            ],
-        );
-    }
-    forbid_use(
-        "code generation lowers plans without driving execution",
-        "sql::codegen",
-        &[
-            "sql::session",
-            "sql::rows",
-            "sql::row_store",
-            "engine",
-            "native_catalog",
-        ],
-    );
-    forbid_use(
-        "row storage is independent of SQL compilation",
-        "sql::row_store",
-        &[
-            "parser",
-            "binding",
-            "sql::optimizer",
-            "sql::rewrite",
-            "sql::codegen",
-            "sql::session",
-        ],
-    );
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Domain {
+    Server,
+    Sql,
+    Catalog,
+    Storage,
+    Local,
+    Data,
+    Settings,
+    Retrieval,
+    Foundation,
 }
 
-fn dependencies(workspace: &Workspace, name: &str, from: &[&str], to: &[&str], transitive: bool) {
-    // RefPact also accepts external names. A stale workspace name must fail the build.
-    for &target in from.iter().chain(to) {
+#[derive(Clone, Copy)]
+enum Role {
+    /// A service that can call other services.
+    Entry,
+    /// An implementation used only within its domain.
+    Internal,
+    /// A contract or library that other domains can use.
+    Shared,
+}
+
+use Domain::*;
+use Role::*;
+
+// Register each Rust crate name once. A dependency may stay at the same
+// level or go down. Domain membership does not imply a level.
+const CRATES: &[(&str, u8, Domain, Role)] = &[
+    ("server", 40, Server, Entry),
+    ("sql", 40, Sql, Entry),
+    ("codegen", 35, Sql, Internal),
+    ("executor", 35, Sql, Internal),
+    ("pl_runtime", 35, Sql, Internal),
+    ("scalar", 35, Sql, Internal),
+    ("optimizer", 30, Sql, Internal),
+    ("rewrite", 25, Sql, Internal),
+    ("binding", 25, Sql, Internal),
+    ("parser", 25, Sql, Internal),
+    ("sql_error", 20, Sql, Shared),
+    ("native_catalog", 40, Catalog, Entry),
+    ("catalog_metadata", 20, Catalog, Shared),
+    ("engine", 10, Storage, Entry),
+    ("storage", 10, Storage, Internal),
+    ("transaction", 10, Storage, Internal),
+    ("wal", 5, Storage, Internal),
+    ("storage_row", 5, Storage, Shared),
+    ("local", 10, Local, Entry),
+    ("kv", 10, Local, Entry),
+    ("row_data", 20, Data, Shared),
+    ("sql_types", 20, Data, Shared),
+    ("sql_decimal", 20, Data, Shared),
+    ("variables", 20, Settings, Shared),
+    ("fulltext", 20, Retrieval, Shared),
+    ("fulltext_analysis", 20, Retrieval, Shared),
+    ("spatial_covering", 20, Retrieval, Shared),
+    ("vector_kernels", 0, Retrieval, Shared),
+    ("checksum", 0, Foundation, Shared),
+    ("compression", 0, Foundation, Shared),
+    ("error", 0, Foundation, Shared),
+    ("file_io", 0, Foundation, Shared),
+    ("json", 0, Foundation, Shared),
+    ("logger", 0, Foundation, Shared),
+    ("math", 0, Foundation, Shared),
+    ("number_parser", 0, Foundation, Shared),
+    ("path_utils", 0, Foundation, Shared),
+    ("uuid_generator", 0, Foundation, Shared),
+    ("xml_parser", 0, Foundation, Shared),
+];
+
+const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
+
+pub fn check(workspace: &Workspace) {
+    let mut remaining: BTreeSet<_> = workspace
+        .members()
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    let mut layers = BTreeMap::<u8, Vec<_>>::new();
+    let mut internal = BTreeMap::<Domain, Vec<_>>::new();
+    let mut entries = Vec::new();
+    let mut non_entries = Vec::new();
+
+    for &(name, layer, domain, role) in CRATES {
         assert!(
-            workspace.members().iter().any(|m| m.name == target),
-            "{name}: unknown workspace crate {target}"
+            remaining.remove(name),
+            "unknown or duplicate crate {name} in rust/server/architecture.rs"
         );
+        layers.entry(layer).or_default().push(name);
+        if let Internal = role {
+            internal.entry(domain).or_default().push(name);
+        }
+        match role {
+            Entry => entries.push(name),
+            Shared | Internal => non_entries.push(name),
+        }
     }
-    let kinds = [Kind::Dependency, Kind::BuildDependency]
-        .into_iter()
-        .chain(transitive.then_some(Kind::TransitiveDependency));
-    rule(name)
-        .modules(any_of(from.iter().copied()))
-        .must_not_use(any_of(to.iter().copied()))
-        .only_kinds(kinds)
+    assert!(
+        remaining.is_empty(),
+        "register {remaining:?} in rust/server/architecture.rs"
+    );
+
+    let mut hierarchy = refpact::layers("workspace");
+    for (layer, names) in layers.into_iter().rev() {
+        hierarchy = hierarchy.layer(layer.to_string(), any_of(names));
+    }
+    hierarchy
+        .only_kinds(PRODUCTION)
         .except_in_test_code()
         .check(workspace);
-}
 
-fn manifest(dir: &Path) -> toml::Table {
-    let path = dir.join("Cargo.toml");
-    let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    source
-        .parse()
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+    rule("only entry points may depend on other services")
+        .modules(any_of(non_entries))
+        .must_not_use(any_of(entries))
+        .only_kinds(PRODUCTION)
+        .except_in_test_code()
+        .check(workspace);
 
-fn check_layers(workspace: &Workspace, root: &Path) {
-    let config = manifest(root);
-    let layers = config["workspace"]["metadata"]["architecture"]["layers"]
-        .as_array()
-        .expect("workspace.metadata.architecture.layers must be an array");
-    let mut groups = BTreeMap::new();
-    for layer in layers {
-        let number = layer
-            .as_integer()
-            .expect("architecture layers must be integers");
-        assert!(
-            groups.insert(number, Vec::new()).is_none(),
-            "duplicate layer {number}"
-        );
-    }
-    for member in workspace.members() {
-        let package = manifest(&root.join(&member.dir));
-        let layer = package["package"]
-            .get("metadata")
-            .and_then(|m| m.get("architecture"))
-            .and_then(|a| a.get("layer"))
-            .and_then(toml::Value::as_integer)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{}/Cargo.toml: set [package.metadata.architecture] layer to an integer",
-                    member.dir
-                )
-            });
-        groups
-            .get_mut(&layer)
-            .unwrap_or_else(|| panic!("{}: unknown architecture layer {layer}", member.name))
-            .push(member.name.as_str());
-    }
-    let mut higher = Vec::new();
-    for (layer, members) in groups.into_iter().rev() {
-        if !members.is_empty() && !higher.is_empty() {
-            dependencies(
-                workspace,
-                &format!("layer {layer} cannot depend on higher layers"),
-                &members,
-                &higher,
-                false,
-            );
-        }
-        higher.extend(members);
+    for (domain, implementation) in internal {
+        let members = CRATES.iter().filter(|c| c.2 == domain).map(|c| c.0);
+        rule(format!(
+            "{domain:?} implementation is private to its domain"
+        ))
+        .modules(any_of(implementation))
+        .must_only_be_used_by(any_of(members))
+        .only_kinds(PRODUCTION)
+        .except_in_test_code()
+        .check(workspace);
     }
 }

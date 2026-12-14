@@ -51,6 +51,18 @@ func workerPorts(count int) ([]int, error) {
 }
 
 var parameterPattern = regexp.MustCompile("^[A-Za-z_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_./:+-]+$")
+var commandPattern = regexp.MustCompile("^[a-z][a-z0-9_-]*$")
+
+func writeSettings(dir string, settings []string) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	etc := filepath.Join(dir, "etc")
+	if err := os.Mkdir(etc, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(etc, "seekdb.conf"), []byte(strings.Join(settings, "\n")+"\n"), 0600)
+}
 
 func openInstance(ctx context.Context, binary, dir string, port int, parameters []string, password string) (*instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -59,7 +71,7 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 	if err := os.Mkdir(data, 0700); err != nil {
 		return nil, err
 	}
-	args := []string{"init", "--listen-address=127.0.0.1", "--pg-port=" + strconv.Itoa(port)}
+	var settings []string
 	positions := map[string]int{}
 	for _, param := range parameters {
 		key, value, _ := strings.Cut(param, "=")
@@ -67,23 +79,16 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 		if !parameterPattern.MatchString(param) || key == "pg_port" || key == "listen_address" {
 			return nil, fmt.Errorf("invalid or reserved seekdb parameter %q", param)
 		}
-		flag := "--" + key + "=" + value
+		entry := key + "=" + value
 		if pos, ok := positions[key]; ok {
-			args[pos] = flag
+			settings[pos] = entry
 		} else {
-			positions[key] = len(args)
-			args = append(args, flag)
+			positions[key] = len(settings)
+			settings = append(settings, entry)
 		}
 	}
-	log, err := os.Create(filepath.Join(dir, "console.log"))
-	if err != nil {
+	if err := writeSettings(data, settings); err != nil {
 		return nil, err
-	}
-	init := exec.CommandContext(ctx, binary, args...)
-	init.Dir = data
-	init.Stdout, init.Stderr = log, log
-	if err := errors.Join(init.Run(), log.Close()); err != nil {
-		return nil, fmt.Errorf("initialize SeekDB: %w, see %s", err, log.Name())
 	}
 	db := &instance{binary: binary, dir: data, port: port, password: password}
 	if err := db.Start(ctx); err != nil {
@@ -119,6 +124,35 @@ func (s *instance) CloseAfterFailure() error {
 	return err
 }
 
+// ExpectStartError uses a disposable directory so even an unexpectedly
+// accepted option cannot change the worker's configuration or stored data.
+func (s *instance) ExpectStartError(ctx context.Context, setting, message string) error {
+	if !commandPattern.MatchString(setting) && !parameterPattern.MatchString(strings.TrimPrefix(setting, "--")) {
+		return fmt.Errorf("invalid startup setting %q", setting)
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(s.dir), "startup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	var args []string
+	if strings.HasPrefix(setting, "--") || !strings.Contains(setting, "=") {
+		args = []string{setting}
+	} else if err := writeSettings(dir, []string{setting}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.binary, args...)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() <= 0 || !bytes.Contains(output, []byte(message)) {
+		return fmt.Errorf("expected startup failure containing %q, got %v: %s", message, err, output)
+	}
+	return nil
+}
+
 func (s *instance) Start(ctx context.Context) error {
 	if s.process != nil {
 		return errors.New("instance is already running")
@@ -131,7 +165,7 @@ func (s *instance) Start(ctx context.Context) error {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(s.binary)
+	cmd := exec.Command(s.binary, "--listen-address=127.0.0.1", "--pg-port="+strconv.Itoa(s.port))
 	cmd.Dir = s.dir
 	isolateProcess(cmd)
 	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)

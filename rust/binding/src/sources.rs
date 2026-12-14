@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use crate::arithmetic::BindArithmeticOperator;
 use std::{
     borrow::Cow,
@@ -33,7 +34,7 @@ use crate::type_rules::comparable_columns;
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
+    table_name_matches, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
     BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext, QueryUse, RelationId, Scope, ScopedTable,
     BoundColumnRef,
 };
@@ -252,9 +253,9 @@ impl JoinRow {
         }
     }
 
-    fn using_value<E>(
-        &self, name: &[u8], catalog: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<BoundColumnRef, BindError<E>> {
+    fn using_value(
+        &self, name: &[u8], catalog: &impl crate::BindingCatalog,
+    ) -> Result<BoundColumnRef, LookupError> {
         unique(
             self.columns
                 .iter()
@@ -470,7 +471,7 @@ impl<'sql> SourceInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &C,
-    ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
+    ) -> error::Result<Option<BoundFrom<'sql>>> {
         let count = self.leaves;
         let Some(named): Option<Vec<_>> = self.names.into_iter().map(|table| {
             let source = source_names(table, context)?;
@@ -713,7 +714,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<RelationId>, BindError<C::Error>> {
+) -> error::Result<Option<RelationId>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
@@ -757,7 +758,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<RelationId>, BindError<C::Error>> {
+) -> error::Result<Option<RelationId>> {
     let alias = table.alias.map(Node::as_text);
     if frame.view.inside_definition() || alias.is_some_and(|name| !ordinary_identifier(name)) {
         return Ok(None);
@@ -779,7 +780,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     append_derived_table(query, alias, Vec::new(), None, true, false, scope, context)
 }
 
-fn append_derived_table<'sql, E>(
+fn append_derived_table<'sql>(
     query: crate::BoundQuery<'sql>,
     alias: Option<&'sql [u8]>,
     aliases: Vec<&'sql [u8]>,
@@ -788,9 +789,9 @@ fn append_derived_table<'sql, E>(
     lateral: bool,
     scope: &mut Vec<ScopedTable<'sql>>,
     context: BindingContext<'_>,
-) -> Result<Option<RelationId>, BindError<E>> {
+) -> error::Result<Option<RelationId>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
-        return Err(BindError::DerivedColumnCount);
+        return Err(crate::diagnostic::query_width());
     }
     let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
     let output_names = query.projection.iter().enumerate().map(|(index, output)| {
@@ -803,7 +804,7 @@ fn append_derived_table<'sql, E>(
             return Ok(None);
         }
         if !names.insert(name) {
-            return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
+            return Err(crate::diagnostic::duplicate_column(name));
         }
         columns.push(query_output_column(output, index, name, rollup));
     }
@@ -844,7 +845,7 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
-) -> Result<Option<BoundExpr>, BindError<C::Error>> {
+) -> error::Result<Option<BoundExpr>> {
     use crate::{Arithmetic, ArithmeticOperator, OperandInput};
 
     if depth >= crate::scalar::MAX_EXPRESSION_DEPTH {
@@ -868,17 +869,17 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     Ok(None)
 }
 
-pub(crate) fn check_table_alias<E>(
+pub(crate) fn check_table_alias(
     scope: &Scope<'_>,
     database: &[u8],
     name: &[u8],
     context: BindingContext<'_>,
-) -> Result<(), BindError<E>> {
+) -> error::Result<()> {
     if scope.iter().any(|other| {
         table_name_matches(database, other.relation.database(), context)
             && table_name_matches(name, other.relation.visible_name(), context)
     }) {
-        return Err(BindError::DuplicateTable(name.to_vec()));
+        return Err(crate::diagnostic::duplicate_table(name));
     }
     Ok(())
 }
@@ -942,14 +943,15 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<ScopedTable<'sql>>> {
     let Some(alias) = table.alias else { return Ok(None) };
     let name = alias.as_text();
     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
     let Some(input) = crate::OperandInput::read(table.document, context) else { return Ok(None) };
     let document = match input.bind(&namespace, context, ColumnScope::From, catalog) {
         Ok(Some(document)) if document.value_width() == 1 => document,
-        Ok(_) | Err(BindError::UnknownColumn(..)) => return Ok(None),
+        Ok(_) => return Ok(None),
+        Err(error) if LookupError::missing(&error).is_some() => return Ok(None),
         Err(error) => return Err(error),
     };
     check_table_alias(scope, &[], name, context)?;
@@ -1025,8 +1027,8 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
-    let source = BoundUnnest::bind(table).ok_or(BindError::UnnestColumnCount)?;
+) -> error::Result<Option<ScopedTable<'sql>>> {
+    let source = BoundUnnest::bind(table).ok_or_else(sql_error::unsupported)?;
     let table_name = source.name();
     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
     let mut columns = Vec::new();
@@ -1035,7 +1037,8 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         let Some(operand) = crate::OperandInput::read(syntax, context) else { return Ok(None) };
         let argument = match operand.bind(&namespace, context, ColumnScope::From, catalog) {
             Ok(Some(argument)) if argument.value_width() == 1 => argument,
-            Ok(_) | Err(BindError::UnknownColumn(..)) => return Ok(None),
+            Ok(_) => return Ok(None),
+            Err(error) if LookupError::missing(&error).is_some() => return Ok(None),
             Err(error) => return Err(error),
         };
         if index == 0 {
@@ -1128,15 +1131,15 @@ pub(crate) fn query_output_column(
 }
 
 impl<'sql> JoinInput<'sql> {
-    fn bind<E>(
+    fn bind(
         self,
         id: SourceId,
         scope: &mut Scope<'sql>,
         rows: Option<&mut JoinRows>,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<Source>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<Source>> {
         let kind = self.kind;
         let left = self.left;
         let right = self.right;
@@ -1145,7 +1148,7 @@ impl<'sql> JoinInput<'sql> {
                 matches!(source.relation, BoundRelation::Derived { lateral: true, .. })
             })
         {
-            return Err(BindError::UnsupportedNaturalJoinSource);
+            return Err(sql_error::unsupported());
         }
         let (conditions, keys) = if let Some(rows) = rows {
             let mut left_row = rows.rows[left.0].take().expect("left output");
@@ -1244,7 +1247,7 @@ impl<'sql> JoinInput<'sql> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn bind_constraint<E>(
+    fn bind_constraint(
         &self,
         scope: &Scope<'sql>,
         inputs: [&JoinRow; 2],
@@ -1252,8 +1255,8 @@ impl<'sql> JoinInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         next_coalesced: &mut usize,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<JoinConstraintBinding>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<JoinConstraintBinding>> {
         let [left_row, right_row] = inputs;
         let names: Vec<&[u8]> = match &self.constraint {
             ConstraintInput::On(conditions) => {

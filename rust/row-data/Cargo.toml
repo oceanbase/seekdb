@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 description = "Shared typed values, row layouts and owned row images"
 
-[package.metadata.architecture]
-layer = 10
-
 [dependencies]
 sql-decimal = { workspace = true }
 sql-types = { workspace = true }

@@ -21,7 +21,7 @@ use parser::{
 };
 
 use crate::{
-    BindError, BindingCatalog, BoundQuery, BoundSet, Column, BoundExpr, OutputColumn,
+    BindingCatalog, BoundQuery, BoundSet, Column, BoundExpr, OutputColumn,
     OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
     output::{bind_target, variable_projection_type},
@@ -102,7 +102,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
+) -> error::Result<Option<Vec<BoundCommonTable<'sql>>>> {
     let tables = clause.definitions();
     let mut definitions: Vec<BoundCommonTable<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
@@ -114,7 +114,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             .iter()
             .any(|definition| table_name_matches(name, definition.name, context))
         {
-            return Err(BindError::DuplicateTable(name.to_vec()));
+            return Err(crate::diagnostic::duplicate_table(name));
         }
         let visible = CteScope::definitions(&definitions, frame.ctes);
         let ctes = if definitions.is_empty() {
@@ -195,22 +195,22 @@ fn has_variable_projection_casts(query: &BoundQuery<'_>) -> bool {
         && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
 }
 
-fn table_columns<E>(
+fn table_columns(
     query: &BoundQuery<'_>,
     aliases: &[&[u8]],
     context: BindingContext<'_>,
-) -> Result<Option<Vec<Column>>, BindError<E>> {
+) -> error::Result<Option<Vec<Column>>> {
     let mut names = HashSet::with_capacity(aliases.len());
     for alias in aliases {
         if !crate::supported_identifier(alias) || alias.len() > 128 {
             return Ok(None);
         }
         if !names.insert(alias.to_vec()) {
-            return Err(BindError::DuplicateDerivedColumn(alias.to_vec()));
+            return Err(crate::diagnostic::duplicate_column(alias));
         }
     }
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
-        return Err(BindError::CommonTableColumnCount);
+        return Err(crate::diagnostic::query_width());
     }
     let rollup = query
         .grouping
@@ -227,7 +227,7 @@ fn table_columns<E>(
             return Ok(None);
         }
         if aliases.is_empty() && !implicit_names.insert(name) {
-            return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
+            return Err(crate::diagnostic::duplicate_column(name));
         }
         let mut column = query_output_column(output, index, name, rollup);
         if casts_into_variables {
@@ -287,7 +287,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
     output: Option<OutputTarget<'sql>>,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     let syntax = table.query.as_query().expect("CTE query");
     if !syntax.has_only_binding_clauses(output.is_some()) || syntax.contains_with_clause() {
         return Ok(None);
@@ -298,7 +298,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             // A nested set may have its own anchor. Preserve the nested reference diagnostic.
             Ok(None)
         } else {
-            Err(BindError::RecursiveCteRequiresUnion)
+            Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"))
         };
     };
     let [anchor, step] = set.operands else {
@@ -307,11 +307,11 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     let anchor_syntax = anchor.as_query().expect("set operand");
     let step_syntax = step.as_query().expect("set operand");
     if self_references(anchor_syntax, name, context) > 0 {
-        return Err(if anchor_syntax.set_query().is_some() {
-            BindError::RecursiveCteMultipleBranches
+        return Err(crate::diagnostic::invalid_recursion(if anchor_syntax.set_query().is_some() {
+            "recursive reference in multiple branches"
         } else {
-            BindError::RecursiveCteRequiresAnchor
-        });
+            "recursive reference in the non-recursive term"
+        }));
     }
     let Some(anchor) = bind_query_block(
         anchor,
@@ -335,7 +335,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     let mut names = crate::sources::OutputNames::new(aliases.iter().copied(), context);
     for alias in aliases {
         if !names.insert(alias) {
-            return Err(BindError::DuplicateDerivedColumn(alias.to_vec()));
+            return Err(crate::diagnostic::duplicate_column(alias));
         }
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
@@ -359,13 +359,13 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         if direct == 0 && step_syntax.sources().is_empty() {
             return Ok(None);
         }
-        return Err(BindError::RecursiveCteNestedReference);
+        return Err(crate::diagnostic::invalid_recursion("recursive reference inside a subquery"));
     }
     if direct == 0 || step_syntax.set_query().is_some() {
         return Ok(None);
     }
     if illegal_join {
-        return Err(BindError::RecursiveCteJoin);
+        return Err(crate::diagnostic::invalid_recursion("recursive reference on the nullable side of an outer join"));
     }
     let working = CteScope {
         entries: CteEntries::WorkingTable(name, &working_columns),
@@ -387,10 +387,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     if set.operator != SetOperator::UnionAll {
-        return Err(BindError::RecursiveCteDistinct);
+        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION ALL"));
     }
     if direct != 1 {
-        return Err(BindError::RecursiveCteOneReference);
+        return Err(crate::diagnostic::invalid_recursion("recursive reference must appear exactly once"));
     }
     let scope = crate::namespace::Namespace::from_tables(&[]);
     if step.options.distinct
@@ -405,10 +405,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             .any(|column| column.expression.has_aggregate(&scope)
                 || column.expression.has_window(&scope))
     {
-        return Err(BindError::RecursiveCteInvalidBranch);
+        return Err(crate::diagnostic::invalid_recursion("invalid recursive term"));
     }
     if working_columns.len() != step.projection.len() {
-        return Err(BindError::SetColumnCount);
+        return Err(crate::diagnostic::query_width());
     }
     if let Some(error) = output.as_ref().and_then(crate::output::variable_error) {
         return Err(error);

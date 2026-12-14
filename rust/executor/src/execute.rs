@@ -198,7 +198,7 @@ fn index_rows<'a, R: IndexReader>(
             return Ok(None);
         };
         let ValueRef::Signed(key) = entry.value(1).map_err(scalar::Error::from)? else {
-            return Err(R::INVALID_ROW);
+            return Err(R::invalid_row());
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
         let row = point.advance()?;
@@ -457,7 +457,7 @@ fn scan<R: StatementReader>(
                         ))
                     }))
                 },
-                R::WORKER_UNAVAILABLE,
+                R::worker_unavailable,
                 |input| {
                     run(&mut FilterProject {
                         input,
@@ -502,7 +502,7 @@ fn join_rows<R: StatementReader>(
         let inner = reader.prepare(&join.inner.table)?;
         let inner = &inner;
         let probe = |row: Vec<Value>| {
-            let key = row.get(join.outer_slot.0).ok_or(R::INVALID_ROW)?;
+            let key = row.get(join.outer_slot.0).ok_or_else(R::invalid_row)?;
             if key.is_null() {
                 return Ok(None);
             }

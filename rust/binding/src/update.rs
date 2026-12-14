@@ -17,18 +17,18 @@ use parser::{Node, NodeKind};
 use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
+    BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
     Namespace, OperandInput, ParameterFacts, BoundPredicate, BindingContext, BoundColumnRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
-pub struct BoundUpdate<'sql, E> {
+pub struct BoundUpdate<'sql> {
     pub from: BoundWriteFrom<'sql>,
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
-    pub filter: Result<Option<Vec<BoundPredicate>>, BindError<E>>,
+    pub filter: error::Result<Option<Vec<BoundPredicate>>>,
     /// Ordering and limits are applied after resolving the WHERE condition.
-    pub tail: Result<Option<BoundTail>, BindError<E>>,
+    pub tail: error::Result<Option<BoundTail>>,
 }
 
 pub struct BoundAssignment {
@@ -71,7 +71,7 @@ impl<'sql> AssignmentInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &C,
-    ) -> Result<Option<BoundAssignment>, BindError<C::Error>> {
+    ) -> error::Result<Option<BoundAssignment>> {
         let target = if context.unicode_column_names {
             bind_catalog_column(self.target, scope, context, ColumnScope::FieldList, catalog)
         } else {
@@ -98,7 +98,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundUpdate<'sql, C::Error>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundUpdate<'sql>>> {
     let Some(update) = syntax.as_update() else {
         return Ok(None);
     };
@@ -125,7 +125,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     };
     if let [table] = from.scope.as_slice() {
         if matches!(table.relation, crate::BoundRelation::CommonTable { .. }) {
-            return Err(BindError::NonUpdatableUpdateTarget(table.relation.visible_name().to_vec()));
+            return Err(crate::diagnostic::unsupported_relation(table.relation.visible_name(), "cannot update this relation"));
         }
     }
     let scope = from.write_namespace(frame);

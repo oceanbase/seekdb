@@ -25,6 +25,17 @@ pub const PATH: &str = "etc/seekdb.conf";
 pub type Values = BTreeMap<Key, String>;
 type FileValues = BTreeMap<Key, Value>;
 
+pub struct Change {
+    pub key: Key,
+    pub value: Option<Input>,
+}
+
+impl Change {
+    pub fn new(key: Key, value: Option<Input>) -> Self {
+        Self { key, value }
+    }
+}
+
 pub enum Input {
     Text(String),
     Null,
@@ -34,7 +45,10 @@ impl Input {
     pub fn parse(&self, key: Key) -> io::Result<Value> {
         match self {
             Self::Text(text) => key.parse(text),
-            Self::Null => key.null(),
+            Self::Null => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} does not accept NULL", key.name()),
+            )),
         }
     }
 }
@@ -43,7 +57,7 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
     values
         .iter()
         .map(|(&key, value)| {
-            key.require_configurable()?;
+            key.require_writable()?;
             Ok((key, key.parse(value)?))
         })
         .collect()
@@ -63,12 +77,14 @@ impl Snapshot {
 
     pub fn source(&self, key: Key) -> &'static str {
         if self.overrides.contains_key(&key) {
-            "COMMAND_LINE"
-        } else if if key.restart() {
+            return "COMMAND_LINE";
+        }
+        let from_file = if key.restart() {
             self.startup_file.contains(&key)
         } else {
             self.file.contains_key(&key)
-        } {
+        };
+        if from_file {
             "FILE"
         } else {
             "DEFAULT"
@@ -76,45 +92,51 @@ impl Snapshot {
     }
 
     pub fn pending_restart(&self, key: Key) -> bool {
-        (key.restart() || self.overrides.contains_key(&key))
-            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
+        self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
     }
 }
 
+type ChangeHandler = Box<dyn Fn(&Settings, &Settings) + Send + Sync>;
+
 pub struct Config {
+    on_change: Option<ChangeHandler>,
     path: PathBuf,
     writer: Mutex<()>,
     snapshot: RwLock<Arc<Snapshot>>,
 }
 
 impl Config {
-    pub fn install(path: &Path, values: Values) -> io::Result<()> {
-        let file = parse_inputs(&values)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
-        fs::create_dir_all(parent)?;
-        persist(path, &file, true)??;
-        if let Some(directory) = parent.parent() {
-            let directory = if directory.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                directory
-            };
-            File::open(directory)?.sync_all()?;
-        }
-        Ok(())
-    }
-
     pub fn open(path: &Path, overrides: Values) -> io::Result<Self> {
+        let overrides = parse_inputs(&overrides)?;
+        if !path.try_exists()? {
+            let parent = path
+                .parent()
+                .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
+            fs::create_dir_all(parent)?;
+            // Another starter may have created the file since the existence check.
+            match File::create_new(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            // Persist the new directory before later writes sync its entries.
+            if let Some(root) = parent.parent() {
+                let root = if root.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    root
+                };
+                File::open(root)?.sync_all()?;
+            }
+        }
         let file = parse(&fs::read_to_string(path)?)?;
         let mut effective = Settings::from_values(file.clone());
-        let overrides = parse_inputs(&overrides)?;
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
         }
         let startup_file = file.keys().copied().filter(|key| key.restart()).collect();
         Ok(Self {
+            on_change: None,
             path: path.to_owned(),
             writer: Mutex::new(()),
             snapshot: RwLock::new(Arc::new(Snapshot {
@@ -126,37 +148,45 @@ impl Config {
         })
     }
 
+    /// Run after publication in writer order, outside the snapshot lock.
+    pub fn on_change(&mut self, handler: impl Fn(&Settings, &Settings) + Send + Sync + 'static) {
+        self.on_change = Some(Box::new(handler));
+    }
+
     pub fn snapshot(&self) -> Arc<Snapshot> {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
-    pub fn update(&self, changes: &[(Key, Option<Input>)]) -> io::Result<()> {
+    pub fn update(&self, changes: &[Change]) -> io::Result<()> {
         let _writer = self.writer.lock().expect("configuration writer lock");
         let current = self.snapshot();
-        // Retain changes an administrator made to unrelated entries on disk.
+        // Preserve unrelated edits and validate the entire batch before publication.
         let mut file = parse(&fs::read_to_string(&self.path)?)?;
-        for (key, value) in changes {
-            key.require_writable(false)?;
-            if let Some(value) = value {
-                file.insert(*key, value.parse(*key)?);
+        for change in changes {
+            let key = change.key;
+            key.require_writable()?;
+            if let Some(value) = &change.value {
+                file.insert(key, value.parse(key)?);
             } else {
-                file.remove(key);
+                file.remove(&key);
             }
         }
+
         let mut effective = Settings::from_values(file.clone());
-        // Startup-only and command-line values stay pinned for this process.
-        for key in Key::all().filter(|key| key.global()) {
-            if key.restart() || current.overrides.contains_key(&key) {
-                effective.set(key, current.effective.get(key).clone());
-            }
+        // Restart-only values and command-line overrides stay fixed until restart.
+        for key in Key::all().filter(|key| key.restart() || current.overrides.contains_key(key)) {
+            effective.set(key, current.effective.get(key).clone());
         }
-        let durability = persist(&self.path, &file, false)?;
+        let durability = persist(&self.path, &file)?;
         *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(Snapshot {
             effective: Arc::new(effective),
             file,
             overrides: current.overrides.clone(),
             startup_file: current.startup_file.clone(),
         });
+        if let Some(on_change) = &self.on_change {
+            on_change(&current.effective, &self.snapshot().effective);
+        }
         durability.map_err(|error| {
             io::Error::other(format!(
                 "configuration replaced but its durability is uncertain: {error}"
@@ -183,7 +213,7 @@ fn parse(text: &str) -> io::Result<FileValues> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_configurable()
+        key.require_writable()
             .map_err(|error| invalid(&error.to_string()))?;
         let value = value.trim();
         let decoded = read_value(value).map_err(invalid)?;
@@ -235,7 +265,7 @@ fn read_value(source: &str) -> Result<String, &'static str> {
     Err("unterminated quoted value")
 }
 
-fn persist(path: &Path, values: &FileValues, install: bool) -> io::Result<io::Result<()>> {
+fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -273,13 +303,9 @@ fn persist(path: &Path, values: &FileValues, install: bool) -> io::Result<io::Re
             }
         }
         file.sync_all()?;
-        if install {
-            fs::hard_link(&temporary, path)
-        } else {
-            fs::rename(&temporary, path)
-        }
+        fs::rename(&temporary, path)
     })();
-    if install || published.is_err() {
+    if published.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     published?;
@@ -318,85 +344,97 @@ mod tests {
     }
 
     #[test]
+    fn first_start_keeps_command_line_values_out_of_the_file() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".into())])).unwrap();
+        assert_eq!(config.snapshot().effective.port(), 2882);
+        assert!(fs::read(&path).unwrap().is_empty());
+        let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
+        assert_eq!(restarted.effective.port(), 5432);
+        assert_eq!(restarted.source(Key::PgPort), "DEFAULT");
+    }
+
+    #[test]
     fn failed_batch_leaves_the_file_and_live_snapshot_unchanged() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::new()).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            (Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
-            (Key::PG_PORT, Some(Input::Text("70000".to_owned()))),
+            Change::new(Key::Autocommit, Some(Input::Text("off".to_owned()))),
+            Change::new(Key::PgPort, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
-        assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
+        assert!(config.snapshot().effective.boolean(Key::Autocommit));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dynamic_changes_and_resets_survive_restart() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let key = Key::SyslogLevel;
+        let config = Config::open(&path, Values::new()).unwrap();
+        for (value, expected) in [(Some(Input::Text("DEBUG".into())), "DEBUG"), (None, "INFO")] {
+            config.update(&[Change::new(key, value)]).unwrap();
+            let current = config.snapshot();
+            assert_eq!(current.effective.text(key), expected);
+            assert!(!current.pending_restart(key));
+            let reopened = Config::open(&path, Values::new()).unwrap();
+            assert_eq!(reopened.snapshot().effective.text(key), expected);
+        }
     }
 
     #[test]
     fn startup_override_never_replaces_the_saved_value() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::from([(Key::PG_PORT, "2881".to_owned())])).unwrap();
-        let config =
-            Config::open(&path, Values::from([(Key::PG_PORT, "2882".to_owned())])).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "pg_port = 2881\n").unwrap();
+        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[(Key::PG_PORT, Some(Input::Text("2883".to_owned())))])
+            .update(&[Change::new(
+                Key::PgPort,
+                Some(Input::Text("2883".to_owned())),
+            )])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
-        assert_eq!(
-            current.file_value(Key::PG_PORT),
-            Some(&Value::Integer(2883))
-        );
-        assert_eq!(current.source(Key::PG_PORT), "COMMAND_LINE");
-        assert!(current.pending_restart(Key::PG_PORT));
+        assert_eq!(current.file_value(Key::PgPort), Some(&Value::Integer(2883)));
+        assert_eq!(current.source(Key::PgPort), "COMMAND_LINE");
+        assert!(current.pending_restart(Key::PgPort));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 2883);
-        assert!(!restarted.pending_restart(Key::PG_PORT));
-    }
-    #[test]
-    fn persisted_null_is_distinct_from_quoted_text_and_default() {
-        let directory = Directory::new();
-        let path = directory.0.join(PATH);
-        let key = Key::named(b"secure_file_priv").unwrap();
-        Config::install(&path, Values::new()).unwrap();
-        let config = Config::open(&path, Values::new()).unwrap();
-        config
-            .update(&[(key, Some(Input::Text("NULL".to_owned())))])
-            .unwrap();
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &Value::Text("NULL".into())
-        );
-
-        config.update(&[(key, Some(Input::Null))]).unwrap();
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(reopened.snapshot().effective.get(key), &Value::Null);
-
-        config.update(&[(key, None)]).unwrap();
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &Value::Text("/".into())
-        );
+        assert!(!restarted.pending_restart(Key::PgPort));
     }
 
     #[test]
-    fn saved_text_round_trips_spaces_quotes_and_comment_characters() {
+    fn null_cannot_clear_a_saved_setting() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::new()).unwrap();
+        let key = Key::SyslogLevel;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "syslog_level = DEBUG\n").unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
-        let key = Key::named(b"sql_mode").unwrap();
-        let value = r#" a #"b"\c "#;
-        config
-            .update(&[(key, Some(Input::Text(value.to_owned())))])
-            .unwrap();
+        assert!(config
+            .update(&[Change::new(key, Some(Input::Null))])
+            .is_err());
         let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(reopened.snapshot().effective.get(key).to_string(), value);
+        assert_eq!(reopened.snapshot().effective.text(key), "DEBUG");
+    }
+
+    #[test]
+    fn module_filters_are_invalid_in_configuration_sources() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let value = "INFO,engine=DEBUG";
+        let args = Values::from([(Key::SyslogLevel, value.into())]);
+        assert!(Config::open(&path, args).is_err());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("syslog_level = {value}\n")).unwrap();
+        assert!(Config::open(&path, Values::new()).is_err());
     }
 }

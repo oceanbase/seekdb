@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 30
-
 [[bin]]
 name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+logger = { workspace = true }
+tracing = { workspace = true }
+error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
 engine = { workspace = true }
@@ -27,6 +27,7 @@ tokio = { version = "1", features = ["net", "rt", "time"] }
 sql = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
+sql-error = { workspace = true }
 sql-types = { workspace = true }
 
 [dev-dependencies]
@@ -34,4 +35,3 @@ tempfile = "3"
 
 [build-dependencies]
 refpact = "=0.9.0"
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }

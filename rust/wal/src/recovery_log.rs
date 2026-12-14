@@ -74,6 +74,7 @@ impl<'a> RecoveryLog<'a> {
         if start > end {
             return Err(Error::OutUpper.into());
         }
+        tracing::info!(start_lsn = start, end_lsn = end, "WAL replay range");
         if start == end {
             return Ok(end);
         }

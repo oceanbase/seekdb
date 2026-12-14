@@ -30,7 +30,8 @@ Declare server dependencies in `rust/server/Cargo.toml` and update
 `Cargo.lock` when dependencies change. Building the server runs the
 [workspace architecture checks](../../../rust/server/architecture.rs).
 Use `cargo check --locked --bin seekdb` to run them without linking the server.
-Cargo runs `rust/variables/build.rs` when the variable registry changes.
+The [settings registry](../../../rust/variables/src/variables.rs) is declared
+in Rust. The compiler checks name order, uniqueness and integer defaults.
 
 To collect the artifact list and dependencies for `package/package.py binary`,
 pass the resulting file to `--cargo-output`.
@@ -114,13 +115,14 @@ Start the server in a terminal. Use a new data directory for a fresh instance.
 seekdb_bin="$PWD/target/release/seekdb"
 mkdir -p ./data
 cd ./data
-"$seekdb_bin" init --listen-address=127.0.0.1 --pg-port=5432
 "$seekdb_bin"
 ```
 
-Initialization saves the instance settings in `etc/seekdb.conf`. A startup
-option such as `--pg-port=5433` overrides the file for that run. Set
-`pg_port` in the instance configuration to change the port on subsequent starts.
+On first start the server creates an empty `etc/seekdb.conf` if the file
+is missing. The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
+to override the port for one run. To change it on subsequent starts, set
+`pg_port = 5433` in that file or run `ALTER SYSTEM SET pg_port = 5433;` and
+restart the server.
 
 Connect from another terminal. On a loopback address, `root` can connect
 without a password by default.

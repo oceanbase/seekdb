@@ -24,16 +24,25 @@ mod edit;
 
 pub use edit::{CatalogEdit, DatabaseDrop, TableEdit};
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Transaction(engine::TransactionError),
-    Tablet(engine::TabletError),
+    #[error("catalog transaction failure: {0}")]
+    Transaction(#[source] engine::TransactionError),
+    #[error("catalog tablet failure: {0}")]
+    Tablet(#[source] engine::TabletError),
+    #[error("invalid catalog")]
     InvalidCatalog,
+    #[error("database already exists")]
     DatabaseExists,
+    #[error("database does not exist")]
     DatabaseNotFound,
+    #[error("table already exists")]
     TableExists,
+    #[error("index already exists")]
     IndexExists,
+    #[error("index does not exist")]
     IndexNotFound,
+    #[error("table does not exist")]
     TableNotFound,
 }
 

@@ -65,6 +65,8 @@ and nulls print as `NULL`. Statements without a result set add no rows. An unexp
 | `--send` | Send the next SQL statement without reading its response. |
 | `--reap` | Read the current session's pending response and append its output here. |
 | `--error 23505` | Require the next statement to fail with exactly this SQLSTATE. A match produces no output. |
+| `--enable_command_tag ONCE` | Print the PostgreSQL command tag for the next statement. Omit `ONCE` to keep printing until `--disable_command_tag`. |
+| `--expect_start_error --name=value diagnostic` | Require a separate server process to reject a command-line option and report the given text. Use `name=value` for an entry in `etc/seekdb.conf` or a bare word for a subcommand. |
 | `--kill` | Send SIGKILL and wait for the process to exit. |
 | `--shutdown` | Send SIGTERM and require a clean exit. |
 | `--start` | Start the stopped instance using the same data directory and a fresh `default` session. |
@@ -87,6 +89,11 @@ sorting and replacements. Session variables include `$current_connection`,
 same worker. For SQL errors use PostgreSQL SQLSTATE codes. Metadata comes
 from RowDescription, notices from the server and transaction state changes
 from ReadyForQuery. Connections are limited to the worker's TCP endpoint.
+
+Startup error checks use a disposable directory and leave the worker running.
+See [removed settings](../../tests/pgtest/cases/settings/t/removed.test) for
+both forms. Use [ALTER SYSTEM](../../tests/pgtest/cases/settings/t/alter_system.test)
+as an example of verifying settings across sessions and restarts.
 
 See [concurrent writes](../../tests/pgtest/cases/concurrency/t/row_lock.test)
 and [crash recovery](../../tests/pgtest/cases/recovery/t/open_transaction.test).

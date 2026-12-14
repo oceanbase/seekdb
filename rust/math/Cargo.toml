@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 0
-
 [dependencies]
 # Pinned pure-Rust binary64 implementation shared by every platform.  The
 # `arch` feature is disabled so all targets compile the same portable code.
