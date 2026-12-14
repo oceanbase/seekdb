@@ -30,6 +30,7 @@ type Instance interface {
 	Running() bool
 	Start(context.Context) error
 	Stop(context.Context, bool) error
+	ExpectStartError(context.Context, string, string) error
 }
 
 type Config struct {

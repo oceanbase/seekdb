@@ -119,6 +119,42 @@ func (s *instance) CloseAfterFailure() error {
 	return err
 }
 
+// ExpectStartError uses a disposable directory so even an unexpectedly
+// accepted option cannot change the worker's configuration or stored data.
+func (s *instance) ExpectStartError(ctx context.Context, setting, message string) error {
+	if !parameterPattern.MatchString(strings.TrimPrefix(setting, "--")) {
+		return fmt.Errorf("invalid startup setting %q", setting)
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(s.dir), "startup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Mkdir(filepath.Join(dir, "etc"), 0700); err != nil {
+		return err
+	}
+	var args []string
+	var config string
+	if strings.HasPrefix(setting, "--") {
+		args = []string{setting}
+	} else {
+		config = setting + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "etc", "seekdb.conf"), []byte(config), 0600); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.binary, args...)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() <= 0 || !bytes.Contains(output, []byte(message)) {
+		return fmt.Errorf("expected startup failure containing %q, got %v: %s", message, err, output)
+	}
+	return nil
+}
+
 func (s *instance) Start(ctx context.Context) error {
 	if s.process != nil {
 		return errors.New("instance is already running")

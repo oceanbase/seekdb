@@ -127,6 +127,9 @@ func (q *queryResponse) render(f resultFormat, resultLog, warnings bool, out *bu
 				body.write(plainRow(cols, values, f))
 			}
 		}
+		if f.commandTag {
+			fmt.Fprintln(&footers, tag.String())
+		}
 		if f.info {
 			affected := tag.RowsAffected()
 			if len(cols) > 0 {
