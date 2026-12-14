@@ -6,7 +6,12 @@ Cargo builds the Rust server. Bazel is available for C++ targets. Install the ho
 
 `./build.py init` installs rustup if needed, then prepares the toolchain, components, and targets declared in `rust-toolchain.toml`. The repository pins Rust `1.100.0`. Run `init` before the first build and after changing the toolchain file. Downloads and installation logs are shown in the terminal.
 
-Native init requires only the host Rust standard library and clippy. The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
+Native `./build.py init` also installs `cargo-check-external-types` 0.5.0 and
+`nightly-2026-03-20` for its rustdoc JSON format. Only the interface check
+uses this nightly. The server and the [architecture tool](../../../tools/architecture/Cargo.toml)
+build with the repository toolchain.
+
+The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
 
 Rustup downloads use [RsProxy](https://rsproxy.cn/) by default. Set `RUSTUP_DIST_SERVER` or `RUSTUP_UPDATE_ROOT` before invoking `build.py` to use another source. `RUSTUP_INIT_URL` can override the rustup installer URL. These defaults apply only to the build process and its children; the script does not edit shell profiles or change the default Rust toolchain.
 

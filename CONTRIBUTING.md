@@ -29,7 +29,8 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 Install the supported toolchain first, then build the Release target:
 
 ```bash
-cargo build --locked --release -p server
+./build.py init
+./build.py build --release
 ```
 
 The seekdb binary is generated at `target/release/seekdb`.

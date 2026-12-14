@@ -17,7 +17,7 @@ Build the standalone Rust server on Linux or macOS with the pinned Rust toolchai
 
 ```bash
 ./build.py init
-cargo build --locked --release -p server
+./build.py build --release
 ```
 
 Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
@@ -27,22 +27,23 @@ the registry cache, add `--offline` for a local build.
 ## Rust build declarations
 
 Declare server dependencies in `rust/server/Cargo.toml` and update
-`Cargo.lock` when dependencies change. Building the server runs the
-[workspace architecture checks](../../../rust/server/architecture.rs).
-Use `cargo check --locked --bin seekdb` to run them without linking the server.
+`Cargo.lock` when dependencies change. Before starting the server build,
+`./build.py build` runs the [workspace architecture checks](../../../rust/README.md#verify-the-boundary).
+Run `./build.py architecture` to check dependencies and public APIs on their own.
+Direct Cargo commands skip these checks.
 Cargo runs `rust/variables/build.rs` when the variable registry changes.
 
 To collect the artifact list and dependencies for `package/package.py binary`,
 pass the resulting file to `--cargo-output`.
 
 ```bash
-cargo build --locked --release -p server --bin seekdb --message-format=json-render-diagnostics > seekdb.cargo.jsonl
+./build.py build --release --message-format=json-render-diagnostics > seekdb.cargo.jsonl
 ```
 
 ## Set build concurrency
 
 ```bash
-cargo build --locked --release -p server -j 32
+./build.py build --release -j 32
 ```
 
 ## Use remote C++ compilation

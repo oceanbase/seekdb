@@ -31,14 +31,15 @@ reference. Cargo excludes it from the workspace.
 
 ## Verify the boundary
 
-Building or checking `server` runs the [architecture rules](server/architecture.rs)
-for the active workspace. To run them from the repository root, use
+Run `./build.py init` once to install the build and analysis tools.
+`./build.py build` checks the architecture before starting the server build.
+From the repository root you can run the same checks separately.
 
 ```sh
-cargo check --locked --bin seekdb
+./build.py architecture
 ```
 
-Register each workspace crate once in [`CRATES`](server/architecture.rs)
+Register each workspace crate once in [`CRATES`](../tools/architecture/src/architecture.rs)
 using its Rust name with underscores, numeric layer, domain and role.
 Domains group related crates without adding directory levels.
 
@@ -55,7 +56,20 @@ For example, `sql` can open an `engine` and call `optimizer`. The optimizer
 can use `sql-types`, but cannot open an engine. The server uses `sql::Session`
 and cannot depend directly on the executor.
 
-Rust visibility controls access to modules and items. Cargo rejects cycles.
-Test-only dependencies are exempt from the architecture rules. Checking a
-single library such as `cargo check -p transaction` skips the server build
-script.
+The [public API check](../tools/architecture/src/public_api.rs) selects Entry
+and Shared libraries that import an Internal crate as a direct normal
+dependency. For each one, Cargo supplies the resolved library names. The
+checker generates a temporary list of allowed types from its other direct
+normal dependencies, including third-party libraries. It runs
+`cargo-check-external-types` with all features on the host. A dependency
+alias does not change the role of the underlying crate.
+
+For example, Engine may keep a private field of type `transaction::Transaction`.
+A public getter returning that type or `pub use transaction::*` fails the check.
+Export Engine's own handle or a shared contract instead. Review hidden exports
+and the operations exposed by wrappers separately. A hidden re-export can
+escape rustdoc-based checks.
+
+Development dependencies are exempt. Direct `cargo build`, `cargo check` and
+`cargo test` skip the architecture tool. It has its own workspace and lockfile
+so its dependencies stay out of the product graph.

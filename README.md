@@ -560,7 +560,8 @@ Before building, please install the required toolchain and dependencies for your
 # Clone the repository
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-cargo build --locked --release -p server
+./build.py init
+./build.py build --release
 mkdir -p ~/seekdb/bin
 cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
