@@ -563,7 +563,7 @@ impl Access<'_> {
                 dependencies.push(dependency);
             }
         }
-        if !table.schema.is_empty() {
+        if table.has_layout() {
             let stored = native_catalog::Catalog::new(self.instance.engine())
                 .find_table(&self.snapshot, name).map_err(QueryError::catalog)?
                 .ok_or(QueryError::UnknownTable)?;

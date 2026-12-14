@@ -1015,10 +1015,10 @@ impl Session {
             } => {
                 let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
-                match self.instance.create_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(native_catalog::Error::DatabaseExists) if if_not_exists => Ok(()),
-                    Err(error) => Err(QueryError::catalog(error)),
+                match ddl::Ddl::new(self.instance.engine()).create_database(database) {
+                    Err(QueryError::Catalog(error))
+                        if if_not_exists && matches!(&*error, native_catalog::Error::DatabaseExists) => Ok(()),
+                    result => result,
                 }
             }
             DdlStatement::DropDatabase { name, if_exists } => {
@@ -1027,10 +1027,10 @@ impl Session {
                     return Err(QueryError::Unsupported);
                 }
                 self.begin_ddl()?;
-                match self.instance.drop_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(native_catalog::Error::DatabaseNotFound) if if_exists => Ok(()),
-                    Err(error) => Err(QueryError::catalog(error)),
+                match ddl::Ddl::new(self.instance.engine()).drop_database(database) {
+                    Err(QueryError::Catalog(error))
+                        if if_exists && matches!(&*error, native_catalog::Error::DatabaseNotFound) => Ok(()),
+                    result => result,
                 }
             }
             DdlStatement::CreateTable(table) => {

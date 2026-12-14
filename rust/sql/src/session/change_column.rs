@@ -234,7 +234,7 @@ impl Session {
             if elements.partition.is_some_and(|part| part.slot == slot) {
                 return Err(QueryError::semantic("0A000", format!("cannot drop column {label:?} because it is part of the partition key of relation {relation:?}")));
             }
-            if elements.columns[slot].key_position != 0 || (table.schema.is_empty() && !table.indexes.is_empty()) {
+            if elements.columns[slot].key_position != 0 || (!table.has_layout() && !table.indexes.is_empty()) {
                 return Err(QueryError::Unsupported);
             }
         }
@@ -268,7 +268,7 @@ impl Session {
             Some(text) if text != table.definition => edit_columns(text, column, field)?,
             _ => definition.clone(),
         };
-        if !table.schema.is_empty() {
+        if table.has_layout() {
             let change = match addition {
                 Some(node) => crate::ColumnChange::Add(binding::ddl::bind_added_column(node).map_err(|_| QueryError::Unsupported)?),
                 None => crate::ColumnChange::Drop(column),

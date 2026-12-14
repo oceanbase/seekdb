@@ -79,7 +79,7 @@ impl<'a> Ddl<'a> {
         Ok(())
     }
 
-    fn create_database(&self, name: &str) -> Result<(), QueryError> {
+    pub(super) fn create_database(&self, name: &str) -> Result<(), QueryError> {
         self.execute(|catalog, _| {
             catalog
                 .stage_create_database(name)
@@ -87,12 +87,14 @@ impl<'a> Ddl<'a> {
         })
     }
 
-    fn drop_database(&self, name: &str) -> Result<(), QueryError> {
+    pub(super) fn drop_database(&self, name: &str) -> Result<(), QueryError> {
         self.execute(|catalog, tx| {
             let drop = catalog
                 .prepare_drop_database(name)
                 .map_err(QueryError::catalog)?;
-            self.retire(tx, drop.tablets())?;
+            if !drop.tablets().is_empty() {
+                self.retire(tx, drop.tablets())?;
+            }
             catalog
                 .stage_drop_database(drop)
                 .map_err(QueryError::catalog)

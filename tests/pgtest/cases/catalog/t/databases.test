@@ -10,6 +10,7 @@ CREATE TABLE app_next.events(id BIGINT PRIMARY KEY, value BIGINT);
 CREATE UNIQUE INDEX event_value ON app.events(value);
 INSERT INTO app_next.events VALUES (1, 20);
 USE app;
+CREATE DOMAIN app_number AS INTEGER;
 INSERT INTO events VALUES (1, 10);
 INSERT INTO archive VALUES (7);
 --connect reader

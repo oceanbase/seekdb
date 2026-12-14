@@ -69,21 +69,21 @@ impl<'a> From<&'a str> for TableName<'a> {
     }
 }
 
-pub fn check_name(name: &str) -> Result<(), Error> {
+fn check_name(name: &str) -> Result<(), Error> {
     if name.is_empty() || name.as_bytes().contains(&0) {
         return Err(Error::InvalidCatalog);
     }
     Ok(())
 }
 
-pub fn database_key(database: &str) -> Result<Vec<u8>, Error> {
+fn database_key(database: &str) -> Result<Vec<u8>, Error> {
     check_name(database)?;
     let mut key = vec![0];
     key.extend_from_slice(database.as_bytes());
     Ok(key)
 }
 
-pub fn table_prefix(database: &str) -> Result<Vec<u8>, Error> {
+fn table_prefix(database: &str) -> Result<Vec<u8>, Error> {
     check_name(database)?;
     let mut key = vec![1];
     key.extend_from_slice(database.as_bytes());
@@ -92,7 +92,7 @@ pub fn table_prefix(database: &str) -> Result<Vec<u8>, Error> {
 }
 
 impl TableName<'_> {
-    pub fn key(self) -> Result<Vec<u8>, Error> {
+    fn key(self) -> Result<Vec<u8>, Error> {
         check_name(self.table)?;
         let mut key = table_prefix(self.database)?;
         key.extend_from_slice(self.table.as_bytes());
@@ -303,7 +303,7 @@ fn validate_storage_references(engine: &StorageEngine) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn has_database(read: &engine::TabletRead, database: &str) -> Result<bool, Error> {
+fn has_database(read: &engine::TabletRead, database: &str) -> Result<bool, Error> {
     if database == DEFAULT_DATABASE {
         return Ok(true);
     }
@@ -342,19 +342,8 @@ impl<'storage> Catalog<'storage> {
         snapshot: &Snapshot,
         name: impl Into<TableName<'a>>,
     ) -> Result<Option<Table>, Error> {
-        let name = name.into();
-        let read = self
-            .engine.read(TABLET, snapshot, None)
-            .map_err(Error::Tablet)?;
-        if !has_database(&read, name.database)? {
-            return Err(Error::DatabaseNotFound);
-        }
-        let [row] = read
-            .get_many(&[&name.key()?])
-            .map_err(Error::Tablet)?
-            .try_into()
-            .map_err(|_| Error::InvalidCatalog)?;
-        row.map(|row| Table::decode(&row.value)).transpose()
+        self.relation_record(snapshot, name.into())?
+            .map(|value| Table::decode(&value)).transpose()
     }
 
     /// List relation names and OIDs visible in the supplied catalog snapshot.

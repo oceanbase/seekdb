@@ -27,6 +27,8 @@ use super::{
     LEGACY_OID_START, OID_COUNTER, TABLET,
 };
 
+mod relations;
+
 impl<'storage> Catalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction. The caller
     /// holds the tablet lifecycle lock from snapshot acquisition through commit.
@@ -187,7 +189,11 @@ impl CatalogEdit<'_> {
         let mut tablets = Vec::new();
         for row in rows {
             let (key, row) = row.map_err(Error::Tablet)?;
-            tablets.extend(Table::decode(&row.value)?.tablets());
+            if row.value.starts_with(b"SPR1") {
+                tablets.extend(crate::relation::Table::decode(&row.value)?.tablets());
+            } else if !crate::relation::DefinitionKind::matches(&row.value) {
+                tablets.extend(Table::decode(&row.value)?.tablets());
+            }
             tables.push((key, row.value));
         }
         Ok(DatabaseDrop {
@@ -216,7 +222,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn require_vacant_table(&self, name: TableName<'_>) -> Result<(), Error> {
-        if self.catalog.find_table(self.snapshot, name)?.is_some() {
+        if self.catalog.relation_record(self.snapshot, name)?.is_some() {
             return Err(Error::TableExists);
         }
         Ok(())
@@ -267,7 +273,7 @@ impl CatalogEdit<'_> {
         self.stage_record(&edit.key, Some(&edit.before), None)
     }
 
-    pub fn stage_relation_oid(&self) -> Result<NonZeroU32, Error> {
+    fn stage_relation_oid(&self) -> Result<NonZeroU32, Error> {
         let read = self
             .catalog
             .engine
@@ -290,7 +296,7 @@ impl CatalogEdit<'_> {
         NonZeroU32::new(next).ok_or(Error::InvalidCatalog)
     }
 
-    pub fn stage_record(
+    fn stage_record(
         &self,
         key: &[u8],
         before: Option<&[u8]>,

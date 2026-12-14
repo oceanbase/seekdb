@@ -16,6 +16,8 @@ use super::{Error, TableName, check_name, decode_tablet};
 use engine::TabletId;
 use std::num::{NonZeroU32, NonZeroU64};
 
+mod read;
+
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const PARTITIONED_TABLE_FORMAT: &[u8; 4] = b"STB4";
 const POSTGRES_TABLE_FORMAT: &[u8; 4] = b"STB5";
@@ -32,9 +34,9 @@ pub enum DefinitionKind {
 }
 
 impl DefinitionKind {
-    pub const FUNCTION_SUFFIX: &'static str = "\0fn";
+    pub(super) const FUNCTION_SUFFIX: &'static str = "\0fn";
 
-    pub fn prefix(self) -> &'static [u8] {
+    pub(super) fn prefix(self) -> &'static [u8] {
         match self {
             Self::View => b"SVW1",
             Self::Composite => b"SCT1",
@@ -43,7 +45,7 @@ impl DefinitionKind {
         }
     }
 
-    pub fn key(self, name: TableName<'_>) -> Result<Vec<u8>, Error> {
+    pub(super) fn key(self, name: TableName<'_>) -> Result<Vec<u8>, Error> {
         let mut key = name.key()?;
         // Names cannot contain a zero byte. Keep routine signatures separate
         // from relation names while preserving the database scan prefix.
@@ -51,12 +53,12 @@ impl DefinitionKind {
         Ok(key)
     }
 
-    pub fn matches(value: &[u8]) -> bool {
+    pub(super) fn matches(value: &[u8]) -> bool {
         [Self::View, Self::Composite, Self::Domain, Self::Function].iter().any(|kind| value.starts_with(kind.prefix()))
     }
 }
 
-pub fn role_key(name: &str) -> Result<Vec<u8>, Error> {
+pub(super) fn role_key(name: &str) -> Result<Vec<u8>, Error> {
     check_name(name)?;
     let mut key = vec![ROLE_PREFIX];
     key.extend_from_slice(name.as_bytes());
@@ -65,7 +67,7 @@ pub fn role_key(name: &str) -> Result<Vec<u8>, Error> {
 
 pub struct Table {
     pub oid: NonZeroU32,
-    pub schema: Vec<u8>,
+    pub(super) schema: Vec<u8>,
     pub tablet: TabletId,
     pub additional_tablets: Vec<TabletId>,
     pub revision: NonZeroU64,
@@ -116,6 +118,16 @@ impl Index {
 }
 
 impl Table {
+    pub fn has_layout(&self) -> bool {
+        !self.schema.is_empty()
+    }
+
+    pub fn columns(&self) -> Result<catalog_metadata::native_table::VersionedColumns, Error> {
+        catalog_metadata::native_table::VersionedColumns::decode(&self.schema)
+            .map_err(|_| Error::InvalidCatalog)
+    }
+
+
     pub fn data_tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.additional_tablets.iter().copied())
     }
@@ -124,11 +136,11 @@ impl Table {
         self.data_tablets().chain(self.indexes.iter().flat_map(Index::tablets))
     }
 
-    pub fn next_revision(&self) -> Result<NonZeroU64, Error> {
+    pub(super) fn next_revision(&self) -> Result<NonZeroU64, Error> {
         self.revision.checked_add(1).ok_or(Error::InvalidCatalog)
     }
 
-    pub fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 16 + self.definition.len());
         value.extend_from_slice(b"SPR1");
         value.extend_from_slice(&self.oid.get().to_le_bytes());
@@ -185,7 +197,7 @@ impl Table {
         value
     }
 
-    pub fn decode(value: &[u8]) -> Result<Self, Error> {
+    pub(super) fn decode(value: &[u8]) -> Result<Self, Error> {
         if !value.starts_with(b"SPR1") {
             let t = super::Table::decode(value)?;
             return Ok(Self {

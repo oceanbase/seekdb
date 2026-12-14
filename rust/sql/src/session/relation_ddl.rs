@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{num::NonZeroU64,ops::Bound::{Included,Excluded}};
-use native_catalog::{Catalog, Error, TableName, database_key, table_prefix, has_database, DEFAULT_DATABASE};
-use native_catalog::relation::*;
 use crate::RowStore;
-use engine::{METADATA_TABLET as TABLET, Transaction, TabletId, Snapshot, ScanRange, Isolation};
-const DATABASE_MARKER: &[u8;4] = b"SDB1";
+use engine::{Isolation, Snapshot, TabletId, Transaction};
+use native_catalog::relation::{CatalogTable, DefinitionKind, Table};
+use native_catalog::{Catalog, CatalogEdit, Error, TableName};
+use std::num::NonZeroU64;
 
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
 
 enum Change<'a> {
-    Create { schema: Option<&'a catalog_metadata::native_table::VersionedColumns>, definition: &'a [u8], postgres_definition: Option<&'a [u8]>, partitions: usize },
+    Create {
+        schema: Option<&'a catalog_metadata::native_table::VersionedColumns>,
+        definition: &'a [u8],
+        postgres_definition: Option<&'a [u8]>,
+        partitions: usize,
+    },
     Drop,
     Truncate,
     AddIndex {
@@ -43,224 +47,107 @@ enum Change<'a> {
 
 impl RowStore {
     pub(crate) fn list_databases(&self, snapshot: &Snapshot) -> Result<Vec<String>, Error> {
-        let read = self.engine().read(TABLET, snapshot, None).map_err(Error::Tablet)?;
-        let rows = read.scan(ScanRange {
-            lower: Included(&[0]),
-            upper: Excluded(&[1]),
-            reverse: false,
-            limit: usize::MAX,
-        }).map_err(Error::Tablet)?;
-        let mut names = vec![DEFAULT_DATABASE.to_owned()];
-        for row in rows {
-            let (key, row) = row.map_err(Error::Tablet)?;
-            if row.value.as_ref() != DATABASE_MARKER {
-                return Err(Error::InvalidCatalog);
-            }
-            let name = std::str::from_utf8(&key[1..]).map_err(|_| Error::InvalidCatalog)?;
-            if name != DEFAULT_DATABASE {
-                names.push(name.to_owned());
-            }
-        }
-        Ok(names)
+        Catalog::new(self.engine()).list_databases(snapshot)
     }
 
-    pub(crate) fn list_tables(&self, snapshot: &Snapshot, database: &str) -> Result<Vec<CatalogTable>, Error> {
-        let read = self.engine().read(TABLET, snapshot, None).map_err(Error::Tablet)?;
-        if !has_database(&read, database)? {
-            return Err(Error::DatabaseNotFound);
-        }
-        let prefix = table_prefix(database)?;
-        let mut upper = prefix.clone();
-        *upper.last_mut().unwrap() = 1;
-        let rows = read.scan(ScanRange {
-            lower: Included(&prefix),
-            upper: Excluded(&upper),
-            reverse: false,
-            limit: usize::MAX,
-        }).map_err(Error::Tablet)?;
-        let mut tables = Vec::new();
-        for row in rows {
-            let (key, row) = row.map_err(Error::Tablet)?;
-            let name = key.strip_prefix(prefix.as_slice()).ok_or(Error::InvalidCatalog)?;
-            let name = std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?.to_owned();
-            if !DefinitionKind::matches(&row.value) {
-                tables.push(CatalogTable { name, table: Table::decode(&row.value)? });
-            }
-        }
-        Ok(tables)
+    pub(crate) fn list_tables(
+        &self,
+        snapshot: &Snapshot,
+        database: &str,
+    ) -> Result<Vec<CatalogTable>, Error> {
+        Catalog::new(self.engine()).list_relations(snapshot, database)
     }
 
-    /// Roles are cluster-wide. The record stores whether LOGIN was declared.
-    pub(crate) fn role_login(&self, snapshot: &Snapshot, name: &str) -> Result<Option<bool>, Error> {
-        let key = role_key(name)?;
-        let read = self.engine().read(TABLET, snapshot, None).map_err(Error::Tablet)?;
-        let row = read.get_many(&[&key]).map_err(Error::Tablet)?.pop().flatten();
-        match row.as_ref().map(|row| row.value.as_ref()) {
-            None => Ok(None),
-            Some([0]) => Ok(Some(false)),
-            Some([1]) => Ok(Some(true)),
-            _ => Err(Error::InvalidCatalog),
-        }
+    pub(crate) fn role_login(
+        &self,
+        snapshot: &Snapshot,
+        name: &str,
+    ) -> Result<Option<bool>, Error> {
+        Catalog::new(self.engine()).role_login(snapshot, name)
     }
 
-    /// Returns false if the role already exists on create or is absent on drop.
-    pub(crate) fn change_role(&self, active: Option<&Transaction>, name: &str, create: Option<bool>) -> Result<bool, Error> {
-        let key = role_key(name)?;
-        let _guard = self.engine().lock_tablet_lifecycle().map_err(|_| Error::InvalidCatalog)?;
+    pub(crate) fn find_definition(
+        &self,
+        kind: DefinitionKind,
+        snapshot: &Snapshot,
+        name: TableName<'_>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        Catalog::new(self.engine()).find_definition(kind, snapshot, name)
+    }
+
+    pub(crate) fn list_definitions(
+        &self,
+        kind: DefinitionKind,
+        snapshot: &Snapshot,
+        database: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        Catalog::new(self.engine()).list_definitions(kind, snapshot, database)
+    }
+
+    pub(crate) fn find_table<'a>(
+        &self,
+        snapshot: &Snapshot,
+        name: impl Into<TableName<'a>>,
+    ) -> Result<Option<Table>, Error> {
+        Catalog::new(self.engine()).find_relation(snapshot, name)
+    }
+
+    fn edit_catalog<T>(
+        &self,
+        active: Option<&Transaction>,
+        stage: impl FnOnce(CatalogEdit<'_>, &Transaction) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let _guard = self
+            .engine()
+            .lock_tablet_lifecycle()
+            .map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine().snapshot(active).map_err(Error::Transaction)?;
-        let existing = self.role_login(&snapshot, name)?;
-        if existing.is_some() == create.is_some() {
-            return Ok(false);
-        }
-        let before = existing.map(|login| [u8::from(login)]);
-        let after = create.map(|login| [u8::from(login)]);
-        let stage = |tx: &Transaction| self.change_catalog_record(tx, &key,
-            before.as_ref().map(<[_; 1]>::as_slice), after.as_ref().map(<[_; 1]>::as_slice));
+        let catalog = Catalog::new(self.engine());
         if let Some(tx) = active {
-            stage(tx)?;
-        } else {
-            let tx = self.engine().begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
-            self.finish_catalog(&tx, stage(&tx))?;
+            return stage(catalog.edit(tx, &snapshot), tx);
         }
-        Ok(true)
+        let tx = self
+            .engine()
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        self.finish_catalog(&tx, stage(catalog.edit(&tx, &snapshot), &tx))
+    }
+
+    pub(crate) fn change_role(
+        &self,
+        active: Option<&Transaction>,
+        name: &str,
+        create: Option<bool>,
+    ) -> Result<bool, Error> {
+        self.edit_catalog(active, |catalog, _| catalog.stage_role(name, create))
     }
 
     pub(crate) fn comment_table(
-        &self, active: Option<&Transaction>, name: TableName<'_>, comment: Option<&str>,
+        &self,
+        active: Option<&Transaction>,
+        name: TableName<'_>,
+        comment: Option<&str>,
     ) -> Result<(), Error> {
-        self.edit_metadata(active, name, |table| {
-            table.comment = comment.map(str::to_owned);
-            Ok(())
+        self.edit_catalog(active, |catalog, _| {
+            let mut edit = catalog.prepare_relation(name)?;
+            edit.set_comment(comment);
+            catalog.stage_relation(edit)
         })
     }
 
     pub(crate) fn set_index_statistics(
-        &self, active: Option<&Transaction>, name: TableName<'_>, tablet: TabletId,
-        column: u16, target: Option<u16>,
+        &self,
+        active: Option<&Transaction>,
+        name: TableName<'_>,
+        tablet: TabletId,
+        column: u16,
+        target: Option<u16>,
     ) -> Result<(), Error> {
-        self.edit_metadata(active, name, |table| {
-            let index = table.indexes.iter_mut().find(|index| index.tablet == tablet)
-                .ok_or(Error::IndexNotFound)?;
-            index.statistics.retain(|(number, _)| *number != column);
-            if let Some(target) = target {
-                index.statistics.push((column, target));
-            }
-            Ok(())
+        self.edit_catalog(active, |catalog, _| {
+            let mut edit = catalog.prepare_relation(name)?;
+            edit.set_index_statistics(tablet, column, target)?;
+            catalog.stage_relation(edit)
         })
-    }
-
-    fn edit_metadata(
-        &self, active: Option<&Transaction>, name: TableName<'_>,
-        edit: impl FnOnce(&mut Table) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let _guard = self.engine().lock_tablet_lifecycle().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine().snapshot(active).map_err(Error::Transaction)?;
-        let mut table = self.find_table(&snapshot, name)?.ok_or(Error::TableNotFound)?;
-        let key = name.key()?;
-        let before = table.encode();
-        edit(&mut table)?;
-        let after = table.encode();
-        let stage = |tx: &Transaction| self.change_catalog_record(tx, &key, Some(&before), Some(&after));
-        if let Some(tx) = active {
-            stage(tx)
-        } else {
-            let tx = self.engine().begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
-            self.finish_catalog(&tx, stage(&tx))
-        }
-    }
-
-    pub(crate) fn create_database(&self, database: &str) -> Result<(), Error> {
-        self.change_database(database, true)
-    }
-
-    /// Retire every table and index in this namespace at the same version.
-    pub(crate) fn drop_database(&self, database: &str) -> Result<(), Error> {
-        self.change_database(database, false)
-    }
-
-    fn change_database(&self, database: &str, create: bool) -> Result<(), Error> {
-        let key = database_key(database)?;
-        let _guard = self.engine().lock_tablet_lifecycle().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine().snapshot(None).map_err(Error::Transaction)?;
-        let catalog = self.engine().read(TABLET, &snapshot, None)
-            .map_err(Error::Tablet)?;
-        match (create, has_database(&catalog, database)?) {
-            (true, true) => return Err(Error::DatabaseExists),
-            (false, false) => return Err(Error::DatabaseNotFound),
-            _ => {}
-        }
-        if !create && database == DEFAULT_DATABASE {
-            return Err(Error::InvalidCatalog);
-        }
-        let tx = self.engine()
-            .begin(Isolation::ReadCommitted, false)
-            .map_err(Error::Transaction)?;
-        let staged = (|| {
-            if create {
-                return self.change_catalog_record(&tx, &key, None, Some(DATABASE_MARKER));
-            }
-            let prefix = table_prefix(database)?;
-            let mut upper = prefix.clone();
-            *upper.last_mut().unwrap() = 1;
-            let rows = catalog
-                .scan(ScanRange {
-                    lower: Included(&prefix),
-                    upper: Excluded(&upper),
-                    reverse: false,
-                    limit: usize::MAX,
-                })
-                .map_err(Error::Tablet)?;
-            let mut tables = Vec::new();
-            let mut tablets = Vec::new();
-            for row in rows {
-                let (key, row) = row.map_err(Error::Tablet)?;
-                if !DefinitionKind::matches(&row.value) {
-                    let table = Table::decode(&row.value)?;
-                    if !table.schema.is_empty() {
-                        self.engine().stage_layout(&tx, table.tablet, None).map_err(Error::Storage)?;
-                    }
-                    tablets.extend(table.tablets());
-                }
-                tables.push((key, row.value));
-            }
-            if !tablets.is_empty() {
-                self.engine()
-                    .stage_retire_tablets(&tx, &tablets).map_err(Error::Storage)?;
-            }
-            for (key, value) in tables {
-                self.change_catalog_record(&tx, &key, Some(&value), None)?;
-            }
-            self.change_catalog_record(&tx, &key, Some(DATABASE_MARKER), None)
-        })();
-        self.finish_catalog(&tx, staged)
-    }
-
-    pub(crate) fn find_definition(&self, kind: DefinitionKind, snapshot: &Snapshot, name: TableName<'_>) -> Result<Option<Vec<u8>>, Error> {
-        let catalog = self.engine().read(TABLET, snapshot, None).map_err(Error::Tablet)?;
-        let row = catalog.get_many(&[&kind.key(name)?]).map_err(Error::Tablet)?.pop().flatten();
-        Ok(row.and_then(|row| row.value.strip_prefix(kind.prefix()).map(<[u8]>::to_vec)))
-    }
-
-    pub(crate) fn list_definitions(&self, kind: DefinitionKind, snapshot: &Snapshot, database: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
-        let catalog = self.engine().read(TABLET, snapshot, None).map_err(Error::Tablet)?;
-        let prefix = table_prefix(database)?;
-        let mut upper = prefix.clone();
-        *upper.last_mut().unwrap() = 1;
-        let rows = catalog.scan(ScanRange {
-            lower: Included(&prefix), upper: Excluded(&upper), reverse: false, limit: usize::MAX,
-        }).map_err(Error::Tablet)?;
-        let mut views = Vec::new();
-        for row in rows {
-            let (key, row) = row.map_err(Error::Tablet)?;
-            if let Some(source) = row.value.strip_prefix(kind.prefix()) {
-                let name = std::str::from_utf8(&key[prefix.len()..]).map_err(|_| Error::InvalidCatalog)?;
-                let name = if kind == DefinitionKind::Function {
-                    name.strip_suffix(DefinitionKind::FUNCTION_SUFFIX).ok_or(Error::InvalidCatalog)?
-                } else { name };
-                views.push((name.to_owned(), source.to_vec()));
-            }
-        }
-        Ok(views)
     }
 
     pub(crate) fn change_definition(
@@ -271,45 +158,9 @@ impl RowStore {
         definition: Option<&[u8]>,
         replace: bool,
     ) -> Result<(), Error> {
-        let _guard = self.engine().lock_tablet_lifecycle().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine().snapshot(Some(tx)).map_err(Error::Transaction)?;
-        let catalog = self.engine().read(TABLET, &snapshot, None).map_err(Error::Tablet)?;
-        if !has_database(&catalog, name.database)? { return Err(Error::DatabaseNotFound); }
-        let key = kind.key(name)?;
-        let current = catalog.get_many(&[&key]).map_err(Error::Tablet)?.pop().flatten();
-        match (current, definition) {
-            (None, Some(source)) => {
-                let value = [kind.prefix(), source].concat();
-                self.change_catalog_record(tx, &key, None, Some(&value))
-            }
-            (Some(row), Some(source)) if replace && row.value.starts_with(kind.prefix()) => {
-                let value = [kind.prefix(), source].concat();
-                self.change_catalog_record(tx, &key, Some(&row.value), Some(&value))
-            }
-            (Some(_), Some(_)) => Err(Error::TableExists),
-            (Some(row), None) if row.value.starts_with(kind.prefix()) =>
-                self.change_catalog_record(tx, &key, Some(&row.value), None),
-            _ => Err(Error::TableNotFound),
-        }
-    }
-
-    pub(crate) fn find_table<'a>(
-        &self,
-        snapshot: &Snapshot,
-        name: impl Into<TableName<'a>>,
-    ) -> Result<Option<Table>, Error> {
-        let name = name.into();
-        let read = self.engine().read(TABLET, snapshot, None)
-            .map_err(Error::Tablet)?;
-        if !has_database(&read, name.database)? {
-            return Err(Error::DatabaseNotFound);
-        }
-        let [row] = read
-            .get_many(&[&name.key()?])
-            .map_err(Error::Tablet)?
-            .try_into()
-            .map_err(|_| Error::InvalidCatalog)?;
-        row.filter(|row| !DefinitionKind::matches(&row.value)).map(|row| Table::decode(&row.value)).transpose()
+        self.edit_catalog(Some(tx), |catalog, _| {
+            catalog.stage_definition(kind, name, definition, replace)
+        })
     }
 
     pub(crate) fn create_postgres_table_in<'a>(
@@ -321,9 +172,16 @@ impl RowStore {
         partitions: usize,
         schema: Option<&catalog_metadata::native_table::VersionedColumns>,
     ) -> Result<TabletId, Error> {
-        self.change_table_with(tx, name.into(), Change::Create {
-            definition, postgres_definition: Some(postgres_definition), partitions, schema,
-        })
+        self.change_table_with(
+            tx,
+            name.into(),
+            Change::Create {
+                definition,
+                postgres_definition: Some(postgres_definition),
+                partitions,
+                schema,
+            },
+        )
     }
 
     pub(crate) fn create_postgres_table<'a>(
@@ -334,9 +192,15 @@ impl RowStore {
         partitions: usize,
         schema: Option<&catalog_metadata::native_table::VersionedColumns>,
     ) -> Result<TabletId, Error> {
-        self.change_table(name.into(), Change::Create {
-            definition, postgres_definition: Some(postgres_definition), partitions, schema,
-        })
+        self.change_table(
+            name.into(),
+            Change::Create {
+                definition,
+                postgres_definition: Some(postgres_definition),
+                partitions,
+                schema,
+            },
+        )
     }
 
     /// Retire the tablet and remove the name. Pinned readers retain the old view.
@@ -344,12 +208,19 @@ impl RowStore {
         self.change_table(name.into(), Change::Drop)
     }
 
-    pub(crate) fn drop_table_in<'a>(&self, tx: &Transaction, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
+    pub(crate) fn drop_table_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+    ) -> Result<TabletId, Error> {
         self.change_table_with(tx, name.into(), Change::Drop)
     }
 
     /// Replace the base and secondary index tablets in one catalog commit.
-    pub(crate) fn truncate_table<'a>(&self, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
+    pub(crate) fn truncate_table<'a>(
+        &self,
+        name: impl Into<TableName<'a>>,
+    ) -> Result<TabletId, Error> {
         self.change_table(name.into(), Change::Truncate)
     }
 
@@ -381,11 +252,16 @@ impl RowStore {
         definition: &[u8],
         original: &[u8],
     ) -> Result<(), Error> {
-        let change = Change::Revise { expected, definition, postgres_definition: Some(original) };
+        let change = Change::Revise {
+            expected,
+            definition,
+            postgres_definition: Some(original),
+        };
         match tx {
             Some(tx) => self.change_table_with(tx, name, change),
             None => self.change_table(name, change),
-        }.map(|_| ())
+        }
+        .map(|_| ())
     }
 
     pub(crate) fn revise_table_in<'a>(
@@ -419,7 +295,8 @@ impl RowStore {
         definition: &[u8],
         mut key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
     ) -> Result<(), Error> {
-        if name.is_empty() || name.len() > u32::MAX as usize || definition.len() > u32::MAX as usize {
+        if name.is_empty() || name.len() > u32::MAX as usize || definition.len() > u32::MAX as usize
+        {
             return Err(Error::InvalidCatalog);
         }
         self.change_table(
@@ -446,241 +323,160 @@ impl RowStore {
             .map(|_| ())
     }
 
-    fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
-        let tx = self.engine().begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
-        let staged = self.change_table_with(&tx, name, change);
-        self.finish_catalog(&tx, staged)
-    }
-
-    fn change_table_with(&self, tx: &Transaction, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
-        let key = name.key()?;
-        let _guard = self.engine().lock_tablet_lifecycle().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine().snapshot(Some(tx)).map_err(Error::Transaction)?;
-        let table = self.find_table(&snapshot, name)?;
-        if matches!(change, Change::Create { .. }) && table.is_none() && (self.find_definition(DefinitionKind::View, &snapshot, name)?.is_some()
-            || self.find_definition(DefinitionKind::Composite, &snapshot, name)?.is_some()
-            || self.find_definition(DefinitionKind::Domain, &snapshot, name)?.is_some()) {
-            return Err(Error::TableExists);
+    fn stage_revision(&self, tx: &Transaction, table: &Table) -> Result<(), Error> {
+        for id in table.data_tablets() {
+            self.engine()
+                .stage_tablet_write_revision(tx, id, table.revision)
+                .map_err(Error::Storage)?;
         }
-        (|| {
-            let key = key.as_slice();
-            let (next, tablet) = match (change, table.as_ref()) {
-                (Change::Create { .. }, Some(_)) => return Err(Error::TableExists),
-                (
-                    Change::Drop
-                    | Change::Truncate
-                    | Change::Revise { .. }
-                    | Change::AddIndex { .. }
-                    | Change::DropIndex(_),
-                    None,
-                ) => return Err(Error::TableNotFound),
-                (Change::Create { definition, postgres_definition, partitions, schema }, None) => {
-                    let tablets = self.engine().stage_create_tablets(tx, partitions - 1).map_err(Error::Storage)?;
-                    let tablet = tablets[0];
-                    if let Some(schema) = schema {
-                        let layout = crate::Table::physical_layout(schema).map_err(|_| Error::InvalidCatalog)?;
-                        self.engine().stage_layout(tx, tablet, Some(&layout)).map_err(Error::Storage)?;
-                    }
-                    (
-                        Some(Table {
-                            schema: schema.map(|s| s.encode()).transpose().map_err(|_| Error::InvalidCatalog)?.unwrap_or_default(),
-                            oid: Catalog::new(self.engine()).edit(tx, &snapshot).stage_relation_oid()?,
-                            tablet,
-                            additional_tablets: tablets[1..].to_vec(),
-                            revision: NonZeroU64::MIN,
-                            definition: definition.to_vec(),
-                            postgres_definition: postgres_definition.map(<[u8]>::to_vec),
-                            comment: None,
-                            indexes: Vec::new(),
-                        }),
-                        tablet,
-                    )
-                }
-                (Change::Drop, Some(table)) => {
-                    let tablets: Vec<_> = table.tablets().collect();
-                    self.engine()
-                        .stage_retire_tablets(&tx, &tablets).map_err(Error::Storage)?;
-                    if !table.schema.is_empty() {
-                        self.engine().stage_layout(tx, table.tablet, None).map_err(Error::Storage)?;
-                    }
-                    (None, table.tablet)
-                }
-                (Change::Truncate, Some(table)) => {
-                    let old: Vec<_> = table.tablets().collect();
-                    self.engine()
-                        .stage_retire_tablets(&tx, &old).map_err(Error::Storage)?;
-                    let mut indexes = table.indexes.clone();
-                    let partitions = table.additional_tablets.len() + 1;
-                    let tablets = self.engine().stage_create_tablets(tx, old.len() - 1).map_err(Error::Storage)?;
-                    let tablet = tablets[0];
-                    if !table.schema.is_empty() {
-                        let schema = catalog_metadata::native_table::VersionedColumns::decode(&table.schema)
-                            .map_err(|_| Error::InvalidCatalog)?;
-                        let layout = crate::Table::physical_layout(&schema).map_err(|_| Error::InvalidCatalog)?;
-                        self.engine().stage_layout(tx, table.tablet, None).map_err(Error::Storage)?;
-                        self.engine().stage_layout(tx, tablet, Some(&layout)).map_err(Error::Storage)?;
-                    }
-                    let mut groups = tablets.chunks_exact(partitions);
-                    let data = groups.next().ok_or(Error::InvalidCatalog)?;
-                    for (index, group) in indexes.iter_mut().zip(groups) {
-                        index.tablet = group[0];
-                        index.additional_tablets.clone_from_slice(&group[1..]);
-                    }
-                    let revision = table.next_revision()?;
-                    (
-                        Some(Table {
-                            oid: table.oid,
-                            schema: table.schema.clone(),
-                            tablet,
-                            additional_tablets: data[1..].to_vec(),
-                            revision,
-                            definition: table.definition.clone(),
-                            postgres_definition: table.postgres_definition.clone(),
-                            comment: table.comment.clone(),
-                            indexes,
-                        }),
-                        tablet,
-                    )
-                }
-                (Change::DropIndex(name), Some(table)) => {
-                    let mut indexes = table.indexes.clone();
-                    let position = indexes
-                        .iter()
-                        .position(|index| index.name.eq_ignore_ascii_case(name))
-                        .ok_or(Error::IndexNotFound)?;
-                    let removed = indexes.remove(position);
-                    let revision = table.next_revision()?;
-                    for id in table.data_tablets() {
-                        self.engine().stage_tablet_write_revision(tx, id, revision).map_err(Error::Storage)?;
-                    }
-                    self.engine()
-                        .stage_retire_tablets(tx, &removed.tablets().collect::<Vec<_>>())
-                        .map_err(Error::Storage)?;
-                    (
-                        Some(Table {
-                            oid: table.oid,
-                            schema: table.schema.clone(),
-                            tablet: table.tablet,
-                            additional_tablets: table.additional_tablets.clone(),
-                            revision,
-                            definition: table.definition.clone(),
-                            postgres_definition: table.postgres_definition.clone(),
-                            comment: table.comment.clone(),
-                            indexes,
-                        }),
-                        table.tablet,
-                    )
-                }
-                (
-                    Change::Revise {
-                        expected,
-                        definition,
-                        postgres_definition,
-                    },
-                    Some(table),
-                ) => {
-                    if table.revision != expected {
-                        return Err(Error::Transaction(engine::TransactionError::StaleSchema));
-                    }
-                    let revision = table.next_revision()?;
-                    for id in table.data_tablets() {
-                        self.engine().stage_tablet_write_revision(tx, id, revision).map_err(Error::Storage)?;
-                    }
-                    (
-                        Some(Table {
-                            oid: table.oid,
-                            schema: table.schema.clone(),
-                            tablet: table.tablet,
-                            additional_tablets: table.additional_tablets.clone(),
-                            revision,
-                            definition: definition.to_vec(),
-                            comment: table.comment.clone(),
-                            postgres_definition: postgres_definition.map_or_else(
-                                || table.postgres_definition.clone(),
-                                |definition| Some(definition.to_vec()),
-                            ),
-                            indexes: table.indexes.clone(),
-                        }),
-                        table.tablet,
-                    )
-                }
-                (
-                    Change::AddIndex {
-                        expected,
-                        name,
-                        column,
-                        unique,
-                        definition,
-                        key,
-                    },
-                    Some(table),
-                ) => {
-                    if table.revision != expected {
-                        return Err(Error::Transaction(engine::TransactionError::StaleSchema));
-                    }
-                    if table
-                        .indexes
-                        .iter()
-                        .any(|index| index.name.eq_ignore_ascii_case(name))
-                    {
-                        return Err(Error::IndexExists);
-                    }
-                    let revision = table.next_revision()?;
-                    let mut tablets = Vec::new();
-                    for tablet in table.data_tablets() {
-                        let target = self.engine().stage_create_tablet(tx).map_err(Error::Storage)?;
-                        super::ddl::Ddl::new(self.engine()).backfill_index(
-                            &target, tablet, revision, unique, &mut |primary, row| key(primary,row).map_err(super::QueryError::catalog)
-                        ).map_err(|err| match err {
-                            super::QueryError::Transaction(e) => Error::Transaction(e),
-                            super::QueryError::Tablet(e) => std::sync::Arc::try_unwrap(e).map_or(Error::InvalidCatalog, Error::Tablet),
-                            _ => Error::InvalidCatalog,
-                        })?;
-                        tablets.push(target.id());
-                    }
-                    let index = Index {
-                        tablet: tablets[0],
-                        additional_tablets: tablets[1..].to_vec(),
-                        column,
-                        name: name.to_vec(),
-                        unique,
-                        definition: definition.to_vec(),
-                        statistics: Vec::new(),
-                    };
-                    let mut indexes = table.indexes.clone();
-                    indexes.push(index);
-                    (
-                        Some(Table {
-                            oid: table.oid,
-                            schema: table.schema.clone(),
-                            tablet: table.tablet,
-                            additional_tablets: table.additional_tablets.clone(),
-                            revision,
-                            definition: table.definition.clone(),
-                            postgres_definition: table.postgres_definition.clone(),
-                            comment: table.comment.clone(),
-                            indexes,
-                        }),
-                        table.tablet,
-                    )
-                }
-            };
-            let before = table.as_ref().map(Table::encode);
-            let after = next.as_ref().map(Table::encode);
-            self.change_catalog_record(&tx, key, before.as_deref(), after.as_deref())?;
-            Ok(tablet)
-        })()
+        Ok(())
     }
 
-    fn change_catalog_record(
+    fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
+        self.edit_catalog(None, |catalog, tx| {
+            self.stage_change(catalog, tx, name, change)
+        })
+    }
+
+    fn change_table_with(
         &self,
         tx: &Transaction,
-        key: &[u8],
-        before: Option<&[u8]>,
-        after: Option<&[u8]>,
-    ) -> Result<(), Error> {
-        let snapshot = self.engine().snapshot(Some(tx)).map_err(Error::Transaction)?;
-        Catalog::new(self.engine()).edit(tx, &snapshot).stage_record(key, before, after)
+        name: TableName<'_>,
+        change: Change<'_>,
+    ) -> Result<TabletId, Error> {
+        self.edit_catalog(Some(tx), |catalog, tx| {
+            self.stage_change(catalog, tx, name, change)
+        })
+    }
+
+    fn stage_change(
+        &self,
+        catalog: CatalogEdit<'_>,
+        tx: &Transaction,
+        name: TableName<'_>,
+        change: Change<'_>,
+    ) -> Result<TabletId, Error> {
+        if let Change::Create {
+            definition,
+            postgres_definition,
+            partitions,
+            schema,
+        } = change
+        {
+            catalog.require_vacant_table(name)?;
+            let tablets = self
+                .engine()
+                .stage_create_tablets(tx, partitions.checked_sub(1).ok_or(Error::InvalidCatalog)?)
+                .map_err(Error::Storage)?;
+            let tablet = tablets[0];
+            if let Some(schema) = schema {
+                let layout =
+                    crate::Table::physical_layout(schema).map_err(|_| Error::InvalidCatalog)?;
+                self.engine()
+                    .stage_layout(tx, tablet, Some(&layout))
+                    .map_err(Error::Storage)?;
+            }
+            catalog.stage_create_relation(
+                name,
+                &tablets,
+                schema,
+                definition,
+                postgres_definition,
+            )?;
+            return Ok(tablet);
+        }
+        let mut edit = catalog.prepare_relation(name)?;
+        let table = edit.table();
+        match change {
+            Change::Create { .. } => unreachable!(),
+            Change::Drop | Change::Truncate => {
+                let old: Vec<_> = table.tablets().collect();
+                self.engine()
+                    .stage_retire_tablets(tx, &old)
+                    .map_err(Error::Storage)?;
+                if table.has_layout() {
+                    self.engine()
+                        .stage_layout(tx, table.tablet, None)
+                        .map_err(Error::Storage)?;
+                }
+                if matches!(change, Change::Drop) {
+                    let tablet = table.tablet;
+                    catalog.stage_drop_relation(edit)?;
+                    return Ok(tablet);
+                }
+                let tablets = self
+                    .engine()
+                    .stage_create_tablets(tx, old.len() - 1)
+                    .map_err(Error::Storage)?;
+                if table.has_layout() {
+                    let layout = crate::Table::physical_layout(&table.columns()?)
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    self.engine()
+                        .stage_layout(tx, tablets[0], Some(&layout))
+                        .map_err(Error::Storage)?;
+                }
+                edit.replace_tablets(&tablets)?;
+            }
+            Change::DropIndex(name) => {
+                let removed = edit.drop_index(name)?;
+                self.stage_revision(tx, edit.table())?;
+                self.engine()
+                    .stage_retire_tablets(tx, &removed.tablets().collect::<Vec<_>>())
+                    .map_err(Error::Storage)?;
+            }
+            Change::Revise {
+                expected,
+                definition,
+                postgres_definition,
+            } => {
+                edit.revise(expected, definition, postgres_definition)?;
+                self.stage_revision(tx, edit.table())?;
+            }
+
+            Change::AddIndex {
+                expected,
+                name,
+                column,
+                unique,
+                definition,
+                key,
+            } => {
+                edit.add_index(
+                    expected,
+                    name,
+                    column,
+                    unique,
+                    definition,
+                    |tablet, revision| {
+                        let target = self
+                            .engine()
+                            .stage_create_tablet(tx)
+                            .map_err(Error::Storage)?;
+                        super::ddl::Ddl::new(self.engine())
+                            .backfill_index(
+                                &target,
+                                tablet,
+                                revision,
+                                unique,
+                                &mut |primary, row| {
+                                    key(primary, row).map_err(super::QueryError::catalog)
+                                },
+                            )
+                            .map_err(|err| match err {
+                                super::QueryError::Transaction(e) => Error::Transaction(e),
+                                super::QueryError::Tablet(e) => std::sync::Arc::try_unwrap(e)
+                                    .map_or(Error::InvalidCatalog, Error::Tablet),
+                                _ => Error::InvalidCatalog,
+                            })?;
+
+                        Ok(target.id())
+                    },
+                )?;
+            }
+        }
+        let tablet = edit.table().tablet;
+        catalog.stage_relation(edit)?;
+        Ok(tablet)
     }
 
     pub(crate) fn commit_client(&self, tx: &Transaction) -> Result<(), Error> {
