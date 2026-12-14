@@ -36,12 +36,10 @@ fn main() -> io::Result<()> {
     let configuration = Path::new(variables::instance::PATH);
     let mut config = Config::open(configuration, values)
         .map_err(|error| io::Error::other(format!("{}: {error}", configuration.display())))?;
-    let directory = engine::StorageDirectory::open(Path::new("."), true)
-        .map_err(|error| io::Error::other(format!("lock instance: {error:?}")))?;
     configure_logging(&mut config);
     let config = Arc::new(config);
     tracing::info!("server starting");
-    let result = run(Arc::clone(&config), directory);
+    let result = run(Arc::clone(&config));
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server failed"),
@@ -71,7 +69,7 @@ fn configure_logging(config: &mut Config) {
     });
 }
 
-fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<()> {
+fn run(config: Arc<Config>) -> io::Result<()> {
     let address = config.snapshot().effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
         Ok(value) => Some(value).filter(|value| !value.is_empty()),
@@ -85,7 +83,7 @@ fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<(
         ));
     }
     shutdown::install()?;
-    let instance = Instance::open(directory)
+    let instance = Instance::open(Path::new("store"), true)
         .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
     let database = &instance.main;
     Catalog::new(database.engine())

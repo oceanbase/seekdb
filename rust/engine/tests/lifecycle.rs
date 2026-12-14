@@ -41,9 +41,9 @@ fn open(root: &Path, create: bool) -> StorageEngine {
 fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     let dir = StorageDirectory::open(root, create)?;
     let metadata = if dir.can_create_metadata() {
-        KVStore::open(dir.metadata_path())
+        KVStore::open(root.join("kv"))
     } else {
-        KVStore::open_existing(dir.metadata_path())
+        KVStore::open_existing(root.join("kv"))
     }
     .map_err(engine::kv::Error::from)?;
     let options = StorageOptions {
@@ -138,7 +138,7 @@ fn startup_preserves_missing_storage_until_restored() {
     put(&db, id, b"committed");
     drop(db);
 
-    for component in ["wal", "tablet", "tablet/tablet/manifest"] {
+    for component in ["wal", "kv", "kv/meta/manifest"] {
         reject_missing(root, component);
     }
     assert_eq!(latest(&open(root, false), id).unwrap(), b"committed");
@@ -185,7 +185,7 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    reject_missing(dir.path(), "tablet/sstables");
+    reject_missing(dir.path(), "sstables");
 
     for after_reinsert in [false, true] {
         let db = open(dir.path(), false);

@@ -177,9 +177,10 @@ impl KVStore {
         create: bool,
     ) -> Result<Self> {
         summary.clear();
+        let metadata_path = directory.join("meta");
         let directory = StorageDirectory::open(directory, create)?;
         let metadata = FileKV::open_with_durability(
-            &directory.metadata_path(),
+            &metadata_path,
             directory.can_create_metadata(),
             durability,
             summary,

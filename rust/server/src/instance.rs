@@ -12,10 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql::RowStore;
-use kv::{FileKV, KVStore};
+use std::path::{Path, PathBuf};
+
 use engine::kv::Store;
 use engine::{Error, StorageDirectory};
+use kv::KVStore;
+use sql::RowStore;
+
+// Built-in IDs are stable on disk. Zero is reserved.
+struct StoreId(u64);
+
+impl StoreId {
+    const KV: Self = Self(1);
+    const DEFAULT_ROW: Self = Self(2);
+
+    fn path(self, data_dir: &Path) -> PathBuf {
+        data_dir.join(self.0.to_string())
+    }
+}
 
 /// Process-owned handles. Storage metadata shares the local KV instance.
 pub(crate) struct Instance {
@@ -24,12 +38,17 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    pub(crate) fn open(directory: StorageDirectory) -> Result<Self, Error> {
-        // Each WAL determines whether its own metadata can be created.
-        let kv_dir = StorageDirectory::open(&directory.metadata_path(), directory.can_create_metadata())?;
-        let file = FileKV::open(&kv_dir.metadata_path(), kv_dir.can_create_metadata())?;
-        let kv = KVStore::open_with_store(kv_dir, Store::new(file)).map_err(engine::kv::Error::from)?;
-        let main = RowStore::open(directory, Store::new(kv.clone()))?;
+    pub(crate) fn open(data_dir: &Path, create: bool) -> Result<Self, Error> {
+        let row = StorageDirectory::open(&StoreId::DEFAULT_ROW.path(data_dir), create)?;
+        let kv_path = StoreId::KV.path(data_dir);
+        // Never bootstrap a replacement metadata store for a live row WAL.
+        let kv = if row.can_create_metadata() {
+            KVStore::open(kv_path)
+        } else {
+            KVStore::open_existing(kv_path)
+        }
+        .map_err(engine::kv::Error::from)?;
+        let main = RowStore::open(row, Store::new(kv.clone()))?;
         Ok(Self { main, kv })
     }
 }
@@ -44,13 +63,13 @@ mod tests {
         let key = b"another-component/state";
         // A component can have local data before the main WAL is bootstrapped.
         {
-            let metadata = KVStore::open(directory.path().join("tablet")).unwrap();
+            let metadata = KVStore::open(directory.path().join("1")).unwrap();
             let mut write = metadata.begin().unwrap();
             write.put(key, b"initial").unwrap();
             write.commit().unwrap();
         }
         let tablet = {
-            let instance = Instance::open(StorageDirectory::open(directory.path(), true).unwrap()).unwrap();
+            let instance = Instance::open(directory.path(), true).unwrap();
             let metadata = instance.kv.clone();
             assert_eq!(
                 metadata.get(key).unwrap().as_deref(),
@@ -67,7 +86,7 @@ mod tests {
             instance.main.engine().checkpoint().unwrap();
             tablet
         };
-        let instance = Instance::open(StorageDirectory::open(directory.path(), false).unwrap()).unwrap();
+        let instance = Instance::open(directory.path(), false).unwrap();
         assert_eq!(
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())

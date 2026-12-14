@@ -38,9 +38,9 @@ impl Instance {
     fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
         let directory = StorageDirectory::open(path, create)?;
         let kv = if directory.can_create_metadata() {
-            KVStore::open(directory.metadata_path())
+            KVStore::open(path.join("kv"))
         } else {
-            KVStore::open_existing(directory.metadata_path())
+            KVStore::open_existing(path.join("kv"))
         }
         .map_err(engine::kv::Error::from)?;
         let main = RowStore::open(directory, Store::new(kv.clone()))?;

@@ -55,10 +55,6 @@ impl StorageDirectory {
         Ok(Self { path: directory, lock, allow_create, create_metadata: bootstrap_metadata })
     }
 
-    pub fn metadata_path(&self) -> PathBuf {
-        self.path.join("tablet")
-    }
-
     pub fn can_create_metadata(&self) -> bool {
         self.create_metadata
     }
@@ -72,13 +68,12 @@ impl StorageEngine {
         summary: &mut DirectorySyncSummary,
     ) -> Result<Self, Error> {
         let durability = options.directory_durability;
-        let tablet_path = directory.metadata_path();
         let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
         let _recovery = tracing::error_span!("recovery", path = %directory.display()).entered();
         tracing::info!("opening storage");
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata, options.table_layout, durability, summary,
+            &directory, metadata, options.table_layout, durability, summary,
         ).map_err(Error::Tablet)?;
         let checkpoint = tablets.recovery_directory().map_err(Error::Tablet)?;
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;

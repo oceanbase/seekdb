@@ -16,6 +16,7 @@ use error::transaction::Failure as TxFailure;
 use super::{Catalog, Ddl};
 use crate::session::tests::Instance;
 use engine::StorageEngine;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use engine::{Isolation, Mutation, TabletId};
 
@@ -139,7 +140,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
-        let metadata = engine::kv::Store::new(kv::KVStore::open(&dest).unwrap());
+        let metadata = engine::kv::Store::new(kv::KVStore::open(dest.join("kv")).unwrap());
         let store = engine::TabletStore::open_with_store(&dest, metadata).unwrap();
         for root in instance.tablets().pin_all().unwrap() {
             let (through, replay_lsn) = if root.id() == tablet {
@@ -167,12 +168,17 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
 
     std::fs::rename(&wal, path.join("rejected-wal")).unwrap();
     std::fs::rename(current_wal, &wal).unwrap();
-    let tablets = path.join("tablet");
+    let move_tablets = |from: &Path, to: &Path| {
+        std::fs::create_dir_all(to).unwrap();
+        for file in ["kv", "sstables"] {
+            std::fs::rename(from.join(file), to.join(file)).unwrap();
+        }
+    };
     let current_tablets = path.join("current-tablets");
-    std::fs::rename(&tablets, &current_tablets).unwrap();
+    move_tablets(path, &current_tablets);
     for (name, lsn) in invalid_positions {
         let invalid = path.join(name);
-        std::fs::rename(&invalid, &tablets).unwrap();
+        move_tablets(&invalid, path);
         assert!(
             matches!(
                 Instance::open_existing(path),
@@ -181,9 +187,9 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
             ),
             "startup accepted {name} at LSN {lsn}"
         );
-        std::fs::rename(&tablets, &invalid).unwrap();
+        move_tablets(path, &invalid);
     }
-    std::fs::rename(current_tablets, &tablets).unwrap();
+    move_tablets(&current_tablets, path);
 
     let instance = Instance::open_existing(path).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
@@ -296,7 +302,7 @@ fn startup_does_not_bootstrap_tablets_at_a_recycled_wal_position() {
     env.stop();
 
     assert!(Instance::open(directory.path()).is_err());
-    assert!(!directory.path().join("tablet").exists());
+    assert!(!directory.path().join("kv").exists());
 }
 
 #[test]
