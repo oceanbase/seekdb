@@ -78,3 +78,65 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
         );
     }
 }
+
+#[test]
+fn reselecting_mixed_projected_columns_preserves_logical_order() {
+    let input = ColumnBatch::from_rows(vec![
+        vec![TypedValue::bigint(1), TypedValue::bigint(10)],
+        vec![TypedValue::bigint(2), TypedValue::bigint(i64::MAX)],
+        vec![TypedValue::bigint(3), TypedValue::null(LogicalType::BIGINT)],
+        vec![TypedValue::bigint(4), TypedValue::bigint(30)],
+    ])
+    .unwrap();
+    let total = PhysicalExpr::try_new(PhysicalExprKind::Binary(
+        BinaryOp::MulSigned,
+        PhysicalExpr::input(InputSlot(1)),
+        PhysicalExpr::constant(TypedValue::bigint(2)),
+    ))
+    .unwrap();
+    let projection = Projection::bind(
+        vec![
+            PhysicalExpr::input(InputSlot(0)),
+            total,
+            PhysicalExpr::constant(TypedValue::bigint(100)),
+        ],
+        &[false, true, false].map(|nullable| ColumnDesc {
+            logical_type: LogicalType::BIGINT,
+            nullable,
+        }),
+        0,
+    )
+    .unwrap();
+    let project = Project::new(&projection);
+    let evaluate = |indices| {
+        let selected = input.clone().select(indices).unwrap();
+        project.apply(selected, &[], Default::default())
+    };
+
+    let result = evaluate(vec![0, 2, 3])
+        .unwrap()
+        .select(vec![2, 0, 2, 1])
+        .unwrap();
+    let expected = [(4, Some(60)), (1, Some(20)), (4, Some(60)), (3, None)];
+    for (index, (id, total)) in expected.into_iter().enumerate() {
+        assert_eq!(result.column(0).unwrap().read_i64(index), Ok(Some(id)));
+        assert_eq!(result.column(1).unwrap().read_i64(index), Ok(total));
+        assert_eq!(result.column(2).unwrap().read_i64(index), Ok(Some(100)));
+    }
+    assert_eq!(
+        evaluate(vec![3, 2, 1, 1, 0]).unwrap_err(),
+        Error::Overflow {
+            operation: IntegerOperation::Mul,
+            left: i64::MAX,
+            right: 2,
+        }
+    );
+    let empty = evaluate(vec![]).unwrap();
+    assert_eq!((empty.row_count(), empty.column_count()), (0, 3));
+    for column in 0..3 {
+        assert_eq!(
+            empty.column(column).unwrap().logical_type(),
+            &LogicalType::BIGINT
+        );
+    }
+}
