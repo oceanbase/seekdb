@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use crate::records::{Action, Aggregate, Compare, Cell, Mutation, Predicate, Query, Schema};
-use crate::KVStore;
+use kv::KVStore;
 
 pub use crate::records::Error;
 

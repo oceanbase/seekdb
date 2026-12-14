@@ -15,7 +15,7 @@
 //! Durable state for the single startup telemetry delivery.
 
 use crate::records::{Action, Aggregate, Compare, Assignment, Cell, Mutation, Predicate, Query, RowCursor, Schema};
-use crate::KVStore;
+use kv::KVStore;
 use std::sync::Arc;
 
 pub use crate::records::Error;

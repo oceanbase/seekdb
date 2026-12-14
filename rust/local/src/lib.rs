@@ -19,5 +19,3 @@ pub mod records;
 pub mod retention;
 pub mod tablet_root;
 pub mod telemetry;
-
-pub use kv::KVStore;
