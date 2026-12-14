@@ -215,7 +215,7 @@ pub(crate) fn select(
         parameters.unwrap_or_default(),
         &view,
         Default::default(),
-        Default::default(),
+        crate::statement::evaluation_context(),
         |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
                 rows.extend(batch);

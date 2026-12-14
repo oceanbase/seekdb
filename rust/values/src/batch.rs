@@ -17,7 +17,7 @@ use std::sync::Arc;
 use arrow_array::{types::ArrowPrimitiveType, Array, BinaryArray, PrimitiveArray};
 use arrow_buffer::NullBuffer;
 
-use crate::{Error, LogicalType, RowView, ScalarValueView, Temporal, ScalarValue};
+use crate::{Error, LogicalType, RowView, ScalarValueView, ScalarValue};
 use types::{LogicalTypeId, PhysicalType};
 
 mod bytes;
@@ -55,7 +55,6 @@ enum ColumnData {
     Numeric(NumberArray),
     Bytes(ByteKind, BinaryArray),
     Constant(ScalarValue),
-    Calendar(Box<[Option<Temporal>]>),
     Decimal(Box<[Option<crate::decimal::Decimal>]>),
 }
 
@@ -145,17 +144,6 @@ impl Vector {
             ColumnData::Bytes(_, a) if a.is_null(i) => ScalarValueView::Null(&self.logical_type),
             ColumnData::Bytes(_, a) => ScalarValueView::from_bytes(&self.logical_type, a.value(i)),
             ColumnData::Constant(value) => value.view(),
-            ColumnData::Calendar(values) => {
-                values[i].map_or(ScalarValueView::Null(&self.logical_type), |v| {
-                    ScalarValueView::Temporal {
-                        value: v,
-                        precision: self
-                            .logical_type
-                            .fractional_seconds_precision()
-                            .unwrap_or(0),
-                    }
-                })
-            }
             ColumnData::Decimal(values) => {
                 values[i]
                     .as_ref()

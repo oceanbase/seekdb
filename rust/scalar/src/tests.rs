@@ -117,15 +117,15 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
     };
     let time = LogicalType::time(3).unwrap();
     assert_eq!(
-        assign(ScalarValue::temporal(Temporal::Time(123_600)), time),
-        Ok(ScalarValue::temporal_at(Temporal::Time(124_000), 3).unwrap())
+        assign(ScalarValue::temporal(Temporal::time(123_600).unwrap()), time),
+        Ok(ScalarValue::temporal_at(Temporal::time(124_000).unwrap(), 3).unwrap())
     );
     assert_eq!(
         assign(
-            ScalarValue::temporal(Temporal::Year(2026)),
+            ScalarValue::temporal(Temporal::year(2026)),
             LogicalType::YEAR
         ),
-        Ok(ScalarValue::temporal(Temporal::Year(2026)))
+        Ok(ScalarValue::temporal(Temporal::year(2026)))
     );
     let bit = LogicalType::bit(2).unwrap();
     assert_eq!(
@@ -1177,6 +1177,28 @@ fn enum_cast_resolves_the_source_label_in_the_target_domain() {
         assert_eq!(
             converted,
             ScalarValue::enumeration(&target, expected).unwrap()
+        );
+    }
+}
+
+#[test]
+fn assignment_modes_never_enable_invalid_dates_or_truncate_pg_midpoints() {
+    let target = LogicalType::datetime(3).unwrap();
+    for strict in [false, true] {
+        let context = EvalContext {
+            assignment_mode: AssignmentMode { strict, truncate_fraction: true },
+            ..Default::default()
+        };
+        let assign = |bytes: &[u8]| {
+            let input = ScalarValue::binary(bytes.into());
+            assignment::assign_temporal(input.view(), &target, context)
+        };
+        assert_eq!(assign(b"0000-00-00"), Err(Error::TemporalOutOfRange));
+        assert_eq!(assign(b"2026-02-30"), Err(Error::TemporalOutOfRange));
+        assert_eq!(assign(b"oops"), Err(Error::InvalidTemporal));
+        assert_eq!(
+            assign(b"1999-12-31 23:59:59.999500"),
+            ScalarValue::temporal_at(Temporal::datetime(-1000).unwrap(), 3).map_err(Error::from)
         );
     }
 }

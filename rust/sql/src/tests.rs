@@ -495,12 +495,12 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let timestamp = 1_700_000_000_987_654;
-    let value = |timestamp| ScalarValue::temporal(Temporal::DateTime(Some(timestamp)));
-    let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
+    let value = |timestamp| ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, timestamp).unwrap());
+    let context = EvalContext { time_zone: Some(&Zone), statement_unix_micros: Some(timestamp), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let local = timestamp + 19_800_000_000;
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
-            value(local), value(local), value(timestamp), value(local / 1_000_000 * 1_000_000).with_type(&plan.columns()[3].descriptor.logical_type).unwrap(),
+            value(local), value(local), value(timestamp), value((local / 1_000_000 + 1) * 1_000_000).with_type(&plan.columns()[3].descriptor.logical_type).unwrap(),
         ]]);
         Ok(())
     }).unwrap();
@@ -532,7 +532,7 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
         .unwrap_or_else(|_| panic!("expected an executable time conversion"));
     let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
-        let repeated = ScalarValue::temporal(Temporal::DateTime(Some(10_800_125_000))).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
+        let repeated = ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, 10_800_125_000).unwrap()).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             repeated.clone(), repeated, ScalarValue::null(plan.columns()[2].descriptor.logical_type.clone()), ScalarValue::null(plan.columns()[3].descriptor.logical_type.clone()),
         ]]));
@@ -678,7 +678,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     let plan = compile(b"SELECT CONCAT('abcdefgh', 'i'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'i') END, NOW(6), NOW(6)")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let zone = Zone::default();
-    let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
+    let context = EvalContext { time_zone: Some(&zone), statement_unix_micros: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [left, right, first_time, second_time] = batch[0].as_slice() else {
@@ -701,49 +701,6 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
         Ok(())
     }).unwrap();
     assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)));
-}
-
-#[test]
-fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
-    use scalar::Temporal;
-
-    let sql = b"SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), \
-        TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME), \
-        CAST('0000-00-00 00:00:00' AS DATETIME), CAST('2026-02-30' AS DATETIME), CAST(NULL AS DATETIME)";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let datetime = |value, precision| {
-        ScalarValue::temporal_at(
-            Temporal::DateTime(value),
-            types::LogicalType::check_fractional_seconds(precision).unwrap(),
-        )
-        .unwrap()
-    };
-    plan.execute(
-        &[],
-        &PointReader::default(),
-        ExecContext::default(),
-        scalar::EvalContext::default(),
-        |mut batches| {
-            assert_eq!(
-                batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
-                [vec![
-                    datetime(Some(1_796_823_951_124_000), 3),
-                    datetime(Some(1_796_823_951_123_000), 3),
-                    datetime(Some(1_796_774_400_000_000), 0),
-                    datetime(None, 0),
-                    ScalarValue::null(plan.columns()[4].descriptor.logical_type.clone()),
-                    ScalarValue::null(plan.columns()[5].descriptor.logical_type.clone()),
-                ]]
-            );
-            Ok(())
-        },
-    )
-    .unwrap();
 }
 
 #[test]
@@ -1026,7 +983,7 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
 fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     use executor::plan::{PhysicalNode, Projection};
     use scalar::{
-        DateRepresentation, EvalContext, FractionalSecondsMode, OverflowPolicy, PhysicalExpr,
+        EvalContext, PhysicalExpr,
         PhysicalExprKind, Temporal, TimestampTimeZone,
     };
 
@@ -1044,11 +1001,8 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         nullable: false,
     }]);
     let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
-        input: PhysicalExpr::constant(ScalarValue::temporal(Temporal::Time(3_600_000_000))),
+        input: PhysicalExpr::constant(ScalarValue::temporal(Temporal::time(3_600_000_000).unwrap())),
         target,
-        mode: FractionalSecondsMode::Round,
-        dates: DateRepresentation::Epoch,
-        overflow: OverflowPolicy::Error,
     }).unwrap();
     let plan = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::OneRow),
@@ -1062,10 +1016,10 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         (0, 172_800_000_000, 176_400_000_000),
     ] {
         let zone = FixedOffset(offset);
-        let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
+        let eval = EvalContext { time_zone: Some(&zone), statement_unix_micros: Some(timestamp), ..scalar::EvalContext::default() };
         executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
-                Some(vec![vec![ScalarValue::temporal(Temporal::Timestamp(Some(expected)))]]));
+                Some(vec![vec![ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::Timestamp, expected).unwrap())]]));
             Ok(())
         }).unwrap();
     }

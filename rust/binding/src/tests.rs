@@ -1227,19 +1227,19 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     impl TemporalConverter for Converter {
         fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
             match (kind, text) {
-                (TemporalKind::Date, b"2024-02-29") => Ok(TemporalValue::Valid { value: 19782, scale: 0 }),
-                (TemporalKind::Time, b"-02:03:04.12") => Ok(TemporalValue::Valid { value: -7384120000, scale: 2 }),
-                (TemporalKind::Date, b"2026-02-29") => Ok(TemporalValue::Invalid),
+                (TemporalKind::Date, b"2024-02-29") => Ok(TemporalValue { value: 8825, scale: 0 }),
+                (TemporalKind::Time, b"02:03:04.12") => Ok(TemporalValue { value: 7384120000, scale: 2 }),
+                (TemporalKind::Date, b"2026-02-29") => Err(TemporalConversionError::OutOfRange),
                 _ => Err(TemporalConversionError::System(-4013)),
             }
         }
     }
 
-    let sql = b"SELECT DATE '2024-02-29', CAST(TIME '-02:03:04.12' AS CHAR)";
+    let sql = b"SELECT DATE '2024-02-29', CAST(TIME '02:03:04.12' AS CHAR)";
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::INVALID_DATETIME_FORMAT
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
     ));
     let context = BindingContext {
         temporal_converter: Some(&Converter),
@@ -1255,20 +1255,21 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     );
     assert!(
         matches!(query.projection[1].expression.try_return_type(), Some(column_type)
-        if column_type.id() == LogicalTypeId::Varchar && column_type.max_chars() == Some(12))
+        if column_type.id() == LogicalTypeId::Varchar && column_type.max_chars() == Some(11))
     );
 
     let sql = b"SELECT DATE '2026-02-29'";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("defer invalid value");
-    assert!(matches!(&query.projection[0].expression, BoundExpr::TemporalLiteral(value)
-        if matches!(&value.value, TemporalLiteralValue::Invalid(text) if text.as_ref() == b"2026-02-29")));
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(e) if diagnostic(&e).state == SqlState::DATETIME_FIELD_OVERFLOW
+    ));
 
     let sql = b"SELECT TIMESTAMP '2024-02-29'";
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::INVALID_DATETIME_FORMAT
+        Err(e) if diagnostic(&e).state == SqlState::INTERNAL_ERROR
     ));
 }
 
@@ -1389,21 +1390,13 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
 }
 
 #[test]
-fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
+fn temporal_null_test_keeps_null_extended_rows() {
     let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
         if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
-    let [BoundPredicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
-        panic!("expected the zero-date WHERE predicate");
-    };
-    assert!(matches!(&operands[0], BoundExpr::Predicate(test)
-        if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
-    assert!(matches!(&operands[1], BoundExpr::Predicate(test)
-        if matches!(test.as_ref(), BoundPredicate::Compare { operator: Comparison::Equal,
-            right: BoundExpr::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::DateTime,
-                value: TemporalLiteralValue::ZeroDate, .. }), .. })));
+    assert!(matches!(bound.filter.as_slice(), [BoundPredicate::NullTest { negated: false, .. }]));
 }
 
 #[test]

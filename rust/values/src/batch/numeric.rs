@@ -166,9 +166,6 @@ macro_rules! numeric_columns {
     }
 }
 
-// MIN lies outside the SQL epoch range and denotes a non-null zero date.
-// A raw MIN supplied by a caller, or a calendar value with zero components,
-// stays lossless in the calendar column. SQL NULL uses only the bitmap.
 fn integer_width(t: &LogicalType) -> types::LogicalTypeId {
     t.id()
 }
@@ -203,24 +200,24 @@ numeric_columns! {
         |x, t| ScalarValueView::Set { mask: x, declaration: t }
     }
     Year(u16, UInt16Array) {
-        ScalarValueView::Temporal { value: Temporal::Year(x), .. } => x,
-        |x, t| ScalarValueView::Temporal { value: Temporal::Year(x), precision: t.fractional_seconds_precision().unwrap_or(0) }
+        ScalarValueView::Temporal { value: x, .. } => x.encoded() as u16,
+        |x, t| ScalarValueView::Temporal { value: Temporal::validated(t.id(), x as i64), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Time(i64, Int64Array) {
-        ScalarValueView::Temporal { value: Temporal::Time(x), .. } => x,
-        |x, t| ScalarValueView::Temporal { value: Temporal::Time(x), precision: t.fractional_seconds_precision().unwrap_or(0) }
+        ScalarValueView::Temporal { value: x, .. } => x.encoded() as i64,
+        |x, t| ScalarValueView::Temporal { value: Temporal::validated(t.id(), x as i64), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Date(i32, Int32Array) {
-        ScalarValueView::Temporal { value: Temporal::Date(x), .. } if x != Some(i32::MIN) => x.unwrap_or(i32::MIN),
-        |x, t| ScalarValueView::Temporal { value: Temporal::Date((x != i32::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
+        ScalarValueView::Temporal { value: x, .. } => x.encoded() as i32,
+        |x, t| ScalarValueView::Temporal { value: Temporal::validated(t.id(), x as i64), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     DateTime(i64, Int64Array) {
-        ScalarValueView::Temporal { value: Temporal::DateTime(x), .. } if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarValueView::Temporal { value: Temporal::DateTime((x != i64::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
+        ScalarValueView::Temporal { value: x, .. } => x.encoded() as i64,
+        |x, t| ScalarValueView::Temporal { value: Temporal::validated(t.id(), x as i64), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Timestamp(i64, Int64Array) {
-        ScalarValueView::Temporal { value: Temporal::Timestamp(x), .. } if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarValueView::Temporal { value: Temporal::Timestamp((x != i64::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
+        ScalarValueView::Temporal { value: x, .. } => x.encoded() as i64,
+        |x, t| ScalarValueView::Temporal { value: Temporal::validated(t.id(), x as i64), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     ;
     I32(i32, Decimal32Type, |value: &Decimal| i32::try_from(value.coefficient()).ok())

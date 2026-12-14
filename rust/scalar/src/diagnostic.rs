@@ -75,6 +75,12 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TooLong,
             ..
         }) => (SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
+        Eval::TemporalOutOfRange
+        | Eval::UnexpectedTimeZoneTransition
+        | Eval::Assignment(AssignmentDiagnostic {
+            issue: AssignmentIssue::DateTimeOutOfRange,
+            ..
+        }) => (SqlState::DATETIME_FIELD_OVERFLOW, "date or time field out of range"),
         Eval::InvalidTemporal
         | Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::InvalidDateTime,
@@ -102,7 +108,6 @@ fn diagnostic(error: Eval) -> Diagnostic {
         | Eval::MissingInput
         | Eval::InvalidRow
         | Eval::TypeMismatch
-        | Eval::UnexpectedTimeZoneTransition
         | Eval::Decimal(DecimalError::InvalidType)
         | Eval::SpillIo(_) => {
             return Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error")

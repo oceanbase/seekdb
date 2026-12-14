@@ -93,7 +93,6 @@ impl SqlMode {
     pub fn assignment_mode(self) -> scalar::AssignmentMode {
         scalar::AssignmentMode {
             strict: self.has(21) || self.has(22),
-            reject_zero_dates: self.has(24),
             truncate_fraction: self.has(33),
         }
     }

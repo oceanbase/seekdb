@@ -23,7 +23,7 @@ fn binary(bytes: &[u8]) -> ScalarValueView<'_> {
         },
     }
 }
-use crate::{CalendarDate, CalendarDateTime};
+
 use charset::TextCollation;
 
 #[test]
@@ -94,13 +94,13 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
-fn calendar_zero_values_and_nulls_have_separate_ordering() {
+fn infinity_epoch_and_null_have_separate_ordering() {
     let zero = ScalarValueView::Temporal {
-        value: Temporal::Date(None),
+        value: Temporal::infinity(types::LogicalTypeId::Date, true).unwrap(),
         precision: 0,
     };
     let before_epoch = ScalarValueView::Temporal {
-        value: Temporal::Date(Some(-1)),
+        value: Temporal::date(-1).unwrap(),
         precision: 0,
     };
     assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
@@ -108,34 +108,5 @@ fn calendar_zero_values_and_nulls_have_separate_ordering() {
         zero.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::First),
         Ok(Ordering::Greater)
     );
-    assert_eq!(
-        Temporal::Time(-1).compare(Temporal::Time(0)),
-        Some(Ordering::Less)
-    );
-    let zero_month = CalendarDate {
-        year: 2026,
-        month: 0,
-        day: 15,
-    };
-    let invalid_day = CalendarDate {
-        year: 2026,
-        month: 2,
-        day: 31,
-    };
-    assert_eq!(
-        Temporal::CalendarDate(zero_month).compare(Temporal::CalendarDate(invalid_day)),
-        Some(Ordering::Less)
-    );
-    let datetime = CalendarDateTime {
-        date: invalid_day,
-        ..CalendarDateTime::default()
-    };
-    let later = CalendarDateTime {
-        microsecond: 1,
-        ..datetime
-    };
-    assert_eq!(
-        Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)),
-        Some(Ordering::Less)
-    );
+    assert_eq!(Temporal::time(-1), Err(crate::Error::TemporalOutOfRange));
 }

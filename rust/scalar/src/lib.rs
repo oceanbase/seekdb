@@ -29,7 +29,7 @@ use values::TemporalInputs;
 mod enumset;
 mod control;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use values::{CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, NullOrder, OverflowPolicy, Row, RowAccess, Temporal, TimestampTimeZone, Truth, ScalarValue, ScalarValueView};
+pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, Temporal, TimestampTimeZone, Truth, ScalarValue, ScalarValueView};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalDisplay, DecimalError};
 pub use types::{CollationCoercibility, FloatingDeclarationError, LogicalType, LogicalTypeId, PhysicalType};
@@ -40,7 +40,7 @@ pub use charset::TextCollation;
 pub struct EvalContext<'a> {
     pub time_zone: Option<&'a dyn TimestampTimeZone>,
     /// Statement start in UTC microseconds since the Unix epoch.
-    pub statement_timestamp: Option<i64>,
+    pub statement_unix_micros: Option<i64>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
@@ -64,7 +64,7 @@ impl<'a> EvalContext<'a> {
     fn temporal(self) -> TemporalInputs<'a> {
         TemporalInputs {
             time_zone: self.time_zone,
-            statement_timestamp: self.statement_timestamp,
+            statement_unix_micros: self.statement_unix_micros,
         }
     }
 }
@@ -152,61 +152,15 @@ fn compare_temporal_in_choice(
     if let Some(ordering) = left.compare(right) {
         return Ok(ordering);
     }
-    let dates = match (left, right) {
-        (Temporal::CalendarDate(_) | Temporal::CalendarDateTime(_), _)
-        | (_, Temporal::CalendarDate(_) | Temporal::CalendarDateTime(_)) => {
-            DateRepresentation::Calendar
-        }
-        _ => DateRepresentation::Epoch,
+    // Only a comparison involving an instant needs a time zone.
+    let target = if [left.id(), right.id()].contains(&LogicalTypeId::Timestamp) {
+        LogicalTypeId::Timestamp
+    } else { LogicalTypeId::DateTime };
+    let convert = |value: Temporal| {
+        value.assign(target, 6, TemporalInputs { time_zone: zone, ..Default::default() })?
+            .ok_or(Error::TypeMismatch)
     };
-    let precision = types::LogicalType::check_fractional_seconds(u64::from(
-        types::LogicalType::MAX_FRACTIONAL_SECONDS,
-    ))
-    .expect("maximum fractional precision is valid");
-    let as_datetime = |value: Temporal| {
-        value
-            .assign(
-                LogicalTypeId::DateTime,
-                precision,
-                FractionalSecondsMode::Round,
-                dates,
-                TemporalInputs {
-                    time_zone: zone,
-                    ..TemporalInputs::default()
-                },
-                OverflowPolicy::Error,
-            )?
-            .ok_or(Error::InvalidTemporal)
-    };
-    as_datetime(left)?
-        .compare(as_datetime(right)?)
-        .ok_or(Error::TypeMismatch)
-}
-
-fn canonical_datetime(
-    bytes: &[u8],
-    precision: u8,
-    mode: FractionalSecondsMode,
-) -> Option<Temporal> {
-    if matches!(bytes, b"0000-00-00" | b"0000-00-00 00:00:00") {
-        return Some(Temporal::DateTime(None));
-    }
-    Temporal::parse_canonical_literal(
-        bytes,
-        LogicalTypeId::DateTime,
-        precision,
-        DateRepresentation::Epoch,
-        mode,
-    )
-    .or_else(|| {
-        Temporal::parse_canonical_literal(
-            bytes,
-            LogicalTypeId::Date,
-            0,
-            DateRepresentation::Epoch,
-            mode,
-        )
-    })
+    convert(left)?.compare(convert(right)?).ok_or(Error::TypeMismatch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -217,6 +171,7 @@ pub enum Error {
     InvalidRow,
     TypeMismatch,
     InvalidTemporal,
+    TemporalOutOfRange,
     Assignment(AssignmentDiagnostic),
     SpillMemory,
     SpillLimit,
@@ -274,6 +229,7 @@ impl From<values::Error> for Error {
             values::Error::MissingInput => Self::MissingInput,
             values::Error::TypeMismatch => Self::TypeMismatch,
             values::Error::FloatOutOfRange => Self::FloatOutOfRange,
+            values::Error::TemporalOutOfRange => Self::TemporalOutOfRange,
             values::Error::InvalidTemporal => Self::InvalidTemporal,
             values::Error::MissingStatementTimestamp => Self::InvalidProgram,
             values::Error::UnexpectedTimeZoneTransition => Self::UnexpectedTimeZoneTransition,
@@ -1021,7 +977,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     StatementTimestamp {
         utc: bool,
         precision: u8,
-        dates: DateRepresentation,
     },
     FromUnixTime {
         seconds: T,
@@ -1122,10 +1077,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         target: TextCollation,
     },
-    CastDateTime {
-        input: T,
-        precision: u8,
-    },
     CastInteger {
         input: T,
         target: LogicalTypeId,
@@ -1136,13 +1087,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         target: u8,
         overflow: OverflowPolicy,
     },
-    AssignTemporal {
-        input: T,
-        target: LogicalType,
-        mode: FractionalSecondsMode,
-        dates: DateRepresentation,
-        overflow: OverflowPolicy,
-    },
+    AssignTemporal { input: T, target: LogicalType },
     AssignSqlValue { input: T, target: LogicalType },
     TryInteger(T),
     ReinterpretInteger {
@@ -1187,7 +1132,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot, expected } => PhysicalExprKind::Parameter { slot, expected },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
-            Self::StatementTimestamp { utc, precision, dates } => PhysicalExprKind::StatementTimestamp { utc, precision, dates },
+            Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
             Self::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
                 seconds: map(seconds)?, precision,
             },
@@ -1277,19 +1222,14 @@ impl<T> PhysicalExprKind<T> {
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
             Self::ToUtf8Text { input, target } => PhysicalExprKind::ToUtf8Text { input: map(input)?, target },
             Self::ConvertUtf8 { input, target } => PhysicalExprKind::ConvertUtf8 { input: map(input)?, target },
-            Self::CastDateTime { input, precision } => PhysicalExprKind::CastDateTime { input: map(input)?, precision },
             Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
                 input: map(input)?,
                 target,
                 overflow,
             },
             Self::CastBit { input, target, overflow } => PhysicalExprKind::CastBit { input: map(input)?, target, overflow },
-            Self::AssignTemporal { input, target, mode, dates, overflow } => PhysicalExprKind::AssignTemporal {
-                input: map(input)?,
-                target,
-                mode,
-                dates,
-                overflow,
+            Self::AssignTemporal { input, target } => PhysicalExprKind::AssignTemporal {
+                input: map(input)?, target,
             },
             Self::AssignSqlValue { input, target } => PhysicalExprKind::AssignSqlValue {
                 input: map(input)?, target,
@@ -1375,7 +1315,6 @@ impl<T> PhysicalExprKind<T> {
             | Self::AssignBinary { input, .. }
             | Self::ToUtf8Text { input, .. }
             | Self::ConvertUtf8 { input, .. }
-            | Self::CastDateTime { input, .. }
             | Self::FromUnixTime { seconds: input, .. }
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
@@ -1443,9 +1382,6 @@ impl<T> PhysicalExprKind<T> {
             I32 | I64 | U16 if target.is_temporal() => Self::AssignTemporal {
                 input,
                 target: target.clone(),
-                mode: FractionalSecondsMode::Round,
-                dates: DateRepresentation::Epoch,
-                overflow,
             },
             F32 | F64 => Self::AssignFloating {
                 input,
@@ -1505,7 +1441,7 @@ enum EvalValue<'a> {
 }
 
 impl EvalValue<'_> {
-    fn as_ref(&self) -> ScalarValueView<'_> {
+    fn view(&self) -> ScalarValueView<'_> {
         match self {
             Self::Borrowed(value) => *value,
             Self::Shared(value) => value.view(),
@@ -1695,7 +1631,7 @@ impl PhysicalExpr {
             PhysicalExprKind::FromUnixTime { seconds, precision } => {
                 const MICROS_PER_SECOND: i64 = 1_000_000;
                 let seconds = operand(seconds)?;
-                let micros = match seconds.as_ref() {
+                let micros = match seconds.view() {
                     ScalarValueView::Signed { value: seconds, .. } => {
                         seconds.checked_mul(MICROS_PER_SECOND)
                     }
@@ -1711,45 +1647,26 @@ impl PhysicalExpr {
                 let Some(micros) = micros.filter(|micros| *micros >= 0) else {
                     return Ok(ScalarValue::NULL);
                 };
-                Ok(Temporal::Timestamp(Some(micros))
-                    .assign(
-                        LogicalTypeId::DateTime,
-                        *precision,
-                        FractionalSecondsMode::Truncate,
-                        DateRepresentation::Epoch,
-                        context.temporal(),
-                        OverflowPolicy::Error,
-                    )?
-                    .map_or(ScalarValue::NULL, ScalarValue::temporal))
+                let local = Temporal::from_unix_micros(LogicalTypeId::Timestamp, micros)?
+                    .assign(LogicalTypeId::DateTime, *precision, context.temporal())?
+                    .ok_or(Error::InvalidTemporal)?;
+                Ok(ScalarValue::temporal_at(local, *precision)?)
             }
             PhysicalExprKind::UnixTimestamp { local, decimal } => {
                 const MICROS_PER_SECOND: i64 = 1_000_000;
                 let micros = if let Some(local) = local {
                     let local = operand(local)?;
-                    let value = match local.as_ref() {
+                    let value = match local.view() {
                         ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
                         ScalarValueView::Temporal { value, .. } => value,
                         _ => return Err(Error::TypeMismatch),
                     };
-                    let precision = types::LogicalType::check_fractional_seconds(6).unwrap();
-                    let converted = value.assign(
-                        LogicalTypeId::Timestamp,
-                        precision,
-                        FractionalSecondsMode::Truncate,
-                        DateRepresentation::Epoch,
-                        context.temporal(),
-                        OverflowPolicy::Clamp,
-                    );
-                    match (value, converted) {
-                        (_, Ok(Some(Temporal::Timestamp(value)))) => value.unwrap_or(0),
-                        // UNIX_TIMESTAMP preserves the local value in a clock gap.
-                        (Temporal::DateTime(Some(local)), Err(values::Error::InvalidTemporal)) => local,
-                        (_, Ok(None)) => return Ok(ScalarValue::NULL),
-                        (_, Ok(Some(_))) => return Err(Error::TypeMismatch),
-                        (_, Err(error)) => return Err(error.into()),
-                    }
+                    let Some(instant) = value.assign(LogicalTypeId::Timestamp, 6, context.temporal())? else {
+                        return Ok(ScalarValue::NULL);
+                    };
+                    instant.unix_micros()?
                 } else {
-                    context.statement_timestamp.ok_or(Error::MissingInput)?
+                    context.statement_unix_micros.ok_or(Error::MissingInput)?
                 }
                 .max(0);
                 match decimal {
@@ -1765,23 +1682,16 @@ impl PhysicalExpr {
                     None => Ok(ScalarValue::bigint(micros / MICROS_PER_SECOND)),
                 }
             }
-            PhysicalExprKind::StatementTimestamp { utc, precision, dates } => {
-                let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
+            PhysicalExprKind::StatementTimestamp { utc, precision } => {
+                let timestamp = context.statement_unix_micros.ok_or(Error::MissingInput)?;
                 let mut temporal = context.temporal();
                 if *utc {
                     temporal.time_zone = None;
                 }
-                Temporal::Timestamp(Some(timestamp))
-                    .assign(
-                        LogicalTypeId::DateTime,
-                        *precision,
-                        FractionalSecondsMode::Truncate,
-                        *dates,
-                        temporal,
-                        OverflowPolicy::Error,
-                    )?
-                    .map(ScalarValue::temporal)
-                    .ok_or(Error::InvalidTemporal)
+                let local = Temporal::from_unix_micros(LogicalTypeId::Timestamp, timestamp)?
+                    .assign(LogicalTypeId::DateTime, *precision, temporal)?
+                    .ok_or(Error::InvalidTemporal)?;
+                Ok(ScalarValue::temporal_at(local, *precision)?)
             }
             PhysicalExprKind::Binary(
                 op @ (BinaryOp::Compare(_)
@@ -1791,10 +1701,10 @@ impl PhysicalExpr {
                 right,
             ) => {
                 let left = operand(left)?;
-                if left.as_ref().is_null() && op.skips_null_right() {
+                if left.view().is_null() && op.skips_null_right() {
                     return Ok(ScalarValue::NULL);
                 }
-                op.compare(left.as_ref(), operand(right)?.as_ref())
+                op.compare(left.view(), operand(right)?.view())
             }
             PhysicalExprKind::Binary(op, left, right) => {
                 let left = child(left)?;
@@ -1818,7 +1728,7 @@ impl PhysicalExpr {
                 let mut unknown = false;
                 for (index, id) in children.iter().enumerate() {
                     context.check_iteration(index)?;
-                    match operand(id)?.as_ref().truth()? {
+                    match operand(id)?.view().truth()? {
                         value if value == decisive => return Ok(value.into()),
                         Truth::Unknown => unknown = true,
                         _ => {}
@@ -1835,7 +1745,7 @@ impl PhysicalExpr {
                 let mut parity = false;
                 for (index, id) in children.iter().enumerate() {
                     context.check_iteration(index)?;
-                    match operand(id)?.as_ref().truth()? {
+                    match operand(id)?.view().truth()? {
                         Truth::Unknown => return Ok(ScalarValue::NULL),
                         Truth::True => parity = !parity,
                         Truth::False => {}
@@ -1843,25 +1753,25 @@ impl PhysicalExpr {
                 }
                 Ok(Truth::from(parity).into())
             }
-            PhysicalExprKind::Not(id) => Ok(operand(id)?.as_ref().truth()?.negated().into()),
-            PhysicalExprKind::Truth(id) => Ok(operand(id)?.as_ref().truth()?.into()),
-            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.as_ref().is_null()).into()),
-            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.as_ref().is_null()).into()),
+            PhysicalExprKind::Not(id) => Ok(operand(id)?.view().truth()?.negated().into()),
+            PhysicalExprKind::Truth(id) => Ok(operand(id)?.view().truth()?.into()),
+            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view().is_null()).into()),
+            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view().is_null()).into()),
             PhysicalExprKind::IsTruth { input, expected, negated } => {
-                let matches = operand(input)?.as_ref().truth()? == *expected;
+                let matches = operand(input)?.view().truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
             PhysicalExprKind::Between { input, lower, upper, collations, fixed_scales, negated } => {
                 let value = operand(input)?;
-                let value = value.as_ref();
+                let value = value.view();
                 if value.is_null() {
                     return Ok(ScalarValue::NULL);
                 }
                 // Both bounds are evaluated for a non-NULL value.
                 let lower = operand(lower)?;
-                let lower = lower.as_ref();
+                let lower = lower.view();
                 let upper = operand(upper)?;
-                let upper = upper.as_ref();
+                let upper = upper.view();
                 let result = if (!lower.is_null()
                     && compare_bound(value, lower, collations[0], fixed_scales[0])?.is_lt())
                     || (!upper.is_null()
@@ -1877,7 +1787,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::In { input, members, collation, fixed_scales, negated } => {
                 let value = operand(input)?;
-                let value = value.as_ref();
+                let value = value.view();
                 if value.is_null() {
                     return Ok(ScalarValue::NULL);
                 }
@@ -1885,7 +1795,7 @@ impl PhysicalExpr {
                 for (index, id) in members.iter().enumerate() {
                     context.check_iteration(index)?;
                     let member = operand(id)?;
-                    let member = member.as_ref();
+                    let member = member.view();
                     if member.is_null() {
                         contains_null = true;
                     } else if equals_in_choice(
@@ -1929,7 +1839,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
-                let length = match operand(id)?.as_ref() {
+                let length = match operand(id)?.view() {
                     ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
                     ScalarValueView::Text { bytes, .. }
                         if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
@@ -2138,57 +2048,15 @@ impl PhysicalExpr {
                 target,
                 overflow,
             } => cast_integer(*target, &child(input)?, *overflow),
-            PhysicalExprKind::CastDateTime { input, precision } => {
-                let input = operand(input)?;
-
-                let temporal = match input.as_ref() {
-                    ScalarValueView::Temporal { value, .. } => Some(value),
-                    ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
-                        canonical_datetime(bytes, *precision, FractionalSecondsMode::Round)
-                    }
-                    ScalarValueView::Null(_) => None,
-                    _ => return Err(Error::TypeMismatch),
-                };
-                if let Some(temporal) = temporal {
-                    return Ok(temporal
-                        .assign(
-                            LogicalTypeId::DateTime,
-                            *precision,
-                            FractionalSecondsMode::Round,
-                            DateRepresentation::Epoch,
-                            context.temporal(),
-                            OverflowPolicy::Error,
-                        )?
-                        .map_or(ScalarValue::NULL, ScalarValue::temporal));
-                }
-                Ok(ScalarValue::NULL)
-            }
             PhysicalExprKind::CastBit {
                 input,
                 target,
                 overflow,
             } => cast_bit(*target, &child(input)?, *overflow),
-            PhysicalExprKind::AssignTemporal {
-                input,
-                target,
-                mode,
-                dates,
-                overflow,
-            } => match child(input)?.view() {
-                ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-                ScalarValueView::Temporal { value, .. } => Ok(value
-                    .assign(
-                        target.id(),
-                        target.fractional_seconds_precision().unwrap_or(0),
-                        *mode,
-                        *dates,
-                        context.temporal(),
-                        *overflow,
-                    )?
-                    .map_or(ScalarValue::NULL, ScalarValue::temporal)
-                    .with_type(target)?),
-                _ => Err(Error::TypeMismatch),
-            },
+            PhysicalExprKind::AssignTemporal { input, target } => {
+                let input = operand(input)?;
+                assignment::assign_temporal(input.view(), target, context)
+            }
             PhysicalExprKind::AssignSqlValue { input, target } => {
                 assignment::apply(child(input)?, target, context)
             }
@@ -2275,7 +2143,7 @@ impl PhysicalExpr {
                     operand(&selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
                 let mut selected = otherwise.as_ref();
-                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.as_ref().is_null()) {
+                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.view().is_null()) {
                     &[][..]
                 } else {
                     arms.as_slice()
@@ -2283,12 +2151,12 @@ impl PhysicalExpr {
                 for (index, (condition, value)) in candidates.iter().enumerate() {
                     context.check_iteration(index)?;
                     let condition = operand(condition)?;
-                    let condition = condition.as_ref();
+                    let condition = condition.view();
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => equals_in_choice(
-                            selector.as_ref(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
+                            selector.view(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
                     };
                     if matches {
                         selected = Some(value);

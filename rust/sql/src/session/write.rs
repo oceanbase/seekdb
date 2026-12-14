@@ -69,6 +69,7 @@ impl Session {
         parameters: Option<&[ScalarValue]>,
         dependencies: &[RelationDependency],
     ) -> error::Result<Reply> {
+        let eval = crate::statement::evaluation_context();
         self.with_statement(database, |access, writer, control| {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
@@ -78,7 +79,7 @@ impl Session {
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
             let (_, changed) = plan
-                .execute(writer, &storage, parameters, Default::default(), control)
+                .execute(writer, &storage, parameters, eval, control)
                 .map_err(|error| crate::diagnostic::with_assignment_target(error, &plan.table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",

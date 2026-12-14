@@ -14,21 +14,27 @@
 
 use parser::LiteralKind;
 
-pub use crate::bound::{BoundTemporalLiteral, TemporalKind, TemporalLiteralValue};
+pub use crate::bound::{BoundTemporalLiteral, TemporalKind};
 
-pub enum TemporalValue {
-    Valid { value: i64, scale: i16 },
-    Invalid,
+pub struct TemporalValue {
+    pub value: i64,
+    pub scale: u8,
 }
 
-/// Converts wall-clock SQL literals using the mode of the current statement.
+/// Convert a literal to a validated PG-epoch value with its declared precision.
 pub trait TemporalConverter {
-    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError>;
+    fn convert(
+        &self,
+        kind: TemporalKind,
+        text: &[u8],
+    ) -> Result<TemporalValue, TemporalConversionError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemporalConversionError {
     Unavailable,
+    InvalidFormat,
+    OutOfRange,
     System(i32),
 }
 

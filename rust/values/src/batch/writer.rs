@@ -14,7 +14,7 @@
 
 use super::numeric::Numbers;
 use super::{ByteKind, ColumnarBatch, ColumnData, Vector};
-use crate::{Error, ScalarValueView, Temporal, ScalarValue};
+use crate::{Error, ScalarValueView, ScalarValue};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
 
@@ -71,7 +71,6 @@ enum Values {
     // Keep the offsets builder out of every numeric and still-empty writer.
     Bytes(ByteKind, Box<BinaryBuilder>),
     Single(ScalarValue),
-    Calendar(Vec<Option<Temporal>>),
     Decimal(Vec<Option<crate::decimal::Decimal>>),
 }
 
@@ -207,7 +206,6 @@ impl VectorWriter {
             Values::Numeric(numbers, _) => numbers.len(),
             Values::Bytes(_, data) => data.len(),
             Values::Single(_) => 1,
-            Values::Calendar(v) => v.len(),
             Values::Decimal(v) => v.len(),
         }
     }
@@ -276,9 +274,7 @@ impl VectorWriter {
                     validity.append(row, !v.is_null());
                     return Ok(());
                 }
-                // Calendar dates and display-sensitive decimals have no lossless
-                // primitive representation. Rebuild only this column once.
-                if !matches!(v, ScalarValueView::Temporal { .. } | ScalarValueView::Decimal { .. }) {
+                if !matches!(v, ScalarValueView::Decimal { .. }) {
                     return Err(Error::TypeMismatch);
                 }
                 let Values::Numeric(data, validity) =
@@ -288,15 +284,6 @@ impl VectorWriter {
                 };
                 let packed = data.finish(validity.build());
                 self.values = match v {
-                    ScalarValueView::Temporal { value: x, .. } => {
-                        let mut items = Vec::with_capacity(row + 1);
-                        items.extend((0..row).map(|i| match packed.get(i, declaration) {
-                            ScalarValueView::Temporal { value: x, .. } => Some(x),
-                            _ => None,
-                        }));
-                        items.push(Some(x));
-                        Values::Calendar(items)
-                    }
                     ScalarValueView::Decimal { value: x, .. } => {
                         let mut items = Vec::with_capacity(row + 1);
                         items.extend((0..row).map(|i| match packed.get(i, declaration) {
@@ -316,8 +303,6 @@ impl VectorWriter {
                     return Err(Error::TypeMismatch);
                 }
             }
-            (Values::Calendar(items), ScalarValueView::Temporal { value: v, .. }) => items.push(Some(v)),
-            (Values::Calendar(items), ScalarValueView::Null(_)) => items.push(None),
             (Values::Decimal(items), ScalarValueView::Decimal { value: v, .. }) => {
                 items.push(Some(v.as_decimal().into_owned()))
             }
@@ -361,7 +346,6 @@ impl VectorWriter {
             }
             Values::Bytes(kind, mut data) => ColumnData::Bytes(kind, data.finish()),
             Values::Single(value) => ColumnData::Constant(value),
-            Values::Calendar(values) => ColumnData::Calendar(values.into_boxed_slice()),
             Values::Decimal(values) => ColumnData::Decimal(values.into_boxed_slice()),
         };
         Ok(Vector::new(data, self.row_count, declaration))

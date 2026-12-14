@@ -14,15 +14,14 @@
 
 use crate::{
     CharacterAssignment, Error, EvalContext, ScalarValue, ScalarValueView, Warning, assign_character,
-    canonical_datetime, cast_integer,
+    cast_integer,
 };
-use values::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
+use values::{OverflowPolicy, Temporal};
 use types::{LogicalType, LogicalTypeId};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
     pub strict: bool,
-    pub reject_zero_dates: bool,
     pub truncate_fraction: bool,
 }
 
@@ -30,7 +29,6 @@ impl Default for AssignmentMode {
     fn default() -> Self {
         Self {
             strict: true,
-            reject_zero_dates: false,
             truncate_fraction: false,
         }
     }
@@ -47,6 +45,7 @@ pub enum AssignmentIssue {
     OutOfRange,
     TooLong,
     InvalidDateTime,
+    DateTimeOutOfRange,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -112,7 +111,10 @@ pub(super) fn apply(
         value if target_type.is_temporal() => {
             assign_temporal(value, target_type, context).map_err(|error| {
                 match (error, context.assignment_site) {
-                    (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
+                    (Error::TemporalOutOfRange | Error::UnexpectedTimeZoneTransition, Some(site)) => {
+                        Error::Assignment(AssignmentDiagnostic { site, issue: AssignmentIssue::DateTimeOutOfRange })
+                    }
+                    (Error::InvalidTemporal, Some(site)) => {
                         Error::Assignment(AssignmentDiagnostic {
                             site,
                             issue: AssignmentIssue::InvalidDateTime,
@@ -154,55 +156,26 @@ fn apply_policy(
     Ok(value)
 }
 
-fn assign_temporal(
+pub(super) fn assign_temporal(
     input: ScalarValueView<'_>,
     target: &LogicalType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
-    let policy = context.assignment_mode;
-    let mode = if policy.truncate_fraction {
-        FractionalSecondsMode::Truncate
-    } else {
-        FractionalSecondsMode::Round
-    };
     let temporal = match input {
-        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
-        ScalarValueView::Temporal { value, .. } => Some(value),
+        ScalarValueView::Null(_) => return Ok(ScalarValue::null(target.clone())),
+        ScalarValueView::Temporal { value, .. } => value,
         ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
-            let full = types::LogicalType::check_fractional_seconds(6).unwrap();
-            canonical_datetime(bytes, full, mode)
+            let kind = match target.id() {
+                LogicalTypeId::Timestamp => LogicalTypeId::DateTime,
+                kind => kind,
+            };
+            Temporal::parse_canonical_literal(bytes, kind, 6)?
         }
         _ => return Err(Error::TypeMismatch),
     };
-    let zero = match target.id() {
-        LogicalTypeId::DateTime => Temporal::DateTime(None),
-        LogicalTypeId::Timestamp => Temporal::Timestamp(None),
-        _ => return Err(Error::TypeMismatch),
-    };
-    let converted = temporal
-        .ok_or(values::Error::InvalidTemporal)
-        .and_then(|temporal| {
-            temporal
-                .assign(
-                    target.id(),
-                    target.fractional_seconds_precision().unwrap_or(0),
-                    mode,
-                    DateRepresentation::Epoch,
-                    context.temporal(),
-                    OverflowPolicy::Error,
-                )?
-                .ok_or(values::Error::InvalidTemporal)
-        });
-    match converted {
-        Ok(value) if value == zero && policy.strict && policy.reject_zero_dates => {
-            Err(Error::InvalidTemporal)
-        }
-        Ok(value) => Ok(ScalarValue::temporal(value).with_type(target)?),
-        Err(values::Error::InvalidTemporal | values::Error::UnexpectedTimeZoneTransition)
-            if !policy.strict =>
-        {
-            Ok(ScalarValue::temporal(zero).with_type(target)?)
-        }
-        Err(error) => Err(error.into()),
+    let precision = target.fractional_seconds_precision().unwrap_or(0);
+    match temporal.assign(target.id(), precision, context.temporal())? {
+        Some(value) => Ok(ScalarValue::temporal_at(value, precision)?),
+        None => Ok(ScalarValue::null(target.clone())),
     }
 }

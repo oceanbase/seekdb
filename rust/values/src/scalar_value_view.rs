@@ -319,16 +319,12 @@ impl<'a> ScalarValueView<'a> {
             Self::Unsigned { .. } | Self::Bit { .. } | Self::Set { .. } => PhysicalType::U64,
             Self::Float32 { .. } => PhysicalType::F32,
             Self::Float64 { .. } => PhysicalType::F64,
-            Self::Enum { .. }
-            | Self::Temporal {
-                value: Temporal::Year(_),
-                ..
-            } => PhysicalType::U16,
-            Self::Temporal {
-                value: Temporal::Date(_) | Temporal::CalendarDate(_),
-                ..
-            } => PhysicalType::I32,
-            Self::Temporal { .. } => PhysicalType::I64,
+            Self::Enum { .. } => PhysicalType::U16,
+            Self::Temporal { value, .. } => match value.id() {
+                Id::Year => PhysicalType::U16,
+                Id::Date => PhysicalType::I32,
+                _ => PhysicalType::I64,
+            },
             Self::Decimal { declaration: t, .. } => t.physical_type(),
             Self::Binary { .. } | Self::Text { .. } | Self::Json(_) | Self::Geometry(_) => {
                 PhysicalType::Bytes

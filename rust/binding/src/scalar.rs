@@ -827,35 +827,25 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::TemporalLiteral(kind, text) => {
-                let converter = context.temporal_converter.ok_or_else(|| {
-                    sql_error::Diagnostic::error(
-                        sql_error::SqlState::INVALID_DATETIME_FORMAT,
-                        "date or time conversion is unavailable",
-                    )
-                })?;
-                let decoded = converter.convert(*kind, text).map_err(|error| {
-                    let report = sql_error::Diagnostic::error(
-                        sql_error::SqlState::INVALID_DATETIME_FORMAT, "invalid date or time",
-                    );
+                let converter = context.temporal_converter.ok_or_else(sql_error::unsupported)?;
+                let TemporalValue { value, scale } = converter.convert(*kind, text).map_err(|error| {
+                    use sql_error::{Diagnostic, SqlState};
                     match error {
-                        TemporalConversionError::System(code) => report
-                            .with_log_detail(format!("temporal conversion failed with code {code}")),
-                        TemporalConversionError::Unavailable => report,
+                        TemporalConversionError::Unavailable => sql_error::unsupported(),
+                        TemporalConversionError::OutOfRange => Diagnostic::error(
+                            SqlState::DATETIME_FIELD_OVERFLOW, "date or time field out of range").into(),
+                        TemporalConversionError::InvalidFormat => Diagnostic::error(
+                            SqlState::INVALID_DATETIME_FORMAT, "invalid date or time").into(),
+                        TemporalConversionError::System(code) => Diagnostic::error(
+                            SqlState::INTERNAL_ERROR, "date or time conversion failed")
+                            .with_log_detail(format!("temporal conversion failed with code {code}")).into(),
                     }
                 })?;
-                let (value, scale) = match decoded {
-                    TemporalValue::Valid { value, scale } => {
-                        (crate::TemporalLiteralValue::Encoded(value), scale)
-                    }
-                    TemporalValue::Invalid => {
-                        (crate::TemporalLiteralValue::Invalid((*text).into()), 0)
-                    }
-                };
                 let return_type = match kind {
                     TemporalKind::Date => LogicalType::DATE,
-                    TemporalKind::Time => LogicalType::time(scale as u64).expect("validated TIME"),
+                    TemporalKind::Time => LogicalType::time(scale.into()).ok_or_else(sql_error::unsupported)?,
                     TemporalKind::DateTime => {
-                        LogicalType::datetime(scale as u64).expect("validated DATETIME")
+                        LogicalType::datetime(scale.into()).ok_or_else(sql_error::unsupported)?
                     }
                 };
                 BoundExpr::TemporalLiteral(BoundTemporalLiteral {

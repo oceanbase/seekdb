@@ -378,3 +378,16 @@ fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -
         _ => VariableValue::Invalid,
     }
 }
+
+/// Capture once for this execution. Cached expressions never own a clock value.
+pub(crate) fn evaluation_context() -> scalar::EvalContext<'static> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let micros = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_micros() as i128,
+        Err(error) => -(error.duration().as_micros() as i128),
+    };
+    scalar::EvalContext {
+        statement_unix_micros: i64::try_from(micros).ok(),
+        ..Default::default()
+    }
+}

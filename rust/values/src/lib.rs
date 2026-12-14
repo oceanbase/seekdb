@@ -40,7 +40,7 @@ pub use batch::{
 pub use row::{Row, RowAccess, RowView};
 #[cfg(feature = "runtime")]
 pub use temporal::{
-    CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
+    Temporal, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS,
     TemporalInputs, TimestampTimeZone,
 };
 #[cfg(feature = "runtime")]
@@ -59,6 +59,7 @@ pub enum Error {
     TypeMismatch,
     FloatOutOfRange,
     InvalidTemporal,
+    TemporalOutOfRange,
     MissingStatementTimestamp,
     UnexpectedTimeZoneTransition,
 }

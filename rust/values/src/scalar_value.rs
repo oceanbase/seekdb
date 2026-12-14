@@ -15,7 +15,7 @@
 //! Self-contained SQL scalars. Frequently used declarations fit in the tag's
 //! padding. Large payloads and ordered label sets retain their own owners.
 
-use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarValueView, Temporal, Truth};
+use crate::{DecimalRef, Error, ScalarValueView, Temporal, Truth};
 use crate::decimal::Decimal;
 use charset::TextCollation;
 use types::{LogicalType, LogicalTypeId as Id, PhysicalType};
@@ -33,15 +33,7 @@ enum Repr {
     Float32(crate::scalar_value_view::FloatFormat, f32),
     Float64(crate::scalar_value_view::FloatFormat, f64),
     Bit(u8, u64),
-    Date(Option<i32>),
-    Year(u16),
-    CalendarDate(CalendarDate),
-    CalendarDateTime(u8, CalendarDateTime),
-    DateTime(u8, i64),
-    ZeroDateTime(u8),
-    Timestamp(u8, i64),
-    ZeroTimestamp(u8),
-    Time(u8, i64),
+    Temporal(Id, u8, i64),
     Enum(u16, LogicalType),
     Set(Arc<(LogicalType, u64)>),
     Decimal(Arc<(LogicalType, Decimal)>),
@@ -165,20 +157,9 @@ impl ScalarValue {
     }
 
     pub fn temporal_at(value: Temporal, precision: u8) -> Result<Self, Error> {
-        if precision > LogicalType::MAX_FRACTIONAL_SECONDS {
-            return Err(Error::TypeMismatch);
-        }
-        Ok(Self(match value {
-            Temporal::Date(v) => Repr::Date(v),
-            Temporal::CalendarDate(v) => Repr::CalendarDate(v),
-            Temporal::CalendarDateTime(v) => Repr::CalendarDateTime(precision, v),
-            Temporal::DateTime(None) => Repr::ZeroDateTime(precision),
-            Temporal::DateTime(Some(v)) => Repr::DateTime(precision, v),
-            Temporal::Timestamp(None) => Repr::ZeroTimestamp(precision),
-            Temporal::Timestamp(Some(v)) => Repr::Timestamp(precision, v),
-            Temporal::Time(v) => Repr::Time(precision, v),
-            Temporal::Year(v) => Repr::Year(v),
-        }))
+        value.check_precision(precision)?;
+        let precision = if matches!(value.id(), Id::Date | Id::Year) { 0 } else { precision };
+        Ok(Self(Repr::Temporal(value.id(), precision, value.encoded())))
     }
 
     pub fn binary(bytes: Arc<[u8]>) -> Self {
@@ -458,41 +439,9 @@ impl ScalarValue {
                 kind: TextKind::Varchar(*max_chars),
             },
             Repr::Long(pair) => V::from_bytes(&pair.0, &pair.1),
-            Repr::Date(v) => V::Temporal {
-                value: Temporal::Date(*v),
-                precision: 0,
-            },
-            Repr::Year(v) => V::Temporal {
-                value: Temporal::Year(*v),
-                precision: 0,
-            },
-            Repr::CalendarDate(v) => V::Temporal {
-                value: Temporal::CalendarDate(*v),
-                precision: 0,
-            },
-            Repr::CalendarDateTime(f, v) => V::Temporal {
-                value: Temporal::CalendarDateTime(*v),
-                precision: *f,
-            },
-            Repr::ZeroDateTime(f) => V::Temporal {
-                value: Temporal::DateTime(None),
-                precision: *f,
-            },
-            Repr::DateTime(f, v) => V::Temporal {
-                value: Temporal::DateTime(Some(*v)),
-                precision: *f,
-            },
-            Repr::ZeroTimestamp(f) => V::Temporal {
-                value: Temporal::Timestamp(None),
-                precision: *f,
-            },
-            Repr::Timestamp(f, v) => V::Temporal {
-                value: Temporal::Timestamp(Some(*v)),
-                precision: *f,
-            },
-            Repr::Time(f, v) => V::Temporal {
-                value: Temporal::Time(*v),
-                precision: *f,
+            Repr::Temporal(id, precision, encoded) => V::Temporal {
+                value: Temporal::validated(*id, *encoded),
+                precision: *precision,
             },
         }
     }

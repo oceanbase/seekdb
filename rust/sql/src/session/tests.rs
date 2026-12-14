@@ -249,3 +249,40 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     let output = crate::OutputError(io::ErrorKind::BrokenPipe.into());
     assert_eq!(crate::into_diagnostic(output.into()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
 }
+
+fn datetime_query(sql: &str) -> error::Result<Vec<ScalarValue>> {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    Ok(query(&mut session, sql)?.pop().unwrap())
+}
+
+#[test]
+fn datetime_cast_and_literal_share_the_pg_epoch() {
+    let values = datetime_query("SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME)").unwrap();
+    for (value, expected) in values.iter().zip([850_139_151_124_000, 850_139_151_123_000, 850_089_600_000_000]) {
+        assert_eq!(value.as_temporal().unwrap().unwrap().encoded(), expected);
+    }
+    assert_eq!(values.len(), 3);
+    assert_eq!(values[0].to_logical_type(), types::LogicalType::datetime(3).unwrap());
+}
+
+#[test]
+fn datetime_null_keeps_its_declared_precision() {
+    let values = datetime_query("SELECT CAST(NULL AS DATETIME(3))").unwrap();
+    assert_eq!(values, [ScalarValue::null(types::LogicalType::datetime(3).unwrap())]);
+}
+
+#[test]
+fn invalid_datetime_input_fails_in_binding_or_evaluation() {
+    for (sql, state) in [
+        ("SELECT CAST('0000-00-00' AS DATETIME)", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT CAST('2026-02-30' AS DATETIME)", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT TIMESTAMP '2026-02-30 00:00:00'", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT CAST('oops' AS DATETIME)", sql_error::SqlState::INVALID_DATETIME_FORMAT),
+    ] {
+        let error = datetime_query(sql).unwrap_err();
+        assert_eq!(crate::into_diagnostic(error).unwrap().state, state, "{sql}");
+    }
+}

@@ -431,7 +431,7 @@ impl Session {
                 parameters,
                 access,
                 Default::default(),
-                Default::default(),
+                crate::statement::evaluation_context(),
                 |mut batches| {
                     let limit = output_batch_size(plan);
                     while let Some(batch) = batches.next_columns(limit)? {

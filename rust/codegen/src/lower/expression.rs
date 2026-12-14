@@ -100,7 +100,6 @@ impl<'a> Lowering<'a> {
                     precision: return_type
                         .fractional_seconds_precision()
                         .ok_or(LoweringError::Unsupported)?,
-                    dates: scalar::DateRepresentation::Epoch,
                 }
             }
             BoundExpr::FromUnixTime {
@@ -119,26 +118,21 @@ impl<'a> Lowering<'a> {
                     .transpose()?,
                 decimal: (return_type.id() == LogicalTypeId::Decimal).then(|| return_type.clone()),
             },
-            BoundExpr::TemporalLiteral(literal)
-                if matches!(literal.kind, binding::bound::TemporalKind::DateTime) =>
-            {
-                let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
-                    return Err(LoweringError::Unsupported);
-                };
-                PhysicalExprKind::Constant(ScalarValue::temporal(scalar::Temporal::DateTime(Some(
-                    value,
-                ))))
+            BoundExpr::TemporalLiteral(literal) => {
+                let value = scalar::Temporal::from_pg_encoded(literal.return_type.id(), literal.value)
+                    .map_err(|_| LoweringError::Unsupported)?;
+                PhysicalExprKind::Constant(
+                    ScalarValue::temporal_at(value, literal.return_type.fractional_seconds_precision().unwrap_or(0))
+                        .map_err(|_| LoweringError::Unsupported)?
+                )
             }
             BoundExpr::Cast {
                 value,
                 output: binding::CastOutput::Known { return_type, .. },
-            } if return_type.id() == LogicalTypeId::DateTime => {
-                let precision = return_type
-                    .fractional_seconds_precision()
-                    .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::CastDateTime {
+            } if matches!(return_type.id(), LogicalTypeId::DateTime | LogicalTypeId::Date | LogicalTypeId::Time) => {
+                PhysicalExprKind::AssignTemporal {
                     input: self.expression(value)?,
-                    precision,
+                    target: return_type.clone(),
                 }
             }
             BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) => {

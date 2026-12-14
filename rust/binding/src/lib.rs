@@ -68,7 +68,7 @@ pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
 pub use temporal::{
-    BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
+    BoundTemporalLiteral, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
 
 pub use aggregate::{Aggregate, AggregateFunction};

@@ -174,6 +174,26 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            # Binding, execution, and extended-protocol parameters use the same checks.
+            for literal in ("DATE '2026-02-30'", "TIMESTAMP '2026-02-30 00:00:00'",
+                            "TIME '-01:00:00'", "TIME '24:00:00.000001'",
+                            "CAST('0000-00-00' AS DATETIME)", "CAST('2026-02-30' AS DATE)"):
+                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
+            expect_error(cursor, "SELECT CAST('oops' AS DATETIME) IS NULL", "22007")
+            query = "SELECT CAST(%s AS DATETIME) IS NULL"
+            for text, state in [("not-a-date", "22007"), ("2026-01-00", "22008")]:
+                try:
+                    cursor.execute(query, (text,), prepare=True)
+                except psycopg.Error as error:
+                    assert error.sqlstate == state, error
+                else:
+                    raise AssertionError(f"accepted invalid date {text}")
+            for text, expected in [("2000-01-01", 0), (None, 1)]:
+                cursor.execute(query, (text,), prepare=True)
+                assert cursor.fetchall() == [(expected,)]
+            cursor.execute("SELECT TIME '24:00:00' IS NULL, TIMESTAMP 'infinity' IS NULL,"
+                           " UNIX_TIMESTAMP(TIMESTAMP '1999-12-31 23:59:59')")
+            assert cursor.fetchall() == [(0, 0, 946684799)]
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)

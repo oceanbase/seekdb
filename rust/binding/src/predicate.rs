@@ -148,24 +148,10 @@ impl BindPredicate for BoundPredicate {
             }
             _ => None,
         };
-        let zero = column.filter(|column| column.not_null_for_read)
-            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.column_type.id()));
-        let Some(zero) = zero else {
-            return if column.is_some_and(|column| column.auto_increment) {
-                Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
-            } else {
-                Self::NullTest { operand, negated }
-            };
-        };
-        // Outer joins still need the ordinary null test for null-extended rows.
-        let null = Self::NullTest { operand: operand.clone(), negated: false };
-        let equal = Self::Compare {
-            operator: Comparison::Equal, comparison_type: crate::bound::ComparisonType::Value,
-            left: operand, right: BoundExpr::TemporalLiteral(zero),
-        };
-        Self::Logical {
-            operator: LogicalOperator::Or,
-            operands: vec![BoundExpr::Predicate(Box::new(null)), BoundExpr::Predicate(Box::new(equal))],
+        if column.is_some_and(|column| column.auto_increment) {
+            Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
+        } else {
+            Self::NullTest { operand, negated }
         }
     }
 

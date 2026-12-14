@@ -354,8 +354,8 @@ fn unsigned_and_floating_kernels_share_native_buffers_and_write_validity() {
 }
 
 #[test]
-fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
-    use crate::Temporal::*;
+fn typed_temporal_columns_keep_infinity_epoch_and_null_distinct_after_selection() {
+    use crate::Temporal;
 
     let precision = types::LogicalType::check_fractional_seconds(6).unwrap();
     let types = [
@@ -368,25 +368,25 @@ fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
     let mut writer = ColumnarBatchWriter::with_types(4, types.iter().map(Some));
     let rows = [
         [
-            Date(None),
-            DateTime(None),
-            Timestamp(None),
-            Time(-1),
-            Year(0),
+            Temporal::infinity(types[0].id(), true).unwrap(),
+            Temporal::infinity(types[1].id(), true).unwrap(),
+            Temporal::infinity(types[2].id(), false).unwrap(),
+            Temporal::time(86_400_000_000).unwrap(),
+            Temporal::year(0),
         ],
         [
-            Date(Some(0)),
-            DateTime(Some(0)),
-            Timestamp(Some(0)),
-            Time(0),
-            Year(1970),
+            Temporal::date(0).unwrap(),
+            Temporal::datetime(0).unwrap(),
+            Temporal::timestamp(0).unwrap(),
+            Temporal::time(0).unwrap(),
+            Temporal::year(1970),
         ],
         [
-            Date(Some(-1)),
-            DateTime(Some(-1)),
-            Timestamp(Some(1)),
-            Time(42),
-            Year(2026),
+            Temporal::date(-1).unwrap(),
+            Temporal::datetime(-1).unwrap(),
+            Temporal::timestamp(1).unwrap(),
+            Temporal::time(42).unwrap(),
+            Temporal::year(2026),
         ],
     ];
     for slot in 0..types.len() {
@@ -429,47 +429,23 @@ fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
 }
 
 #[test]
-fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
-    use crate::Temporal::*;
-    let dates = [
-        Date(None),
-        Date(Some(i32::MIN)),
-        CalendarDate(crate::CalendarDate {
-            year: 2026,
-            month: 0,
-            day: 3,
-        }),
-    ];
-    let mut writer = ColumnarBatchWriter::with_types(3, std::iter::once(Some(&LogicalType::DATE)));
-    for (i, value) in dates.into_iter().enumerate() {
-        writer
-            .column(0)
-            .unwrap()
-            .set(i, ScalarValue::temporal(value))
-            .unwrap();
+fn invalid_last_datetime_is_rejected_without_rebuilding_the_prefix() {
+    use crate::Temporal;
+    let t = LogicalType::datetime(3).unwrap();
+    let mut batch = ColumnarBatchWriter::with_types(1024, [Some(&t)].into_iter());
+    let out = batch.column(0).unwrap();
+    for i in 0..1023 {
+        if i == 1 { out.set_null(i).unwrap(); }
+        else { out.set(i, ScalarValue::temporal_at(Temporal::datetime(i as i64*1000).unwrap(), 3).unwrap()).unwrap(); }
     }
-    assert_eq!(
-        writer.finish().unwrap().into_rows(),
-        dates.map(|date| vec![ScalarValue::temporal(date)])
-    );
-    let rows = vec![
-        vec![
-            ScalarValue::null(ScalarValue::temporal(DateTime(None)).to_logical_type()),
-            ScalarValue::temporal(Timestamp(None)),
-        ],
-        vec![
-            ScalarValue::temporal(DateTime(None)),
-            ScalarValue::temporal(Timestamp(Some(i64::MIN))),
-        ],
-        vec![
-            ScalarValue::temporal(DateTime(Some(i64::MIN))),
-            ScalarValue::temporal(Timestamp(Some(1))),
-        ],
-    ];
-    assert_eq!(
-        ColumnarBatch::from_rows(rows.clone()).unwrap().into_rows(),
-        rows
-    );
+    assert!(out.set(1023, ScalarValue::temporal(Temporal::datetime(1).unwrap())).is_err());
+    let prefix = batch.finish_rows(1023).unwrap();
+    let v = prefix.column(0).unwrap();
+    assert_eq!(v.row_count(), 1023);
+    assert!(v.is_null(1).unwrap());
+    for i in [0,1022] {
+        assert_eq!(v.get_value(i).unwrap().as_temporal().unwrap().unwrap().encoded(), i as i64 * 1000);
+    }
 }
 
 #[test]
@@ -1075,17 +1051,17 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
         check(declaration, value);
     }
     for (declaration, value) in [
-        (LogicalType::YEAR, Temporal::Year(2020)),
-        (LogicalType::DATE, Temporal::Date(Some(0))),
+        (LogicalType::YEAR, Temporal::year(2020)),
+        (LogicalType::DATE, Temporal::date(0).unwrap()),
         (
             LogicalType::datetime(3).unwrap(),
-            Temporal::DateTime(Some(0)),
+            Temporal::datetime(0).unwrap(),
         ),
         (
             LogicalType::timestamp(3).unwrap(),
-            Temporal::Timestamp(Some(0)),
+            Temporal::timestamp(0).unwrap(),
         ),
-        (LogicalType::time(3).unwrap(), Temporal::Time(0)),
+        (LogicalType::time(3).unwrap(), Temporal::time(0).unwrap()),
     ] {
         check(declaration, ScalarValue::temporal_at(value, 3).unwrap());
     }

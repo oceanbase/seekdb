@@ -470,16 +470,10 @@ pub enum TemporalKind {
 }
 
 #[derive(Clone, PartialEq)]
-pub enum TemporalLiteralValue {
-    Encoded(i64),
-    ZeroDate,
-    Invalid(Box<[u8]>),
-}
-
-#[derive(Clone, PartialEq)]
 pub struct BoundTemporalLiteral {
     pub kind: TemporalKind,
-    pub value: TemporalLiteralValue,
+    /// Checked PG day or microsecond count supplied by the statement converter.
+    pub value: i64,
     pub return_type: LogicalType,
 }
 
@@ -568,35 +562,11 @@ impl CastOutput {
 }
 
 impl BoundTemporalLiteral {
-    pub fn zero_date(scalar: LogicalTypeId) -> Option<Self> {
-        let kind = match scalar {
-            LogicalTypeId::Date => TemporalKind::Date,
-            LogicalTypeId::DateTime => TemporalKind::DateTime,
-            _ => return None,
-        };
-        Some(Self {
-            kind,
-            value: TemporalLiteralValue::ZeroDate,
-            return_type: if scalar == LogicalTypeId::Date {
-                LogicalType::DATE
-            } else {
-                LogicalType::datetime(0)?
-            },
-        })
-    }
-
     pub fn string_length(&self) -> i32 {
         let length = match self.kind {
             TemporalKind::Date => return 10,
             TemporalKind::DateTime => 19,
-            TemporalKind::Time => {
-                let value = match self.value {
-                    TemporalLiteralValue::Encoded(value) => value,
-                    _ => 0,
-                };
-                let extra_hour_digit = value.unsigned_abs() >= 100 * 60 * 60 * 1_000_000;
-                8 + i32::from(value < 0) + i32::from(extra_hour_digit)
-            }
+            TemporalKind::Time => 8,
         };
         length + i32::from(self.scale()) + i32::from(self.scale() > 0)
     }

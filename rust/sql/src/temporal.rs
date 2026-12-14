@@ -13,36 +13,39 @@
 // limitations under the License.
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
-use values::{DateRepresentation, FractionalSecondsMode, Temporal};
+use types::LogicalTypeId;
+use values::Temporal;
 
 pub(super) struct NativeTemporalLiterals;
 
 impl TemporalConverter for NativeTemporalLiterals {
-    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
-        if !matches!(kind, TemporalKind::DateTime) {
-            return Err(TemporalConversionError::Unavailable);
-        }
-        let digits = text
-            .iter()
-            .position(|&byte| byte == b'.')
-            .map_or(0, |dot| text.len() - dot - 1);
-        let Some(precision) = types::LogicalType::check_fractional_seconds(digits as u64)
-        else {
-            return Ok(TemporalValue::Invalid);
+    fn convert(
+        &self,
+        kind: TemporalKind,
+        text: &[u8],
+    ) -> Result<TemporalValue, TemporalConversionError> {
+        let target = match kind {
+            TemporalKind::Date => LogicalTypeId::Date,
+            TemporalKind::Time => LogicalTypeId::Time,
+            TemporalKind::DateTime => LogicalTypeId::DateTime,
         };
-        let temporal = Temporal::parse_canonical_literal(
-            text,
-            types::LogicalTypeId::DateTime,
-            precision,
-            DateRepresentation::Epoch,
-            FractionalSecondsMode::Round,
-        );
-        Ok(match temporal {
-            Some(Temporal::DateTime(Some(value))) => TemporalValue::Valid {
-                value,
-                scale: i16::from(precision),
-            },
-            _ => TemporalValue::Invalid,
+        let scale = text.iter().position(|&c| c == b'.').map_or(0, |dot| {
+            text[dot + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count()
+                .min(6) as u8
+        });
+        let value =
+            Temporal::parse_canonical_literal(text, target, scale).map_err(
+                |error| match error {
+                    values::Error::TemporalOutOfRange => TemporalConversionError::OutOfRange,
+                    _ => TemporalConversionError::InvalidFormat,
+                },
+            )?;
+        Ok(TemporalValue {
+            value: value.encoded(),
+            scale,
         })
     }
 }
