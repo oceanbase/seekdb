@@ -15,7 +15,7 @@ import compliance
 import debug_symbols
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = ROOT / "rust/service/server/Cargo.toml"
+SERVER = ROOT / "rust/server/Cargo.toml"
 REGISTRY_PACKAGE = re.compile(r"registry\+.+#([a-zA-Z0-9_-]+)@([a-zA-Z0-9.+-]+)")
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 

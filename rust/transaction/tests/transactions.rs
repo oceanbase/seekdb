@@ -1,0 +1,717 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::{tempdir, TempDir};
+use transaction::{
+    BaseRow, ChangeCheckpoint, ChangePoll, ChangeStream, CommitProgress, Dml, EffectKind, Engine,
+    Error, InsertBase, Isolation, Mutation, Outcome, Recovery, RowData, SnapshotId, StorageEffect,
+    TabletId, Transaction,
+};
+use wal::{BaseInfo, RecoveryLog, Stream};
+
+fn new_wal() -> (TempDir, Stream) {
+    let dir = tempdir().unwrap();
+    let wal = Stream::create(dir.path(), BaseInfo::ORIGIN, 0).unwrap();
+    (dir, wal)
+}
+
+fn recover(wal: Stream) -> Engine {
+    let log = RecoveryLog::open(&wal).unwrap();
+    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    let end = log
+        .replay_from(recovery.required_wal_lsn(), |entry| {
+            recovery
+                .apply_record(entry.lsn, entry.scn, entry.payload)
+                .unwrap();
+            Ok::<_, wal::Error>(())
+        })
+        .unwrap();
+    recovery.seal(end).unwrap();
+    recovery.promote().unwrap()
+}
+
+fn new_engine() -> (TempDir, Engine) {
+    let (directory, wal) = new_wal();
+    (directory, recover(wal))
+}
+
+fn empty_base(rows: &[BaseRow]) -> InsertBase<'_> {
+    InsertBase {
+        upper_version: 0,
+        physical_after: 0,
+        physical_through: 0,
+        rows,
+    }
+}
+
+fn insert(
+    engine: &Engine,
+    tx: &Transaction,
+    tablet: TabletId,
+    rows: &[Mutation<'_>],
+) -> Result<(), Error> {
+    let stmt = engine.begin_statement(tx)?;
+    let result = engine.insert_statement_batch(
+        tx,
+        &stmt,
+        tablet,
+        rows,
+        empty_base(&vec![BaseRow::Absent; rows.len()]),
+    );
+    engine.end_statement(tx, &stmt, result.is_err())?;
+    result
+}
+
+fn write(
+    engine: &Engine,
+    tx: &Transaction,
+    tablet: TabletId,
+    rows: &[Mutation<'_>],
+) -> Result<(), Error> {
+    let stmt = engine.begin_statement(tx)?;
+    let result = engine.write_statement_batch(tx, &stmt, tablet, rows);
+    engine.end_statement(tx, &stmt, result.is_err())?;
+    result
+}
+
+#[test]
+fn statement_rolls_back_all_tablets_on_duplicate() {
+    let (dir, engine) = new_engine();
+    let table = TabletId(20);
+    let index = TabletId(21);
+    let row = Mutation::insert(b"id", b"record");
+    let index_row = Mutation::insert(b"unique", b"id");
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let abandoned = engine.begin_statement(&writer).unwrap();
+    let base = InsertBase {
+        upper_version: 0,
+        physical_after: 0,
+        physical_through: 0,
+        rows: &[BaseRow::Present],
+    };
+    engine
+        .insert_statement_batch(
+            &writer,
+            &abandoned,
+            table,
+            &[row],
+            empty_base(&[BaseRow::Absent]),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.insert_statement_batch(&writer, &abandoned, index, &[index_row], base),
+        Err(Error::DuplicateKey { row: 0 })
+    );
+    engine.end_statement(&writer, &abandoned, true).unwrap();
+    assert_eq!(
+        engine.insert_statement_batch(
+            &writer,
+            &abandoned,
+            table,
+            &[row],
+            empty_base(&[BaseRow::Absent])
+        ),
+        Err(Error::InvalidStatement)
+    );
+    let own = engine.snapshot(Some(&writer)).unwrap();
+    assert_eq!(
+        engine.reader().read_batch(&own, table, &[b"id"]).unwrap(),
+        vec![None]
+    );
+
+    let accepted = engine.begin_statement(&writer).unwrap();
+    engine
+        .insert_statement_batch(
+            &writer,
+            &accepted,
+            table,
+            &[row],
+            empty_base(&[BaseRow::Absent]),
+        )
+        .unwrap();
+    engine
+        .insert_statement_batch(
+            &writer,
+            &accepted,
+            index,
+            &[index_row],
+            empty_base(&[BaseRow::Absent]),
+        )
+        .unwrap();
+    engine.end_statement(&writer, &accepted, false).unwrap();
+    assert_eq!(
+        engine.insert_statement_batch(
+            &writer,
+            &accepted,
+            table,
+            &[row],
+            empty_base(&[BaseRow::Absent])
+        ),
+        Err(Error::InvalidStatement)
+    );
+    let before = engine.snapshot(None).unwrap();
+    engine.commit(&writer).unwrap();
+    for (tablet, key) in [(table, b"id".as_slice()), (index, b"unique".as_slice())] {
+        assert_eq!(
+            engine.reader().read_batch(&before, tablet, &[key]).unwrap(),
+            vec![None]
+        );
+    }
+    drop(engine);
+    let recovered = recover(Stream::open(dir.path()).unwrap());
+    let after = recovered.snapshot(None).unwrap();
+    assert_eq!(
+        recovered
+            .reader()
+            .read_batch(&after, table, &[b"id"])
+            .unwrap(),
+        vec![Some(b"record".to_vec())]
+    );
+    assert_eq!(
+        recovered
+            .reader()
+            .read_batch(&after, index, &[b"unique"])
+            .unwrap(),
+        vec![Some(b"id".to_vec())]
+    );
+}
+
+#[test]
+fn savepoint_undo_and_later_writes_survive_replay() {
+    let (dir, engine) = new_engine();
+    let tablet = TabletId(9);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let point = engine.savepoint(&writer).unwrap();
+    let statement = engine.begin_statement(&writer).unwrap();
+    engine
+        .write_statement_batch(
+            &writer,
+            &statement,
+            tablet,
+            &[Mutation::put(b"row", b"rolled back")],
+        )
+        .unwrap();
+    engine.end_statement(&writer, &statement, false).unwrap();
+    engine.rollback_to(&writer, &point).unwrap();
+    write(&engine, &writer, tablet, &[Mutation::put(b"row", b"kept")]).unwrap();
+    engine.commit(&writer).unwrap();
+    drop((writer, engine));
+
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(
+        view.reader().read_batch(&view, tablet, &[b"row"]).unwrap(),
+        [Some(b"kept".to_vec())]
+    );
+}
+
+#[test]
+fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
+    let (dir, engine) = new_engine();
+    let tablet = TabletId(7);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let engine = Arc::new(engine);
+    let expired = engine
+        .begin_for_client_until(Isolation::RepeatableRead, false, deadline, 0, true)
+        .unwrap();
+    insert(
+        &engine,
+        &expired,
+        tablet,
+        &[Mutation::insert(b"row", b"expired")],
+    )
+    .unwrap();
+
+    let committed = engine
+        .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
+        .unwrap();
+    insert(
+        &engine,
+        &committed,
+        tablet,
+        &[Mutation::insert(b"committed", b"kept")],
+    )
+    .unwrap();
+    let version = engine.commit(&committed).unwrap();
+
+    let with_effect = engine
+        .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
+        .unwrap();
+    let held = SnapshotId(NonZeroU64::new(41).unwrap());
+    engine
+        .stage_hold_snapshot(&with_effect, held, transaction::SnapshotPoint::Commit)
+        .unwrap();
+
+    let replacement = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let attempt = [Mutation::insert(b"row", b"replacement")];
+    assert_eq!(
+        insert(&engine, &replacement, tablet, &attempt),
+        Err(Error::Conflict)
+    );
+    let statement = engine.begin_statement(&replacement).unwrap();
+    let release = engine
+        .watch_statement_write_blocker(&replacement, &statement, tablet, &[b"row"])
+        .unwrap()
+        .unwrap();
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    while !release.is_ready() {
+        assert!(
+            Instant::now() < wait_deadline,
+            "expired transaction still holds the row"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    engine
+        .end_statement(&replacement, &statement, false)
+        .unwrap();
+    // The owner has not called any operation since staging its writes.
+    assert_eq!(engine.transaction_outcome(&expired), Ok(Outcome::Aborted));
+    assert_eq!(engine.commit(&expired), Err(Error::TimedOut));
+    assert!(engine.abort(&expired).is_ok());
+    assert_eq!(
+        engine.transaction_outcome(&committed),
+        Ok(Outcome::Committed { version })
+    );
+    assert!(matches!(
+        engine.commit_with_storage(&with_effect),
+        Err(Error::TimedOut)
+    ));
+    assert!(engine.open_held_snapshot(held).unwrap().is_none());
+
+    let reader = engine
+        .begin_for_client_until(Isolation::ReadCommitted, true, deadline, 0, true)
+        .unwrap();
+    assert!(matches!(
+        engine.snapshot(Some(&reader)),
+        Err(Error::TimedOut)
+    ));
+    assert_eq!(engine.transaction_outcome(&reader), Ok(Outcome::Aborted));
+    insert(&engine, &replacement, tablet, &attempt).unwrap();
+    engine.commit(&replacement).unwrap();
+
+    drop(engine);
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let snapshot = engine.snapshot(None).unwrap();
+    let rows = engine
+        .reader()
+        .read_batch(&snapshot, tablet, &[b"row", b"committed"])
+        .unwrap();
+    assert_eq!(rows[0], Some(b"replacement".to_vec()));
+    assert_eq!(rows[1], Some(b"kept".to_vec()));
+    assert!(engine.open_held_snapshot(held).unwrap().is_none());
+}
+
+#[test]
+fn net_changes_keep_transaction_boundaries_and_original_before_images() {
+    let (directory, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(50);
+    let other = TabletId(51);
+    let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    insert(
+        &engine,
+        &seed,
+        tablet,
+        &[
+            Mutation::insert(b"edit", b"original"),
+            Mutation::insert(b"remove", b"old"),
+            Mutation::insert(b"replace", b"first"),
+        ],
+    )
+    .unwrap();
+    engine.commit(&seed).unwrap();
+    let cutoff = wal.applied_tail().unwrap().curr_lsn;
+    let start = ChangeCheckpoint {
+        replay_lsn: cutoff,
+        delivered_through_lsn: cutoff,
+        catalog_version: 0,
+    };
+
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    insert(
+        &engine,
+        &tx,
+        tablet,
+        &[
+            Mutation::insert(b"new", b"first"),
+            Mutation::insert(b"temporary", b"transient"),
+        ],
+    )
+    .unwrap();
+    write(
+        &engine,
+        &tx,
+        tablet,
+        &[
+            Mutation::update(b"edit", b"intermediate", b"original"),
+            Mutation::update(b"new", b"final new", b"first"),
+            Mutation::update(b"remove", b"transient", b"old"),
+            Mutation::delete_row(b"replace", Some(b"key"), b"first"),
+            Mutation::delete_row(b"temporary", None, b"transient"),
+            Mutation::put(b"untyped", b"unknown before-image"),
+        ],
+    )
+    .unwrap();
+    insert(
+        &engine,
+        &tx,
+        tablet,
+        &[Mutation::insert(b"replace", b"last")],
+    )
+    .unwrap();
+    engine.savepoint_named(&tx, b"discard").unwrap();
+    write(
+        &engine,
+        &tx,
+        tablet,
+        &[Mutation::update(b"edit", b"rolled back", b"intermediate")],
+    )
+    .unwrap();
+    engine.rollback_to_named(&tx, b"discard").unwrap();
+    write(
+        &engine,
+        &tx,
+        tablet,
+        &[
+            Mutation::update(b"edit", b"last", b"intermediate"),
+            Mutation::delete_row(b"remove", Some(b"physical key"), b"transient"),
+            Mutation::update(b"untyped", b"last", b"unknown before-image"),
+        ],
+    )
+    .unwrap();
+    insert(
+        &engine,
+        &tx,
+        other,
+        &[Mutation::insert(b"edit", b"other tablet")],
+    )
+    .unwrap();
+    let version = engine.commit(&tx).unwrap();
+    drop((engine, wal));
+
+    let wal = Stream::open(directory.path()).unwrap();
+    let mut stream = ChangeStream::open(wal, start).unwrap();
+    let budget = NonZeroUsize::new(128).unwrap();
+    let ChangePoll::Ready(commit) = stream.poll(u64::MAX, budget).unwrap() else {
+        panic!("missing committed changes");
+    };
+    assert_eq!(commit.version, version);
+    let changes = stream.dispatch_commit(commit).unwrap();
+    let net: Vec<_> = changes.net_changes().unwrap().collect();
+    assert_eq!(net, changes.net_changes().unwrap().collect::<Vec<_>>());
+    let output: Vec<_> = net
+        .into_iter()
+        .map(|(tablet, row)| (tablet, row.key, row.dml, row.data))
+        .collect();
+    assert_eq!(
+        output,
+        vec![
+            (
+                tablet,
+                b"edit".to_vec(),
+                Some(Dml::Update {
+                    before: b"original".to_vec()
+                }),
+                RowData::Value(b"last".to_vec())
+            ),
+            (
+                tablet,
+                b"new".to_vec(),
+                Some(Dml::Insert),
+                RowData::Value(b"final new".to_vec())
+            ),
+            (
+                tablet,
+                b"remove".to_vec(),
+                Some(Dml::Delete {
+                    before: b"old".to_vec()
+                }),
+                RowData::Delete(Some(b"physical key".to_vec()))
+            ),
+            (
+                tablet,
+                b"replace".to_vec(),
+                Some(Dml::Update {
+                    before: b"first".to_vec()
+                }),
+                RowData::Value(b"last".to_vec())
+            ),
+            (
+                tablet,
+                b"untyped".to_vec(),
+                None,
+                RowData::Value(b"last".to_vec())
+            ),
+            (
+                other,
+                b"edit".to_vec(),
+                Some(Dml::Insert),
+                RowData::Value(b"other tablet".to_vec())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn change_stream_reopens_after_an_acknowledged_commit_with_an_older_writer() {
+    let (directory, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let source = TabletId(60);
+    let destination = TabletId(61);
+    let initial = ChangeCheckpoint::default();
+    let mut stream = ChangeStream::open(wal.clone(), initial).unwrap();
+    let budget = NonZeroUsize::new(128).unwrap();
+    let poll_commit = |stream: &mut ChangeStream| {
+        let ChangePoll::Ready(commit) = stream.poll(u64::MAX, budget).unwrap() else {
+            panic!("expected a commit");
+        };
+        commit
+    };
+    let write = |engine: &Engine, tablet, key: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        insert(engine, &tx, tablet, &[Mutation::insert(key, key)]).unwrap();
+        tx
+    };
+    let first = write(&engine, source, b"first");
+    // Keep the second writer's redo in the WAL while the first writer commits.
+    engine.set_memory_budget(0);
+    let late = write(&engine, source, b"late");
+    let first_version = engine.commit(&first).unwrap();
+
+    let commit = poll_commit(&mut stream);
+    assert_eq!(commit.version, first_version);
+    assert_eq!(
+        stream.touched_tablets().unwrap().collect::<Vec<_>>(),
+        [source]
+    );
+    let lease = stream.dispatch_commit(commit).unwrap();
+
+    assert_eq!(poll_commit(&mut stream), commit);
+    let checkpoint = stream.checkpoint_after_batch(commit).unwrap();
+    assert!(checkpoint.covers_only(&lease));
+    let mut parallel = ChangeStream::open(wal.clone(), initial).unwrap();
+    let same = poll_commit(&mut parallel);
+    assert_eq!(commit, same);
+    assert!(!checkpoint.covers_only(&parallel.dispatch_commit(same).unwrap()));
+    drop(parallel);
+    assert!(checkpoint.position().replay_lsn < checkpoint.position().delivered_through_lsn);
+
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&tx).unwrap();
+    for (_, row) in lease.net_changes().unwrap() {
+        let RowData::Value(value) = row.data else {
+            panic!("expected a row value");
+        };
+        engine
+            .insert_statement_batch(
+                &tx,
+                &statement,
+                destination,
+                &[Mutation::insert(&row.key, &value)],
+                empty_base(&[BaseRow::Absent]),
+            )
+            .unwrap();
+    }
+    engine.end_statement(&tx, &statement, false).unwrap();
+    let destination_version = engine.commit(&tx).unwrap();
+    stream.acknowledge_batch(&checkpoint).unwrap();
+    assert_eq!(stream.skip(commit), Err(Error::InvalidHandle));
+    let stored = checkpoint.position();
+    let late_version = engine.commit(&late).unwrap();
+    drop((checkpoint, lease, stream, engine, wal));
+
+    let wal = Stream::open(directory.path()).unwrap();
+    let engine = recover(wal.clone());
+    let mut resumed = ChangeStream::open(wal, stored).unwrap();
+    assert_eq!(
+        engine
+            .reader()
+            .read_batch(&engine.snapshot(None).unwrap(), destination, &[b"first"])
+            .unwrap(),
+        vec![Some(b"first".to_vec())],
+    );
+
+    let self_write = poll_commit(&mut resumed);
+    assert_eq!(self_write.version, destination_version);
+    assert_eq!(
+        resumed.touched_tablets().unwrap().collect::<Vec<_>>(),
+        [destination],
+    );
+    resumed.skip(self_write).unwrap();
+    let discovered_late = poll_commit(&mut resumed);
+    assert_eq!(discovered_late.version, late_version);
+    let late_rows = resumed.dispatch_commit(discovered_late).unwrap();
+    assert_eq!(
+        late_rows.net_changes().unwrap().next().unwrap().1.key,
+        b"late"
+    );
+}
+
+#[test]
+fn change_stream_recovers_the_catalog_at_the_delivery_boundary() {
+    use std::num::NonZeroU64;
+
+    let (directory, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tablet = TabletId(73);
+    let publish_catalog = |version| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        engine
+            .stage_storage_effect(
+                &tx,
+                StorageEffect {
+                    kind: EffectKind::DdlSignal,
+                    payload: &u64::to_be_bytes(version),
+                },
+            )
+            .unwrap();
+        let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+            panic!("expected an effect receipt");
+        };
+        receipt.publish().unwrap()
+    };
+    publish_catalog(100);
+
+    let cutoff = wal.applied_tail().unwrap().curr_lsn;
+    let mut stream = ChangeStream::open(
+        wal.clone(),
+        ChangeCheckpoint {
+            replay_lsn: cutoff,
+            delivered_through_lsn: cutoff,
+            catalog_version: 100,
+        },
+    )
+    .unwrap();
+    let budget = NonZeroUsize::new(32).unwrap();
+    let poll_commit = |stream: &mut ChangeStream| {
+        let ChangePoll::Ready(commit) = stream.poll(u64::MAX, budget).unwrap() else {
+            panic!("expected a commit");
+        };
+        commit
+    };
+    let row = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    insert(&engine, &row, tablet, &[Mutation::insert(b"row", b"first")]).unwrap();
+    let first_version = engine.commit(&row).unwrap();
+    let ddl_version = publish_catalog(200);
+
+    let first = poll_commit(&mut stream);
+    assert_eq!(first.version, first_version);
+    let first_lease = stream.dispatch_commit(first).unwrap();
+    let before_ddl = stream.checkpoint_after_batch(first).unwrap();
+    let position = before_ddl.position();
+    assert_eq!(position.catalog_version, 100);
+    assert_eq!(poll_commit(&mut stream), first);
+
+    stream.acknowledge_batch(&before_ddl).unwrap();
+    drop((before_ddl, first_lease, stream, engine, wal));
+
+    let wal = Stream::open(directory.path()).unwrap();
+    let mut resumed = ChangeStream::open(wal, position).unwrap();
+    assert_eq!(resumed.catalog_version().map(NonZeroU64::get), Some(100));
+    let ddl = poll_commit(&mut resumed);
+    assert_eq!(ddl.version, ddl_version);
+    assert_eq!(resumed.catalog_version().map(NonZeroU64::get), Some(200));
+    resumed.skip(ddl).unwrap();
+    assert_eq!(resumed.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
+}
+
+#[test]
+fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_view() {
+    for isolation in [Isolation::ReadCommitted, Isolation::RepeatableRead] {
+        let (_dir, engine) = new_engine();
+        let tablet = TabletId(1);
+        let update = |value: &[u8]| {
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            write(&engine, &tx, tablet, &[Mutation::put(b"k", value)]).unwrap();
+            engine.commit(&tx).unwrap();
+        };
+        update(b"initial");
+        let reader = engine.begin(isolation, false).unwrap();
+        let first = engine.begin_statement(&reader).unwrap();
+        let get = |statement| {
+            let snapshot = engine.statement_snapshot(statement).unwrap();
+            engine
+                .reader()
+                .read_batch(&snapshot, tablet, &[b"k"])
+                .unwrap()
+                .pop()
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(get(&first), b"initial");
+        update(b"new");
+        assert!(matches!(
+            engine.watch_statement_write_blocker(&reader, &first, tablet, &[b"k"]),
+            Err(Error::StaleWrite)
+        ));
+        assert_eq!(get(&first), b"initial");
+        assert_eq!(
+            engine.write_statement_batch(&reader, &first, tablet, &[Mutation::delete(b"k")]),
+            Err(Error::StaleWrite)
+        );
+        engine.end_statement(&reader, &first, true).unwrap();
+        let next = engine.begin_statement(&reader).unwrap();
+        let expected: &[u8] = match isolation {
+            Isolation::ReadCommitted => b"new",
+            Isolation::RepeatableRead => b"initial",
+        };
+        assert_eq!(get(&next), expected);
+        engine.end_statement(&reader, &next, false).unwrap();
+        engine.abort(&reader).unwrap();
+    }
+}
+
+#[test]
+fn closing_a_lock_cycle_releases_the_surviving_writer() {
+    let (dir, engine) = new_engine();
+    let table = TabletId(1);
+    let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let second = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &first, table, &[Mutation::put(b"a", b"first")]).unwrap();
+    write(&engine, &second, table, &[Mutation::put(b"b", b"second")]).unwrap();
+    let a = engine.begin_statement(&first).unwrap();
+    let b = engine.begin_statement(&second).unwrap();
+    let waiting = engine
+        .watch_statement_write_blocker(&first, &a, table, &[b"b"])
+        .unwrap()
+        .unwrap();
+    assert!(!waiting.is_ready());
+    assert!(matches!(
+        engine.watch_statement_write_blocker(&second, &b, table, &[b"a"]),
+        Err(Error::Deadlock)
+    ));
+    assert!(waiting.is_ready());
+    assert_eq!(engine.transaction_outcome(&second), Ok(Outcome::Aborted));
+    engine
+        .write_statement_batch(&first, &a, table, &[Mutation::put(b"b", b"winner")])
+        .unwrap();
+    engine.end_statement(&first, &a, false).unwrap();
+    engine.commit(&first).unwrap();
+    drop((waiting, a, b, first, second, engine));
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    assert_eq!(
+        engine
+            .reader()
+            .read_batch(&engine.snapshot(None).unwrap(), table, &[b"a", b"b"])
+            .unwrap(),
+        [Some(b"first".to_vec()), Some(b"winner".to_vec())]
+    );
+}

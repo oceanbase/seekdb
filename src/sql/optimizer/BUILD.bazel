@@ -44,7 +44,7 @@ cc_library(
     includes = ["../.."],
     hdrs = _OPTIMIZER_PUBLIC_ROOTS,
     textual_hdrs = _OPTIMIZER_INTERFACE_CLOSURE,
-    deps = ["//rust:config_headers"],
+    deps = ["//rust/legacy:config_headers"],
     tags = ["manual"],
     visibility = ["//src/sql:__subpackages__"],
 )
@@ -53,7 +53,7 @@ cc_library(
     name = "optimizer_internal_headers",
     includes = ["../.."],
     hdrs = _OPTIMIZER_PRIVATE_HEADERS,
-    deps = ["//rust:config_headers"],
+    deps = ["//rust/legacy:config_headers"],
     tags = ["manual"],
     visibility = ["//src/sql:__subpackages__"],
 )
@@ -79,9 +79,9 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_textual_optimizer_map_inputs",
         ":optimizer_internal_headers",
-        "//rust:fulltext_headers",
-        "//rust:config_headers",
-        "//rust:pl_runtime_headers",
+        "//rust/legacy:fulltext_headers",
+        "//rust/legacy:config_headers",
+        "//rust/legacy:pl_runtime_headers",
         "//src/data_plane:optimizer_storage_service",
         "//src/data_plane:parallel_range_task_planner",
         "//src/sql:sql_runtime_internal_headers",

@@ -1,0 +1,16 @@
+[package]
+name = "file-io"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Owned file operations and platform I/O backends"
+
+[package.metadata.architecture]
+layer = 0
+
+[dependencies]
+tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization"] }

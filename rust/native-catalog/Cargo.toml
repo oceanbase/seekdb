@@ -1,0 +1,12 @@
+[package]
+name = "native-catalog"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 30
+
+[dependencies]
+engine = { workspace = true }
+catalog-metadata = { workspace = true }

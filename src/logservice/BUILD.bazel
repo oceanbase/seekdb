@@ -52,9 +52,9 @@ grouped_unity_cc_library(
     public_hdrs = _PUBLIC_HDRS,
     private_hdrs = _PRIVATE_HDRS,
     deps = [
-        "//rust:file_io_headers",
-        "//rust:storage_io_headers",
-        "//rust:wal_headers",
+        "//rust/legacy:file_io_headers",
+        "//rust/legacy:storage_io_headers",
+        "//rust/legacy:wal_headers",
         "//src/share:local_storage_interface",
         ":append_callback_interface",
         "//src/share:log_protocol",

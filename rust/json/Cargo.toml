@@ -1,0 +1,14 @@
+[package]
+name = "json"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 0
+
+[dependencies]
+memchr = "=2.8.3"
+ryu = "=1.0.23"
+serde = "=1.0.229"
+serde_json = { version = "=1.0.151", features = ["unbounded_depth"] }

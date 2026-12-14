@@ -1,0 +1,14 @@
+[package]
+name = "local"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 30
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+kv = { workspace = true }
