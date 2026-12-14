@@ -345,7 +345,7 @@ fn index_rows<'a, R: IndexReader>(
             return Ok(None);
         };
         let ScalarValueView::Signed { value: key, .. } = entry.value(1).map_err(Error::from)? else {
-            return Err(R::INVALID_ROW);
+            return Err(R::invalid_row());
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
         if let Some(base) = point.advance()? {
@@ -434,7 +434,7 @@ fn scan<R: StatementReader>(
                             .map_err(R::Error::from)
                     }))
                 },
-                R::WORKER_UNAVAILABLE,
+                R::worker_unavailable,
                 |rows| send_rows(rows, run),
             )
         }

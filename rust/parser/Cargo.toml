@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 20
-
 [dependencies]
 peg = "=0.8.6"
 types = { workspace = true, features = ["logical"] }

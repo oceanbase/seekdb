@@ -30,21 +30,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use engine::{Snapshot, TabletId, Transaction};
 
-use crate::session::QueryError;
 use native_catalog::Catalog;
-
-impl From<crate::RowStoreError> for QueryError {
-    fn from(error: crate::RowStoreError) -> Self {
-        match error {
-            crate::RowStoreError::Unsupported => Self::Unsupported,
-            crate::RowStoreError::InvalidRow => Self::InvalidRow,
-            crate::RowStoreError::RowTooLarge => Self::RowTooLarge,
-            crate::RowStoreError::Tablet(error) => Self::tablet(error),
-            crate::RowStoreError::Transaction(error) => Self::Transaction(error),
-            crate::RowStoreError::RowConflict(release) => Self::RowConflict(release),
-        }
-    }
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RelationDependency {
@@ -63,10 +49,10 @@ pub(crate) struct Access<'a> {
 pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
-) -> Result<native_catalog::TableName<'a>, QueryError> {
+) -> error::Result<native_catalog::TableName<'a>> {
     let qualifier = source.database;
     if qualifier.is_some_and(crate::system_view::reserved_schema) {
-        return Err(QueryError::UnknownTable);
+        return Err(crate::diagnostic::unknown_table());
     }
     Ok(native_catalog::TableName {
         database: std::str::from_utf8(
@@ -74,8 +60,8 @@ pub(crate) fn table_name<'a>(
                 .filter(|schema| !schema.eq_ignore_ascii_case(b"public"))
                 .unwrap_or(selected),
         )
-        .map_err(|_| QueryError::Syntax)?,
-        table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
+        .map_err(|_| sql_error::syntax())?,
+        table: std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?,
     })
 }
 
@@ -83,7 +69,7 @@ impl Access<'_> {
     pub(crate) fn check_dependencies(
         &self,
         dependencies: &[RelationDependency],
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         for dependency in dependencies {
             let name = native_catalog::TableName {
                 database: &dependency.database,
@@ -93,20 +79,22 @@ impl Access<'_> {
             match table {
                 Ok(Some(table)) if table.id == dependency.id => {}
                 Ok(_) | Err(native_catalog::Error::DatabaseNotFound) => {
-                    return Err(QueryError::ChangedRelation);
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED, "cached statement references a changed relation").into());
                 }
-                Err(error) => return Err(QueryError::catalog(error)),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
     }
 
-    pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
+    pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Table> {
         let name = table_name(self.database, source)?;
         let table = Catalog::new(self.instance.engine())
-            .find_table(&self.snapshot, name)
-            .map_err(QueryError::catalog)?
-            .ok_or(QueryError::UnknownTable)?;
+            .find_table(&self.snapshot, name)?
+            .ok_or_else(|| sql_error::Diagnostic::error(
+                sql_error::SqlState::UNDEFINED_TABLE,
+                format!("relation \"{}\" does not exist", name.table),
+            ))?;
         if let Some(dependencies) = self.dependencies {
             let dependency = RelationDependency {
                 database: name.database.into(),
@@ -118,13 +106,13 @@ impl Access<'_> {
                 dependencies.push(dependency);
             }
         }
-        Ok(Table::new(table)?)
+        Ok(Table::new(name.table, table)?)
     }
 
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
-    ) -> Result<WriteTable<Table>, QueryError> {
+    ) -> error::Result<WriteTable<Table>> {
         let table = self.table(source)?;
         let columns = table
             .columns()
@@ -153,15 +141,12 @@ impl ReadCatalog for Access<'_> {
     type Metadata = Table;
     type Table = Table;
     type Index = TabletId;
-    type Error = QueryError;
 
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Table>, crate::StatementError<QueryError>> {
-        let table = self
-            .table(source)
-            .map_err(crate::StatementError::Catalog)?;
+    ) -> error::Result<ReadTable<Table>> {
+        let table = self.table(source)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
@@ -174,14 +159,14 @@ impl ReadCatalog for Access<'_> {
         })
     }
 
-    fn authorize_select(&mut self, table: Table) -> Result<Table, QueryError> {
+    fn authorize_select(&mut self, table: Table) -> error::Result<Table> {
         Ok(table)
     }
 
-    fn require_base_storage(&mut self, _: &Table) -> Result<(), QueryError> {
+    fn require_base_storage(&mut self, _: &Table) -> error::Result<()> {
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &Table) -> Result<Vec<FulltextIndex>, QueryError> {
+    fn fulltext_indexes(&mut self, _: &Table) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
     fn find_index<V>(
@@ -190,7 +175,7 @@ impl ReadCatalog for Access<'_> {
         _: u64,
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64) -> Option<V>,
-    ) -> Result<Option<(TabletId, V)>, QueryError> {
+    ) -> error::Result<Option<(TabletId, V)>> {
         Ok(table
             .indexes()
             .iter()
@@ -202,7 +187,7 @@ impl ReadCatalog for Access<'_> {
 fn scan(
     table: &PinnedTable,
     selection: ScanBounds,
-) -> Result<crate::RowCursor<'_>, QueryError> {
+) -> error::Result<crate::RowCursor<'_>> {
     let (first, last) = match selection {
         ScanBounds::Full => (None, None),
         ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
@@ -214,9 +199,9 @@ fn scan(
 pub(crate) struct QueryCursor<'a>(crate::RowCursor<'a>);
 
 impl Cursor for QueryCursor<'_> {
-    type Error = QueryError;
+    type Error = error::Error;
 
-    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, QueryError> {
+    fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         Ok(self.0.advance()?)
     }
 
@@ -224,14 +209,14 @@ impl Cursor for QueryCursor<'_> {
         &mut self,
         output: &mut values::ColumnarBatchWriter,
         row_index: usize,
-    ) -> Result<bool, QueryError> {
+    ) -> error::Result<bool> {
         Ok(self.0.advance_into(output, row_index)?)
     }
 }
 
 impl ReadTypes for Access<'_> {
     type Table = Table;
-    type Error = QueryError;
+    type Error = error::Error;
 }
 
 impl ScanReader for Access<'_> {
@@ -241,11 +226,11 @@ impl ScanReader for Access<'_> {
     where
         Self: 'a;
 
-    fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
+    fn prepare(&self, table: &Table) -> error::Result<PinnedTable> {
         Ok(self.instance.pin(&self.snapshot, table)?)
     }
 
-    fn prepare_selected(&self, table: &Table, slots: &[usize]) -> Result<PinnedTable, QueryError> {
+    fn prepare_selected(&self, table: &Table, slots: &[usize]) -> error::Result<PinnedTable> {
         Ok(self.instance.pin_selected(&self.snapshot, table, Some(slots))?)
     }
 
@@ -253,23 +238,23 @@ impl ScanReader for Access<'_> {
         &'a self,
         table: &'a PinnedTable,
         selection: ScanBounds,
-    ) -> Result<QueryCursor<'a>, QueryError> {
+    ) -> error::Result<QueryCursor<'a>> {
         Ok(QueryCursor(scan(table, selection)?))
     }
 }
 
 impl IndexReader for Access<'_> {
     type Index = TabletId;
-    const INVALID_ROW: QueryError = QueryError::InvalidRow;
+    fn invalid_row() -> error::Error { sql_error::invalid_row() }
 
     fn lookup<'a>(
         &'a self,
         table: &'a PinnedTable,
         index: &'a TabletId,
         value: &ScalarValue,
-    ) -> Result<QueryCursor<'a>, QueryError> {
+    ) -> error::Result<QueryCursor<'a>> {
         let values::ScalarValueView::Signed { value, .. } = value.view() else {
-            return Err(QueryError::Unsupported);
+            return Err(sql_error::unsupported());
         };
         Ok(QueryCursor(table.lookup(*index, value)?))
     }
@@ -280,8 +265,8 @@ impl AnnReader for Access<'_> {
         &self,
         _: &Table,
         _: &AnnSearch,
-    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = QueryError>), QueryError> {
-        Err::<(Vec<u64>, NoIndex), _>(QueryError::Unsupported)
+    ) -> error::Result<(Vec<u64>, impl CandidateLookup<Error = error::Error>)> {
+        Err::<(Vec<u64>, NoIndex), _>(sql_error::unsupported())
     }
 }
 
@@ -290,13 +275,13 @@ impl FulltextReader for Access<'_> {
         &self,
         _: &Table,
         _: &FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
-        Err::<NoIndex, _>(QueryError::Unsupported)
+    ) -> error::Result<impl FulltextSource<Error = error::Error>> {
+        Err::<NoIndex, _>(sql_error::unsupported())
     }
 }
 
 impl PartitionedReader for Access<'_> {
-    const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
+    fn worker_unavailable() -> error::Error { sql_error::unsupported() }
 
     fn layout(storage: &PinnedTable) -> &RowLayout {
         storage.table().layout()
@@ -304,27 +289,27 @@ impl PartitionedReader for Access<'_> {
     fn snapshot<'a>(
         &'a self,
         _: &'a PinnedTable,
-    ) -> Result<impl PartitionReader<Error = QueryError> + 'a, QueryError> {
-        Err::<NoIndex, _>(QueryError::Unsupported)
+    ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
+        Err::<NoIndex, _>(sql_error::unsupported())
     }
 }
 
 impl PartitionReader for NoIndex {
-    type Error = QueryError;
+    type Error = error::Error;
     fn open(
         &self,
         _: RangeInclusive<i64>,
-    ) -> Result<impl Cursor<Error = QueryError> + '_, QueryError> {
-        Err::<QueryCursor<'_>, _>(QueryError::Unsupported)
+    ) -> error::Result<impl Cursor<Error = error::Error> + '_> {
+        Err::<QueryCursor<'_>, _>(sql_error::unsupported())
     }
 }
 
 pub(crate) struct NoIndex;
 
 impl CandidateLookup for NoIndex {
-    type Error = QueryError;
-    fn lookup(&mut self, _: u64) -> Result<Option<ScalarValue>, QueryError> {
-        Err(QueryError::Unsupported)
+    type Error = error::Error;
+    fn lookup(&mut self, _: u64) -> error::Result<Option<ScalarValue>> {
+        Err(sql_error::unsupported())
     }
 }
 
@@ -346,15 +331,15 @@ impl Source for NoIndex {
 }
 
 impl FulltextSource for NoIndex {
-    type Error = QueryError;
+    type Error = error::Error;
     fn terms(&self) -> usize {
         0
     }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<ScalarValue>, QueryError> {
-        Err(QueryError::Unsupported)
+    fn lookup_document(&mut self, _: DocId) -> error::Result<Option<ScalarValue>> {
+        Err(sql_error::unsupported())
     }
-    fn rank_error(&self, _: RankError) -> QueryError {
-        QueryError::Unsupported
+    fn rank_error(&self, _: RankError) -> error::Error {
+        sql_error::unsupported()
     }
 }
 
@@ -367,7 +352,7 @@ pub(crate) struct Writer<'a> {
 impl StatementWriter for Writer<'_> {
     type Storage = PinnedTable;
     type Row<'row> = Row;
-    type Error = QueryError;
+    type Error = error::Error;
     fn layout(storage: &PinnedTable) -> &RowLayout {
         storage.table().layout()
     }
@@ -379,8 +364,8 @@ impl StatementWriter for Writer<'_> {
         &mut self,
         storage: &PinnedTable,
         selection: ScanBounds,
-        mut consume: impl FnMut(Self::Row<'_>) -> Result<(), QueryError>,
-    ) -> Result<(), QueryError> {
+        mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
+    ) -> error::Result<()> {
         let mut rows = scan(storage, selection)?;
         while let Some(row) = rows.advance()? {
             consume(row)?;
@@ -388,13 +373,13 @@ impl StatementWriter for Writer<'_> {
         Ok(())
     }
 
-    fn insert(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> Result<(), QueryError> {
-        Ok(self
-            .instance
-            .insert(self.tx, self.statement, storage.table(), row)?)
+    fn insert(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> error::Result<()> {
+        self.instance
+            .insert(self.tx, self.statement, storage.table(), row)
+            .map_err(|error| crate::diagnostic::write_failure(error, storage.table(), row))
     }
 
-    fn delete(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> Result<(), QueryError> {
+    fn delete(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> error::Result<()> {
         Ok(self
             .instance
             .delete(self.tx, self.statement, storage.table(), row)?)
@@ -406,9 +391,9 @@ impl StatementWriter for Writer<'_> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-    ) -> Result<(), QueryError> {
-        Ok(self
-            .instance
-            .update(self.tx, self.statement, storage.table(), before, after, assigned)?)
+    ) -> error::Result<()> {
+        self.instance
+            .update(self.tx, self.statement, storage.table(), before, after, assigned)
+            .map_err(|error| crate::diagnostic::write_failure(error, storage.table(), after))
     }
 }

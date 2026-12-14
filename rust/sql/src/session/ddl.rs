@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
@@ -23,7 +24,7 @@ use engine::{Isolation, TabletId, Transaction};
 use crate::rows::{table_name, Access};
 use charset::TextCollation;
 
-use super::{QueryError, Session};
+use super::{Session};
 
 mod column_changes;
 mod index_backfill;
@@ -32,19 +33,18 @@ mod index_backfill;
 mod tests;
 
 impl Session {
-    pub(super) fn ddl(&mut self, command: DdlStatement<'_>) -> Result<(), QueryError> {
+    pub(super) fn ddl(&mut self, command: DdlStatement<'_>) -> error::Result<()> {
         match command {
             DdlStatement::CreateDatabase {
                 name,
                 if_not_exists,
                 collation,
             } => {
-                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                let database = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
                 self.begin_ddl()?;
                 match Ddl::new(self.instance.engine()).create_database(database, collation) {
                     Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::DatabaseExists)
+                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::DatabaseExists))
                             && if_not_exists =>
                     {
                         Ok(())
@@ -53,15 +53,14 @@ impl Session {
                 }
             }
             DdlStatement::DropDatabase { name, if_exists } => {
-                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                let database = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
                 if database == native_catalog::DEFAULT_DATABASE {
-                    return Err(QueryError::Unsupported);
+                    return Err(sql_error::unsupported());
                 }
                 self.begin_ddl()?;
                 match Ddl::new(self.instance.engine()).drop_database(database) {
                     Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::DatabaseNotFound)
+                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::DatabaseNotFound))
                             && if_exists =>
                     {
                         Ok(())
@@ -70,11 +69,9 @@ impl Session {
                 }
             }
             DdlStatement::CreateTable(table) => {
-                let columns = table
-                    .bind_elements_for_storage::<()>(true)
-                    .map_err(|_| QueryError::Unsupported)?;
+                let columns = table.bind_elements_for_storage(true)?;
                 if !columns.indexes.is_empty() {
-                    return Err(QueryError::Unsupported);
+                    return Err(sql_error::unsupported());
                 }
                 Table::validate_layout(&columns.columns)?;
                 self.begin_ddl()?;
@@ -84,8 +81,7 @@ impl Session {
                     let bound = if default == TextCollation::DEFAULT {
                         columns
                     } else {
-                        table.bind_elements_with_default::<()>(true, default)
-                            .map_err(|_| QueryError::Unsupported)?
+                        table.bind_elements_with_default(true, default)?
                     };
                     Ok(VersionedColumns {
                         default_collation: bound.default_collation,
@@ -94,8 +90,7 @@ impl Session {
                 });
                 match create {
                     Ok(_) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::TableExists)
+                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::TableExists))
                             && table.if_not_exists =>
                     {
                         Ok(())
@@ -114,8 +109,7 @@ impl Session {
                 self.begin_ddl()?;
                 let snapshot = self
                     .instance.engine()
-                    .snapshot(None)
-                    .map_err(QueryError::Transaction)?;
+                    .snapshot(None)?;
                 let access = Access {
                     instance: &self.instance,
                     snapshot,
@@ -136,11 +130,16 @@ impl Session {
                     column,
                     index.unique,
                     |primary, row| table.backfill_key(column, index.unique, primary, row)
-                        .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog)),
+                        .map_err(|_| error::Error::from(native_catalog::Error::InvalidCatalog)),
                 ) {
                     Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::IndexExists)
+                    Err(error) if index.unique && matches!(
+                        engine::transaction_failure(&error), Some(TxFailure::DuplicateKey { .. })
+                    ) =>
+                    {
+                        Err(crate::diagnostic::duplicate_index(&table, index.name))
+                    }
+                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::IndexExists))
                             && index.if_not_exists =>
                     {
                         Ok(())
@@ -158,14 +157,13 @@ impl Session {
                 if_exists,
             } => {
                 let [table] = relations.as_slice() else {
-                    return Err(QueryError::Unsupported);
+                    return Err(sql_error::unsupported());
                 };
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), *table)?;
                 match Ddl::new(self.instance.engine()).drop_table(name) {
                     Ok(_) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::TableNotFound) && if_exists =>
+                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::TableNotFound)) && if_exists =>
                     {
                         Ok(())
                     }
@@ -175,13 +173,13 @@ impl Session {
         }
     }
 
-    fn begin_ddl(&mut self) -> Result<(), QueryError> {
+    fn begin_ddl(&mut self) -> error::Result<()> {
         let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
         self.transaction(TransactionCommand::Commit)?;
         // Catalog DDL commits separately and uses the session access mode.
         self.next.read_only = None;
         if active_read_only || self.read_only() {
-            return Err(QueryError::Transaction(engine::TransactionError::ReadOnly));
+            return Err(TxFailure::ReadOnly.into());
         }
         Ok(())
     }
@@ -198,24 +196,22 @@ impl<'a> Ddl<'a> {
 
     fn execute<T>(
         &self,
-        stage: impl FnOnce(CatalogEdit<'_>, &Transaction) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
+        stage: impl FnOnce(CatalogEdit<'_>, &Transaction) -> error::Result<T>,
+    ) -> error::Result<T> {
         let _lifecycle = self
             .storage
-            .lock_tablet_lifecycle()
-            .map_err(QueryError::storage)?;
+            .lock_tablet_lifecycle()?;
         let engine = self.storage;
-        let snapshot = engine.snapshot(None).map_err(QueryError::Transaction)?;
+        let snapshot = engine.snapshot(None)?;
         let tx = engine
-            .begin(Isolation::ReadCommitted, false)
-            .map_err(QueryError::Transaction)?;
+            .begin(Isolation::ReadCommitted, false)?;
         match stage(Catalog::new(self.storage).edit(&tx, &snapshot), &tx) {
             Ok(result) => {
-                self.storage.commit(&tx).map_err(QueryError::storage)?;
+                self.storage.commit(&tx)?;
                 Ok(result)
             }
             Err(error) => {
-                engine.abort(&tx).map_err(QueryError::Transaction)?;
+                engine.abort(&tx)?;
                 Err(error)
             }
         }
@@ -226,38 +222,37 @@ impl<'a> Ddl<'a> {
         tx: &Transaction,
         tablet: TabletId,
         schema: &VersionedColumns,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         let layout = Table::physical_layout(schema)?;
-        self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(QueryError::storage)
+        self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(error::Error::from)
     }
 
-    fn retire(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<(), QueryError> {
-        self.storage.stage_retire_tablets(tx, tablets).map_err(QueryError::storage)?;
+    fn retire(&self, tx: &Transaction, tablets: &[TabletId]) -> error::Result<()> {
+        self.storage.stage_retire_tablets(tx, tablets)?;
         for &tablet in tablets {
-            self.storage.stage_layout(tx, tablet, None).map_err(QueryError::storage)?;
+            self.storage.stage_layout(tx, tablet, None)?;
         }
         Ok(())
     }
 
-    fn create_database(&self, name: &str, collation: TextCollation) -> Result<(), QueryError> {
+    fn create_database(&self, name: &str, collation: TextCollation) -> error::Result<()> {
         self.execute(|catalog, _| {
             catalog
                 .stage_create_database(name, native_catalog::DatabaseOptions {
                     default_collation: collation,
                 })
-                .map_err(QueryError::catalog)
+                .map_err(Into::into)
         })
     }
 
-    fn drop_database(&self, name: &str) -> Result<(), QueryError> {
+    fn drop_database(&self, name: &str) -> error::Result<()> {
         self.execute(|catalog, tx| {
             let drop = catalog
-                .prepare_drop_database(name)
-                .map_err(QueryError::catalog)?;
+                .prepare_drop_database(name)?;
             self.retire(tx, drop.tablets())?;
             catalog
                 .stage_drop_database(drop)
-                .map_err(QueryError::catalog)
+                .map_err(error::Error::from)
         })
     }
 
@@ -266,30 +261,27 @@ impl<'a> Ddl<'a> {
         &self,
         name: impl Into<TableName<'n>>,
         schema: &VersionedColumns,
-    ) -> Result<TabletId, QueryError> {
+    ) -> error::Result<TabletId> {
         self.create_table_with(name.into(), |_| Ok(schema))
     }
 
     fn create_table_with<S: std::borrow::Borrow<VersionedColumns>>(
         &self,
         name: TableName<'_>,
-        bind: impl FnOnce(TextCollation) -> Result<S, QueryError>,
-    ) -> Result<TabletId, QueryError> {
+        bind: impl FnOnce(TextCollation) -> error::Result<S>,
+    ) -> error::Result<TabletId> {
         self.execute(|catalog, tx| {
             let options = catalog
-                .require_vacant_table(name)
-                .map_err(QueryError::catalog)?;
+                .require_vacant_table(name)?;
             let schema = bind(options.default_collation)?;
             let schema = schema.borrow();
             let tablet = self
                 .storage
-                .stage_create_tablet(tx)
-                .map_err(QueryError::storage)?
+                .stage_create_tablet(tx)?
                 .id();
             self.stage_layout(tx, tablet, schema)?;
             catalog
-                .stage_create_table(name, schema, tablet)
-                .map_err(QueryError::catalog)?;
+                .stage_create_table(name, schema, tablet)?;
             Ok(tablet)
         })
     }
@@ -297,25 +289,24 @@ impl<'a> Ddl<'a> {
     pub(super) fn drop_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
-    ) -> Result<TabletId, QueryError> {
+    ) -> error::Result<TabletId> {
         self.execute(|catalog, tx| {
-            let edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
+            let edit = catalog.table(name.into())?;
             let table = edit.table();
             let base = table.tablet;
             let tablets = table.tablets().collect::<Vec<_>>();
             self.retire(tx, &tablets)?;
             catalog
-                .stage_drop_table(edit)
-                .map_err(QueryError::catalog)?;
+                .stage_drop_table(edit)?;
             Ok(base)
         })
     }
 
-    fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> Result<(), QueryError> {
+    fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog, _| {
             catalog
                 .stage_rename_table(from, to)
-                .map_err(QueryError::catalog)
+                .map_err(error::Error::from)
         })
     }
 
@@ -323,19 +314,18 @@ impl<'a> Ddl<'a> {
         dead_code,
         reason = "native truncate has no PostgreSQL statement dispatch"
     )]
-    fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> Result<TabletId, QueryError> {
+    fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<TabletId> {
         self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
+            let mut edit = catalog.table(name.into())?;
             let table = edit.table();
             let old = table.tablets().collect::<Vec<_>>();
             self.retire(tx, &old)?;
             let new = self
                 .storage
-                .stage_create_tablets(tx, table.indexes.len())
-                .map_err(QueryError::storage)?;
-            self.stage_layout(tx, new[0], &table.columns().map_err(QueryError::catalog)?)?;
-            edit.replace_tablets(&new).map_err(QueryError::catalog)?;
-            catalog.stage_table(edit).map_err(QueryError::catalog)?;
+                .stage_create_tablets(tx, table.indexes.len())?;
+            self.stage_layout(tx, new[0], &table.columns()?)?;
+            edit.replace_tablets(&new)?;
+            catalog.stage_table(edit)?;
             Ok(new[0])
         })
     }
@@ -346,21 +336,18 @@ impl<'a> Ddl<'a> {
         expected: &native_catalog::Table,
         schema: &VersionedColumns,
         dropped_column: Option<u64>,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
-            edit.require_identity((expected.id, expected.revision))
-                .map_err(QueryError::catalog)?;
+            let mut edit = catalog.table(name.into())?;
+            edit.require_identity((expected.id, expected.revision))?;
             let retired = edit
-                .revise(schema, dropped_column)
-                .map_err(QueryError::catalog)?;
+                .revise(schema, dropped_column)?;
             let table = edit.table();
             self.storage
-                .stage_tablet_write_revision(tx, table.tablet, table.revision)
-                .map_err(QueryError::storage)?;
+                .stage_tablet_write_revision(tx, table.tablet, table.revision)?;
             self.stage_layout(tx, table.tablet, schema)?;
             self.retire(tx, &retired)?;
-            catalog.stage_table(edit).map_err(QueryError::catalog)
+            catalog.stage_table(edit).map_err(error::Error::from)
         })
     }
 
@@ -371,23 +358,22 @@ impl<'a> Ddl<'a> {
         index_name: &[u8],
         column: u64,
         unique: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, QueryError>,
-    ) -> Result<(), QueryError> {
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+    ) -> error::Result<()> {
         self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
-            edit.require_identity(expected)
-                .map_err(QueryError::catalog)?;
-            let target = self.storage.stage_create_tablet(tx).map_err(QueryError::storage)?;
+            let mut edit = catalog.table(name.into())?;
+            edit.require_identity(expected)?;
+            let target = self.storage.stage_create_tablet(tx)?;
             let index = Index {
                 tablet: target.id(),
                 column,
                 name: index_name.to_vec(),
                 unique,
             };
-            edit.add_index(index).map_err(QueryError::catalog)?;
+            edit.add_index(index)?;
             let table = edit.table();
             self.backfill_index(&target, table.tablet, table.revision, unique, &mut project)?;
-            catalog.stage_table(edit).map_err(QueryError::catalog)
+            catalog.stage_table(edit).map_err(error::Error::from)
         })
     }
 
@@ -395,16 +381,15 @@ impl<'a> Ddl<'a> {
         &self,
         name: impl Into<TableName<'n>>,
         index: &[u8],
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
-            let retired = edit.drop_index(index).map_err(QueryError::catalog)?;
+            let mut edit = catalog.table(name.into())?;
+            let retired = edit.drop_index(index)?;
             let table = edit.table();
             self.storage
-                .stage_tablet_write_revision(tx, table.tablet, table.revision)
-                .map_err(QueryError::storage)?;
+                .stage_tablet_write_revision(tx, table.tablet, table.revision)?;
             self.retire(tx, &[retired])?;
-            catalog.stage_table(edit).map_err(QueryError::catalog)
+            catalog.stage_table(edit).map_err(error::Error::from)
         })
     }
 }

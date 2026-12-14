@@ -20,13 +20,13 @@ use parser::query::{NullPlacement, SortDirection};
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use catalog_metadata::ColumnWidth;
 use ::types::{LogicalType, LogicalTypeId};
-use crate::{BindError, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext};
+use crate::{BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
-    fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>>;
+    fn check_distinct(self, distinct: bool) -> error::Result<()>;
 }
 
 impl BindAggregate for AggregateFunction {
@@ -35,9 +35,9 @@ impl BindAggregate for AggregateFunction {
             | Self::Variance | Self::VarPop | Self::VarSamp)
     }
 
-    fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
+    fn check_distinct(self, distinct: bool) -> error::Result<()> {
         if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
-            Err(BindError::DistinctNotAllowed)
+            Err(sql_error::syntax())
         } else {
             Ok(())
         }
@@ -116,13 +116,13 @@ impl<'sql> AggregateInput<'sql> {
             .any(OperandInput::references_column)
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         if !scope.query_aggregates {
             return Ok(None);
         }
@@ -142,7 +142,7 @@ impl<'sql> AggregateInput<'sql> {
                 return Ok(None);
             }
             if value.has_window(scope) {
-                return Err(BindError::Window(crate::WindowError::InvalidPlacement));
+                return Err(crate::diagnostic::window("window functions are not allowed in aggregate arguments"));
             }
             Ok(Some(value))
         };
@@ -164,7 +164,7 @@ impl<'sql> AggregateInput<'sql> {
                 // A column-free aggregate can belong to an enclosing query.
                 return Ok(None);
             }
-            return Err(BindError::InvalidAggregate);
+            return Err(crate::diagnostic::grouping());
         }
         let result = result_type(self.function, arguments.first(), context);
         let (return_type, width) = result.unzip();

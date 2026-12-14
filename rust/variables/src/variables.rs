@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use charset::{CharacterSet, TextCollation};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,27 +20,98 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use charset::{CharacterSet, TextCollation};
-pub use values::Decimal;
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Dynamic,
+    Restart,
+    SessionDefault,
+    ReadOnly,
+}
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Key(&'static str);
+struct Definition {
+    key: Key,
+    name: &'static str,
+    mode: Mode,
+    default: Value,
+    kind: Kind,
+}
+
+macro_rules! settings {
+    ($($key:ident => $name:ident: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?;)+) => {
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        pub enum Key { $($key,)+ }
+
+        static CATALOG: &[Definition] = &[$(Definition {
+            key: Key::$key,
+            name: stringify!($name),
+            mode: Mode::$mode,
+            default: Value::$ty($value),
+            kind: Kind::$ty $({ $($field: $arg),+ })?,
+        },)+];
+
+        const _: () = validate(CATALOG);
+    };
+}
+
+const fn validate(entries: &[Definition]) {
+    let mut i = 0;
+    while i < entries.len() {
+        let entry = &entries[i];
+        if i > 0 {
+            let a = entries[i - 1].name.as_bytes();
+            let b = entry.name.as_bytes();
+            let mut j = 0;
+            while j < a.len() && j < b.len() && a[j] == b[j] {
+                j += 1;
+            }
+            assert!(
+                j < b.len() && (j == a.len() || a[j] < b[j]),
+                "setting names must be unique and sorted"
+            );
+        }
+        if let (Kind::Integer { min, max, .. }, Value::Integer(value)) =
+            (&entry.kind, &entry.default)
+        {
+            assert!(
+                *min <= *value && *value <= *max,
+                "default outside setting range"
+            );
+        }
+        i += 1;
+    }
+}
+
+settings! {
+    Autocommit => autocommit: SessionDefault, Bool(true);
+    CharacterSetClient => character_set_client: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetConnection => character_set_connection: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetDatabase => character_set_database: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetFilesystem => character_set_filesystem: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetResults => character_set_results: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetServer => character_set_server: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetSystem => character_set_system: ReadOnly, Charset(Some(CharacterSet::Utf8mb4));
+    CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT);
+    CollationDatabase => collation_database: SessionDefault, Collation(TextCollation::DEFAULT);
+    CollationServer => collation_server: SessionDefault, Collation(TextCollation::DEFAULT);
+    DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT);
+    ListenAddress => listen_address: Restart, Address(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
+    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
+    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false };
+    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true };
+    NcharacterSetConnection => ncharacter_set_connection: SessionDefault, Charset(None);
+    QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false };
+    TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1);
+    TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000);
+    PgPort => pg_port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
+    SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO"));
+    TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::RepeatableRead);
+    TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false);
+    Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb"));
+    VersionComment => version_comment: ReadOnly, Text(Cow::Borrowed("SeekDB"));
+}
 
 impl Key {
-    pub const CHARACTER_SET_CLIENT: Self = Self("character_set_client");
-    pub const CHARACTER_SET_CONNECTION: Self = Self("character_set_connection");
-    pub const CHARACTER_SET_RESULTS: Self = Self("character_set_results");
-    pub const COLLATION_CONNECTION: Self = Self("collation_connection");
-    pub const PG_PORT: Self = Self("pg_port");
-    pub const VERSION: Self = Self("version");
-    pub const VERSION_COMMENT: Self = Self("version_comment");
-    pub const LISTEN_ADDRESS: Self = Self("listen_address");
-    pub const AUTOCOMMIT: Self = Self("autocommit");
-    pub const TRANSACTION_ISOLATION: Self = Self("transaction_isolation");
-    pub const TRANSACTION_READ_ONLY: Self = Self("transaction_read_only");
-    pub const MAINTENANCE_INTERVAL_MS: Self = Self("maintenance_interval_ms");
-    pub const MAINTENANCE_WORKERS: Self = Self("maintenance_workers");
-
     pub fn all() -> impl Iterator<Item = Self> {
         CATALOG.iter().map(|definition| definition.key)
     }
@@ -48,8 +120,7 @@ impl Key {
         CATALOG
             .binary_search_by(|entry| {
                 entry
-                    .key
-                    .0
+                    .name
                     .bytes()
                     .cmp(name.iter().map(u8::to_ascii_lowercase))
             })
@@ -57,51 +128,28 @@ impl Key {
             .map(|index| CATALOG[index].key)
     }
 
-    pub fn name(self) -> &'static str {
-        self.0
+    fn definition(self) -> &'static Definition {
+        &CATALOG[self as usize]
     }
 
-    pub fn global(self) -> bool {
-        self.definition().scope != Scope::Session
+    pub fn name(self) -> &'static str {
+        self.definition().name
     }
 
     pub fn session(self) -> bool {
-        self.definition().scope != Scope::Global
+        self.definition().mode == Mode::SessionDefault
     }
 
     pub(crate) fn is_collation(self) -> bool {
         matches!(self.definition().kind, Kind::Collation)
     }
 
-    pub(crate) fn require_global(self) -> io::Result<()> {
-        if self.global() {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} is session-only", self.name()),
-            ))
-        }
-    }
-
     pub(crate) fn restart(self) -> bool {
-        self.definition().restart
+        self.definition().mode == Mode::Restart
     }
 
-    fn definition(self) -> &'static Definition {
-        &CATALOG[CATALOG
-            .binary_search_by_key(&self, |entry| entry.key)
-            .expect("registered variable")]
-    }
-
-    pub fn require_writable(self, session: bool) -> io::Result<()> {
-        if !session {
-            self.require_global()?;
-        }
-        let access = self.definition().access;
-        if matches!(access, Access::ReadOnly | Access::StartupOnly)
-            || (session && access == Access::SessionReadOnly)
-        {
+    pub(crate) fn require_writable(self) -> io::Result<()> {
+        if self.definition().mode == Mode::ReadOnly {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} is read-only in this scope", self.name()),
@@ -110,30 +158,14 @@ impl Key {
         Ok(())
     }
 
-    pub(crate) fn require_configurable(self) -> io::Result<()> {
-        if self.definition().access == Access::StartupOnly {
-            self.require_global()
-        } else {
-            self.require_writable(false)
-        }
-    }
-
     pub(crate) fn default_value(self) -> &'static Value {
         &self.definition().default
     }
 
-    pub fn null(self) -> io::Result<Value> {
-        if self.definition().allows_null {
-            Ok(Value::Null)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} does not accept NULL", self.name()),
-            ))
-        }
-    }
-
     pub fn parse(self, text: &str) -> io::Result<Value> {
+        if self == Self::SyslogLevel {
+            text.parse::<logger::Filter>()?;
+        }
         self.definition().kind.parse(text).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -160,14 +192,11 @@ impl Isolation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
-    Null,
     Bool(bool),
-    Charset(CharacterSet),
-    Collation(TextCollation),
     Signed(i64),
+    Charset(Option<CharacterSet>),
+    Collation(TextCollation),
     Integer(u64),
-    DurationMicros(u64),
-    Decimal(Cow<'static, str>),
     Address(IpAddr),
     Isolation(Isolation),
     Text(Cow<'static, str>),
@@ -176,15 +205,12 @@ pub enum Value {
 impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Null => formatter.write_str("NULL"),
-            // SHOW VARIABLES and the system views expose numeric catalog codes.
-            Self::Charset(charset) => charset.sql_name().fmt(formatter),
-            Self::Collation(rule) => rule.sql_name().fmt(formatter),
+            Self::Charset(None) => formatter.write_str("NULL"),
+            Self::Charset(Some(charset)) => formatter.write_str(charset.sql_name()),
+            Self::Collation(rule) => formatter.write_str(rule.sql_name()),
             Self::Signed(value) => value.fmt(formatter),
-            Self::Decimal(value) => formatter.write_str(value),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
-            Self::DurationMicros(value) => write!(formatter, "{value}us"),
             Self::Address(value) => value.fmt(formatter),
             Self::Isolation(value) => formatter.write_str(value.name()),
             Self::Text(value) => formatter.write_str(value),
@@ -208,17 +234,7 @@ const CAPACITY_UNITS: &[(&str, u64)] = &[
     ("pb", 1 << 50),
 ];
 
-const DURATION_UNITS: &[(&str, u64)] = &[
-    ("us", 1),
-    ("ms", 1_000),
-    ("", 1_000_000),
-    ("s", 1_000_000),
-    ("m", 60_000_000),
-    ("h", 3_600_000_000),
-    ("d", 86_400_000_000),
-];
-
-fn parse_quantity(text: &str, units: &[(&str, u64)], min: u64, max: u64) -> Option<u64> {
+fn parse_capacity(text: &str) -> Option<u64> {
     let text = text.trim();
     let text = text.strip_prefix('+').unwrap_or(text);
     let end = text
@@ -226,97 +242,41 @@ fn parse_quantity(text: &str, units: &[(&str, u64)], min: u64, max: u64) -> Opti
         .unwrap_or(text.len());
     let (digits, suffix) = text.split_at(end);
     let amount = digits.parse::<u64>().ok()?;
-    let (_, multiplier) = units
+    let (_, multiplier) = CAPACITY_UNITS
         .iter()
         .find(|(unit, _)| unit.eq_ignore_ascii_case(suffix))?;
-    let value = amount.checked_mul(*multiplier)?;
-    (min..=max).contains(&value).then_some(value)
+    amount.checked_mul(*multiplier)
 }
 
-#[derive(Clone, Copy)]
 enum Kind {
     Bool,
+    Signed,
     Charset,
     Collation,
-    Signed {
-        min: i64,
-        max: i64,
-    },
-    Integer {
-        min: u64,
-        max: u64,
-    },
-    Capacity {
-        min: u64,
-        max: u64,
-    },
-    Duration {
-        min: u64,
-        max: u64,
-    },
-    Decimal {
-        min: Option<&'static str>,
-        max: Option<&'static str>,
-    },
-    Enum(&'static [&'static str]),
+    Integer { min: u64, max: u64, bytes: bool },
     Address,
     Isolation,
-    Text {
-        max_bytes: usize,
-    },
+    Text,
 }
 
 impl Kind {
-    fn parse(self, text: &str) -> Option<Value> {
-        Some(match self {
+    fn parse(&self, text: &str) -> Option<Value> {
+        Some(match *self {
             Self::Bool => Value::Bool(match text.to_ascii_lowercase().as_str() {
                 "true" | "on" | "1" => true,
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
-            Self::Charset => Value::Charset(CharacterSet::from_sql_name(text.as_bytes())?),
+            Self::Charset => Value::Charset(Some(CharacterSet::from_sql_name(text.as_bytes())?)),
             Self::Collation => Value::Collation(TextCollation::from_sql_name(text.as_bytes())?),
-            Self::Signed { min, max } => Value::Signed(
-                text.parse()
-                    .ok()
-                    .filter(|value| (min..=max).contains(value))?,
-            ),
-            Self::Decimal { min, max } => {
-                let value = Decimal::from_sql_text(text.as_bytes()).ok()?;
-                if min.is_some_and(|min| {
-                    value
-                        .compare(&Decimal::from_sql_text(min.as_bytes()).expect("decimal minimum"))
-                        .is_lt()
-                }) || max.is_some_and(|max| {
-                    value
-                        .compare(&Decimal::from_sql_text(max.as_bytes()).expect("decimal maximum"))
-                        .is_gt()
-                }) {
-                    return None;
-                }
-                Value::Decimal(Cow::Owned(value.to_sql_text()))
-            }
-            Self::Enum(choices) => {
-                let choice = choices
-                    .iter()
-                    .find(|choice| choice.eq_ignore_ascii_case(text))
-                    .or_else(|| {
-                        text.parse::<usize>()
-                            .ok()
-                            .and_then(|index| choices.get(index))
-                    })?;
-                Value::Text(Cow::Borrowed(choice))
-            }
-            Self::Integer { min, max } => Value::Integer(
-                text.parse()
-                    .ok()
-                    .filter(|value| (min..=max).contains(value))?,
-            ),
-            Self::Capacity { min, max } => {
-                Value::Integer(parse_quantity(text, CAPACITY_UNITS, min, max)?)
-            }
-            Self::Duration { min, max } => {
-                Value::DurationMicros(parse_quantity(text, DURATION_UNITS, min, max)?)
+            Self::Signed => Value::Signed(text.parse().ok()?),
+            Self::Integer { min, max, bytes } => {
+                let value = if bytes {
+                    parse_capacity(text)?
+                } else {
+                    text.parse().ok()?
+                };
+                Value::Integer((min..=max).contains(&value).then_some(value)?)
             }
             Self::Address => Value::Address(text.parse().ok()?),
             Self::Isolation => {
@@ -326,8 +286,8 @@ impl Kind {
                     _ => return None,
                 })
             }
-            Self::Text { max_bytes } => {
-                if text.len() > max_bytes || text.chars().any(char::is_control) {
+            Self::Text => {
+                if text.len() > 65535 || text.chars().any(char::is_control) {
                     return None;
                 }
                 Value::Text(Cow::Owned(text.to_owned()))
@@ -335,33 +295,6 @@ impl Kind {
         })
     }
 }
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Scope {
-    Global,
-    Session,
-    GlobalAndSession,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Access {
-    ReadWrite,
-    ReadOnly,
-    StartupOnly,
-    SessionReadOnly,
-}
-
-struct Definition {
-    key: Key,
-    kind: Kind,
-    default: Value,
-    scope: Scope,
-    access: Access,
-    allows_null: bool,
-    restart: bool,
-}
-
-include!(concat!(env!("OUT_DIR"), "/variable_catalog.rs"));
 
 #[derive(Clone, Default)]
 pub struct Settings(BTreeMap<Key, Value>);
@@ -401,20 +334,20 @@ impl Settings {
     }
 
     pub fn isolation(&self) -> Isolation {
-        let Value::Isolation(value) = self.get(Key::TRANSACTION_ISOLATION) else {
+        let Value::Isolation(value) = self.get(Key::TransactionIsolation) else {
             unreachable!()
         };
         *value
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::PG_PORT)
+        self.integer(Key::PgPort)
             .try_into()
             .expect("validated port")
     }
 
     pub fn socket_address(&self) -> std::net::SocketAddr {
-        let Value::Address(address) = self.get(Key::LISTEN_ADDRESS) else {
+        let Value::Address(address) = self.get(Key::ListenAddress) else {
             unreachable!()
         };
         std::net::SocketAddr::new(*address, self.port())
@@ -454,14 +387,14 @@ impl SessionSettings {
     }
 
     pub fn isolation(&self) -> Isolation {
-        let Some(Value::Isolation(value)) = self.get(Key::TRANSACTION_ISOLATION) else {
+        let Some(Value::Isolation(value)) = self.get(Key::TransactionIsolation) else {
             unreachable!()
         };
         *value
     }
 
     pub fn connection_collation(&self) -> TextCollation {
-        let Some(Value::Collation(rule)) = self.get(Key::COLLATION_CONNECTION) else {
+        let Some(Value::Collation(rule)) = self.get(Key::CollationConnection) else {
             unreachable!("collation_connection requires a text collation")
         };
         *rule
@@ -469,22 +402,22 @@ impl SessionSettings {
 
     pub fn set_names(&mut self, rule: TextCollation) {
         for key in [
-            Key::CHARACTER_SET_CLIENT,
-            Key::CHARACTER_SET_CONNECTION,
-            Key::CHARACTER_SET_RESULTS,
+            Key::CharacterSetClient,
+            Key::CharacterSetConnection,
+            Key::CharacterSetResults,
         ] {
-            self.overrides.set(key, Value::Charset(rule.charset()));
+            self.overrides.set(key, Value::Charset(Some(rule.charset())));
         }
         self.overrides
-            .set(Key::COLLATION_CONNECTION, Value::Collation(rule));
+            .set(Key::CollationConnection, Value::Collation(rule));
     }
 
     pub fn set(&mut self, key: Key, value: Value) {
         assert!(key.session(), "{} has no session value", key.name());
-        if let (Key::CHARACTER_SET_CONNECTION, Value::Charset(charset)) = (key, &value) {
+        if let (Key::CharacterSetConnection, Value::Charset(Some(charset))) = (key, &value) {
             // Assigning the connection character set restores its default rule.
             self.overrides.set(
-                Key::COLLATION_CONNECTION,
+                Key::CollationConnection,
                 Value::Collation(charset.default_collation()),
             );
         }
@@ -503,8 +436,8 @@ mod tests {
                 continue;
             }
             let default = key.default_value();
-            if *default == Value::Null {
-                assert_eq!(key.null().unwrap(), Value::Null);
+            if *default == Value::Charset(None) {
+                assert_eq!(crate::instance::Input::Null.parse(key).unwrap(), Value::Charset(None));
             } else {
                 assert_eq!(key.parse(&default.to_string()).unwrap(), *default);
             }
@@ -527,32 +460,32 @@ mod tests {
         }
         for name in ["utf8", "utf8mb3", "UTF8MB4"] {
             assert_eq!(
-                Key::CHARACTER_SET_CLIENT.parse(name).unwrap(),
-                Value::Charset(CharacterSet::Utf8mb4)
+                Key::CharacterSetClient.parse(name).unwrap(),
+                Value::Charset(Some(CharacterSet::Utf8mb4))
             );
         }
         for name in ["c", "C"] {
             assert_eq!(
-                Key::COLLATION_CONNECTION.parse(name).unwrap(),
+                Key::CollationConnection.parse(name).unwrap(),
                 Value::Collation(TextCollation::C)
             );
         }
-        assert_eq!(Key::CHARACTER_SET_RESULTS.null().unwrap(), Value::Null);
+        assert_eq!(crate::instance::Input::Null.parse(Key::CharacterSetResults).unwrap(), Value::Charset(None));
     }
 
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {
-        let key = Key::named(b"time_zone").unwrap();
+        let key = Key::TransactionReadOnly;
         let mut global = Arc::new(Settings::default());
         let mut first = SessionSettings::inherit(Arc::clone(&global));
-        Arc::make_mut(&mut global).set(key, key.parse("+00:00").unwrap());
+        Arc::make_mut(&mut global).set(key, key.parse("on").unwrap());
         let second = SessionSettings::inherit(global);
 
-        assert_eq!(first.get(key).unwrap().to_string(), "+08:00");
-        assert_eq!(second.get(key).unwrap().to_string(), "+00:00");
-        first.set(key, key.parse("+05:30").unwrap());
-        assert_eq!(first.get(key).unwrap().to_string(), "+05:30");
-        assert_eq!(second.get(key).unwrap().to_string(), "+00:00");
-        assert!(first.get(Key::PG_PORT).is_none());
+        assert!(!first.boolean(key));
+        assert!(second.boolean(key));
+        first.set(Key::Autocommit, Value::Bool(false));
+        assert!(!first.boolean(Key::Autocommit));
+        assert!(second.boolean(Key::Autocommit));
+        assert!(first.get(Key::PgPort).is_none());
     }
 }

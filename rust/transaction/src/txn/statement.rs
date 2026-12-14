@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::sync::{atomic::Ordering, Arc};
 
 use super::{
@@ -191,7 +192,7 @@ impl Engine {
         self.reader.check_owner(&tx.owner)?;
         self.reader.check_owner(&point.owner)?;
         if point.tx != tx.id {
-            return Err(Error::InvalidSavepoint);
+            return Err(TxFailure::InvalidSavepoint.into());
         }
         let operation = tx.lock_operation()?;
         operation.require_serial()?;
@@ -206,7 +207,7 @@ impl Engine {
             .savepoints
             .as_deref_mut()
             .and_then(|points| points.boundaries.remove(&point.index))
-            .ok_or(Error::InvalidSavepoint)?;
+            .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
         Ok(())
     }
 
@@ -237,7 +238,7 @@ impl Engine {
         self.reader.check_owner(&tx.owner)?;
         self.reader.check_owner(&scope.owner)?;
         if scope.tx != tx.id {
-            return Err(Error::InvalidSavepoint);
+            return Err(TxFailure::InvalidSavepoint.into());
         }
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
@@ -250,9 +251,9 @@ impl Engine {
         let points = read
             .savepoints
             .as_deref_mut()
-            .ok_or(Error::InvalidSavepoint)?;
+            .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
         if points.scopes.last().copied() != Some(scope.index) {
-            return Err(Error::InvalidSavepoint);
+            return Err(TxFailure::InvalidSavepoint.into());
         }
         points.scopes.pop();
         points
@@ -301,7 +302,7 @@ impl Engine {
             read.savepoints
                 .as_deref()
                 .and_then(|points| points.named_point(name))
-                .ok_or(Error::InvalidSavepoint)?
+                .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?
         };
         self.rollback_to_locked(tx, index, false)
     }
@@ -319,8 +320,8 @@ impl Engine {
         let points = read
             .savepoints
             .as_deref_mut()
-            .ok_or(Error::InvalidSavepoint)?;
-        let index = points.named_point(name).ok_or(Error::InvalidSavepoint)?;
+            .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
+        let index = points.named_point(name).ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
         points
             .boundaries
             .retain(|id, point| *id < index || point.name.is_none());
@@ -377,7 +378,7 @@ impl Engine {
         self.reader.check_owner(&tx.owner)?;
         self.reader.check_owner(&point.owner)?;
         if point.tx != tx.id {
-            return Err(Error::InvalidSavepoint);
+            return Err(TxFailure::InvalidSavepoint.into());
         }
         let _operation = self.lock_active_operation(tx)?;
         self.rollback_to_locked(tx, point.index, false)
@@ -407,7 +408,7 @@ impl Engine {
                 .ok_or(if release {
                     Error::InvalidStatement
                 } else {
-                    Error::InvalidSavepoint
+                    Error::Outcome(TxFailure::InvalidSavepoint)
                 })?;
             let next_view_clock = read.view_clock().checked_add(1).ok_or(Error::Exhausted)?;
             (

@@ -19,11 +19,11 @@ use crate::{BoundCommonTable, BoundDelete, BoundInsert, BoundUpdate, BoundPredic
 pub type Source = crate::bound::Source<BoundPredicate>;
 pub type Sources = crate::bound::Sources<BoundPredicate>;
 
-pub enum BoundStatement<'sql, E> {
+pub enum BoundStatement<'sql> {
     Query(BoundQuery<'sql>),
-    Delete(BoundDelete<'sql, E>),
-    Insert(BoundInsert<'sql, E>),
-    Update(BoundUpdate<'sql, E>),
+    Delete(BoundDelete<'sql>),
+    Insert(BoundInsert<'sql>),
+    Update(BoundUpdate<'sql>),
 }
 
 pub struct BoundWriteFrom<'sql> {

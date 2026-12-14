@@ -41,7 +41,7 @@ pub enum Error {
     Corrupt,
     UnknownVersion,
     Io,
-    NoSpace,
+    NoSpace(error::resource::DiskFull),
     NoMemory,
     Closed,
     LocalAppendDisabled,
@@ -55,12 +55,19 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NoSpace(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(value: std::io::Error) -> Self {
-        if value.kind() == std::io::ErrorKind::WriteZero || value.raw_os_error() == Some(28) {
-            Self::NoSpace
+        if value.kind() == std::io::ErrorKind::WriteZero || value.kind() == std::io::ErrorKind::StorageFull {
+            Self::NoSpace(error::resource::DiskFull)
         } else {
             Self::Io
         }

@@ -68,22 +68,12 @@ const INDEX_COLUMNS: usize = 6;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
 const REFERENCE_BYTES: usize = 32;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Block(BlockError),
-    Format(micro_block::Error),
-}
-
-impl From<BlockError> for Error {
-    fn from(error: BlockError) -> Self {
-        Self::Block(error)
-    }
-}
-
-impl From<micro_block::Error> for Error {
-    fn from(error: micro_block::Error) -> Self {
-        Self::Format(error)
-    }
+    #[error("SSTable block failure: {0}")]
+    Block(#[from] BlockError),
+    #[error("SSTable format failure: {0}")]
+    Format(#[from] micro_block::Error),
 }
 
 type Result<T> = std::result::Result<T, Error>;

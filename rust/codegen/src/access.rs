@@ -16,7 +16,7 @@
 
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
-use crate::logical_plan::Unsupported;
+use optimizer::Unsupported;
 use catalog_metadata::FulltextIndex;
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use values::ScalarValue;

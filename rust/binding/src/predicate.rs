@@ -18,7 +18,7 @@ use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
-    BindError, ColumnScope, BoundExpr,
+    ColumnScope, BoundExpr,
     BindingContext, BoundColumnRef,
 };
 
@@ -278,13 +278,13 @@ impl<'sql> PredicateInput<'sql> {
         }
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundPredicate>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundPredicate>> {
         macro_rules! bind {
             ($expr:expr) => {
                 match $expr.bind(scope, context, location, parameters)? {
@@ -433,13 +433,13 @@ impl<'sql> Conditions<'sql> {
         self.0.iter().any(PredicateInput::references_column)
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<Vec<BoundPredicate>>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<Vec<BoundPredicate>>> {
         if location == ColumnScope::Where {
             let size: usize = self.0.iter().map(PredicateInput::membership_size).sum();
             if size != 0 && size >= context.inlist_rewrite_threshold {

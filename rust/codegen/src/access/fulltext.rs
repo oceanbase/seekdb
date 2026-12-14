@@ -18,7 +18,7 @@ use binding::bound::{
     BoundColumnRef,
 };
 
-use crate::logical_plan::Unsupported;
+use optimizer::Unsupported;
 use super::AccessStrategy;
 
 pub(crate) fn fulltext_search<I>(

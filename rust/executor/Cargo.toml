@@ -4,10 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 20
-
 [dependencies]
+sql-error = { workspace = true }
+error = { workspace = true }
 fulltext = { workspace = true }
 types = { workspace = true, features = ["logical"] }
 values = { workspace = true, features = ["runtime"] }

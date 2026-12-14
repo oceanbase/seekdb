@@ -4,23 +4,26 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 30
-
 [dependencies]
-storage-row = { workspace = true }
-engine = { workspace = true }
-native-catalog = { workspace = true }
+thiserror = { workspace = true }
+error = { workspace = true }
 binding = { workspace = true }
 catalog-metadata = { workspace = true }
+codegen = { workspace = true }
+engine = { workspace = true }
 executor = { workspace = true }
+fulltext = { workspace = true }
+native-catalog = { workspace = true }
+optimizer = { workspace = true }
 parser = { workspace = true }
 charset = { workspace = true }
 types = { workspace = true, features = ["logical"] }
 values = { workspace = true, features = ["runtime"] }
+rewrite = { workspace = true }
 scalar = { workspace = true }
+sql-error = { workspace = true }
+storage-row = { workspace = true }
 variables = { workspace = true }
-fulltext = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

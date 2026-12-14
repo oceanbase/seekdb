@@ -15,21 +15,19 @@
 pub use catalog_metadata::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
 pub trait CatalogSnapshot {
-    type Error;
-
     /// Returns one lookup in source order for each name.
     /// Every batch in the binding request uses the same snapshot.
-    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>>;
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>>;
 
     /// Resolves names in a stored definition using only persistent catalog objects.
     fn read_view_tables(
         &self, names: &[TableName<'_>], _include_hidden_rowid: bool,
-    ) -> Vec<Result<RelationLookup, Self::Error>> {
+    ) -> Vec<error::Result<RelationLookup>> {
         names.iter().map(|_| Ok(RelationLookup::Unsupported)).collect()
     }
 
     /// Reads the base relations referenced by generated hybrid search SQL, including its heap rowid.
-    fn read_hybrid_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+    fn read_hybrid_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
         self.read_tables(names)
     }
 

@@ -13,11 +13,10 @@
 // limitations under the License.
 
 use catalog_metadata::Table;
-use executor::{ExecContext, StatementReader};
-pub use executor::QueryBatches;
+use executor::{ExecContext, QueryBatches, StatementReader};
 use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{FulltextIndex};
-use crate::codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+use codegen::{ ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use types::ColumnDesc;
 use values::ScalarValue;
@@ -25,24 +24,23 @@ use types::LogicalType;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
+use crate::{catalog::Snapshot, QuerySource, TableReference};
 
 /// Schema lookup and explicit authorization against one statement catalog.
 pub trait ReadCatalog {
     type Metadata;
     type Table;
     type Index;
-    type Error;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Metadata>, StatementError<Self::Error>>;
-    fn authorize_select(&mut self, metadata: Self::Metadata) -> Result<Self::Table, Self::Error>;
-    fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
-    fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
+    fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
+    fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
+    fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn find_index<V>(
         &mut self, table: &Self::Table, primary: u64,
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64) -> Option<V>,
-    ) -> Result<Option<(Self::Index, V)>, Self::Error>;
+    ) -> error::Result<Option<(Self::Index, V)>>;
 }
 
 /// Resolved table and the snapshot offered to the binder.
@@ -58,7 +56,7 @@ pub struct ReadTable<T> {
 }
 
 impl<M> ReadTable<M> {
-    fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> Result<ReadTable<C::Table>, C::Error> {
+    fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> error::Result<ReadTable<C::Table>> {
         let Self { handle, database, name, columns, slots, primary_key, ordinary_columns, fulltext_columns } = self;
         Ok(ReadTable {
             handle: catalog.authorize_select(handle)?, database, name, columns, slots, primary_key,
@@ -212,13 +210,13 @@ fn describe_node<'a, T, I>(
 /// Compile a SELECT against catalog metadata and the caller's SELECT privileges.
 pub fn prepare_select<C: ReadCatalog>(
     database: &[u8], query: QuerySource<'_>, parameters: bool,
-    catalog: impl FnOnce() -> Result<C, C::Error>,
-) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
+    catalog: impl FnOnce() -> error::Result<C>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let QuerySource { node, source: sql, settings } = query;
-    let query = node.as_query().ok_or(StatementError::Unsupported)?;
-    let (parallel, timeout_hint_us) = binding::native_read_options(query).ok_or(StatementError::Unsupported)?;
+    let query = node.as_query().ok_or_else(sql_error::unsupported)?;
+    let (parallel, timeout_hint_us) = binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let context = settings.binding(database, parallel);
-    let mut catalog = catalog().map_err(StatementError::Catalog)?;
+    let mut catalog = catalog()?;
     let mut tables = Vec::new();
     let bound = {
         let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
@@ -227,20 +225,20 @@ pub fn prepare_select<C: ReadCatalog>(
             })?;
             let schema = table.columns.clone();
             tables.push(table);
-            Ok(catalog_metadata::RelationLookup::Table(schema))
+            Ok::<_, error::Error>(catalog_metadata::RelationLookup::Table(schema))
         }, parameters);
         binding::bind_native_read(node, sql, context, &snapshot)
     };
     // Check privilege even when binding rejected a column on a table it resolved.
     let tables = tables.into_iter().map(|table| table.authorize(&mut catalog))
-        .collect::<Result<Vec<_>, _>>().map_err(StatementError::Catalog)?;
-    let mut bound = bound.map_err(|err| StatementError::binding_error(err, |error| error))?
-        .ok_or(StatementError::Unsupported)?;
-    crate::rewrite::query(&mut bound);
-    let logical = crate::optimizer::optimize(bound)?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut bound = bound?
+        .ok_or_else(sql_error::unsupported)?;
+    rewrite::query(&mut bound);
+    let logical = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
-    if !storage.tables.is_empty() { return Err(StatementError::Unsupported); }
+    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
@@ -254,11 +252,11 @@ struct StorageCatalog<'a, C: ReadCatalog> {
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Table = C::Table;
     type Index = C::Index;
-    type Error = StatementError<C::Error>;
+    type Error = error::Error;
 
-    fn take_table(&mut self, source: &BoundTable<'_>) -> Result<ScanTable<C::Table>, Self::Error> {
+    fn take_table(&mut self, source: &BoundTable<'_>) -> error::Result<ScanTable<C::Table>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .ok_or(StatementError::Unsupported)?;
+            .ok_or_else(sql_error::unsupported)?;
         let table = self.tables.remove(index);
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
@@ -270,28 +268,28 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         })
     }
 
-    fn require_base(&mut self, table: &C::Table) -> Result<(), Self::Error> {
-        self.catalog.require_base_storage(table).map_err(StatementError::Catalog)
+    fn require_base(&mut self, table: &C::Table) -> error::Result<()> {
+        self.catalog.require_base_storage(table)
     }
 
-    fn fulltext(&mut self, table: &C::Table) -> Result<Vec<FulltextIndex>, Self::Error> {
-        self.catalog.fulltext_indexes(table).map_err(StatementError::Catalog)
+    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
+        self.catalog.fulltext_indexes(table)
     }
 
     fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64) -> Option<V>) -> Result<Option<(C::Index, V)>, Self::Error> {
-        self.catalog.find_index(table, primary, allowed, key).map_err(StatementError::Catalog)
+        key: impl FnMut(u64) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
+        self.catalog.find_index(table, primary, allowed, key)
     }
 }
 
-fn make_plan<T, I, E>(
+fn make_plan<T, I>(
     codegen::LoweredQuery {
         plan,
         parameter_types,
         output_columns,
     }: codegen::LoweredQuery<'_, T, I>,
     origins: ColumnOrigins,
-) -> Result<CompiledQuery<T, I>, StatementError<E>> {
+) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns
         .into_iter()
         .enumerate()
@@ -299,7 +297,7 @@ fn make_plan<T, I, E>(
             let descriptor = plan
                 .output
                 .column(slot)
-                .ok_or(StatementError::<E>::Unsupported)?;
+                .ok_or_else(sql_error::unsupported)?;
             let ColumnOrigin {
                 database,
                 alias,
@@ -329,7 +327,7 @@ fn make_plan<T, I, E>(
                     .map_or_else(Vec::new, |name| name.into_owned()),
             })
         })
-        .collect::<Result<_, StatementError<E>>>()?;
+        .collect::<error::Result<_>>()?;
     Ok(CompiledQuery {
         plan,
         parameter_types,

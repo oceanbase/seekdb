@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use crate::{
     encode_key, encode_range, read_point, CommitInfo, Cursor, Error, KVStore, Range, Result,
     DATASET, MAX_VALUE_SIZE,
@@ -112,7 +113,7 @@ impl<'a> Transaction<'a> {
         let generation = match self.store.inner.engine.commit(&self.tx) {
             Ok(version) => version,
             Err(engine::Error::CommitUnknown(_) | engine::Error::Transaction(
-                engine::TransactionError::CommitUnknown | engine::TransactionError::Fenced,
+                engine::TransactionError::Outcome(TxFailure::CommitUnknown) | engine::TransactionError::Fenced,
             )) => {
                 self.finished = true;
                 self.store.fence();

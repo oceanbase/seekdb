@@ -134,7 +134,7 @@ pub trait ScanReader: ReadTypes {
 /// same snapshot and rechecks the index predicate or join conditions.
 pub trait IndexReader: ScanReader {
     type Index;
-    const INVALID_ROW: Self::Error;
+    fn invalid_row() -> Self::Error;
 
     fn lookup<'a>(
         &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &ScalarValue,
@@ -165,7 +165,7 @@ pub trait PartitionReader: Sync {
 }
 
 pub trait PartitionedReader: ScanReader {
-    const WORKER_UNAVAILABLE: Self::Error;
+    fn worker_unavailable() -> Self::Error;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
     fn snapshot<'a>(
@@ -174,9 +174,9 @@ pub trait PartitionedReader: ScanReader {
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.
-pub trait StatementReader: IndexReader<Error: Clone + Send> + AnnReader + FulltextReader + PartitionedReader {}
+pub trait StatementReader: IndexReader<Error: Send> + AnnReader + FulltextReader + PartitionedReader {}
 
 impl<R> StatementReader for R
 where
-    R: IndexReader<Error: Clone + Send> + AnnReader + FulltextReader + PartitionedReader,
+    R: IndexReader<Error: Send> + AnnReader + FulltextReader + PartitionedReader,
 {}

@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 description = "SQL decimal arithmetic, scalar values, rows and vectors"
 
-[package.metadata.architecture]
-layer = 10
-
 [features]
 default = ["runtime"]
 runtime = ["dep:charset", "dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema"]

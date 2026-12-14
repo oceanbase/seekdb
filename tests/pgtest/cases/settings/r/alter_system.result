@@ -1,0 +1,29 @@
+ALTER SYSTEM
+current_value	file_value	source	pending_restart
+WARN	WARN	FILE	0
+source	file_value
+COMMAND_LINE	NULL
+level
+WARN
+current_value	file_value	source	pending_restart
+DEBUG	DEBUG	FILE	0
+current_value	file_value	source	pending_restart
+DEBUG	DEBUG	FILE	0
+global_ro	session_ro
+1	0
+session_ro
+1
+current_value	file_value	source	pending_restart
+WARN	WARN	FILE	0
+current_value	file_value	source	pending_restart
+WARN	WARN	FILE	0
+current_value	file_value	source	pending_restart
+INFO	NULL	DEFAULT	0
+current_value	file_value	source	pending_restart
+DEBUG	DEBUG	FILE	0
+current_value	file_value	source	pending_restart
+DEBUG	DEBUG	FILE	0
+current_value	file_value	source	pending_restart
+INFO	NULL	DEFAULT	0
+current_value	file_value	source	pending_restart
+INFO	NULL	DEFAULT	0

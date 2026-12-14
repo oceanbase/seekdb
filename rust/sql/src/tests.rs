@@ -30,12 +30,11 @@ use types::{ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
 use types::LogicalType;
 
-use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
+use crate::{parse_statement, prepare_select, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 enum StorageError {
-    AccessDenied,
     Storage,
     Interrupted(ReadInterruption),
     MemoryLimit,
@@ -53,14 +52,17 @@ impl From<executor::MemoryLimit> for StorageError {
     fn from(_: executor::MemoryLimit) -> Self { Self::MemoryLimit }
 }
 
+fn has_state(error: &error::Error, state: sql_error::SqlState) -> bool {
+    error.downcast_ref::<sql_error::Diagnostic>().is_some_and(|d| d.state == state)
+}
+
 struct LocalCatalog;
 impl ReadCatalog for LocalCatalog {
     type Metadata = bool;
     type Table = ();
     type Index = ();
-    type Error = StorageError;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<bool>, StatementError<StorageError>> {
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
             handle: source.name == b"sample",
@@ -88,19 +90,19 @@ impl ReadCatalog for LocalCatalog {
         })
     }
 
-    fn authorize_select(&mut self, allowed: bool) -> Result<(), StorageError> {
-        allowed.then_some(()).ok_or(StorageError::AccessDenied)
+    fn authorize_select(&mut self, allowed: bool) -> error::Result<()> {
+        allowed.then_some(()).ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE, "permission denied").into())
     }
 
-    fn require_base_storage(&mut self, _: &()) -> Result<(), StorageError> { Ok(()) }
+    fn require_base_storage(&mut self, _: &()) -> error::Result<()> { Ok(()) }
 
-    fn fulltext_indexes(&mut self, _: &()) -> Result<Vec<FulltextIndex>, StorageError> {
+    fn fulltext_indexes(&mut self, _: &()) -> error::Result<Vec<FulltextIndex>> {
         panic!("point read must not open a fulltext index")
     }
 
     fn find_index<V>(
         &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
-    ) -> Result<Option<((), V)>, StorageError> {
+    ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
 }
@@ -159,7 +161,7 @@ impl ScanReader for PointReader {
 
 impl IndexReader for PointReader {
     type Index = ();
-    const INVALID_ROW: StorageError = StorageError::Storage;
+    fn invalid_row() -> StorageError { StorageError::Storage }
 
     fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &ScalarValue) -> Result<PointCursor<'a>, StorageError> {
         panic!("unexpected index lookup")
@@ -179,7 +181,7 @@ impl FulltextReader for PointReader {
 }
 
 impl PartitionedReader for PointReader {
-    const WORKER_UNAVAILABLE: StorageError = StorageError::Storage;
+    fn worker_unavailable() -> StorageError { StorageError::Storage }
 
     fn layout(storage: &RowLayout) -> &RowLayout { storage }
 
@@ -221,7 +223,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
     }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
+    let Statement::Select { query, explain: None } = statement.classify()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
@@ -243,13 +245,13 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
 fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
     for sql in [b"SELECT id FROM protected".as_slice(), b"SELECT missing FROM protected"] {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, Default::default()).unwrap_or_else(|_| panic!("invalid test SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
+        let Statement::Select { query, .. } = parsed.classify().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
         assert!(matches!(prepare_select(b"test", query, false, || Ok(LocalCatalog)),
-            Err(StatementError::Catalog(StorageError::AccessDenied))));
+            Err(error) if has_state(&error, sql_error::SqlState::INSUFFICIENT_PRIVILEGE)));
     }
     let sql = b"WITH unused AS (SELECT 9 AS id), protected AS (SELECT 7 AS id) SELECT id FROM protected";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, Default::default()).unwrap_or_else(|_| panic!("invalid test SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
+    let Statement::Select { query, .. } = parsed.classify().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("CTE binding failed"));
     plan.execute(&[], &PointReader::default(), Default::default(), Default::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(7)]]));
@@ -268,14 +270,14 @@ fn routine_syntax_parses_without_preparing_the_body_for_execution() {
     ] {
         let parsed = parse_statement(source.as_bytes(), StackBounds { low: 0, high: usize::MAX }, Default::default())
             .unwrap_or_else(|_| panic!("failed to parse {source}"));
-        let result = match parsed.classify::<StorageError>() {
-            Ok(Statement::Write(write)) => crate::prepare_write::<(), _>(write, false, |_, _| {
+        let result = match parsed.classify() {
+            Ok(Statement::Write(write)) => crate::prepare_write::<()>(write, false, |_, _| {
                 panic!("unexpected table lookup for {source}")
             }),
             Err(error) => Err(error),
             _ => panic!("unexpected executable statement for {source}"),
         };
-        assert!(matches!(result, Err(StatementError::Unsupported)), "{source}");
+        assert!(matches!(result, Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)), "{source}");
     }
 }
 
@@ -290,10 +292,10 @@ fn reject_unsupported_results_before_running_native_expressions() {
     ] {
         let parsed = parse_statement(source, StackBounds { low: 0, high: usize::MAX }, Default::default())
             .unwrap_or_else(|_| panic!("invalid test SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
         assert!(matches!(prepare_select(b"test", query, false, || Ok(LocalCatalog)),
-            Err(StatementError::Unsupported)), "{}", String::from_utf8_lossy(source));
+            Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)), "{}", String::from_utf8_lossy(source));
     }
 }
 
@@ -303,7 +305,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
     }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
+    let Statement::Select { query, explain: None } = statement.classify()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
@@ -323,7 +325,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
         let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("failed to parse prepared SELECT"));
         assert_eq!(statement.parameter_count().unwrap(), 2);
-        let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
+        let Statement::Select { query, explain: None } = statement.classify()
             .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, true, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
@@ -391,12 +393,12 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
-    use crate::compiler::{CompileSettings, SqlMode};
+    use crate::settings::{CompileSettings, SqlMode};
 
     let compile = |sql: &[u8], settings| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
             .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, true, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL"))
@@ -426,7 +428,7 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
 
 #[test]
 fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
-    use crate::compiler::{CompileSettings, SqlMode};
+    use crate::settings::{CompileSettings, SqlMode};
 
     let base = CompileSettings { sql_mode: SqlMode::parse(b"").unwrap(), ..CompileSettings::default() };
     let execution = CompileSettings {
@@ -449,7 +451,7 @@ fn parallel_select_retains_its_statement_timeout() {
     let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = ?";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -461,7 +463,7 @@ fn extended_explain_describes_the_physical_operators() {
     let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, explain: Some(crate::compiler::ExplainFormat::Extended) } = parsed.classify::<StorageError>()
+    let Statement::Select { query, explain: Some(parser::query::ExplainFormat::Extended) } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN EXTENDED"); };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -488,7 +490,7 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
     let sql = b"SELECT NOW(6), CURRENT_TIMESTAMP(6), UTC_TIMESTAMP(6), NOW()";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -524,7 +526,7 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
         StackBounds { low: 0, high: usize::MAX },
         crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable time conversion"));
@@ -545,10 +547,10 @@ fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
     let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE C ELSE 'A' END = 'A', CONCAT('a' COLLATE C,'A') = 'Aa'";
     let parsed = parse_statement(sql, bounds(), crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected binary collation on both comparisons"));
+        .unwrap_or_else(|_| panic!("expected C ordering on both comparisons"));
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             ScalarValue::integer(0), ScalarValue::integer(0),
@@ -559,11 +561,11 @@ fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
     let sql = b"SELECT 'a' COLLATE utf8mb4_general_ci IN ('A' COLLATE utf8mb4_unicode_ci, 'b')";
     let parsed = parse_statement(sql, bounds(), crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     assert!(matches!(
         prepare_select(b"test", query, false, || Ok(LocalCatalog)),
-        Err(StatementError::Unsupported),
+        Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED),
     ));
 }
 
@@ -580,7 +582,7 @@ fn membership_uses_three_valued_logic_for_lists() {
     )
     .unwrap_or_else(|_| panic!("expected membership expressions"));
     let Statement::Select { query, .. } = parsed
-        .classify::<StorageError>()
+        .classify()
         .unwrap_or_else(|_| panic!("expected SELECT"))
     else {
         panic!("expected SELECT")
@@ -616,7 +618,7 @@ fn searched_case_converts_only_the_selected_result() {
     let compile = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL"))
@@ -669,7 +671,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     let compile = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
     };
@@ -698,7 +700,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
         ]));
         Ok(())
     }).unwrap();
-    assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(StatementError::Unsupported)));
+    assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)));
 }
 
 #[test]
@@ -708,21 +710,10 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
     let sql = b"SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), \
         TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME), \
         CAST('0000-00-00 00:00:00' AS DATETIME), CAST('2026-02-30' AS DATETIME), CAST(NULL AS DATETIME)";
-    let parsed = parse_statement(
-        sql,
-        StackBounds {
-            low: 0,
-            high: usize::MAX,
-        },
-        crate::CompileSettings::default(),
-    )
-    .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed
-        .classify::<StorageError>()
-        .unwrap_or_else(|_| panic!("expected SELECT"))
-    else {
-        panic!("expected SELECT")
-    };
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let datetime = |value, precision| {
@@ -762,7 +753,7 @@ fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
         CASE WHEN 1=0 THEN CONVERT(X'FE' USING utf8mb4) END, NULL DIV 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -787,7 +778,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 10 ORDER BY id + 1 DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -817,7 +808,7 @@ fn row_number_uses_window_order_and_retains_partition_state() {
         FROM sample WHERE id BETWEEN 1 AND 4 ORDER BY id";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -834,25 +825,12 @@ fn row_number_uses_window_order_and_retains_partition_state() {
 #[test]
 fn scalar_subquery_enforces_cardinality_when_pulled() {
     let run = |sql: &[u8], nullable: bool| {
-        let parsed = parse_statement(
-            sql,
-            StackBounds {
-                low: 0,
-                high: usize::MAX,
-            },
-            crate::CompileSettings::default(),
-        )
-        .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed
-            .classify::<StorageError>()
-            .unwrap_or_else(|_| panic!("expected SELECT"))
-        else {
-            panic!("expected SELECT")
-        };
-        let plan =
-            prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| {
-                panic!("expected executable SQL: {}", String::from_utf8_lossy(sql))
-            });
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
         let mut output = None;
         plan.execute(
@@ -887,7 +865,7 @@ fn inline_queries_read_bound_output_ordinals() {
     let run = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
@@ -907,25 +885,12 @@ fn inline_queries_read_bound_output_ordinals() {
 #[test]
 fn literal_union_respects_duplicates_nulls_and_global_order() {
     let run = |sql: &[u8]| {
-        let parsed = parse_statement(
-            sql,
-            StackBounds {
-                low: 0,
-                high: usize::MAX,
-            },
-            crate::CompileSettings::default(),
-        )
-        .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed
-            .classify::<StorageError>()
-            .unwrap_or_else(|_| panic!("expected SELECT"))
-        else {
-            panic!("expected SELECT")
-        };
-        let plan =
-            prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| {
-                panic!("expected executable SQL: {}", String::from_utf8_lossy(sql))
-            });
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         let mut rows = Vec::new();
         plan.execute(
             &[],
@@ -966,7 +931,7 @@ fn grouped_counts_pull_across_multiple_output_batches() {
     let sql = b"SELECT id, COUNT(*), COUNT(id) FROM sample WHERE id BETWEEN 1 AND 4 GROUP BY id ORDER BY id DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -986,7 +951,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 5 ORDER BY id + 1 DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+    let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
@@ -1035,7 +1000,7 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
     let sql = b"SELECT id AS x, id * 2 AS total, id AS y FROM sample WHERE id BETWEEN 1 AND 5 AND id > 2";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("expected query"))
+    let Statement::Select { query, .. } = parsed.classify().unwrap_or_else(|_| panic!("expected query"))
         else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("expected plan"));
     assert_eq!(plan.columns().iter().map(|c| c.name.as_slice()).collect::<Vec<_>>(), [b"x".as_slice(), b"total", b"y"]);
@@ -1161,7 +1126,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected a query"));
-        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        let Statement::Select { query, .. } = parsed.classify()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected a physical plan"))
@@ -1198,7 +1163,7 @@ fn native_abs_and_round_execute_exact_values() {
         b"SELECT ABS(-42), ABS(-12.30), ROUND(-15, -1), ROUND(-1.25, 1), ROUND(ROUND(1.499, 2), 0)",
         StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected numeric projections"));
-    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+    let Statement::Select { query, .. } = statement.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
@@ -1225,7 +1190,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
         CONCAT('é' COLLATE C, '好')";
     let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected string projections"));
-    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+    let Statement::Select { query, .. } = statement.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable string projection"));
@@ -1267,7 +1232,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     let run = |sql: &str| {
         let stmt = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, Default::default())
             .unwrap_or_else(|_| panic!("parse {sql}"));
-        let Statement::Select { query, .. } = stmt.classify::<StorageError>().unwrap_or_else(|_| panic!("classify {sql}"))
+        let Statement::Select { query, .. } = stmt.classify().unwrap_or_else(|_| panic!("classify {sql}"))
             else { panic!("expected SELECT") };
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("bind {sql}"));
         let mut rows = Vec::new();
@@ -1307,7 +1272,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         CHAR_LENGTH(-12.30), LENGTH(0.00), LENGTH(NULL), CHAR_LENGTH(NULL)";
     let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected length projections"));
-    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+    let Statement::Select { query, .. } = statement.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {
             panic!("expected SELECT");
         };
@@ -1365,7 +1330,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
         StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected SELECT"));
-    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+    let Statement::Select { query, .. } = statement.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {
             panic!("expected SELECT");
         };

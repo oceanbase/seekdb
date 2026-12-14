@@ -47,3 +47,13 @@ lack a bound value. A row constructor has one output per member.
 
 For writing vectors, selections and Arrow ownership see
 [Values and columnar batches](../values/README.md).
+
+## Package boundaries
+
+- Build with default features disabled to expose only physical storage
+  types. The [architecture checks](../server/architecture.rs) limit storage-row imports to
+  the physical module even if another package enables logical declarations.
+- The logical feature adds SQL declarations and positional row layouts.
+  [charset](../charset/README.md) defines the UTF-8 names and C ordering.
+- [values](../values/README.md) owns decimal arithmetic. Its runtime feature
+  adds scalar values, vectors, columnar batches and Arrow conversion.

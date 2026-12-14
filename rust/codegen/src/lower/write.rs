@@ -71,15 +71,10 @@ pub fn generate_write(
             assignments,
         } => {
             let rows = select_rows(&mut lowering, &filter, selection)?;
-            let mut seen = std::collections::HashSet::new();
-            let mut updates = Vec::with_capacity(assignments.len());
-            for assignment in assignments {
-                let assignment = lower(&mut lowering, columns, assignment)?;
-                if !seen.insert(assignment.slot.0) {
-                    return Err(LoweringError::Unsupported);
-                }
-                updates.push(assignment);
-            }
+            let updates = assignments
+                .into_iter()
+                .map(|assignment| lower(&mut lowering, columns, assignment))
+                .collect::<Result<Vec<_>, _>>()?;
             WriteOperation::Update {
                 rows,
                 assignments: updates,

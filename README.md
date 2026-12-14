@@ -564,7 +564,6 @@ cargo build --locked --release -p server
 mkdir -p ~/seekdb/bin
 cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
-./bin/seekdb init --listen-address=127.0.0.1 --pg-port=5432
 ./bin/seekdb
 ```
 

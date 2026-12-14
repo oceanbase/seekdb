@@ -16,7 +16,7 @@
 
 use binding::bound::{BoundTable, FulltextMatch, RelationId};
 use catalog_metadata::{FulltextIndex, name_matches};
-use crate::logical_plan::{LogicalPlan, Unsupported};
+use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
     IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };

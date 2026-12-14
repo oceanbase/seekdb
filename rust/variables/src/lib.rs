@@ -15,4 +15,4 @@
 pub mod instance;
 mod variables;
 
-pub use variables::{Decimal, Isolation, Key, SessionSettings, Settings, Value};
+pub use variables::{Isolation, Key, SessionSettings, Settings, Value};

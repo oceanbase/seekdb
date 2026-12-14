@@ -12,15 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::num::NonZeroU64;
 use std::ops::Bound::Unbounded;
 use std::time::{Duration, Instant};
 
 use engine::{Mutation, ScanRange, Snapshot, StagedTablet, Statement, TabletId};
 
-use super::{Ddl, QueryError};
+use super::Ddl;
 
-type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, QueryError> + 'a;
+type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>> + 'a;
 
 fn insert_backfill_key(
     target: &StagedTablet<'_>,
@@ -28,7 +29,7 @@ fn insert_backfill_key(
     unique: bool,
     key: &[u8],
     primary: &[u8],
-) -> Result<(), QueryError> {
+) -> error::Result<()> {
     let mutation = if unique {
         Mutation::insert(key, primary)
     } else {
@@ -36,7 +37,7 @@ fn insert_backfill_key(
     };
     target
         .write(statement, mutation)
-        .map_err(QueryError::Transaction)
+        .map_err(error::Error::from)
 }
 
 impl Ddl<'_> {
@@ -47,31 +48,20 @@ impl Ddl<'_> {
         revision: NonZeroU64,
         unique: bool,
         project: &mut IndexKey<'_>,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         let tx = target.transaction();
-        let initial = self
-            .storage
-            .snapshot(None)
-            .map_err(QueryError::Transaction)?;
-        let source = self
-            .storage
-            .read(table, &initial, None)
-            .map_err(QueryError::tablet)?;
-        let rows = source
-            .scan(ScanRange {
-                lower: Unbounded,
-                upper: Unbounded,
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
-        let statement = self
-            .storage
-            .begin_statement(tx)
-            .map_err(QueryError::Transaction)?;
-        let result: Result<(), QueryError> = (|| {
+        let initial = self.storage.snapshot(None)?;
+        let source = self.storage.read(table, &initial, None)?;
+        let rows = source.scan(ScanRange {
+            lower: Unbounded,
+            upper: Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        })?;
+        let statement = self.storage.begin_statement(tx)?;
+        let result: error::Result<()> = (|| {
             for row in rows {
-                let (primary, row) = row.map_err(QueryError::tablet)?;
+                let (primary, row) = row?;
                 if let Some(key) = project(&primary, &row.value)? {
                     insert_backfill_key(target, &statement, unique, &key, &primary)?;
                 }
@@ -80,15 +70,12 @@ impl Ddl<'_> {
         })();
         let end = self.storage.end_statement(tx, &statement, result.is_err());
         result?;
-        end.map_err(QueryError::Transaction)?;
+        end?;
         drop(source);
 
         // Catch up while the table still accepts writes. Only changes arriving
         // during this pass or while waiting for admission remain at cutover.
-        let caught_up = self
-            .storage
-            .snapshot(None)
-            .map_err(QueryError::Transaction)?;
+        let caught_up = self.storage.snapshot(None)?;
         self.catch_up_index(target, table, unique, &initial, &caught_up, project)?;
         drop(initial);
 
@@ -97,22 +84,21 @@ impl Ddl<'_> {
             match self
                 .storage
                 .stage_tablet_write_revision(tx, table, revision)
+                .map_err(error::Error::from)
             {
-                Err(engine::Error::Transaction(engine::TransactionError::Conflict))
-                    if Instant::now() < deadline =>
+                Err(error)
+                    if engine::transaction_failure(&error) == Some(TxFailure::Conflict)
+                        && Instant::now() < deadline =>
                 {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 result => {
-                    result.map_err(QueryError::storage)?;
+                    result?;
                     break;
                 }
             }
         }
-        let cutover = self
-            .storage
-            .snapshot(None)
-            .map_err(QueryError::Transaction)?;
+        let cutover = self.storage.snapshot(None)?;
         self.catch_up_index(target, table, unique, &caught_up, &cutover, project)
     }
 
@@ -124,37 +110,25 @@ impl Ddl<'_> {
         earlier: &Snapshot,
         later: &Snapshot,
         project: &mut IndexKey<'_>,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         let tx = target.transaction();
         if earlier.version() == later.version() {
             return Ok(());
         }
-        let changes = later
-            .committed_rows_since(earlier, table)
-            .map_err(QueryError::Transaction)?;
-        let before = self
-            .storage
-            .read(table, earlier, None)
-            .map_err(QueryError::tablet)?;
-        let after = self
-            .storage
-            .read(table, later, None)
-            .map_err(QueryError::tablet)?;
-        let statement = self
-            .storage
-            .begin_statement(tx)
-            .map_err(QueryError::Transaction)?;
-        let result: Result<(), QueryError> = (|| {
+        let changes = later.committed_rows_since(earlier, table)?;
+        let before = self.storage.read(table, earlier, None)?;
+        let after = self.storage.read(table, later, None)?;
+        let statement = self.storage.begin_statement(tx)?;
+        let result: error::Result<()> = (|| {
             let mut previous = None;
             let mut unique_insertions = Vec::new();
             for change in changes {
-                let primary = change.map_err(QueryError::Transaction)?.key;
+                let primary = change?.key;
                 if previous.as_ref() == Some(&primary) {
                     continue;
                 }
                 let mut key_at = |read: &engine::TabletRead| {
-                    read.get_many(&[&primary])
-                        .map_err(QueryError::tablet)?
+                    read.get_many(&[&primary])?
                         .pop()
                         .flatten()
                         .map(|row| project(&primary, &row.value))
@@ -165,9 +139,7 @@ impl Ddl<'_> {
                 let new = key_at(&after)?;
                 if old != new {
                     if let Some(key) = &old {
-                        target
-                            .write(&statement, Mutation::delete_row(key, Some(key), &primary))
-                            .map_err(QueryError::Transaction)?;
+                        target.write(&statement, Mutation::delete_row(key, Some(key), &primary))?;
                     }
                     if let Some(key) = new {
                         if unique {
@@ -187,6 +159,6 @@ impl Ddl<'_> {
         })();
         let end = self.storage.end_statement(tx, &statement, result.is_err());
         result?;
-        end.map_err(QueryError::Transaction)
+        end.map_err(error::Error::from)
     }
 }

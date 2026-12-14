@@ -19,15 +19,15 @@ use parser::{
 };
 
 use crate::{
-    BindError, BindingContext,
+    BindingContext,
     types::{ColumnDesc, LogicalTypeId},
 };
 
-pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
+pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Option<error::Error> {
     if nested {
-        Some(BindError::InappropriateInto)
+        Some(sql_error::syntax())
     } else if view_definition {
-        Some(BindError::ViewInto)
+        Some(sql_error::unsupported())
     } else {
         None
     }

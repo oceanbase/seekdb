@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use crate::arithmetic::NumericSigns;
 use crate::arithmetic::BindArithmeticOperator;
 use crate::arithmetic::BindArithmetic;
@@ -36,7 +37,7 @@ use crate::tail::{catalog_output_column, OutputReference};
 use crate::types::{self, string_collation, ColumnWidth, LogicalTypeId};
 use crate::window::WindowInput;
 use crate::{
-    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
+    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BitwiseOperator,
     BoundParameter, BoundTemporalLiteral, ColumnScope, BoundExpr, LiteralForm, ParameterLookup,
     BindingContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
@@ -546,13 +547,13 @@ impl<'sql> OperandInput<'sql> {
         }
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         let value = match self {
             Self::DefaultColumn(path) => {
                 if matches!(context.default_column_scope, DefaultColumnScope::Disabled)
@@ -582,7 +583,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 let column = if let Some(duplicate) = scope.duplicate_key {
                     let target = duplicate.bind_target_column(path, scope, context, false, parameters);
-                    if matches!(target, Err(BindError::UnknownColumn(..))) {
+                    if matches!(target, Err(LookupError::UnknownColumn(..))) {
                         if let Ok(Some(source)) =
                             duplicate.bind_select_column(path, context, false, parameters, supports_default)
                         {
@@ -598,12 +599,15 @@ impl<'sql> OperandInput<'sql> {
                             };
                             Ok(value.clone())
                         }
-                        Err(error) => Err(error),
+                        Err(error) => match error.downcast::<LookupError>() {
+                            Ok(lookup) => Err(lookup),
+                            Err(_) => return Ok(None),
+                        },
                         _ => return Ok(None),
                     }
                 } else if location == ColumnScope::Order {
                     let reference = bind_catalog_column(path, scope, context, location, parameters);
-                    if let (Err(BindError::UnknownColumn(..)), [name]) = (&reference, *path) {
+                    if let (Err(LookupError::UnknownColumn(..)), [name]) = (&reference, *path) {
                         match catalog_output_column(scope, name.as_text(), location, parameters) {
                             Ok(OutputReference::Found(output)) => {
                                 let BoundExpr::Column(value) = scope.target(&output) else {
@@ -624,7 +628,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 let (column, outer_levels) = match column {
                     Ok(BoundColumnRef::Column(column)) => (column, 0),
-                    Err(error @ BindError::UnknownColumn(..)) => {
+                    Err(error @ LookupError::UnknownColumn(..)) => {
                         let Ok(Some(BoundExpr::OuterColumn { levels, value: BoundColumnRef::Column(column) })) =
                             bind_outer_column(path, scope, context, location, error, parameters)
                         else {
@@ -674,7 +678,7 @@ impl<'sql> OperandInput<'sql> {
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
             ) => {
                 return match bind_column_reference(path, scope, context, location, parameters) {
-                    Err(error @ BindError::UnknownColumn(..)) => {
+                    Err(error) if LookupError::missing(&error).is_some() => {
                         bind_outer_column(path, scope, context, location, error, parameters)
                     }
                     result => result,
@@ -691,7 +695,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 match column {
                     Ok(column) => BoundExpr::Column(column),
-                    Err(error @ BindError::UnknownColumn(..)) => {
+                    Err(error @ LookupError::UnknownColumn(..)) => {
                         if let (ColumnScope::Order, [name]) = (location, *path) {
                             match catalog_output_column(scope, name.as_text(), location, parameters)? {
                                 OutputReference::Found(expression) => return Ok(Some(expression)),
@@ -706,7 +710,7 @@ impl<'sql> OperandInput<'sql> {
                         }
                         return bind_outer_column(path, scope, context, location, error, parameters);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             }
             Self::Constant(value) => value.clone(),
@@ -823,14 +827,22 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::TemporalLiteral(kind, text) => {
-                let converter = context
-                    .temporal_converter
-                    .ok_or(BindError::TemporalConversion(
-                        TemporalConversionError::Unavailable,
-                    ))?;
-                let decoded = converter
-                    .convert(*kind, text)
-                    .map_err(BindError::TemporalConversion)?;
+                let converter = context.temporal_converter.ok_or_else(|| {
+                    sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_DATETIME_FORMAT,
+                        "date or time conversion is unavailable",
+                    )
+                })?;
+                let decoded = converter.convert(*kind, text).map_err(|error| {
+                    let report = sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_DATETIME_FORMAT, "invalid date or time",
+                    );
+                    match error {
+                        TemporalConversionError::System(code) => report
+                            .with_log_detail(format!("temporal conversion failed with code {code}")),
+                        TemporalConversionError::Unavailable => report,
+                    }
+                })?;
                 let (value, scale) = match decoded {
                     TemporalValue::Valid { value, scale } => {
                         (crate::TemporalLiteralValue::Encoded(value), scale)
@@ -857,13 +869,13 @@ impl<'sql> OperandInput<'sql> {
                 let parameter = match parameters.parameter(index) {
                     ParameterLookup::Prepare => BoundParameter::Prepare { index, expected: None },
                     ParameterLookup::Value(parameter_type) => BoundParameter::Value { index, parameter_type },
-                    ParameterLookup::Missing => return Err(BindError::MissingParameter),
+                    ParameterLookup::Missing => return Err(sql_error::invalid_parameters()),
                     ParameterLookup::Unsupported => return Ok(None),
                 };
                 BoundExpr::Parameter(parameter)
             }
-            Self::ViewVariable => return Err(BindError::ViewVariable),
-            Self::JsonValueDefaultNull => return Err(BindError::JsonValueDefaultNull),
+            Self::ViewVariable => return Err(sql_error::unsupported()),
+            Self::JsonValueDefaultNull => return Err(sql_error::unsupported()),
             Self::Arithmetic(operator, operands) => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
@@ -1413,13 +1425,13 @@ impl<'sql> OperandInput<'sql> {
         Ok(Some(value))
     }
 
-    pub(crate) fn bind_comparison_operand<E>(
+    pub(crate) fn bind_comparison_operand(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         if let Self::Subquery(query) = self {
             bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, None)
         } else {
@@ -1506,13 +1518,13 @@ impl ExpressionScope for BoundExpr {
 
 }
 
-fn bind_match_column<'sql, E>(
+fn bind_match_column<'sql>(
     node: &'sql Node,
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    parameters: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<crate::BoundColumnRef>, BindError<E>> {
+    parameters: &impl crate::BindingCatalog,
+) -> error::Result<Option<crate::BoundColumnRef>> {
     let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
     match OperandInput::Column(path).bind(scope, context, location, parameters)? {
         Some(BoundExpr::Column(value @ crate::BoundColumnRef::Column(_))) => Ok(Some(value)),

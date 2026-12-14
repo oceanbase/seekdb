@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 description = "Physical layouts and logical SQL declarations"
 
-[package.metadata.architecture]
-layer = 10
-
 [features]
 default = ["logical"]
 logical = ["dep:charset"]

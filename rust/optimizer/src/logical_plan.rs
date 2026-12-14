@@ -72,3 +72,9 @@ pub enum LogicalPlan<'sql> {
 
 #[derive(Debug)]
 pub struct Unsupported;
+
+impl From<Unsupported> for error::Error {
+    fn from(_: Unsupported) -> Self {
+        sql_error::unsupported()
+    }
+}

@@ -37,6 +37,15 @@ pub enum LoweringError {
     Evaluation(scalar::Error),
 }
 
+impl From<LoweringError> for error::Error {
+    fn from(error: LoweringError) -> Self {
+        match error {
+            LoweringError::Unsupported => sql_error::unsupported(),
+            LoweringError::Evaluation(error) => error.into(),
+        }
+    }
+}
+
 impl From<scalar::Error> for LoweringError {
     fn from(value: scalar::Error) -> Self {
         Self::Evaluation(value)
@@ -184,9 +193,9 @@ impl<'a> Lowering<'a> {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
                     ArithmeticOperator::Multiply => BinaryOp::MulSigned,
+                    ArithmeticOperator::Divide => BinaryOp::DivSigned(DivisionByZero::Error),
                     ArithmeticOperator::IntegerDivide => BinaryOp::DivSigned(DivisionByZero::Statement),
-                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Statement),
-                    _ => return Err(LoweringError::Unsupported),
+                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
                 };
                 let left = self.expression(&operation.left)?;
                 let right = self.expression(&operation.right)?;

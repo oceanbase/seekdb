@@ -18,6 +18,7 @@ use charset::utf8_character_widths;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+mod diagnostic;
 mod assignment;
 mod batch;
 mod diagnostics;

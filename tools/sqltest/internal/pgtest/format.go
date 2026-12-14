@@ -28,7 +28,7 @@ import (
 type display struct {
 	version, explain         int
 	vertical, metadata, info bool
-	track                    bool
+	track, commandTag        bool
 }
 
 type regexSubstitution struct {

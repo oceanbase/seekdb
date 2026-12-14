@@ -31,7 +31,7 @@ use types::{LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
-use crate::session::{QueryError, QueryRows};
+use crate::session::QueryRows;
 
 const INFORMATION_SCHEMA: &[u8] = b"information_schema";
 const PG_CATALOG: &[u8] = b"pg_catalog";
@@ -155,14 +155,13 @@ pub(crate) fn select_plan(
     query: QuerySource<'_>,
     relation: Relation,
     parameters: bool,
-) -> Result<crate::CompiledQuery<Relation, ()>, QueryError> {
+) -> error::Result<crate::CompiledQuery<Relation, ()>> {
     crate::prepare_select(relation.schema(), query, parameters, || {
         Ok(View {
             relation,
             rows: Vec::new(),
         })
     })
-    .map_err(QueryError::plan)
 }
 
 pub(crate) fn select(
@@ -171,13 +170,12 @@ pub(crate) fn select(
     relation: Relation,
     config: &Snapshot,
     parameters: Option<&[ScalarValue]>,
-) -> Result<QueryRows, QueryError> {
+) -> error::Result<QueryRows> {
     let plan = select_plan(query, relation, parameters.is_some())?;
     let view = View {
         relation,
         rows: match relation {
             Relation::InstanceSettings => Key::all()
-                .filter(|key| key.global())
                 .map(|key| {
                     vec![
                         text(key.name()),
@@ -192,10 +190,9 @@ pub(crate) fn select(
                 .collect(),
             Relation::Class => {
                 let database =
-                    std::str::from_utf8(access.database).map_err(|_| QueryError::Syntax)?;
+                    std::str::from_utf8(access.database).map_err(|_| sql_error::syntax())?;
                 Catalog::new(access.instance.engine())
-                    .list_tables(&access.snapshot, database)
-                    .map_err(QueryError::catalog)?
+                    .list_tables(&access.snapshot, database)?
                     .into_iter()
                     .map(|(name, oid)| {
                         vec![
@@ -238,16 +235,13 @@ impl ReadCatalog for View {
     type Metadata = Relation;
     type Table = Relation;
     type Index = ();
-    type Error = QueryError;
 
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Relation>, crate::StatementError<QueryError>> {
+    ) -> error::Result<ReadTable<Relation>> {
         if resolve(source) != Some(self.relation) {
-            return Err(crate::StatementError::Catalog(
-                QueryError::UnknownTable,
-            ));
+            return Err(crate::diagnostic::unknown_table());
         }
         let fields = self.relation.fields();
         let columns = fields
@@ -284,14 +278,14 @@ impl ReadCatalog for View {
         })
     }
 
-    fn authorize_select(&mut self, relation: Relation) -> Result<Relation, QueryError> {
+    fn authorize_select(&mut self, relation: Relation) -> error::Result<Relation> {
         Ok(relation)
     }
 
-    fn require_base_storage(&mut self, _: &Relation) -> Result<(), QueryError> {
+    fn require_base_storage(&mut self, _: &Relation) -> error::Result<()> {
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &Relation) -> Result<Vec<FulltextIndex>, QueryError> {
+    fn fulltext_indexes(&mut self, _: &Relation) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
     fn find_index<V>(
@@ -300,7 +294,7 @@ impl ReadCatalog for View {
         _: u64,
         _: impl Fn(&[u8]) -> bool,
         _: impl FnMut(u64) -> Option<V>,
-    ) -> Result<Option<((), V)>, QueryError> {
+    ) -> error::Result<Option<((), V)>> {
         Ok(None)
     }
 }
@@ -311,12 +305,12 @@ struct ViewCursor<'a> {
 }
 
 impl Cursor for ViewCursor<'_> {
-    type Error = QueryError;
+    type Error = error::Error;
 
-    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, QueryError> {
+    fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         self.rows
             .next()
-            .map(|row| Row::new(self.layout, row.clone()).map_err(|_| QueryError::InvalidRow))
+            .map(|row| Row::new(self.layout, row.clone()).map_err(|_| sql_error::invalid_row()))
             .transpose()
     }
 }
@@ -337,7 +331,7 @@ fn row_layout(relation: Relation) -> RowLayout {
 
 impl ReadTypes for View {
     type Table = Relation;
-    type Error = QueryError;
+    type Error = error::Error;
 }
 
 impl ScanReader for View {
@@ -347,16 +341,16 @@ impl ScanReader for View {
     where
         Self: 'a;
 
-    fn prepare(&self, relation: &Relation) -> Result<Relation, QueryError> {
+    fn prepare(&self, relation: &Relation) -> error::Result<Relation> {
         Ok(*relation)
     }
     fn scan<'a>(
         &'a self,
         relation: &'a Relation,
         selection: ScanBounds,
-    ) -> Result<ViewCursor<'a>, QueryError> {
+    ) -> error::Result<ViewCursor<'a>> {
         if !matches!(selection, ScanBounds::Full) {
-            return Err(QueryError::Unsupported);
+            return Err(sql_error::unsupported());
         }
         Ok(ViewCursor {
             rows: self.rows.iter(),
@@ -367,15 +361,15 @@ impl ScanReader for View {
 
 impl IndexReader for View {
     type Index = ();
-    const INVALID_ROW: QueryError = QueryError::InvalidRow;
+    fn invalid_row() -> error::Error { sql_error::invalid_row() }
 
     fn lookup<'a>(
         &'a self,
         _: &'a Relation,
         _: &'a (),
         _: &ScalarValue,
-    ) -> Result<ViewCursor<'a>, QueryError> {
-        Err(QueryError::Unsupported)
+    ) -> error::Result<ViewCursor<'a>> {
+        Err(sql_error::unsupported())
     }
 }
 
@@ -384,8 +378,8 @@ impl AnnReader for View {
         &self,
         _: &Relation,
         _: &AnnSearch,
-    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = QueryError>), QueryError> {
-        Err::<(Vec<u64>, NoIndex), _>(QueryError::Unsupported)
+    ) -> error::Result<(Vec<u64>, impl CandidateLookup<Error = error::Error>)> {
+        Err::<(Vec<u64>, NoIndex), _>(sql_error::unsupported())
     }
 }
 
@@ -394,13 +388,13 @@ impl FulltextReader for View {
         &self,
         _: &Relation,
         _: &FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
-        Err::<NoIndex, _>(QueryError::Unsupported)
+    ) -> error::Result<impl FulltextSource<Error = error::Error>> {
+        Err::<NoIndex, _>(sql_error::unsupported())
     }
 }
 
 impl PartitionedReader for View {
-    const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
+    fn worker_unavailable() -> error::Error { sql_error::unsupported() }
 
     fn layout(relation: &Relation) -> &RowLayout {
         relation.layout()
@@ -408,8 +402,8 @@ impl PartitionedReader for View {
     fn snapshot<'a>(
         &'a self,
         _: &'a Relation,
-    ) -> Result<impl PartitionReader<Error = QueryError> + 'a, QueryError> {
-        Err::<NoIndex, _>(QueryError::Unsupported)
+    ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
+        Err::<NoIndex, _>(sql_error::unsupported())
     }
 }
 

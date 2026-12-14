@@ -123,6 +123,12 @@ fn exact_result(
     context: BindingContext<'_>,
 ) -> Option<(LogicalTypeId, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
+    // PostgreSQL integer division truncates towards zero. Keep the original
+    // operator in the bound expression so codegen can apply its zero policy.
+    let operator = match operator {
+        Divide if left.integer && right.integer && left.signed && right.signed => IntegerDivide,
+        other => other,
+    };
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
     let signed = match operator {

@@ -19,7 +19,7 @@ use values::ScalarValue;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 use types::{LogicalType};
 
-use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
+use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
 
 const MAX_PLANS: usize = 16;
@@ -66,7 +66,7 @@ impl PointReads {
         point: PointRead<'_>,
         query: Option<QuerySource<'_>>,
         settings: CompileSettings,
-    ) -> Result<ReadExecution, QueryError> {
+    ) -> error::Result<ReadExecution> {
         if let Some(index) = self
             .0
             .iter()
@@ -78,11 +78,10 @@ impl PointReads {
                     &access.snapshot,
                     TableName {
                         database: std::str::from_utf8(access.database)
-                            .map_err(|_| QueryError::Syntax)?,
-                        table: std::str::from_utf8(point.table()).map_err(|_| QueryError::Syntax)?,
+                            .map_err(|_| sql_error::syntax())?,
+                        table: std::str::from_utf8(point.table()).map_err(|_| sql_error::syntax())?,
                     },
-                )
-                .map_err(QueryError::catalog)?;
+                )?;
             if current.is_some_and(|table| {
                 table.tablet == entry.tablet && table.revision.get() == entry.revision
             }) {
@@ -121,7 +120,7 @@ fn compile_template(
     let Statement::Select {
         query,
         explain: None,
-    } = parsed.classify::<QueryError>().ok()?
+    } = parsed.classify().ok()?
     else {
         return None;
     };
@@ -161,7 +160,7 @@ fn compile_literal(
     point: PointRead<'_>,
     query: Option<QuerySource<'_>>,
     settings: CompileSettings,
-) -> Result<ReadExecution, QueryError> {
+) -> error::Result<ReadExecution> {
     let parsed;
     let query = if let Some(query) = query {
         query
@@ -170,9 +169,9 @@ fn compile_literal(
         let Statement::Select {
             query,
             explain: None,
-        } = parsed.classify::<QueryError>().map_err(QueryError::plan)?
+        } = parsed.classify()?
         else {
-            return Err(QueryError::Unsupported);
+            return Err(sql_error::unsupported());
         };
         query
     };
@@ -212,10 +211,10 @@ mod tests {
 
         fn columns(sql: &[u8]) -> catalog_metadata::native_table::VersionedColumns {
             let parsed = super::super::parse(sql, Default::default()).unwrap();
-            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) = parsed.classify::<()>() else {
+            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) = parsed.classify() else {
                 panic!("expected CREATE TABLE");
             };
-            let Ok(elements) = table.bind_elements_for_storage::<()>(true) else {
+            let Ok(elements) = table.bind_elements_for_storage(true) else {
                 panic!("invalid table definition");
             };
             catalog_metadata::native_table::VersionedColumns::initial(elements.columns)

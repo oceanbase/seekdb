@@ -24,10 +24,54 @@ use crate::grouping::GroupScope;
 use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
-    bind_query_block, matches_qualifiers, qualified_name, BindError, BindingCatalog,
+    bind_query_block, matches_qualifiers, qualified_name, BindingCatalog,
     BoundQuery, ColumnScope, BoundExpr, OutputColumn, BindingContext, QueryUse, RelationId, Scope,
     ScopedTable, BoundColumnRef,
 };
+
+/// A failed lookup can still be resolved by an outer scope, an alias or a
+/// different namespace. Keep the original identifier until that choice is made.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LookupError {
+    #[error("unresolved column in {1:?}")]
+    UnknownColumn(Vec<u8>, ColumnScope),
+    #[error("ambiguous column in {1:?}")]
+    AmbiguousColumn(Vec<u8>, ColumnScope),
+    #[error("unresolved table")]
+    MissingTable(Vec<u8>),
+    #[error("qualified USING column")]
+    QualifiedUsingColumn,
+    #[error("table qualifier in set ordering")]
+    SetOrderTable(Vec<u8>),
+}
+
+impl LookupError {
+    pub(crate) fn missing(error: &error::Error) -> Option<&[u8]> {
+        match error.downcast_ref() {
+            Some(Self::UnknownColumn(name, _)) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// Only name resolution is provisional. Preserve other errors, including
+/// catalog failures, without looking through their causes.
+pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
+    use sql_error::{Diagnostic, SqlState};
+    match error.downcast::<LookupError>() {
+        Ok(LookupError::UnknownColumn(name, _)) => sql_error::undefined_column(&name),
+        Ok(LookupError::AmbiguousColumn(name, _)) => Diagnostic::error(
+            SqlState::AMBIGUOUS_COLUMN,
+            format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
+        ).into(),
+        Ok(LookupError::MissingTable(name)) => crate::diagnostic::undefined_table(&name),
+        Ok(LookupError::QualifiedUsingColumn) => sql_error::syntax(),
+        Ok(LookupError::SetOrderTable(name)) => crate::diagnostic::unsupported_relation(
+            &name, "table qualifiers are not supported in the result ordering",
+        ),
+        Err(error) => error,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct QueryScope<'scope, 'sql> {
@@ -147,32 +191,32 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
         }
     }
 
-    pub(crate) fn check_qualifier<E>(
+    pub(crate) fn check_qualifier(
         &self,
         table: &ScopedTable<'_>,
         name: &[u8],
-    ) -> Result<(), BindError<E>> {
+    ) -> Result<(), LookupError> {
         if self
             .full_keys
             .iter()
             .any(|keys| keys.contains(table.id, name))
         {
-            Err(BindError::QualifiedUsingColumn)
+            Err(LookupError::QualifiedUsingColumn)
         } else {
             Ok(())
         }
     }
 }
 
-pub(crate) fn bind_subquery<'sql, E>(
+pub(crate) fn bind_subquery<'sql>(
     syntax: &'sql Node,
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl BindingCatalog<Error = E>,
+    catalog: &impl BindingCatalog,
     usage: QueryUse,
     expected: Option<usize>,
-) -> Result<Option<BoundExpr>, BindError<E>> {
+) -> error::Result<Option<BoundExpr>> {
     let Some(frame) = scope.query else {
         return Ok(None);
     };
@@ -199,7 +243,11 @@ pub(crate) fn bind_subquery<'sql, E>(
     let width = query.projection.len();
     if let Some(expected) = expected {
         if width != expected {
-            return Err(BindError::SubqueryColumnCount(expected));
+            let unit = if expected == 1 { "column" } else { "columns" };
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::SYNTAX_ERROR,
+                format!("subquery must return {expected} {unit}"),
+            ).into());
         }
     }
     let projected = (width == 1).then(|| &query.projection[0].expression);
@@ -241,14 +289,14 @@ pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<boo
     }
 }
 
-pub(crate) fn bind_outer_column<E>(
+pub(crate) fn bind_outer_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    missing: BindError<E>,
-    catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<BoundExpr>, BindError<E>> {
+    missing: impl Into<error::Error>,
+    catalog: &impl crate::BindingCatalog,
+) -> error::Result<Option<BoundExpr>> {
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
     while let Some(current) = parent {
@@ -262,8 +310,8 @@ pub(crate) fn bind_outer_column<E>(
         };
         match binding {
             Ok(value) => return Ok(Some(BoundExpr::OuterColumn { levels, value })),
-            Err(BindError::UnknownColumn(..)) => (),
-            Err(error) => return Err(error),
+            Err(LookupError::UnknownColumn(..)) => (),
+            Err(error) => return Err(error.into()),
         }
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
@@ -295,44 +343,44 @@ pub(crate) fn bind_outer_column<E>(
         parent = current.namespace.query.and_then(|frame| frame.parent);
         levels += 1;
     }
-    Err(missing)
+    Err(missing.into())
 }
 
-pub(crate) fn bind_column<E>(
+pub(crate) fn bind_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-) -> Result<BoundColumnRef, BindError<E>> {
+) -> Result<BoundColumnRef, LookupError> {
     bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
 }
 
-pub(crate) fn bind_catalog_column<E>(
+pub(crate) fn bind_catalog_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<BoundColumnRef, BindError<E>> {
+    catalog: &impl crate::BindingCatalog,
+) -> Result<BoundColumnRef, LookupError> {
     bind_column_matching(path, scope, context, location, &|left, right| {
         catalog.identifier_names_equal(left, right)
     })
 }
 
-fn bind_column_matching<E>(
+fn bind_column_matching(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
-) -> Result<BoundColumnRef, BindError<E>> {
+) -> Result<BoundColumnRef, LookupError> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
     if scope.set_output {
         if let Some(table) = qualifier.last() {
             let name = table.as_text();
-            return Err(BindError::SetOrderTable(if context.lowercase_table_names {
+            return Err(LookupError::SetOrderTable(if context.lowercase_table_names {
                 (context.fold_identifier)(name)
             } else {
                 name.to_vec()
@@ -397,16 +445,16 @@ fn bind_column_matching<E>(
     Ok(BoundColumnRef::Column(value))
 }
 
-pub(crate) fn unique<T, E>(
+pub(crate) fn unique<T>(
     mut matches: impl Iterator<Item = T>,
     name: impl Fn() -> Vec<u8>,
     location: ColumnScope,
-) -> Result<T, BindError<E>> {
+) -> Result<T, LookupError> {
     let first = matches
         .next()
-        .ok_or_else(|| BindError::UnknownColumn(name(), location))?;
+        .ok_or_else(|| LookupError::UnknownColumn(name(), location))?;
     if matches.next().is_some() {
-        return Err(BindError::AmbiguousColumn(name(), location));
+        return Err(LookupError::AmbiguousColumn(name(), location));
     }
     Ok(first)
 }

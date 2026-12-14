@@ -82,11 +82,6 @@ impl SqlMode {
         Self::from_bits(bits)
     }
 
-    pub fn sql_names(self) -> String {
-        MODE_NAMES.iter().enumerate().filter_map(|(bit, name)| self.has(bit).then_some(*name))
-            .collect::<Vec<_>>().join(",")
-    }
-
     fn has(self, bit: usize) -> bool {
         self.0 & (1 << bit) != 0
     }

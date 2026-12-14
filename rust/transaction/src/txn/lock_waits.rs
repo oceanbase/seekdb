@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex, Weak, atomic::{AtomicBool, Ordering}},
@@ -237,7 +238,7 @@ impl Engine {
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         let started = Instant::now();
         let mut registered = false;
@@ -251,11 +252,11 @@ impl Engine {
                 }
                 self.wal.check_local_append_enabled().map_err(Error::Wal)?;
                 match Self::acquire_schema_lock(&mut state, tx.id, resource, mode) {
-                    Err(Error::Conflict) if !timeout.is_zero() => {
+                    Err(Error::Outcome(TxFailure::Conflict)) if !timeout.is_zero() => {
                         let waits = &mut state.live.lock_waits;
                         if !registered {
                             if !waits.schema_lock_waiters.insert(tx.id) {
-                                return Err(Error::Conflict);
+                                return Err(TxFailure::Conflict.into());
                             }
                             registered = true;
                         }
@@ -267,7 +268,7 @@ impl Engine {
             match attempt {
                 Ok(Some(signal)) => {
                     if !signal.wait(timeout.saturating_sub(started.elapsed())) || started.elapsed() >= timeout {
-                        break Err(Error::Conflict);
+                        break Err(Error::Outcome(TxFailure::Conflict));
                     }
                 }
                 Ok(None) => break Ok(()),
@@ -296,7 +297,7 @@ impl Engine {
             || state.suspended_child(child.id).is_some()
             || state.suspended_child(parent).is_some_and(|existing| existing != child.id)
         {
-            return Err(Error::Conflict);
+            return Err(TxFailure::Conflict.into());
         }
         state.transactions.get_mut(&parent).unwrap().workspace_mut().suspended_on = Some(child.id);
         Ok(())
@@ -312,7 +313,7 @@ impl Engine {
         loop {
             let mut state = self.reader.state.write().unwrap();
             if state.suspended_child(tx.id).is_some() {
-                return Err(Error::Conflict);
+                return Err(TxFailure::Conflict.into());
             }
             let Some(holder) = find_blocker(&state)? else {
                 return Ok(None);
@@ -321,7 +322,7 @@ impl Engine {
                 return if edge.holder == holder {
                     Ok(Some(LockRelease(edge)))
                 } else {
-                    Err(Error::Conflict)
+                    Err(Error::Outcome(TxFailure::Conflict))
                 };
             }
             match state.deadlock_victim(tx.id, holder) {
@@ -329,14 +330,14 @@ impl Engine {
                 Some((victim, None)) => {
                     drop(state);
                     self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
-                    return Err(Error::Deadlock);
+                    return Err(TxFailure::Deadlock.into());
                 }
                 Some((victim, Some(edge))) => {
                     // The waiting transaction ordinarily has no operation in flight.
                     // Do not wait for its operation lock while holding the state lock.
-                    let mut operation = edge.waiter_operation.state.try_lock().map_err(|_| Error::Conflict)?;
+                    let mut operation = edge.waiter_operation.state.try_lock().map_err(|_| TxFailure::Conflict)?;
                     if !matches!(*operation, TransactionOperation::Idle | TransactionOperation::Unmodified(_)) {
-                        return Err(Error::Conflict);
+                        return Err(TxFailure::Conflict.into());
                     }
                     drop(state);
                     self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
@@ -361,7 +362,7 @@ impl Engine {
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         if locks.is_empty() {
             return Err(Error::InvalidBatch);
@@ -380,7 +381,7 @@ impl Engine {
                 let mut state = self.reader.state.write().unwrap();
                 state.running()?;
                 if ticket.is_some() && started.elapsed() >= timeout {
-                    return Err(Error::Conflict);
+                    return Err(TxFailure::Conflict.into());
                 }
                 let waits = &state.live.lock_waits;
                 let order = ticket.unwrap_or((priority, waits.object_lock_ticket));
@@ -396,13 +397,13 @@ impl Engine {
                     })
                 });
                 let result = if blocked {
-                    Err(Error::Conflict)
+                    Err(Error::Outcome(TxFailure::Conflict))
                 } else if let Some(effect) = &effect {
                     self.stage_effect(&mut state, tx.id, StorageEffect { kind: effect.kind, payload: &effect.payload })
                 } else {
                     Self::acquire_transient_locks(&mut state, tx.id, &locks, match_held_owner.then_some(owner))
                 };
-                if result != Err(Error::Conflict) || timeout.is_zero() {
+                if result != Err(Error::Outcome(TxFailure::Conflict)) || timeout.is_zero() {
                     return result.map(|()| None);
                 }
                 let waits = &mut state.live.lock_waits;

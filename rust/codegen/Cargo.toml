@@ -1,0 +1,17 @@
+[package]
+name = "codegen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sql-error = { workspace = true }
+error = { workspace = true }
+binding = { workspace = true }
+catalog-metadata = { workspace = true }
+executor = { workspace = true }
+optimizer = { workspace = true }
+scalar = { workspace = true }
+charset = { workspace = true }
+types = { workspace = true, features = ["logical"] }
+values = { workspace = true, features = ["runtime"] }

@@ -49,7 +49,8 @@ pub enum AssignmentIssue {
     InvalidDateTime,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("assignment failed at {site:?}: {issue:?}")]
 pub struct AssignmentDiagnostic {
     pub site: AssignmentSite,
     pub issue: AssignmentIssue,

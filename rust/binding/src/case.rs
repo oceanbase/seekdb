@@ -18,26 +18,26 @@ use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use catalog_metadata::ColumnWidth;
 use ::types::{LogicalType, LogicalTypeId};
-use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
+use crate::{BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::BoundCase;
 
 pub(crate) trait BindCase: Sized {
-    fn bind_parts<T, E>(
+    fn bind_parts<T>(
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        bind: impl FnMut(T) -> Result<Option<BoundExpr>, BindError<E>>,
-    ) -> Result<Option<Self>, BindError<E>>;
+        bind: impl FnMut(T) -> error::Result<Option<BoundExpr>>,
+    ) -> error::Result<Option<Self>>;
 }
 
 impl BindCase for BoundCase {
-    fn bind_parts<T, E>(
+    fn bind_parts<T>(
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        mut bind: impl FnMut(T) -> Result<Option<BoundExpr>, BindError<E>>,
-    ) -> Result<Option<Self>, BindError<E>> {
+        mut bind: impl FnMut(T) -> error::Result<Option<BoundExpr>>,
+    ) -> error::Result<Option<Self>> {
         let operand = if let Some(input) = operand {
             let Some(value) = bind(input)? else {
                 return Ok(None);
@@ -115,13 +115,13 @@ impl<'sql> CaseInput<'sql> {
             .chain(std::iter::once(&self.otherwise))
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         let bind = |input: &OperandInput<'sql>| {
             input
                 .bind(scope, context, location, catalog)

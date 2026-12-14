@@ -18,10 +18,10 @@ use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
 use values::{RowView, ScalarValueView, ScalarValue};
 use sql::SelectColumn;
+use sql_error::SqlState;
 use ::types::{LogicalType, LogicalTypeId};
 use charset::TextCollation;
 
-use sql::QueryError;
 
 use super::errors::error;
 use super::numeric::Numeric;
@@ -49,22 +49,22 @@ fn data_type(logical_type: &LogicalType) -> Option<Type> {
 pub(super) fn fields(
     columns: &[SelectColumn],
     format: &Format,
-) -> Result<Vec<FieldInfo>, QueryError> {
+) -> error::Result<Vec<FieldInfo>> {
     if columns.len() > i16::MAX as usize {
-        return Err(QueryError::Unsupported);
+        return Err(sql_error::unsupported());
     }
     if matches!(format, Format::Individual(codes) if codes.len() != columns.len() || codes.iter().any(|c| !matches!(c, 0 | 1)))
     {
-        return Err(QueryError::InvalidParameters);
+        return Err(sql_error::invalid_parameters());
     }
     columns
         .iter()
         .enumerate()
         .map(|(index, column)| {
             let pg_type =
-                data_type(&column.descriptor.logical_type).ok_or(QueryError::Unsupported)?;
+                data_type(&column.descriptor.logical_type).ok_or_else(sql_error::unsupported)?;
             let name =
-                String::from_utf8(column.name.clone()).map_err(|_| QueryError::InvalidRow)?;
+                String::from_utf8(column.name.clone()).map_err(|_| sql_error::invalid_row())?;
             let size = match pg_type {
                 Type::INT2 => 2,
                 Type::INT4 | Type::FLOAT4 => 4,
@@ -83,12 +83,12 @@ pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
     values: RowView<'_>,
-) -> Result<DataRow, QueryError> {
+) -> error::Result<DataRow> {
     if columns.len() != values.column_count() {
-        return Err(QueryError::InvalidRow);
+        return Err(sql_error::invalid_row());
     }
     for (index, column) in columns.iter().enumerate() {
-        let value = values.value(index).map_err(|_| QueryError::InvalidRow)?;
+        let value = values.value(index).map_err(|_| sql_error::invalid_row())?;
         let result = match value {
             ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
             ScalarValueView::Signed { value, .. } => {
@@ -103,16 +103,16 @@ pub(super) fn encode(
                 encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
             }
             ScalarValueView::Text { bytes, .. } => {
-                let text = std::str::from_utf8(bytes).map_err(|_| QueryError::InvalidRow)?;
+                let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
                 if text.contains('\0') {
-                    return Err(QueryError::InvalidRow);
+                    return Err(sql_error::invalid_row());
                 }
                 encoder.encode_field(&text)
             }
             ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
-            _ => return Err(QueryError::Unsupported),
+            _ => return Err(sql_error::unsupported()),
         };
-        result.map_err(|_| QueryError::InvalidRow)?;
+        result.map_err(|_| sql_error::invalid_row())?;
     }
     Ok(encoder.take_row())
 }
@@ -121,19 +121,19 @@ fn encode_integer(
     encoder: &mut DataRowEncoder,
     logical_type: &LogicalType,
     value: i128,
-) -> Result<PgWireResult<()>, QueryError> {
+) -> error::Result<PgWireResult<()>> {
     Ok(match data_type(logical_type) {
         Some(Type::INT2) => {
-            encoder.encode_field(&i16::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
         Some(Type::INT4) => {
-            encoder.encode_field(&i32::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
         Some(Type::INT8) => {
-            encoder.encode_field(&i64::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i64::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
         Some(Type::NUMERIC) => encoder.encode_field(&Numeric(value.to_string())),
-        _ => return Err(QueryError::InvalidRow),
+        _ => return Err(sql_error::invalid_row()),
     })
 }
 
@@ -159,7 +159,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
         || matches!(&portal.parameter_format, Format::Individual(codes) if codes.len() != expected.len() || codes.iter().any(|c| !matches!(c, 0 | 1)))
     {
         return Err(error(
-            "08P01",
+            SqlState::PROTOCOL_VIOLATION,
             "wrong number of PostgreSQL parameter values or formats",
         ));
     }
@@ -215,7 +215,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     let text;
                     let bytes = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         text = Numeric::decode(bytes)
-                            .ok_or_else(|| error("22P03", "invalid binary numeric parameter"))?;
+                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary numeric parameter"))?;
                         text.as_bytes()
                     } else {
                         bytes.as_ref()
@@ -228,22 +228,22 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                             .ok()
                             .and_then(|s| s.parse::<u64>().ok())
                             .ok_or_else(|| {
-                                error("22003", "unsigned integer parameter is out of range")
+                                error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "unsigned integer parameter is out of range")
                             })?;
                         Some(ScalarValue::unsigned(value))
                     } else {
                         Some(
                             ScalarValue::decimal(
                                 values::Decimal::from_sql_text(bytes)
-                                    .map_err(|_| error("22P02", "invalid numeric parameter"))?,
+                                    .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid numeric parameter"))?,
                             )
-                            .map_err(|_| error("22003", "numeric parameter out of range"))?,
+                            .map_err(|_| error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric parameter out of range"))?,
                         )
                     }
                 }
                 _ => {
                     return Err(error(
-                        "0A000",
+                        SqlState::FEATURE_NOT_SUPPORTED,
                         format!("unsupported PostgreSQL parameter type {pg_type}"),
                     ))
                 }

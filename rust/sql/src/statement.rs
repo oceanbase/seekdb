@@ -12,68 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
 
-use crate::{ddl, CompileSettings, DdlStatement, StatementError};
-
-/// The clocks captured when a request enters the SQL service. Elapsed time
-/// uses the monotonic clock while storage uses epoch microseconds.
-#[derive(Clone, Copy)]
-pub struct StatementTime {
-    received: Instant,
-    timestamp: i64,
-}
-
-#[derive(Clone, Copy)]
-pub struct StatementDeadline {
-    pub instant: Instant,
-    pub timestamp: i64,
-}
-
-impl StatementDeadline {
-    pub fn capped_at(self, instant: Instant) -> Self {
-        let instant = self.instant.min(instant);
-        let reduction = i64::try_from(self.instant.duration_since(instant).as_micros())
-            .unwrap_or(i64::MAX);
-        Self { instant, timestamp: self.timestamp.saturating_sub(reduction) }
-    }
-}
-
-impl StatementTime {
-    pub fn capture() -> Self {
-        let received = Instant::now();
-        let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(elapsed) => i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
-            Err(before) => -i64::try_from(before.duration().as_micros()).unwrap_or(i64::MAX),
-        };
-        Self { received, timestamp }
-    }
-
-    pub fn deadline(self, timeout: Duration) -> StatementDeadline {
-        let micros = i64::try_from(timeout.as_micros()).unwrap_or(i64::MAX);
-        StatementDeadline {
-            instant: self.received + timeout,
-            timestamp: self.timestamp.saturating_add(micros),
-        }
-    }
-
-    pub fn evaluation(self, time_zone: Option<&dyn scalar::TimestampTimeZone>) -> scalar::EvalContext<'_> {
-        scalar::EvalContext {
-            time_zone,
-            statement_timestamp: Some(self.timestamp),
-            ..scalar::EvalContext::default()
-        }
-    }
-}
+use crate::{ddl, CompileSettings, DdlStatement};
 
 pub struct StackBounds {
     pub low: usize,
     pub high: usize,
 }
 
-pub struct SyntaxError;
+pub struct SyntaxError {
+    pub kind: parser::ParseErrorKind,
+    pub position: Option<usize>,
+}
 
 #[derive(Clone, Copy)]
 pub enum TransactionCommand {
@@ -128,7 +79,24 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
-            let parsed = parse(source, bounds, settings.sql_mode.parser_mode())?;
+            let parsed = parser::parse(
+                source,
+                settings.sql_mode.parser_mode(),
+                ParseMode::Sql,
+                parser::StackBounds { low: bounds.low, high: bounds.high },
+            ).map_err(|failure| {
+                // Parser offsets are bytes in the trimmed input. PostgreSQL
+                // reports a one-based character position in the original SQL.
+                let position = if failure.expanded_sql.is_empty() {
+                    let leading = sql.len() - sql.trim_ascii_start().len();
+                    source.get(..failure.diagnostic.span.start)
+                        .and_then(|prefix| std::str::from_utf8(prefix).ok())
+                        .map(|prefix| leading + prefix.chars().count() + 1)
+                } else {
+                    None
+                };
+                SyntaxError { kind: failure.kind, position }
+            })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
                 None => ParsedSyntax::Sql(parsed),
@@ -163,7 +131,7 @@ impl ParsedStatement<'_> {
         u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
     }
 
-    pub fn classify<E>(&self) -> Result<Statement<'_>, StatementError<E>> {
+    pub fn classify(&self) -> error::Result<Statement<'_>> {
         let node = match &self.syntax {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
@@ -184,13 +152,6 @@ impl ParsedStatement<'_> {
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
-}
-
-fn parse(source: &[u8], bounds: StackBounds, mode: parser::SqlMode) -> Result<Parsed, SyntaxError> {
-    parser::parse(source, mode, ParseMode::Sql, parser::StackBounds {
-        low: bounds.low,
-        high: bounds.high,
-    }).map_err(|_| SyntaxError)
 }
 
 #[derive(Debug)]
@@ -228,6 +189,7 @@ pub enum SessionCommand<'sql> {
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
+    AlterSystem(Vec<VariableAssignment<'sql>>),
     ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
@@ -242,6 +204,7 @@ pub struct VariableAssignment<'sql> {
 }
 
 pub enum VariableValue<'sql> {
+    Reference(&'sql [u8], VariableScope),
     Default,
     Null,
     Integer(i128),
@@ -257,7 +220,6 @@ pub struct VariableProjection<'sql> {
 
 pub enum SessionValue<'sql> {
     Variable(&'sql [u8], VariableScope),
-    GlobalVariable(&'sql [u8]),
     Version,
     VersionComment,
 }
@@ -286,6 +248,16 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some((scope, like)) = root.variables_filter() {
         return Some(SessionCommand::ShowVariables { scope, like });
+    }
+    if let Some(assignments) = root.configuration() {
+        let changes = assignments.map(|assignment| {
+            let value = match assignment.action {
+                parser::ConfigurationAction::Reset => VariableValue::Default,
+                parser::ConfigurationAction::Set { value, .. } => variable_value(value),
+            };
+            VariableAssignment { name: assignment.name, value }
+        });
+        return Some(SessionCommand::AlterSystem(changes.collect()));
     }
     if root.kind() == NodeKind::VariableSet {
         let assignments = parser::setting_assignments(root);
@@ -332,8 +304,6 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
                 Some(SessionValue::VersionComment)
             } else if name.eq_ignore_ascii_case(b"version") {
                 Some(SessionValue::Version)
-            } else if parser::expression::variable_scope(expression) == VariableScope::Global {
-                Some(SessionValue::GlobalVariable(name))
             } else {
                 Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
             }
@@ -366,6 +336,9 @@ fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
 }
 
 fn variable_value(node: &Node) -> VariableValue<'_> {
+    if node.kind() == NodeKind::SystemVariable {
+        return VariableValue::Reference(node.as_text(), parser::expression::variable_scope(node));
+    }
     if node.kind() == NodeKind::Default {
         return VariableValue::Default;
     }
@@ -386,7 +359,8 @@ fn variable_value(node: &Node) -> VariableValue<'_> {
     };
     match node.literal() {
         Some(literal) => match literal.kind {
-            LiteralKind::String if !negative => VariableValue::Text(literal.text),
+            LiteralKind::String | LiteralKind::Date | LiteralKind::Time | LiteralKind::Timestamp
+                if !negative => VariableValue::Text(literal.text),
             LiteralKind::Null if !negative => VariableValue::Null,
             kind => numeric_value(kind, literal.integer, literal.text, negative),
         },
@@ -400,7 +374,7 @@ fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -
             VariableValue::Integer(-i128::from(integer)),
         LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
             VariableValue::Integer(i128::from(integer)),
-        LiteralKind::Decimal => VariableValue::Decimal { text, negative },
+        LiteralKind::Decimal | LiteralKind::Float => VariableValue::Decimal { text, negative },
         _ => VariableValue::Invalid,
     }
 }

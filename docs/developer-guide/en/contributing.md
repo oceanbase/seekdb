@@ -6,5 +6,3 @@ Before contributing, also review the relevant sections of this developer guide:
 
 - [Install the toolchain](toolchain.md)
 - [Build and run seekdb](build-and-run.md)
-- [Write and run unit tests](unittest.md)
-- [Run mysqltest](mysqltest.md)

@@ -14,12 +14,12 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use crate::{
-    BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
-    BoundPredicate, StatementContext,
-};
-use crate::type_rules::bind_assignment;
 use crate::bound::BoundWrite;
+use crate::type_rules::bind_assignment;
+use crate::{
+    BoundInsertSource, BoundPredicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    StatementContext,
+};
 
 pub enum WriteKind {
     Insert,
@@ -83,10 +83,14 @@ impl WriteTarget<'_> {
         sql: &'sql [u8],
         context: StatementContext<'sql>,
         catalog: &C,
-    ) -> Result<Option<BoundWrite>, BindError<C::Error>> {
-        let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
-            return Ok(None);
-        };
+    ) -> error::Result<Option<BoundWrite>> {
+        crate::bind_statement(node, sql, context, catalog)
+            .and_then(|bound| self.finish(bound))
+            .map_err(crate::namespace::finish_lookup)
+    }
+
+    fn finish(&self, bound: Option<BoundStatement<'_>>) -> error::Result<Option<BoundWrite>> {
+        let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<BoundPredicate>>| match filter {
             Some(filter) => Some(filter),
             None if self.has_filter => None,

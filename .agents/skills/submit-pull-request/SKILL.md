@@ -1,21 +1,41 @@
 ---
 name: submit-pull-request
-description: Prepare, describe, submit, and update seekdb pull requests with concrete root cause, before/after verification evidence, explicit platform and version scope, and honest merge rationale. Use for preparing, opening, or updating a seekdb pull request, filling the pull request template, or organizing a PR summary; not for reviewing another author's pull request.
+description: Prepare, submit, or update seekdb pull requests. Match the title, description and verification evidence to the main change, including features, fixes and refactors. Use for PR submissions and summaries. Use the code-review skill for reviews.
 ---
 
 # SeekDB Pull Request Submission
 
-## Submission Goal
+## Choose the primary change first
 
-Deliver a pull request that a maintainer can review without re-deriving the
-investigation: reproduce the problem from the description, trace it to a
-concrete root cause, and decide the merge from evidence rather than
-promises.
+Follow [the PR template](../../../.github/pull_request_template.md). Write
+the body in Simplified Chinese unless the user requests another language.
+Apply this decision to both new PRs and edits. Respect the user's stated
+intent and check it against the diff and acceptance criteria. A branch
+name, an old title or the most convenient failing example can mislead.
 
-Follow the repository pull request template,
-`.github/pull_request_template.md`. Write the description in Simplified
-Chinese, matching the template, unless the user explicitly requests another
-language.
+Choose one primary outcome. Use its prefix in the title and its headings
+in place of `主要改动`. Keep `任务描述`, `验证` and `影响范围` focused on that
+same outcome. Explain the value in the opening paragraph. Omit unused
+sections and template comments.
+
+- **Feature (`feat`)** — `新增能力` and `使用方式`. Lead with what a user,
+  operator or caller can now do. Explain the key design choice and limits.
+  Show one representative entry point and its observable result. Verify
+  the intended use and an important boundary such as scope or restart.
+- **Bug fix (`fix`)** — `根因` and `修复方案`. Identify the broken contract,
+  trace one failing input and compare the same input before and after.
+  Apply the bug-fix section below.
+- **Refactor (`refactor`)** — `结构调整` and `行为边界`. Describe ownership,
+  interfaces and dependency direction before and after. Name the behavior
+  that must remain stable and the checks that establish it. Disclose any
+  intentional behavior changes separately.
+- **Other changes** — use a fitting prefix such as `docs`, `test` or `ci`
+  and describe the deliverable under `主要改动`. Verify it directly.
+
+For a mixed PR, summarize secondary changes briefly. Put regression
+evidence for incidental fixes in `验证`. Only a fix needs a root-cause
+section or a failing baseline. Keep the body short and move lengthy
+evidence into a collapsible section when useful.
 
 ## Establish the Facts Before Writing
 
@@ -24,20 +44,19 @@ language.
    explain the mechanism; do not explain implementation from the title.
 2. If the change has an associated Multica issue, include its link or
    identifier (for example, `SEEK-xxx`) in the Task Description section.
-3. Use the work log to explain decisions in `解决方案` and link evidence
-   reviewers can access in `验证`. Reuse verifiable original logs and
-   upstream test cases. See [Keep a Log](../../../AGENTS.md#keep-a-log).
-4. Label four evidence classes separately: prior measurement, current
-   re-verification, source-level inference, and unverified.
+3. Use the work log to explain decisions and link evidence reviewers can
+   access in `验证`. See [Keep a Log](../../../AGENTS.md#keep-a-log).
+4. Distinguish previous measurements, current results, source-level
+   inferences and unverified claims where applicable.
 5. Keep the change focused. Do not expand a description task into code
    changes, full test runs, or unrelated fixes, and do not silently rewrite
    tests to make them pass.
 6. If the user asks for a draft only, return the draft. If the user asked
    to replace or update the description, do it without asking again.
 
-## Root Cause Standard for Bug Fixes
+## Bug fixes only
 
-Explain one real minimal input along the call chain, not labels:
+Trace one minimal failing input through the relevant call chain.
 
 1. **Trigger conditions:** platform and build, client version and mode, key
    configuration, data types, input, and execution stage. State whether the
@@ -62,12 +81,13 @@ Distinguish content length from packet length and character values from
 numeric values. State unknowns explicitly; never invent parameters, calls,
 or results.
 
-## Verification Evidence Rules
+Describe the reproduction in execution order. Run the same input on the
+baseline and the fix with equivalent settings and compare the results.
+When attributing a regression, distinguish the earliest observed failure
+from the introducing commit. Verify the history before naming a PR.
 
-- Write reproduction steps in execution order: prepare the baseline or
-  build, set up the environment, establish the connection path, prepare the
-  input, execute, observe the original failure, switch to the fixed build,
-  then rerun identically and compare.
+## Verification for all types
+
 - Record case names, versions, platforms, modes, and pass/fail/skip/block
   counts with key semantic assertions such as returned rows, order,
   warnings, byte round-trips, type tags, and session liveness. Selected
@@ -86,52 +106,45 @@ or results.
   applies. Record the case-update decision separately. Add the pipeline
   result or a specific skip justification, and mark unfinished validation
   as pending.
-- For introduction analysis, distinguish author date, committer date,
-  release date, earliest measured failing version, and the commit that
-  actually introduced the defect. An old version failing only proves the
-  defect existed then; a client adding a check does not date the server
-  defect.
-- Fill the template's platform and version section separately: measured
-  reproduction per platform, inferred-only paths, fix verification builds,
-  and untested versions. Shared source proves a shared code path, not a
-  shared test result. Record migration compatibility with separate source
-  and target versions and platforms.
+- In `影响范围`, identify the affected platforms and versions. Distinguish
+  tested configurations from shared-code inferences. For migrations,
+  record source and target versions and platforms separately.
 - Commands must use explicit placeholders or safe inputs. Never include
   passwords, private keys, or internal machine addresses, and distinguish
   SSH ports from SQL ports.
 
 ## Prepare the Branch
 
-1. Rebase onto the latest `upstream/master` (or `origin/master`) and use a
-   focused branch name such as `fix/issue-123`.
-2. Prefer regression coverage in the repository's established suites for
-   behavior changes: focused C++ unit tests, mysqltest cases, or Rust tests.
+1. Rebase onto the latest intended base branch. Use the user's target
+   when specified, otherwise default to `upstream/master` or `origin/master`.
+   Choose a focused branch name.
+2. Use the established suites appropriate to the change and follow the
+   repository testing rules in [AGENTS.md](../../../AGENTS.md).
 3. Stage only intended files. Verify with `git diff --cached --check` and
    review the staged diff.
-4. Use the repository's existing commit style, for example `fix(scope): ...`.
-   See [Commit and Push](../../../AGENTS.md#commit-and-push).
+4. Follow the repository's [commit and push rules](../../../AGENTS.md#commit-and-push).
 5. Run validation proportionate to the change before opening the pull
    request, and record exactly what ran.
 
 ## Create the Pull Request
 
 1. Push the branch to the contributor fork or another authorized remote.
-2. Title the pull request in the repository's existing style, such as
-   `fix(regex): preserve position errors for invalid capture references`.
+2. Use `type(scope): summary` and name the primary outcome. Check that
+   the opening paragraph describes the same outcome as the title.
 3. Write the body as UTF-8 Markdown in a temporary file based on the
    current template, then run `gh pr create --title ... --body-file ...`
    or the platform equivalent. Never pass a complex body through inline
    shell strings that can mangle backticks, newlines, or byte notation.
-4. Verify the created pull request: re-read the rendered body; check
-   sections, code blocks, tables, links, the linked issue, and the target
-   branch `oceanbase/seekdb:master`.
+4. Re-read the rendered body. Verify the chosen sections, examples,
+   links, linked issue, head SHA and intended base branch.
 5. Report the pull request link, what was submitted, and what remains
    unverified.
 
 ## Update an Existing Description
 
-1. Fetch the current body first and keep the original for recovery. Work
-   from the latest version to preserve concurrent edits.
+1. Fetch and save the current title, body and head SHA for recovery.
+   Reassess the primary change when rewriting. Preserve the scope of a
+   body-only request and flag a conflicting title to the user.
 2. Follow the user's instruction to append or replace the summary. When
    replacing, remove superseded summary sections so two conflicting
    descriptions cannot coexist.

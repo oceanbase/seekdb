@@ -46,7 +46,7 @@ To keep independent device and simulator builds, specify separate build director
 ./build.py build -o build_ios_simulator --config=ios-simulator seekdb
 ```
 
-Validate affected unit tests on a supported Linux host by following [Write and run unit tests](unittest.md).
+Validate affected unit tests on a supported Linux host.
 
 ## Framework contents
 

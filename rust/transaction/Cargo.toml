@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[package.metadata.architecture]
-layer = 20
-
 [dependencies]
+tracing = { workspace = true }
+error = { workspace = true }
+thiserror = { workspace = true }
 storage-row = { workspace = true }
 checksum = { workspace = true }
 wal = { workspace = true }

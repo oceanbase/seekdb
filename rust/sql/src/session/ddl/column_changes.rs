@@ -19,29 +19,27 @@ use crate::{ColumnChange, TableReference};
 use crate::rows::table_name;
 use crate::Table;
 
-use super::{Ddl, QueryError, Session};
+use super::{Ddl, Session};
 
 impl Session {
     pub(super) fn alter_column(
         &mut self,
         table: TableReference<'_>,
         change: ColumnChange<'_>,
-    ) -> Result<(), QueryError> {
+    ) -> error::Result<()> {
         self.begin_ddl()?;
         let name = table_name(self.database.as_bytes(), table)?;
         let snapshot = self
             .instance.engine()
-            .snapshot(None)
-            .map_err(QueryError::Transaction)?;
+            .snapshot(None)?;
         let table = Catalog::new(self.instance.engine())
-            .find_table(&snapshot, name)
-            .map_err(QueryError::catalog)?
-            .ok_or(QueryError::UnknownTable)?;
-        let mut schema = table.columns().map_err(QueryError::catalog)?;
+            .find_table(&snapshot, name)?
+            .ok_or_else(crate::diagnostic::unknown_table)?;
+        let mut schema = table.columns()?;
         let generation = schema
             .generation
             .checked_add(1)
-            .ok_or(QueryError::Unsupported)?;
+            .ok_or_else(sql_error::unsupported)?;
         let column_name = match &change {
             ColumnChange::Add(column) => column.name(),
             ColumnChange::Drop(name) => *name,
@@ -51,26 +49,26 @@ impl Session {
                 && catalog_metadata::name_matches(false, &column.definition.name, column_name)
         });
         let dropped_column = match (change, found) {
-            (ColumnChange::Add(_), Some(_)) => return Err(QueryError::DuplicateColumn),
-            (ColumnChange::Drop(_), None) => return Err(QueryError::UnknownColumn),
+            (ColumnChange::Add(_), Some(_)) => return Err(sql_error::Diagnostic::error(sql_error::SqlState::DUPLICATE_COLUMN, "column already exists").into()),
+            (ColumnChange::Drop(_), None) => return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_COLUMN, "column does not exist").into()),
             (ColumnChange::Drop(_), Some(column)) => {
                 if column.definition.key_position != 0 {
-                    return Err(QueryError::Unsupported);
+                    return Err(sql_error::unsupported());
                 }
                 column.lifetime.dropped = Some(generation);
                 Some(column.definition.storage.id)
             }
             (ColumnChange::Add(added), None) => {
-                let mut column = added.bind::<()>(schema.default_collation).map_err(|_| QueryError::Unsupported)?;
+                let mut column = added.bind(schema.default_collation)?;
                 if !column.nullable && !column.storage.has_current_default {
-                    return Err(QueryError::Unsupported);
+                    return Err(sql_error::unsupported());
                 }
-                let previous = schema.columns.last().ok_or(QueryError::InvalidRow)?;
+                let previous = schema.columns.last().ok_or_else(sql_error::invalid_row)?;
                 column.id = previous
                     .definition
                     .id
                     .checked_add(1)
-                    .ok_or(QueryError::Unsupported)?;
+                    .ok_or_else(sql_error::unsupported)?;
                 column.storage.id = column.id as u64;
                 schema.columns.push(VersionedColumn {
                     definition: column,
@@ -116,7 +114,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let Instance { main, kv } = Instance::open(dir.path()).unwrap();
         let config_path = dir.path().join("etc/test.conf");
-        Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
         let mut session = Session::new(main.clone(), config, || false, 1);
         query(&mut session, "CREATE TABLE people(id BIGINT PRIMARY KEY, city BIGINT, age BIGINT)");
@@ -178,7 +175,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let instance = Instance::open(dir.path()).unwrap().main;
         let config_path = dir.path().join("etc/test.conf");
-        Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
         let mut session = Session::new(instance.clone(), config, || false, 1);
 

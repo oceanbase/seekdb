@@ -69,6 +69,10 @@ impl StagedFlush {
     }
 
     fn installed(self) -> InstalledFlush {
+        tracing::debug!(
+            tablet_id = self.coverage.tablet.0, through_scn = self.coverage.through,
+            replay_lsn = self.coverage.replay_lsn, "tablet flush published"
+        );
         InstalledFlush {
             coverage: self.coverage,
             boundary: self.boundary,

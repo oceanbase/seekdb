@@ -17,10 +17,10 @@ use catalog_metadata::Table;
 use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
 
-use crate::{catalog::Snapshot, codegen, StatementError, TableReference, WriteSource};
+use crate::{catalog::Snapshot, TableReference, WriteSource};
 
 pub use binding::WriteKind;
-pub use crate::codegen::{ColumnDefault, WriteColumn};
+pub use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,
@@ -35,16 +35,14 @@ pub struct CompiledWrite<T> {
     pub kind: WriteKind,
     operation: WriteOperation,
     parameter_types: std::collections::BTreeMap<usize, types::LogicalType>,
-    timeout_hint_us: Option<u64>,
-    column_names: Vec<(u64, Vec<u8>)>,
 }
 
-pub fn prepare_write<T, E>(
+pub fn prepare_write<T>(
     statement: WriteSource<'_>, parameters: bool,
-    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, StatementError<E>>,
-) -> Result<CompiledWrite<T>, StatementError<E>> {
+    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
+) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
-    let target = binding::write_target(node).ok_or(StatementError::Unsupported)?;
+    let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
         query: settings.binding(&table.database, false),
@@ -53,34 +51,40 @@ pub fn prepare_write<T, E>(
     let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
         let matches = catalog_metadata::name_matches(false, &table.database, name.database)
             && catalog_metadata::name_matches(false, &table.name, name.name);
-        Ok::<_, E>(if matches {
+        Ok::<_, error::Error>(if matches {
             catalog_metadata::RelationLookup::Table(table.catalog.clone())
         } else {
             catalog_metadata::RelationLookup::Missing
         })
     }, parameters);
-    let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
+    let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    // Binding preserves assignment order. PostgreSQL rejects a second
+    // assignment to the same column once the full statement is resolved.
+    if let binding::bound::BoundWrite::Update { assignments, .. } = &bound {
+        let mut seen = std::collections::HashSet::new();
+        for assignment in assignments {
+            let id = assignment.column.0;
+            if !seen.insert(id) {
+                let column = table.catalog.columns.iter().find(|c| c.id == id)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let name = String::from_utf8_lossy(&column.name);
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::SYNTAX_ERROR,
+                    format!("multiple assignments to same column \"{name}\""),
+                ).into());
+            }
+        }
+    }
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,
         operation,
         parameter_types,
-        timeout_hint_us: node.write_timeout_us(),
-        column_names: table.catalog.columns.into_iter().map(|column| (column.id, column.name)).collect(),
     })
 }
 
 impl<T> CompiledWrite<T> {
-    pub fn timeout_hint_us(&self) -> Option<u64> {
-        self.timeout_hint_us
-    }
-
-    pub fn column_name(&self, id: u64) -> Option<&[u8]> {
-        self.column_names.iter().find(|(column, _)| *column == id)
-            .map(|(_, name)| name.as_slice())
-    }
-
     pub fn parameter_types(&self, count: usize) -> Vec<Option<types::LogicalType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
