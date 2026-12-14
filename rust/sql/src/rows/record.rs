@@ -13,21 +13,21 @@
 // limitations under the License.
 
 use super::{table_name, Access, IntegerType, QueryError, SqlType, Table, TableReference, Value};
-use sql_engine::{CreateTable, DdlStatement, Statement};
+use crate::compiler::{CreateTable, DdlStatement, Statement};
 
-fn definition(table: &engine_runtime::Table) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
-    sql_engine::parse_statement(
+fn definition(table: &native_catalog::relation::Table) -> Result<crate::compiler::ParsedStatement<'_>, QueryError> {
+    crate::compiler::parse_statement(
         &table.definition,
-        sql_engine::StackBounds {
+        crate::compiler::StackBounds {
             low: 0,
             high: usize::MAX,
         },
-        sql_engine::CompileSettings::postgres(),
+        crate::compiler::CompileSettings::postgres(),
     )
     .map_err(|_| QueryError::InvalidRow)
 }
 
-fn create<'a>(parsed: &'a sql_engine::ParsedStatement<'_>) -> Result<CreateTable<'a>, QueryError> {
+fn create<'a>(parsed: &'a crate::compiler::ParsedStatement<'_>) -> Result<CreateTable<'a>, QueryError> {
     match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
         Statement::Ddl {
             command: DdlStatement::CreateTable(create),
@@ -38,7 +38,7 @@ fn create<'a>(parsed: &'a sql_engine::ParsedStatement<'_>) -> Result<CreateTable
 }
 
 pub(crate) fn dependencies(
-    table: &engine_runtime::Table,
+    table: &native_catalog::relation::Table,
     relation: &str,
 ) -> Result<Vec<(usize, String)>, QueryError> {
     // Skip unrelated definitions without parsing wide tables on every DROP.
@@ -88,7 +88,7 @@ impl Access<'_> {
     }
 
     fn resolve_record(&self, slot: usize, target: &[u8], depth: usize) -> Result<Record, QueryError> {
-        use engine_runtime::DefinitionKind;
+        use native_catalog::relation::DefinitionKind;
         if depth >= 16 {
             return Err(QueryError::Unsupported);
         }
@@ -102,19 +102,19 @@ impl Access<'_> {
         let source = if let Some(table) = self
             .instance
             .find_table(&self.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         {
             table.definition
         } else if let Some(source) = self
             .instance
             .find_definition(DefinitionKind::Composite, &self.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         {
             source
         } else if let Some(source) = self
             .instance
             .find_definition(DefinitionKind::View, &self.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         {
             let fields = crate::session::view::scalar_fields(self, &source)?;
             return Ok(Record {
@@ -128,13 +128,13 @@ impl Access<'_> {
                 format!("type {:?} does not exist", name.table),
             ));
         };
-        let parsed = sql_engine::parse_statement(
+        let parsed = crate::compiler::parse_statement(
             &source,
-            sql_engine::StackBounds {
+            crate::compiler::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-            sql_engine::CompileSettings::postgres(),
+            crate::compiler::CompileSettings::postgres(),
         )
         .map_err(|_| QueryError::InvalidRow)?;
         let referenced = match parsed.classify::<QueryError>().map_err(QueryError::plan)? {

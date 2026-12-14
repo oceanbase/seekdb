@@ -15,23 +15,24 @@
 //! Compile queries against a caller-provided catalog and execute them over a row source.
 //! Use [`crate::Session`] for transactional statement execution.
 
-mod catalog;
-mod ddl;
-mod select;
-mod settings;
-mod temporal;
-mod statement;
-pub use settings::{CompileSettings, SqlMode, SqlModeError};
-mod write;
-mod transaction;
-pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
-pub use ddl::{RecordProjection, compile_partition_predicate, compile_index_expression, CheckConstraint, ColumnAttribute, CreateIndex, CreateTable, CreateTableElements, DdlStatement, HashPartition, InlineIndex};
-pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
-pub use statement::{BlockStep, parse_statement, ParsedStatement,
-    PrepareError, QuerySource, SavepointCommand, RoleActivation, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
-    SyntaxError, TableReference, TransactionCommand, VariableAssignment,
-    VariableProjection, VariableValue, WriteSource};
-pub use parser::{ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
+use crate::codegen;
+pub use crate::ddl::{
+    RecordProjection, compile_partition_predicate, compile_index_expression, CheckConstraint, ColumnAttribute, HashPartition, ColumnChange, CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex,
+};
+pub use crate::select::{
+    prepare_select, CompiledQuery, QueryBatches, ReadCatalog, ReadTable, SelectColumn,
+    SelectExplanation,
+};
+pub use crate::settings::{CompileSettings, SqlMode, SqlModeError};
+pub use crate::statement::{
+    BlockStep, parse_statement, ParsedStatement, PrepareError, QuerySource, RoleActivation, SavepointCommand,
+    SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
+    SyntaxError, TableReference, TransactionCommand, VariableAssignment, VariableProjection,
+    VariableValue, WriteSource,
+};
+pub use crate::write::{
+    prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable,
+};
 pub use parser::query::ExplainFormat;
 pub use parser::{
     ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope,

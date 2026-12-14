@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+use crate::codegen;
+use parser::{AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
@@ -33,6 +34,8 @@ pub struct RecordProjection<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
+    AlterColumn { table: TableReference<'sql>, change: ColumnChange<'sql> },
     AttachDefault { parent: TableReference<'sql>, child: TableReference<'sql> },
     Domain { name: &'sql [u8], base: Option<parser::Span>, cascade: bool },
     CreateComposite(CreateTable<'sql>),
@@ -196,12 +199,21 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 }));
             }
             let [action] = syntax.actions else { return Err(StatementError::Unsupported); };
+            if !syntax.hints.is_empty() { return Err(StatementError::Unsupported); }
+            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
+                if to.database.is_some() { return Err(StatementError::Unsupported); }
+                let database = syntax.name.database.map(Node::as_text);
+                return Ok(Some(DdlStatement::RenameTable {
+                    from: TableReference { database, name: syntax.name.table.as_text() },
+                    to: TableReference { database, name: to.table.as_text() },
+                }));
+            }
             let change = match (action.alter_column_declarations(), action.alter_column_mutation()) {
                 (Some(parser::AlterColumnDeclarationSyntax::Add { definitions: [field], json_storage: None }), _)
                     if field.span().end > field.span().start => {
                     Some((field.as_column_definition().ok_or(StatementError::Unsupported)?.name, Some(field)))
                 }
-                (_, Some(parser::AlterColumnMutationSyntax::Drop(column))) => Some((column, None)),
+                (_, Some(parser::AlterColumnMutationSyntax::Drop {column, cascade: false})) => Some((column, None)),
                 _ => None,
             };
             if let Some((column, addition)) = change {
@@ -246,39 +258,6 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 },
                 column: name.as_text(),
                 data_type: column.data_type,
-            }
-        }
-        NodeKind::AlterTable => {
-            let alter = node.alter_table().ok_or(StatementError::Unsupported)?;
-            let [action] = alter.actions else {
-                return Err(StatementError::Unsupported);
-            };
-            if !alter.hints.is_empty() {
-                return Err(StatementError::Unsupported);
-            }
-            let database = alter.name.database.map(Node::as_text);
-            let table = TableReference { database, name: alter.name.table.as_text() };
-            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
-                if to.database.is_some() {
-                    return Err(StatementError::Unsupported);
-                }
-                DdlStatement::RenameTable {
-                    from: table,
-                    to: TableReference { database, name: to.table.as_text() },
-                }
-            } else if let Some(AlterColumnDeclarationSyntax::Add {
-                definitions: [definition], json_storage: None,
-            }) = action.alter_column_declarations() {
-                let column = binding::ddl::bind_added_column(definition)
-                    .map_err(|_| StatementError::Unsupported)?;
-                DdlStatement::AlterColumn { table, change: ColumnChange::Add(column) }
-            } else if let Some(AlterColumnMutationSyntax::Drop { column, cascade: false }) = action.alter_column_mutation() {
-                let [name] = parser::name_parts(column) else {
-                    return Err(StatementError::Unsupported);
-                };
-                DdlStatement::AlterColumn { table, change: ColumnChange::Drop(name.as_text()) }
-            } else {
-                return Err(StatementError::Unsupported);
             }
         }
         NodeKind::DropTable => {
@@ -334,7 +313,7 @@ pub fn compile_partition_predicate(node: &Node) -> Option<std::sync::Arc<scalar:
     }, false);
     let context = crate::CompileSettings::postgres().binding(b"", false);
     let bound = binding::ddl::bind_check(node, &[], context, &catalog)?;
-    if !matches!(bound,bound_statement::BoundExpr::Predicate(_)) {return None;}
+    if !matches!(bound,binding::bound::BoundExpr::Predicate(_)) {return None;}
     codegen::lower_stored_expression(&bound, &[]).ok()
 }
 
@@ -346,7 +325,7 @@ pub fn compile_index_expression(
     }, false);
     let context = crate::CompileSettings::postgres().binding(b"", false);
     let bound = binding::ddl::bind_index_expression(node, columns, context, &catalog)?;
-    let bound_statement::BoundExprType::Resolved { ty, .. } = bound.result_type() else { return None };
+    let binding::bound::BoundExprType::Resolved { ty, .. } = bound.result_type() else { return None };
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     Some((ty, codegen::lower_stored_expression(&bound, &ids).ok()?))
 }

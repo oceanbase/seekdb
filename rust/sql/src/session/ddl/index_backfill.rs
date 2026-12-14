@@ -40,7 +40,7 @@ fn insert_backfill_key(
 }
 
 impl Ddl<'_> {
-    pub(super) fn backfill_index(
+    pub(in crate::session) fn backfill_index(
         &self,
         target: &StagedTablet<'_>,
         table: TabletId,

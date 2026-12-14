@@ -15,7 +15,7 @@
 //! Durable committed tablet versions and their publication boundary.
 
 mod backfill_log;
-mod effects;
+pub(crate) mod effects;
 mod committed_scan;
 mod flush;
 mod fork;
@@ -815,39 +815,9 @@ pub struct VisibleRow {
 }
 
 impl TabletStore {
-    fn commit_storage_effect(
-        &self,
-        engine: &Arc<Engine>,
-        deadline: Option<std::time::Instant>,
-        effect: StorageEffect<&[u8]>,
-        install: impl FnOnce(&EffectCommit) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let tx = match deadline {
-            Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
-            None => engine.begin(Isolation::ReadCommitted, false),
-        }.map_err(Error::Transaction)?;
-        if let Err(error) = engine.stage_storage_effect(&tx, effect) {
-            let _ = engine.abort(&tx);
-            return Err(Error::Transaction(error));
-        }
-        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::Transaction)? else {
-            return Err(Error::Corrupt);
-        };
-        commit
-            .install(install)
-            .map(|_| ())
-            .map_err(|error| {
-                let cause = match error {
-                    EffectCommitError::Install(error) => error,
-                    EffectCommitError::Transaction(error) => Error::Transaction(error),
-                };
-                Error::CommitUnknown(Box::new(cause))
-            })
-    }
-
-    pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
-        let directory = directory.as_ref();
-        Self::open_with_store(directory, kv::Store::open(directory)?)
+    /// Open the tablet files using the instance's already-open metadata store.
+    pub fn open_with_store(directory: &Path, store: crate::kv::Store) -> Result<Self, Error> {
+        Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
     pub(crate) fn open_with_layout(

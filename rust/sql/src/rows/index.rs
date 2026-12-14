@@ -29,7 +29,7 @@ enum Part {
 }
 
 impl IndexPlan {
-    pub(crate) fn bind(index: &sql_engine::CreateIndex<'_>, table: &Table) -> Result<Self, QueryError> {
+    pub(crate) fn bind(index: &crate::compiler::CreateIndex<'_>, table: &Table) -> Result<Self, QueryError> {
         if let [part] = index.keys.as_slice() {
             if let Some(name) = part.plain_name {
                 if let Ok(lookup) = table.index_column(name, index.unique) {
@@ -47,7 +47,7 @@ impl IndexPlan {
     }
 
     fn compile(
-        index: &sql_engine::CreateIndex<'_>,
+        index: &crate::compiler::CreateIndex<'_>,
         columns: &[Column],
         mut visit: impl FnMut(&parser::IndexColumnSyntax<'_>, SqlType),
     ) -> Result<Self, QueryError> {
@@ -64,7 +64,7 @@ impl IndexPlan {
                     .ok_or(QueryError::Unsupported)?;
                 (ty, Part::Column(slot))
             } else {
-                let (ty, expr) = sql_engine::compile_index_expression(key.expression, columns)
+                let (ty, expr) = crate::compiler::compile_index_expression(key.expression, columns)
                     .ok_or(QueryError::Unsupported)?;
                 (ty, Part::Expression(expr))
             };
@@ -86,7 +86,7 @@ impl IndexPlan {
     }
 
     pub(super) fn load(
-        indexes: &[engine_runtime::Index],
+        indexes: &[native_catalog::relation::Index],
         columns: &[Column],
     ) -> Result<Vec<Self>, QueryError> {
         indexes
@@ -104,21 +104,21 @@ impl IndexPlan {
     }
 
     fn restore(
-        index: &engine_runtime::Index,
+        index: &native_catalog::relation::Index,
         columns: &[Column],
         visit: impl FnMut(&parser::IndexColumnSyntax<'_>, SqlType),
     ) -> Result<Self, QueryError> {
-        let sql = sql_engine::parse_statement(
+        let sql = crate::compiler::parse_statement(
             &index.definition,
-            sql_engine::StackBounds {
+            crate::compiler::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-            sql_engine::CompileSettings::postgres(),
+            crate::compiler::CompileSettings::postgres(),
         )
         .map_err(|_| QueryError::InvalidRow)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateIndex(create),
+        let crate::compiler::Statement::Ddl {
+            command: crate::compiler::DdlStatement::CreateIndex(create),
             ..
         } = sql.classify::<QueryError>().map_err(QueryError::plan)?
         else {
@@ -192,15 +192,15 @@ fn float_key(value: f64) -> [u8; 8] {
 }
 
 pub(crate) fn find_index(
-    instance: &engine_runtime::Instance,
-    snapshot: &transaction::Snapshot,
+    instance: &crate::RowStore,
+    snapshot: &engine::Snapshot,
     database: &str,
     name: &str,
-) -> Result<Option<(engine_runtime::CatalogTable, engine_runtime::Index)>, QueryError> {
+) -> Result<Option<(native_catalog::relation::CatalogTable, native_catalog::relation::Index)>, QueryError> {
     let mut found = None;
     for mut owner in instance
         .list_tables(snapshot, database)
-        .map_err(QueryError::storage)?
+        .map_err(QueryError::catalog)?
     {
         if let Some(slot) = owner
             .table
@@ -228,20 +228,20 @@ pub(crate) struct IndexAttribute {
 }
 
 pub(crate) fn index_attributes(
-    table: &engine_runtime::Table,
-    index: &engine_runtime::Index,
+    table: &native_catalog::relation::Table,
+    index: &native_catalog::relation::Index,
 ) -> Result<Vec<IndexAttribute>, QueryError> {
-    let sql = sql_engine::parse_statement(
+    let sql = crate::compiler::parse_statement(
         &table.definition,
-        sql_engine::StackBounds {
+        crate::compiler::StackBounds {
             low: 0,
             high: usize::MAX,
         },
-        sql_engine::CompileSettings::postgres(),
+        crate::compiler::CompileSettings::postgres(),
     )
     .map_err(|_| QueryError::InvalidRow)?;
-    let sql_engine::Statement::Ddl {
-        command: sql_engine::DdlStatement::CreateTable(create),
+    let crate::compiler::Statement::Ddl {
+        command: crate::compiler::DdlStatement::CreateTable(create),
         ..
     } = sql.classify::<QueryError>().map_err(QueryError::plan)?
     else {

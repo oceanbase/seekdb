@@ -22,10 +22,11 @@ use crate::Table;
 use super::{Ddl, QueryError, Session};
 
 impl Session {
-    pub(super) fn alter_column(
+    pub(in crate::session) fn alter_column(
         &mut self,
         table: TableReference<'_>,
         change: ColumnChange<'_>,
+        declaration: Option<(&[u8], &[u8])>,
     ) -> Result<(), QueryError> {
         self.begin_ddl()?;
         let name = table_name(self.database.as_bytes(), table)?;
@@ -84,7 +85,7 @@ impl Session {
         schema.generation = generation;
         Table::validate_columns(&schema)?;
         Ddl::new(self.instance.engine())
-            .revise_table(name, &table, &schema, dropped_column)
+            .revise_table(name, &table, &schema, dropped_column, declaration)
     }
 }
 

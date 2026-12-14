@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 use crate::rows::Writer;
 use executor::{ScanReader, StatementWriter};
 use row_data::OwnedRow;
-use sql_engine::{CreateTable, SelectColumn, Statement};
+use crate::compiler::{CreateTable, SelectColumn, Statement};
 use sql_types::{IntegerType, IntegerWidth, SqlType};
 
 use crate::session::{parse, QueryError, Session};
@@ -33,7 +33,7 @@ impl Session {
         if self
             .instance
             .find_table(&snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
             .is_some()
         {
             if table.if_not_exists {
@@ -74,7 +74,7 @@ impl Session {
         }) {
             crate::relation_catalog::select(&self.instance, &snapshot, &self.database, query)?
         } else {
-            let access = crate::rows::Access {
+            let access = crate::rows::Access { dependencies: None,
                 instance: &self.instance,
                 snapshot,
                 database: self.database.as_bytes(),
@@ -101,7 +101,7 @@ impl Session {
         // its storage layout before publishing the schema and typed rows together.
         let parsed = parse(&definition, self.compile_settings())?;
         let Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(schema),
+            command: crate::compiler::DdlStatement::CreateTable(schema),
             ..
         } = parsed.classify::<QueryError>().map_err(QueryError::plan)?
         else {
@@ -116,8 +116,8 @@ impl Session {
         self.with_schema_change(|session, tx| {
             session
                 .instance
-                .create_postgres_table_in(tx, name, &definition, &definition, 1)
-                .map_err(QueryError::storage)?;
+                .create_postgres_table_in(tx, name, &definition, &definition, 1, None)
+                .map_err(QueryError::catalog)?;
             if rows.is_empty() {
                 return Ok(());
             }
@@ -127,7 +127,7 @@ impl Session {
                 let snapshot = engine
                     .statement_snapshot(&statement)
                     .map_err(QueryError::Transaction)?;
-                let access = crate::rows::Access {
+                let access = crate::rows::Access { dependencies: None,
                     instance: &session.instance,
                     snapshot,
                     database: database.as_bytes(),

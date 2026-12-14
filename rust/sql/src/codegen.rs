@@ -26,7 +26,7 @@ use binding::bound::BoundWrite;
 use executor::plan::PrimaryKeySelection;
 
 pub fn lower_stored_expression(
-    expression: &bound_statement::BoundExpr,
+    expression: &binding::bound::BoundExpr,
     columns: &[u64],
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
     lower::Lowering::new(columns).expression(expression)

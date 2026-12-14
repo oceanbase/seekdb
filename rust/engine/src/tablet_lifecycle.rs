@@ -90,8 +90,8 @@ impl StorageEngine {
                 .map(TabletId)
                 .ok_or(Error::InvalidTabletEffect)
         };
-        let mut tablets = vec![tablet_id(tx.id().0)?];
-        for _ in 0..additional {
+        let mut tablets = Vec::with_capacity(additional + 1);
+        for _ in 0..=additional {
             let id = self
                 .engine
                 .allocate_object_id()

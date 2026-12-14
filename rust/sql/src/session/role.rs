@@ -65,7 +65,7 @@ impl Session {
         let changed = self
             .instance
             .change_role(self.active.as_ref(), name, create)
-            .map_err(QueryError::storage)?;
+            .map_err(QueryError::catalog)?;
         if !changed {
             let (code, reason) = if create.is_some() {
                 ("42710", "already exists")
@@ -99,7 +99,7 @@ impl Session {
             if self
                 .instance
                 .role_login(&snapshot, name)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
                 .is_none()
             {
                 return Err(QueryError::semantic(

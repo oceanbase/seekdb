@@ -46,6 +46,7 @@ pub trait StatementWriter {
         key: Self::Key,
         before: &[Value],
         after: &[Value],
+        assigned: &[u64],
         control: ExecContext<'_>,
     ) -> Result<(), Self::Error>;
 }
@@ -108,7 +109,7 @@ pub fn execute_write<W: StatementWriter>(
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);
-                writer.update(storage, key, before, after, control)?;
+                writer.update(storage, key, before, after, &columns, control)?;
             }
             Ok((matched, changed))
         }

@@ -29,6 +29,11 @@ mod session;
 mod settings;
 mod statement;
 mod system_view;
+mod settings_view;
+mod postgres_catalog;
+mod postgres_ddl;
+mod relation_catalog;
+pub mod unlogged;
 mod temporal;
 mod write;
 
@@ -45,7 +50,7 @@ use compiler::{
     WriteColumn, WriteKind, WriteSource, WriteTable,
 };
 use point_read::PointRead;
-use row_store::{Error as RowStoreError, PinnedTable, RowCursor, Table};
+use row_store::{Error as RowStoreError, Table};
 
 #[cfg(test)]
 mod tests;

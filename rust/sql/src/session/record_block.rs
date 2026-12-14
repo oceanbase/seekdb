@@ -16,7 +16,7 @@ use super::{
     compile_read, parse, table_name, DdlStatement, QueryError, Reply, Session, Statement, TransactionCommand,
     Value,
 };
-use sql_engine::{BlockStep, QuerySource, TableReference};
+use crate::compiler::{BlockStep, QuerySource, TableReference};
 use std::collections::HashMap;
 
 #[derive(Clone)]
@@ -244,7 +244,7 @@ impl Session {
         let table = self
             .instance
             .find_table(&access.snapshot, table_name(database, target)?)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
         let parsed = parse(&table.definition, self.compile_settings())?;
         let Statement::Ddl {

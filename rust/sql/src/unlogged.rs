@@ -14,12 +14,13 @@
 
 // The instance lock covers this marker. Leave it in place until all clients
 // have drained so an interrupted recovery also retries the reset.
-use engine_runtime::{Instance, TableName};
+use crate::RowStore as Instance;
+use native_catalog::TableName;
 use std::{fs, io, path::Path};
 
 const RUNNING: &str = ".server-running";
 
-pub(super) fn start(instance: &Instance) -> io::Result<()> {
+pub fn start(instance: &Instance) -> io::Result<()> {
     let path = Path::new(RUNNING);
     if path.try_exists()? {
         if !path.symlink_metadata()?.is_file() || path.metadata()?.len() != 0 {
@@ -33,16 +34,16 @@ pub(super) fn start(instance: &Instance) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn clean_shutdown() -> io::Result<()> {
+pub fn clean_shutdown() -> io::Result<()> {
     fs::remove_file(RUNNING)?;
     fs::File::open(".")?.sync_all()
 }
 
-fn reset(instance: &Instance) -> Result<(), engine_runtime::Error> {
+fn reset(instance: &Instance) -> Result<(), native_catalog::Error> {
     let snapshot = instance
         .engine()
         .snapshot(None)
-        .map_err(engine_runtime::Error::Transaction)?;
+        .map_err(native_catalog::Error::Transaction)?;
     for database in instance.list_databases(&snapshot)? {
         for entry in instance.list_tables(&snapshot, &database)? {
             let parsed = parser::parse(
@@ -54,7 +55,7 @@ fn reset(instance: &Instance) -> Result<(), engine_runtime::Error> {
                     high: usize::MAX,
                 },
             )
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
+            .map_err(|_| native_catalog::Error::InvalidCatalog)?;
             if parsed.root().create_table().is_some_and(|create| create.unlogged) {
                 instance.truncate_table(TableName {
                     database: &database,

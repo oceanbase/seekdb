@@ -93,6 +93,13 @@ impl TableEdit {
         Ok(())
     }
 
+    pub fn set_declaration(&mut self, definition: &[u8], original: &[u8]) -> Result<(), Error> {
+        let relation = self.table.relation.as_mut().ok_or(Error::InvalidCatalog)?;
+        relation.definition = definition.to_vec();
+        relation.postgres_definition = Some(original.to_vec());
+        Ok(())
+    }
+
     pub fn revise(
         &mut self,
         columns: &VersionedColumns,
@@ -100,6 +107,11 @@ impl TableEdit {
     ) -> Result<Vec<TabletId>, Error> {
         let definition = columns.encode().map_err(|_| Error::InvalidCatalog)?;
         self.table.revision = self.table.next_revision()?;
+        if let Some(relation) = &mut self.table.relation {
+            relation.schema.clone_from(&definition);
+            relation.revision = self.table.revision;
+            relation.indexes.retain(|i| Some(i.column) != dropped_column);
+        }
         self.table.definition = definition;
         Ok(self
             .table
@@ -227,6 +239,7 @@ impl CatalogEdit<'_> {
         let oid = self.stage_relation_oid()?;
         let table = Table {
             id: RelationId(id),
+            relation: None,
             oid: Some(oid),
             tablet,
             revision: NonZeroU64::MIN,
@@ -254,7 +267,7 @@ impl CatalogEdit<'_> {
         self.stage_record(&edit.key, Some(&edit.before), None)
     }
 
-    fn stage_relation_oid(&self) -> Result<NonZeroU32, Error> {
+    pub fn stage_relation_oid(&self) -> Result<NonZeroU32, Error> {
         let read = self
             .catalog
             .engine
@@ -277,7 +290,7 @@ impl CatalogEdit<'_> {
         NonZeroU32::new(next).ok_or(Error::InvalidCatalog)
     }
 
-    fn stage_record(
+    pub fn stage_record(
         &self,
         key: &[u8],
         before: Option<&[u8]>,

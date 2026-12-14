@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{parse, table_name, Access, DdlStatement, QueryError, Session, Statement, Table, TableReference};
-use engine_runtime::TableName;
+use native_catalog::TableName;
 use parser::{AlterConstraintSyntax, Node};
 
 fn syntax(source: &[u8]) -> Result<parser::Parsed, QueryError> {
@@ -44,7 +44,7 @@ fn checks(elements: &[Node]) -> impl Iterator<Item = parser::CheckConstraintSynt
         .filter_map(Node::check_constraint)
 }
 
-fn parents(table: &engine_runtime::Table) -> Result<Vec<String>, QueryError> {
+fn parents(table: &native_catalog::relation::Table) -> Result<Vec<String>, QueryError> {
     if let Some(parent) = table
         .postgres_definition
         .as_deref()
@@ -182,7 +182,7 @@ impl Session {
         let Some(root) = self
             .instance
             .find_table(&snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         else {
             if if_exists {
                 self.notices
@@ -197,7 +197,7 @@ impl Session {
         let tables = self
             .instance
             .list_tables(&snapshot, name.database)
-            .map_err(QueryError::storage)?;
+            .map_err(QueryError::catalog)?;
         let mut edges = std::collections::HashMap::<String, Vec<&str>>::new();
         for item in &tables {
             for parent in parents(&item.table)? {
@@ -231,7 +231,7 @@ impl Session {
             checks(root_create.elements).any(|check| check.name == Some(name) && check.no_inherit)
         };
         let instance = self.instance.clone();
-        let access = Access {
+        let access = Access { dependencies: None,
             instance: &instance,
             snapshot: snapshot.clone(),
             database: name.database.as_bytes(),
@@ -381,7 +381,7 @@ impl Session {
                         &definition,
                         display,
                     )
-                    .map_err(QueryError::storage)?;
+                    .map_err(QueryError::catalog)?;
 
                 if validate {
                     let relation = catalog.name.as_str();

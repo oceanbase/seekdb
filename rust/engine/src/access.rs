@@ -178,3 +178,15 @@ impl StorageEngine {
         }
     }
 }
+
+impl StorageEngine {
+    pub fn reserve_row_ids(&self, tx: &Transaction, tablet: TabletId, count: std::num::NonZeroU64,
+        deadline: Option<std::time::Instant>) -> Result<std::ops::Range<u64>, TabletError> {
+        match self.tablets.reserve_sequence(&self.engine, tablet, count, deadline) {
+            Err(error @ TabletError::UnregisteredTablet(_)) => self.engine.reserve_pending_sequence(
+                tx, tablet, count, crate::tablet::effects::RESERVE_SEQUENCE
+            ).map_err(TabletError::Transaction)?.ok_or(error),
+            result => result,
+        }
+    }
+}

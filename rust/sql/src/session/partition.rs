@@ -58,7 +58,7 @@ fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
         if value
             .literal()
             .is_some_and(|v| v.kind == parser::LiteralKind::Integer)
-            || sql_engine::compile_index_expression(value, &[])
+            || crate::compiler::compile_index_expression(value, &[])
                 .is_some_and(|(ty, _)| matches!(ty, sql_types::SqlType::Integer(_)))
         {
             return Err(
@@ -70,7 +70,7 @@ fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
     Ok(())
 }
 
-pub(super) fn validate_parent(table: &sql_engine::CreateTable<'_>) -> Result<(), QueryError> {
+pub(super) fn validate_parent(table: &crate::compiler::CreateTable<'_>) -> Result<(), QueryError> {
     if table.inheritance.is_some() {
         return Err(QueryError::semantic(
             "0A000",
@@ -139,7 +139,7 @@ impl Session {
         let parent = self
             .instance
             .find_table(&access.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
             .ok_or_else(|| {
                 QueryError::semantic("42P01", format!("relation {:?} does not exist", name.table))
             })?;
@@ -236,7 +236,7 @@ impl Session {
             PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => vec![],
         };
         let mut frozen = None;
-        let clock = sql_engine::StatementTime::capture();
+        let clock = crate::compiler::StatementTime::capture();
         for node in nodes.into_iter().rev() {
             let Some((_, precision)) = node.statement_timestamp() else {
                 continue;
@@ -297,7 +297,7 @@ impl Session {
         definition.push(b')');
         for (name, attributes) in child.overrides() {
             use parser::NodeKind;
-            use sql_engine::ColumnAttribute;
+            use crate::compiler::ColumnAttribute;
             for node in attributes {
                 let change = match node.kind() {
                     NodeKind::NotNull => ColumnAttribute::NotNull(true),
@@ -352,7 +352,7 @@ impl Session {
             let lookup = |name| {
                 instance
                     .find_table(&snapshot, name)
-                    .map_err(QueryError::storage)?
+                    .map_err(QueryError::catalog)?
                     .ok_or(QueryError::UnknownTable)
             };
             let base = lookup(parent_name)?;
@@ -399,7 +399,7 @@ impl Session {
                     format!("{:?} is already a partition", child_name.table),
                 ));
             }
-            let access = super::Access {
+            let access = super::Access { dependencies: None,
                 instance,
                 snapshot,
                 database,
@@ -421,7 +421,7 @@ impl Session {
                     &candidate.definition,
                     original.as_bytes(),
                 )
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             session.validate_rows(tx, &candidate, &child_table, |row| {
                 parent_table.check_default_row(row)
             })
@@ -432,7 +432,7 @@ impl Session {
 impl Session {
     pub(super) fn validate_partition_key(
         &self,
-        table: &sql_engine::CreateTable<'_>,
+        table: &crate::compiler::CreateTable<'_>,
     ) -> Result<(), QueryError> {
         use parser::NodeKind;
         if let Some(name) = table.unknown_partition_strategy() {

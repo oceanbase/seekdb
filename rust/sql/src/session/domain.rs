@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::{collect_partition_children, parse, DdlStatement, QueryError, Session, Statement};
-use engine_runtime::{DefinitionKind, TableName};
-use sql_engine::CreateTable;
+use native_catalog::{relation::DefinitionKind, TableName};
+use crate::compiler::CreateTable;
 
 impl Session {
     // The persisted physical schema uses base types. Preserve the declared
@@ -39,7 +39,7 @@ impl Session {
             if let Some(base) = self
                 .instance
                 .find_definition(DefinitionKind::Domain, &access.snapshot, name)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
             {
                 let span = ty.span();
                 output.extend_from_slice(source.get(offset..span.start).ok_or(QueryError::InvalidRow)?);
@@ -76,7 +76,7 @@ impl Session {
                 let tables = session
                     .instance
                     .list_tables(&snapshot, name.database)
-                    .map_err(QueryError::storage)?;
+                    .map_err(QueryError::catalog)?;
                 let mut drop = Vec::new();
                 for catalog in &tables {
                     let Some(source) = &catalog.table.postgres_definition else {
@@ -117,20 +117,20 @@ impl Session {
                                 table: &table,
                             },
                         )
-                        .map_err(QueryError::storage)?;
+                        .map_err(QueryError::catalog)?;
                 }
             }
             session
                 .instance
                 .change_definition(DefinitionKind::Domain, tx, name, base, false)
                 .map_err(|error| match error {
-                    engine_runtime::Error::TableNotFound => {
+                    native_catalog::Error::TableNotFound => {
                         QueryError::semantic("42704", format!("type {domain:?} does not exist"))
                     }
-                    engine_runtime::Error::TableExists => {
+                    native_catalog::Error::TableExists => {
                         QueryError::semantic("42710", format!("type {domain:?} already exists"))
                     }
-                    other => QueryError::storage(other),
+                    other => QueryError::catalog(other),
                 })
         })?;
         self.notices.extend(notices);

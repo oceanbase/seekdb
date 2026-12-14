@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{parse, Access, QueryError, Session};
-use engine_runtime::{DefinitionKind, TableName};
+use native_catalog::{relation::DefinitionKind, TableName};
 use parser::{routine::IntegerFunction, Node};
 
 fn signature(name: &str, argument: bool) -> String {
@@ -36,11 +36,11 @@ impl Access<'_> {
         let Some(body) = self
             .instance
             .find_definition(DefinitionKind::Function, &self.snapshot, target)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         else {
             return Ok(None);
         };
-        let parsed = parse(&body, sql_engine::CompileSettings::postgres())?;
+        let parsed = parse(&body, crate::compiler::CompileSettings::postgres())?;
         let function = parsed.integer_function().ok_or(QueryError::InvalidRow)?;
         if function.returns_set {
             return Err(QueryError::semantic(
@@ -78,7 +78,7 @@ impl Session {
             if self
                 .instance
                 .find_definition(kind, &access.snapshot, name)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
                 .is_none()
             {
                 return Ok(false);
@@ -98,7 +98,7 @@ impl Session {
                 for table in session
                     .instance
                     .list_tables(&snapshot, name.database)
-                    .map_err(QueryError::storage)?
+                    .map_err(QueryError::catalog)?
                 {
                     let parsed = parse(&table.table.definition, session.compile_settings())?;
                     let Ok(super::Statement::Ddl {
@@ -126,10 +126,10 @@ impl Session {
                 .instance
                 .change_definition(kind, tx, name, definition, false)
                 .map_err(|error| match error {
-                    engine_runtime::Error::TableExists => {
+                    native_catalog::Error::TableExists => {
                         QueryError::semantic("42723", format!("function {signature} already exists"))
                     }
-                    other => QueryError::storage(other),
+                    other => QueryError::catalog(other),
                 })?;
             Ok(())
         })?;

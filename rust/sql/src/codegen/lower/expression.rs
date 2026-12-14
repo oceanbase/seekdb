@@ -90,15 +90,15 @@ impl<'a> Lowering<'a> {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
                 decimal: *decimal,
             },
-            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::Date) => {
-                let bound_statement::TemporalLiteralValue::Encoded(days) = literal.value else {
+            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, binding::bound::TemporalKind::Date) => {
+                let binding::bound::TemporalLiteralValue::Encoded(days) = literal.value else {
                     return Err(LoweringError::Unsupported);
                 };
                 let days = i32::try_from(days).map_err(|_| LoweringError::Unsupported)?;
                 PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::Date(Some(days))))
             }
-            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
-                let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
+            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, binding::bound::TemporalKind::DateTime) => {
+                let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);
                 };
                 PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::DateTime(Some(value))))

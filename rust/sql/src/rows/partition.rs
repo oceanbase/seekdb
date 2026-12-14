@@ -30,8 +30,8 @@ enum Key {
 impl Access<'_> {
     pub(crate) fn select_tableoid(
         &self,
-        target: sql_engine::TableReference<'_>,
-        query: sql_engine::QuerySource<'_>,
+        target: crate::compiler::TableReference<'_>,
+        query: crate::compiler::QuerySource<'_>,
     ) -> Result<crate::session::SettingsResult, QueryError> {
         use executor::ScanReader;
         let table = self.table(target)?;
@@ -142,7 +142,7 @@ impl Key {
                 _ => Err(QueryError::Unsupported),
             };
         }
-        if let Some((_, expr)) = sql_engine::compile_index_expression(node, &[]) {
+        if let Some((_, expr)) = crate::compiler::compile_index_expression(node, &[]) {
             return match expr.evaluate(&[]).map_err(QueryError::Evaluation)? {
                 Value::Signed(n) => Ok(Self::Integer(n)),
                 Value::Unsigned(n) => i64::try_from(n)
@@ -170,7 +170,7 @@ impl Key {
             ));
         }
         if boolean && node.binary_expression().is_some() {
-            if let Some(predicate) = sql_engine::compile_partition_predicate(node) {
+            if let Some(predicate) = crate::compiler::compile_partition_predicate(node) {
                 return match predicate.evaluate(&[]).map_err(QueryError::Evaluation)? {
                     Value::Signed(v) => Ok(Self::Text(if v == 0 { b"f" } else { b"t" }.to_vec())),
                     Value::Null => Ok(Self::Null),
@@ -415,7 +415,7 @@ impl Term {
 
     fn compile(
         access: &Access<'_>,
-        create: &sql_engine::CreateTable<'_>,
+        create: &crate::compiler::CreateTable<'_>,
         source: &[u8],
         columns: &[Column],
         slot: usize,
@@ -437,7 +437,7 @@ impl Term {
                     return Ok(Self::direct(&columns[i], i));
                 }
                 let inlined = access.bind_partition_function(expr)?;
-                let (ty, expression) = sql_engine::compile_index_expression(inlined.as_ref().unwrap_or(expr), columns)
+                let (ty, expression) = crate::compiler::compile_index_expression(inlined.as_ref().unwrap_or(expr), columns)
                     .ok_or(QueryError::Unsupported)?;
                 let mut column = columns[slot].clone();
                 column.ty.scalar = match ty {
@@ -495,8 +495,8 @@ impl Table {
         &mut self,
         access: &Access<'_>,
         database: &str,
-        partition: sql_engine::HashPartition,
-        create: &sql_engine::CreateTable<'_>,
+        partition: crate::compiler::HashPartition,
+        create: &crate::compiler::CreateTable<'_>,
         source: &[u8],
     ) -> Result<(), QueryError> {
         let mut terms = Term::compile(access, create, source, &self.columns, partition.slot)?;
@@ -510,7 +510,7 @@ impl Table {
         let children = access
             .instance
             .list_tables(&access.snapshot, database)
-            .map_err(QueryError::storage)?;
+            .map_err(QueryError::catalog)?;
         for child in children {
             let Some(source) = child.table.postgres_definition.as_deref() else {
                 continue;
@@ -541,17 +541,17 @@ impl Table {
             } else {
                 destinations.push((bound, ordinal));
             }
-            let statement = sql_engine::parse_statement(
+            let statement = crate::compiler::parse_statement(
                 &child.table.definition,
-                sql_engine::StackBounds {
+                crate::compiler::StackBounds {
                     low: 0,
                     high: usize::MAX,
                 },
-                sql_engine::CompileSettings::postgres(),
+                crate::compiler::CompileSettings::postgres(),
             )
             .map_err(|_| QueryError::InvalidRow)?;
-            let sql_engine::Statement::Ddl {
-                command: sql_engine::DdlStatement::CreateTable(create),
+            let crate::compiler::Statement::Ddl {
+                command: crate::compiler::DdlStatement::CreateTable(create),
                 ..
             } = statement.classify::<()>().map_err(|_| QueryError::InvalidRow)?
             else {
@@ -574,7 +574,7 @@ impl Table {
                 if partition.hash {
                     return Err(QueryError::Unsupported);
                 }
-                Some(access.table(sql_engine::TableReference {
+                Some(access.table(crate::compiler::TableReference {
                     database: Some(database.as_bytes()),
                     name: child.name.as_bytes(),
                 })?)
@@ -582,7 +582,7 @@ impl Table {
                 None
             };
             self.partitions.push(Partition {
-                target: transaction::WriteTarget {
+                target: engine::WriteTarget {
                     tablet: child.table.tablet,
                     schema_version: Some(child.table.revision),
                 },
@@ -733,7 +733,7 @@ impl Table {
                 .positioned(child.bound_span.start + 1));
             }
             access
-                .table(sql_engine::TableReference {
+                .table(crate::compiler::TableReference {
                     database: None,
                     name: default.as_bytes(),
                 })?

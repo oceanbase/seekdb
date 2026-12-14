@@ -256,7 +256,7 @@ impl Table {
         }
     }
 
-    pub(super) fn encode(
+    pub(crate) fn encode(
         &self,
         values: &[Value],
         assigned: Option<&[u64]>,
@@ -338,7 +338,7 @@ impl Table {
         }
     }
 
-    pub(super) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<OwnedRow<'_>, Error> {
+    pub(crate) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<OwnedRow<'_>, Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
         let mut values = OwnedRow::nulls(&self.layout);
         values.set(0, Value::Signed((primary ^ (1 << 63)) as i64)).map_err(|_| Error::InvalidRow)?;

@@ -512,7 +512,7 @@ def run_ddl_constraints(binary, work):
     directory = work / "ddl-constraints"
     log = work / "ddl-constraints.log"
     password = secrets.token_hex(16)
-    with server(binary, directory, password, log) as (_, port):
+    with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("BEGIN")
             cursor.execute("CREATE TABLE staged(id int)")
@@ -918,7 +918,7 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO metrics(id) VALUES (2)")
             expect_error(cursor, "CREATE TABLE bin7 PARTITION OF inventory FOR VALUES IN (7)", "23514")
 
-    with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, signal.SIGTERM) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT label,p,u FROM points ORDER BY label")
             assert cursor.fetchall() == [("next", "(5)", "()"), ("point", "(4)", "()")]
@@ -1055,7 +1055,7 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT value FROM metrics WHERE id=3")
             assert cursor.fetchall() == [(None,)]
 
-    with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, signal.SIGTERM) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT * FROM transient_rows")
             assert cursor.fetchall() == [(5,)]
@@ -1063,7 +1063,7 @@ def run_ddl_constraints(binary, work):
 
 def run_heap_rows(binary, work):
     password = secrets.token_hex(16)
-    with server(binary, work / "heap-rows", password, work / "heap-rows.log") as (_, port):
+    with server(binary, work / "heap-rows", password, work / "heap-rows.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("CREATE TABLE samples(v INTEGER)")
             cursor.execute("INSERT INTO samples VALUES (7), (7), (NULL)")
@@ -1090,14 +1090,14 @@ def run_heap_rows(binary, work):
             assert cursor.fetchall() == [(2, 20), (3, 10)]
 
 
-def run_hash_heap(binary, work, single_node):
+def run_hash_heap(binary, work):
     password = secrets.token_hex(16)
     directory = work / "hash-heap"
     log = work / "hash-heap.log"
     ddl = "CREATE TABLE events(bucket INTEGER, v INTEGER) PARTITION BY HASH(bucket) PARTITIONS 4"
     indexed = "SELECT bucket FROM events FORCE INDEX(by_value) WHERE v=7 ORDER BY bucket"
     with ExitStack() as sessions:
-        with server(binary, directory, password, log) as (_, port):
+        with server(binary, directory, password, log) as port:
             client = sessions.enter_context(closing(connect(port, password)))
             cursor = sessions.enter_context(client.cursor())
             for clause in ("HASH(bucket) PARTITIONS 0", "HASH(missing) PARTITIONS 4",
@@ -1150,12 +1150,7 @@ def run_hash_heap(binary, work, single_node):
             cursor.execute("INSERT INTO events VALUES (1,99), (2,99)")
             cursor.execute("UPDATE events SET bucket=0 WHERE v=7")
 
-    standby = work / "hash-heap-standby"
-    if not single_node:
-        result = replica(binary, "seed", directory, standby)
-        assert result.returncode == 0, result.stderr
-
-    with server(binary, directory, password, log) as (_, port):
+    with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute(indexed)
             assert cursor.fetchall() == [(-3,), (2,), (3,), (3,)]
@@ -1172,11 +1167,7 @@ def run_hash_heap(binary, work, single_node):
             cursor.execute(indexed)
             assert cursor.fetchall() == [(-3,), (2,)]
 
-    if not single_node:
-        result = replica(binary, "switchover", directory, standby)
-        assert result.returncode == 0, result.stderr
-        directory = standby
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute(indexed)
             assert cursor.fetchall() == [(-3,), (2,)]
@@ -1249,10 +1240,10 @@ def main():
         run_unique_index_race(binary, Path(directory))
         run_ddl_constraints(binary, Path(directory))
         run_heap_rows(binary, Path(directory))
-        run_hash_heap(binary, Path(directory), True)
+        run_hash_heap(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
     print("Native PostgreSQL login, streamed LOBs, catalog identity, command tags, "
-          "row lock waits, prepared statements, heap tables, HASH partitions, "
+          "row lock waits, prepared statements, DDL constraints, heap tables, HASH partitions, "
           "unique index contention and concurrent writes passed")
 
 

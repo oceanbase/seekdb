@@ -16,7 +16,7 @@ use super::{parse, table_name, Access, DdlStatement, QueryError, Session, Statem
 use parser::Node;
 use row_data::Value;
 use std::ops::Bound::Unbounded;
-use transaction::{Mutation, ScanRange, Transaction, WriteTarget};
+use engine::{Mutation, ScanRange, Transaction, WriteTarget};
 
 impl Session {
     /// A schema revision and the matching row images must become visible together.
@@ -26,7 +26,7 @@ impl Session {
     ) -> Result<(), QueryError> {
         self.check_ddl_access()?;
         if let Some(tx) = &self.active {
-            let engine = self.instance.engine();
+            let engine = self.instance.engine().transaction_engine();
             let point = engine.savepoint(tx).map_err(QueryError::Transaction)?;
             let result = operation(self, tx);
             if result.is_err() {
@@ -39,7 +39,7 @@ impl Session {
         } else {
             let tx = self.begin_transaction(false)?;
             let result = operation(self, &tx)
-                .and_then(|()| self.instance.commit_client(&tx).map_err(QueryError::storage));
+                .and_then(|()| self.instance.commit_client(&tx).map_err(QueryError::catalog));
             if result.is_err() {
                 let _ = self.instance.engine().abort(&tx);
             }
@@ -51,7 +51,7 @@ impl Session {
     pub(super) fn validate_rows(
         &self,
         tx: &Transaction,
-        catalog: &engine_runtime::Table,
+        catalog: &native_catalog::relation::Table,
         old: &Table,
         mut validate: impl FnMut(&[Value]) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
@@ -64,7 +64,7 @@ impl Session {
             let pinned = self
                 .instance
                 .pin_table(&snapshot, tablet, &[])
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             let rows = pinned
                 .table
                 .scan(ScanRange {
@@ -75,8 +75,8 @@ impl Session {
                 })
                 .map_err(QueryError::tablet)?;
             for row in rows {
-                let (_, row) = row.map_err(QueryError::tablet)?;
-                validate(&old.decode_values(&row.value)?)?;
+                let (key, row) = row.map_err(QueryError::tablet)?;
+                validate(&old.decode_values(&key, &row.value)?)?;
             }
         }
         Ok(())
@@ -97,7 +97,7 @@ impl Session {
             let table = session
                 .instance
                 .find_table(&snapshot, name)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
                 .ok_or_else(|| {
                     QueryError::semantic("42P01", format!("relation {:?} does not exist", name.table))
                 })?;
@@ -150,7 +150,7 @@ impl Session {
             session
                 .instance
                 .revise_table_definitions(Some(tx), name, table.revision, &definition, &original)
-                .map_err(QueryError::storage)
+                .map_err(QueryError::catalog)
         })
     }
 
@@ -175,7 +175,7 @@ impl Session {
         let Some(table) = self
             .instance
             .find_table(&snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         else {
             if if_exists {
                 self.notices
@@ -243,7 +243,7 @@ impl Session {
             if elements.partition.is_some_and(|part| part.slot == slot) {
                 return Err(QueryError::semantic("0A000", format!("cannot drop column {label:?} because it is part of the partition key of relation {relation:?}")));
             }
-            if elements.columns[slot].key_position != 0 || !table.indexes.is_empty() {
+            if elements.columns[slot].key_position != 0 || (table.schema.is_empty() && !table.indexes.is_empty()) {
                 return Err(QueryError::Unsupported);
             }
         }
@@ -251,7 +251,7 @@ impl Session {
             && self
                 .instance
                 .list_tables(&snapshot, name.database)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
                 .iter()
                 .any(|child| {
                     child
@@ -277,6 +277,13 @@ impl Session {
             Some(text) if text != table.definition => edit_columns(text, column, field)?,
             _ => definition.clone(),
         };
+        if !table.schema.is_empty() {
+            let change = match addition {
+                Some(node) => crate::ColumnChange::Add(binding::ddl::bind_added_column(node).map_err(|_| QueryError::Unsupported)?),
+                None => crate::ColumnChange::Drop(column),
+            };
+            return self.alter_column(target, change, Some((&definition, &original)));
+        }
         let revised = parse(&definition, self.compile_settings())?;
         let Statement::Ddl {
             command: DdlStatement::CreateTable(revised),
@@ -301,7 +308,7 @@ impl Session {
         let required = columns.last().is_some_and(|field| !field.nullable);
         let layout = Table::layout_for(columns)?;
         let checks = layout.checks(&revised)?;
-        let access = Access {
+        let access = Access { dependencies: None,
             instance: &self.instance,
             snapshot,
             database: database.as_bytes(),
@@ -312,7 +319,7 @@ impl Session {
         for owner in self
             .instance
             .list_tables(&access.snapshot, name.database)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         {
             let fields = crate::rows::record::dependencies(&owner.table, relation)?;
             if let Some((_, field)) = fields.first() {
@@ -340,7 +347,7 @@ impl Session {
             session
                 .instance
                 .revise_table_definitions(Some(tx), name, table.revision, &definition, &original)
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             session.rewrite_columns(tx, &table, &old, |mut values| {
                 if let Some(slot) = slot {
                     values.remove(slot);
@@ -369,20 +376,20 @@ impl Session {
             })?;
             // Change the dependent schema revision too, so writers with the old row type cannot commit.
             for (prior, owner, fields) in &dependents {
-                let target = engine_runtime::TableName {
+                let target = native_catalog::TableName {
                     database: name.database,
                     table: &owner.name,
                 };
                 session
                     .instance
                     .revise_table_in(tx, target, owner.table.revision, &owner.table.definition)
-                    .map_err(QueryError::storage)?;
+                    .map_err(QueryError::catalog)?;
                 let snapshot = session
                     .instance
                     .engine()
                     .snapshot(Some(tx))
                     .map_err(QueryError::Transaction)?;
-                let revised = Access {
+                let revised = Access { dependencies: None,
                     instance: &session.instance,
                     snapshot,
                     database: database.as_bytes(),
@@ -405,7 +412,7 @@ impl Session {
     fn rewrite_columns(
         &self,
         tx: &Transaction,
-        table: &engine_runtime::Table,
+        table: &native_catalog::relation::Table,
         old: &Table,
         mut encode: impl FnMut(Vec<Value>) -> Result<Vec<u8>, QueryError>,
     ) -> Result<(), QueryError> {
@@ -416,7 +423,7 @@ impl Session {
             let pinned = self
                 .instance
                 .pin_table(&snapshot, tablet, &[])
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             let scan = pinned
                 .table
                 .scan(ScanRange {
@@ -430,18 +437,18 @@ impl Session {
             let result: Result<(), QueryError> = (|| {
                 for row in scan {
                     let (key, row) = row.map_err(QueryError::tablet)?;
-                    let after = encode(old.decode_values(&row.value)?)?;
+                    let after = encode(old.decode_values(&key, &row.value)?)?;
                     engine
-                        .write_statement_batch(
+                        .write_in_statement(
                             tx,
                             &statement,
                             WriteTarget {
                                 tablet,
                                 schema_version,
                             },
-                            &[Mutation::update(&key, &after, &row.value)],
+                            Mutation::update(&key, &after, &row.value),
                         )
-                        .map_err(QueryError::Transaction)?;
+                        .map_err(QueryError::tablet)?;
                 }
                 Ok(())
             })();

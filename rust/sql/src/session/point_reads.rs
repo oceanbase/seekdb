@@ -14,7 +14,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use native_catalog::{Catalog, TableName};
+use native_catalog::TableName;
 use row_data::Value;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 use sql_types::{IntegerType, SqlType};
@@ -23,97 +23,6 @@ use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
 use crate::rows::Access;
 
 const MAX_PLANS: usize = 16;
-const MAX_SQL_BYTES: usize = 256;
-
-/// A text point query with exactly one nonnegative integer literal.
-#[derive(Clone, Copy)]
-pub(super) struct PointRead<'a> {
-    sql: &'a [u8],
-    prefix: &'a [u8],
-    suffix: &'a [u8],
-    table: &'a [u8],
-    value: i64,
-}
-
-impl<'a> PointRead<'a> {
-    pub(super) fn recognize(sql: &'a [u8]) -> Option<Self> {
-        if sql.len() > MAX_SQL_BYTES {
-            return None;
-        }
-        let mut rest = sql;
-        keyword(&mut rest, b"select")?;
-        identifier(&mut rest)?;
-        keyword(&mut rest, b"from")?;
-        let table = identifier(&mut rest)?;
-        keyword(&mut rest, b"where")?;
-        identifier(&mut rest)?;
-        rest = rest
-            .trim_ascii_start()
-            .strip_prefix(b"=")?
-            .trim_ascii_start();
-        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-        let prefix = &sql[..sql.len() - rest.len()];
-        let (number, suffix) = rest.split_at(digits);
-        if !matches!(suffix.trim_ascii(), b"" | b";") || (digits > 1 && number.starts_with(b"0")) {
-            return None;
-        }
-        let value = std::str::from_utf8(number).ok()?.parse().ok()?;
-        Some(Self {
-            sql,
-            prefix,
-            suffix,
-            table,
-            value,
-        })
-    }
-
-    fn template(self) -> Option<Vec<u8>> {
-        let scan = parser::scan_sql(
-            self.sql,
-            parser::ScanOptions {
-                mode: parser::SqlMode::postgres(),
-                parameterize: true,
-                filter_hints: false,
-                format: false,
-                batch_statement: false,
-                preserve_case: true,
-            },
-        );
-        let [literal] = scan.literals.as_slice() else {
-            return None;
-        };
-        if !scan.error.is_empty()
-            || literal.kind != parser::LiteralKind::Integer
-            || literal.start != self.prefix.len()
-            || literal.end != self.sql.len() - self.suffix.len()
-            || literal.value != self.value as u64
-        {
-            return None;
-        }
-        Some(scan.sql)
-    }
-}
-
-fn identifier<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let text = rest.trim_ascii_start();
-    let first = *text.first()?;
-    if !first.is_ascii_alphabetic() && first != b'_' {
-        return None;
-    }
-    let length = text
-        .iter()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
-        .count();
-    let (word, remaining) = text.split_at(length);
-    *rest = remaining;
-    Some(word)
-}
-
-fn keyword(rest: &mut &[u8], expected: &[u8]) -> Option<()> {
-    identifier(rest)?
-        .eq_ignore_ascii_case(expected)
-        .then_some(())
-}
 
 struct Entry {
     database: Vec<u8>,
@@ -164,7 +73,7 @@ impl PointReads {
             .position(|entry| entry.matches(access.database, point, settings))
         {
             let entry = &self.0[index];
-            let current = Catalog::new(access.instance.engine())
+            let current = access.instance
                 .find_table(
                     &access.snapshot,
                     TableName {
@@ -297,7 +206,7 @@ mod tests {
 
         fn columns(sql: &[u8]) -> catalog_metadata::native_table::VersionedColumns {
             let parsed = super::super::parse(sql, Default::default()).unwrap();
-            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) = parsed.classify::<()>() else {
+            let Ok(crate::Statement::Ddl {command: crate::DdlStatement::CreateTable(table), ..}) = parsed.classify::<()>() else {
                 panic!("expected CREATE TABLE");
             };
             let Ok(elements) = table.bind_elements_for_storage::<()>(true) else {

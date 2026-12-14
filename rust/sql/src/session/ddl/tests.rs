@@ -601,19 +601,19 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            Ddl::new(&instance).revise_table("events", &old, &schema(b"new metadata"), None),
+            Ddl::new(&instance).revise_table("events", &old, &schema(b"new metadata"), None, None),
             Err(QueryError::Transaction(TxError::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         Ddl::new(&instance)
-            .revise_table("events", &old, &schema(b"new metadata"), None)
+            .revise_table("events", &old, &schema(b"new metadata"), None, None)
             .unwrap();
         let previous = Catalog::new(&instance).find_table(&old_view, "events").unwrap().unwrap();
         assert_eq!(previous.columns().unwrap().columns[0].definition.name, b"old layout");
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            Ddl::new(&instance).revise_table("events", &old, &schema(b"lost update"), None),
+            Ddl::new(&instance).revise_table("events", &old, &schema(b"lost update"), None, None),
             Err(QueryError::Transaction(TxError::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());

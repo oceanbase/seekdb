@@ -17,9 +17,9 @@ use crate::{
     settings_view,
 };
 use catalog_metadata::{Column, ColumnVisibility};
-use engine_runtime::Instance;
-use sql_engine::QuerySource;
-use transaction::Snapshot;
+use crate::RowStore as Instance;
+use crate::compiler::QuerySource;
+use engine::Snapshot;
 
 #[derive(Clone)]
 pub(crate) struct Relation {
@@ -36,7 +36,7 @@ pub(crate) fn relations(
 ) -> Result<Vec<Relation>, QueryError> {
     let tables = instance
         .list_tables(snapshot, database)
-        .map_err(QueryError::storage)?;
+        .map_err(QueryError::catalog)?;
     let mut relations = Vec::new();
     for catalog in tables {
         let parsed = parser::parse(
@@ -82,17 +82,17 @@ pub(crate) fn relations(
             persistence,
             partition,
         });
-        let statement = sql_engine::parse_statement(
+        let statement = crate::compiler::parse_statement(
             &catalog.table.definition,
-            sql_engine::StackBounds {
+            crate::compiler::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-            sql_engine::CompileSettings::postgres(),
+            crate::compiler::CompileSettings::postgres(),
         )
         .map_err(|_| QueryError::InvalidRow)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(create),
+        let crate::compiler::Statement::Ddl {
+            command: crate::compiler::DdlStatement::CreateTable(create),
             ..
         } = statement.classify::<()>().map_err(|_| QueryError::InvalidRow)?
         else {
@@ -258,7 +258,7 @@ pub(crate) fn partition_bound(source: &[u8]) -> Option<PartitionBound> {
     let parsed = syntax(source)?;
     let part = parsed.root().create_partition()?;
     let value = |node: &parser::Node| {
-        if let Some((_, expr)) = sql_engine::compile_index_expression(node, &[]) {
+        if let Some((_, expr)) = crate::compiler::compile_index_expression(node, &[]) {
             match expr.evaluate(&[]).ok()? {
                 row_data::Value::Signed(n) => return Some(n.to_string()),
                 row_data::Value::Unsigned(n) => return Some(n.to_string()),

@@ -15,12 +15,9 @@
 use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
-use crate::{DdlStatement, TransactionCommand};
 use catalog_metadata::native_table::VersionedColumns;
 use crate::Table;
 use engine::{Isolation, TabletId, Transaction};
-
-use crate::rows::{table_name, Access};
 
 use super::{QueryError, Session};
 
@@ -29,149 +26,6 @@ mod index_backfill;
 
 #[cfg(test)]
 mod tests;
-
-impl Session {
-    pub(super) fn ddl(&mut self, command: DdlStatement<'_>) -> Result<(), QueryError> {
-        match command {
-            DdlStatement::CreateDatabase {
-                name,
-                if_not_exists,
-            } => {
-                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
-                self.begin_ddl()?;
-                match Ddl::new(self.instance.engine()).create_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::DatabaseExists)
-                            && if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            DdlStatement::DropDatabase { name, if_exists } => {
-                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
-                if database == native_catalog::DEFAULT_DATABASE {
-                    return Err(QueryError::Unsupported);
-                }
-                self.begin_ddl()?;
-                match Ddl::new(self.instance.engine()).drop_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::DatabaseNotFound)
-                            && if_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            DdlStatement::CreateTable(table) => {
-                let columns = table
-                    .bind_elements_for_storage::<()>(true)
-                    .map_err(|_| QueryError::Unsupported)?;
-                if !columns.indexes.is_empty() {
-                    return Err(QueryError::Unsupported);
-                }
-                Table::validate_layout(&columns.columns)?;
-                let schema = VersionedColumns::initial(columns.columns);
-                self.begin_ddl()?;
-                let name = table_name(self.database.as_bytes(), table.target)?;
-                match Ddl::new(self.instance.engine()).create_table(name, &schema) {
-                    Ok(_) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::TableExists)
-                            && table.if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            DdlStatement::RenameTable { from, to } => {
-                self.begin_ddl()?;
-                let from = table_name(self.database.as_bytes(), from)?;
-                let to = table_name(self.database.as_bytes(), to)?;
-                Ddl::new(self.instance.engine()).rename_table(from, to)
-            }
-            DdlStatement::AlterColumn { table, change } => self.alter_column(table, change),
-            DdlStatement::CreateIndex(index) => {
-                self.begin_ddl()?;
-                let snapshot = self
-                    .instance.engine()
-                    .snapshot(None)
-                    .map_err(QueryError::Transaction)?;
-                let access = Access {
-                    instance: &self.instance,
-                    snapshot,
-                    database: self.database.as_bytes(),
-                    dependencies: None,
-                };
-                let reference = crate::TableReference {
-                    database: index.database,
-                    name: index.table,
-                };
-                let table = access.table(reference)?;
-                let name = table_name(access.database, reference)?;
-                let column = table.index_column(&index.column)?;
-                match Ddl::new(self.instance.engine()).create_index(
-                    name,
-                    table.catalog_identity(),
-                    index.name,
-                    column,
-                    index.unique,
-                    |primary, row| table.backfill_key(column, index.unique, primary, row)
-                        .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog)),
-                ) {
-                    Ok(()) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::IndexExists)
-                            && index.if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            DdlStatement::DropIndex { table, name } => {
-                self.begin_ddl()?;
-                let table = table_name(self.database.as_bytes(), table)?;
-                Ddl::new(self.instance.engine()).drop_index(table, name)
-            }
-            DdlStatement::DropTables {
-                relations,
-                if_exists,
-            } => {
-                let [table] = relations.as_slice() else {
-                    return Err(QueryError::Unsupported);
-                };
-                self.begin_ddl()?;
-                let name = table_name(self.database.as_bytes(), *table)?;
-                match Ddl::new(self.instance.engine()).drop_table(name) {
-                    Ok(_) => Ok(()),
-                    Err(QueryError::Catalog(error))
-                        if matches!(*error, native_catalog::Error::TableNotFound) && if_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-        }
-    }
-
-    fn begin_ddl(&mut self) -> Result<(), QueryError> {
-        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
-        self.transaction(TransactionCommand::Commit)?;
-        // Catalog DDL commits separately and uses the session access mode.
-        self.next.read_only = None;
-        if active_read_only || self.read_only() {
-            return Err(QueryError::Transaction(engine::TransactionError::ReadOnly));
-        }
-        Ok(())
-    }
-}
 
 pub(super) struct Ddl<'a> {
     storage: &'a engine::StorageEngine,
@@ -285,7 +139,7 @@ impl<'a> Ddl<'a> {
         })
     }
 
-    fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> Result<(), QueryError> {
+    pub(super) fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> Result<(), QueryError> {
         self.execute(|catalog, _| {
             catalog
                 .stage_rename_table(from, to)
@@ -320,11 +174,15 @@ impl<'a> Ddl<'a> {
         expected: &native_catalog::Table,
         schema: &VersionedColumns,
         dropped_column: Option<u64>,
+        declaration: Option<(&[u8], &[u8])>,
     ) -> Result<(), QueryError> {
         self.execute(|catalog, tx| {
             let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
             edit.require_identity((expected.id, expected.revision))
                 .map_err(QueryError::catalog)?;
+            if let Some((definition, original)) = declaration {
+                edit.set_declaration(definition, original).map_err(QueryError::catalog)?;
+            }
             let retired = edit
                 .revise(schema, dropped_column)
                 .map_err(QueryError::catalog)?;

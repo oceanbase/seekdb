@@ -16,13 +16,13 @@ use super::{
     parse, table_name, Access, DdlStatement, QueryError, Session, SettingsResult, Statement, TableReference,
 };
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
-use engine_runtime::{DefinitionKind, TableName};
+use native_catalog::{relation::DefinitionKind, TableName};
 use row_data::Value;
-use sql_engine::{QuerySource, RecordProjection};
+use crate::compiler::{QuerySource, RecordProjection};
 use sql_types::{column::ScalarType, DomainType, IntegerType, IntegerWidth};
 
 fn projections<'a>(
-    parsed: &'a sql_engine::ParsedStatement<'_>,
+    parsed: &'a crate::compiler::ParsedStatement<'_>,
 ) -> Result<Vec<RecordProjection<'a>>, QueryError> {
     match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
         Statement::Ddl {
@@ -34,16 +34,16 @@ fn projections<'a>(
 }
 
 pub(super) fn dependent(
-    instance: &engine_runtime::Instance,
-    snapshot: &transaction::Snapshot,
+    instance: &crate::RowStore,
+    snapshot: &engine::Snapshot,
     database: &str,
     relation: &str,
 ) -> Result<Option<String>, QueryError> {
     for (name, source) in instance
         .list_definitions(DefinitionKind::View, snapshot, database)
-        .map_err(QueryError::storage)?
+        .map_err(QueryError::catalog)?
     {
-        let parsed = parse(&source, sql_engine::CompileSettings::postgres())?;
+        let parsed = parse(&source, crate::compiler::CompileSettings::postgres())?;
         if projections(&parsed)?
             .iter()
             .any(|column| column.relation == Some(relation.as_bytes()))
@@ -120,7 +120,7 @@ fn evaluate(
 }
 
 pub(crate) fn scalar_fields(access: &Access<'_>, source: &[u8]) -> Result<Vec<Column>, QueryError> {
-    let parsed = parse(source, sql_engine::CompileSettings::postgres())?;
+    let parsed = parse(source, crate::compiler::CompileSettings::postgres())?;
     let items = projections(&parsed)?;
     if items.iter().any(|item| item.relation.is_some()) {
         return Err(QueryError::Unsupported);
@@ -129,15 +129,15 @@ pub(crate) fn scalar_fields(access: &Access<'_>, source: &[u8]) -> Result<Vec<Co
 }
 
 pub(super) fn dependent_type(
-    instance: &engine_runtime::Instance,
-    snapshot: &transaction::Snapshot,
+    instance: &crate::RowStore,
+    snapshot: &engine::Snapshot,
     name: TableName<'_>,
 ) -> Result<Option<String>, QueryError> {
     for (owner, source) in instance
         .list_definitions(DefinitionKind::Composite, snapshot, name.database)
-        .map_err(QueryError::storage)?
+        .map_err(QueryError::catalog)?
     {
-        let parsed = parse(&source, sql_engine::CompileSettings::postgres())?;
+        let parsed = parse(&source, crate::compiler::CompileSettings::postgres())?;
         if let Statement::Ddl {
             command: DdlStatement::CreateComposite(def),
             ..
@@ -155,8 +155,8 @@ pub(super) fn dependent_type(
 }
 
 fn check_dependents(
-    instance: &engine_runtime::Instance,
-    snapshot: &transaction::Snapshot,
+    instance: &crate::RowStore,
+    snapshot: &engine::Snapshot,
     name: TableName<'_>,
 ) -> Result<(), QueryError> {
     let blocked = || {
@@ -172,7 +172,7 @@ fn check_dependents(
     }
     for owner in instance
         .list_tables(snapshot, name.database)
-        .map_err(QueryError::storage)?
+        .map_err(QueryError::catalog)?
     {
         if !crate::rows::record::dependencies(&owner.table, name.table)?.is_empty() {
             return Err(blocked());
@@ -184,12 +184,12 @@ fn check_dependents(
 impl Session {
     pub(super) fn create_composite(
         &mut self,
-        def: sql_engine::CreateTable<'_>,
+        def: crate::compiler::CreateTable<'_>,
         source: &[u8],
     ) -> Result<(), QueryError> {
         self.with_schema_change(|session, tx| {
             let name = table_name(session.database.as_bytes(), def.target)?;
-            let access = Access {
+            let access = Access { dependencies: None,
                 instance: &session.instance,
                 database: name.database.as_bytes(),
                 snapshot: session
@@ -205,10 +205,10 @@ impl Session {
                 .instance
                 .change_definition(DefinitionKind::Composite, tx, name, Some(source), false)
                 .map_err(|e| match e {
-                    engine_runtime::Error::TableExists => {
+                    native_catalog::Error::TableExists => {
                         QueryError::semantic("42710", format!("type {:?} already exists", name.table))
                     }
-                    other => QueryError::storage(other),
+                    other => QueryError::catalog(other),
                 })
         })
     }
@@ -226,10 +226,10 @@ impl Session {
                 .instance
                 .change_definition(DefinitionKind::Composite, tx, name, None, false)
                 .map_err(|e| match e {
-                    engine_runtime::Error::TableNotFound => {
+                    native_catalog::Error::TableNotFound => {
                         QueryError::semantic("42704", format!("type {:?} does not exist", name.table))
                     }
-                    other => QueryError::storage(other),
+                    other => QueryError::catalog(other),
                 })
         })
     }
@@ -249,7 +249,7 @@ impl Session {
                 .engine()
                 .snapshot(Some(tx))
                 .map_err(QueryError::Transaction)?;
-            let access = Access {
+            let access = Access { dependencies: None,
                 instance: &session.instance,
                 snapshot,
                 database: name.database.as_bytes(),
@@ -259,9 +259,9 @@ impl Session {
                 if let Some(old) = access
                     .instance
                     .find_definition(DefinitionKind::View, &access.snapshot, name)
-                    .map_err(QueryError::storage)?
+                    .map_err(QueryError::catalog)?
                 {
-                    let parsed = parse(&old, sql_engine::CompileSettings::postgres())?;
+                    let parsed = parse(&old, crate::compiler::CompileSettings::postgres())?;
                     let previous = self::projections(&parsed)?;
                     let original = evaluate(&access, &previous, true)?.0;
                     if original.len() > columns.len() {
@@ -287,10 +287,10 @@ impl Session {
                 .instance
                 .change_definition(DefinitionKind::View, tx, name, Some(source), replace)
                 .map_err(|error| match error {
-                    engine_runtime::Error::TableExists => {
+                    native_catalog::Error::TableExists => {
                         QueryError::semantic("42P07", format!("relation {:?} already exists", name.table))
                     }
-                    other => QueryError::storage(other),
+                    other => QueryError::catalog(other),
                 })
         })
     }
@@ -313,12 +313,12 @@ impl Session {
                 .change_definition(DefinitionKind::View, tx, name, None, false)
             {
                 Ok(()) => Ok(()),
-                Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
-                Err(engine_runtime::Error::TableNotFound) => Err(QueryError::semantic(
+                Err(native_catalog::Error::TableNotFound) if if_exists => Ok(()),
+                Err(native_catalog::Error::TableNotFound) => Err(QueryError::semantic(
                     "42P01",
                     format!("view {:?} does not exist", name.table),
                 )),
-                Err(error) => Err(QueryError::storage(error)),
+                Err(error) => Err(QueryError::catalog(error)),
             }
         })
     }
@@ -334,7 +334,7 @@ impl Session {
         let Some(source) = self
             .instance
             .find_definition(DefinitionKind::View, &access.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         else {
             return Ok(None);
         };

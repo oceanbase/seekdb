@@ -24,6 +24,7 @@ use engine::{
 use engine::{ScanRange, Snapshot, TabletId};
 
 mod mutations;
+pub(crate) mod heap;
 mod table;
 
 use table::key;

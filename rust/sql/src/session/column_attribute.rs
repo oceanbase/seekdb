@@ -15,7 +15,7 @@
 use super::{parse, table_name, Access, DdlStatement, QueryError, Session, Statement, TableReference};
 use parser::NodeKind;
 use row_data::Value;
-use sql_engine::ColumnAttribute;
+use crate::compiler::ColumnAttribute;
 
 impl Session {
     pub(super) fn alter_column_attribute(
@@ -38,7 +38,7 @@ impl Session {
         let Some(catalog) = self
             .instance
             .find_table(&snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         else {
             if if_exists {
                 self.notices
@@ -102,9 +102,9 @@ impl Session {
             session
                 .instance
                 .revise_table_definitions(Some(tx), name, catalog.revision, &definition, &display)
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             if matches!(attribute, ColumnAttribute::NotNull(true)) && columns[slot].nullable {
-                let access = Access {
+                let access = Access { dependencies: None,
                     instance: &session.instance,
                     snapshot: snapshot.clone(),
                     database: database.as_bytes(),

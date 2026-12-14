@@ -29,15 +29,16 @@ use fulltext::{
     bm25::{CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
-use physical_plan::{AnnSearch, FulltextSearch};
+use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
+use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
-use tablet_storage::TabletScan;
-use transaction::{ScanRange, Snapshot, TabletId, Transaction};
+use engine::TabletScan;
+use engine::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
+use crate::row_store::heap::{IndexKeys, PinnedRows, RowWrite};
+use crate::RowStore as Instance;
 
 mod partition;
 mod index;
@@ -56,7 +57,7 @@ impl TableLayout {
         self.defaults.get(slot)?.as_ref()
     }
 
-    pub(crate) fn checks(&self, table: &sql_engine::CreateTable<'_>) -> Result<Vec<sql_engine::CheckConstraint>, QueryError> {
+    pub(crate) fn checks(&self, table: &crate::compiler::CreateTable<'_>) -> Result<Vec<crate::compiler::CheckConstraint>, QueryError> {
         table.bind_checks(&self.columns).map_err(QueryError::plan)
     }
 
@@ -64,9 +65,10 @@ impl TableLayout {
 
 #[derive(Clone)]
 pub(crate) struct Table {
+    versioned: Option<crate::Table>,
     records: Vec<record::Record>,
     name: String,
-    checks: Vec<sql_engine::CheckConstraint>,
+    checks: Vec<crate::compiler::CheckConstraint>,
     routing: Option<partition::Routing>,
     partitions: Vec<Partition>,
     hash_slot: Option<usize>,
@@ -80,8 +82,8 @@ pub(crate) struct Table {
 #[derive(Clone)]
 struct Partition {
     child: Option<ChildPartition>,
-    target: transaction::WriteTarget,
-    indexes: Vec<engine_runtime::Index>,
+    target: engine::WriteTarget,
+    indexes: Vec<native_catalog::relation::Index>,
     plans: Vec<IndexPlan>,
 }
 
@@ -99,10 +101,14 @@ fn row_detail(row: &[Value]) -> String {
 struct ChildPartition {
     name: String,
     required: Vec<bool>,
-    checks: Vec<sql_engine::CheckConstraint>,
+    checks: Vec<crate::compiler::CheckConstraint>,
 }
 
 impl Table {
+    fn standard_storage(&self) -> Option<&crate::Table> {
+        self.versioned.as_ref().filter(|v| v.indexes().iter().all(|index| index.column != 0))
+    }
+
     pub(crate) fn identity(&self) -> (TabletId, u64) {
         (self.partitions[0].target.tablet, self.revision.get())
     }
@@ -277,12 +283,12 @@ impl Table {
         unique: bool,
         primary: &[u8],
         row: &[u8],
-    ) -> Result<Option<Vec<u8>>, engine_runtime::Error> {
+    ) -> Result<Option<Vec<u8>>, native_catalog::Error> {
         let row = self
-            .decode(row)
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
+            .decode(primary, row)
+            .map_err(|_| native_catalog::Error::InvalidCatalog)?;
         plan.encode(self, unique, primary, row.values())
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)
+            .map_err(|_| native_catalog::Error::InvalidCatalog)
     }
 
     fn index_key(
@@ -321,6 +327,9 @@ impl Table {
     }
 
     pub(crate) fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
+        if let Some(table) = &self.versioned {
+            return Ok(table.encode(values, None)?);
+        }
         for record in &self.records {
             record.validate(values)?;
         }
@@ -381,7 +390,7 @@ impl Table {
                 }
                 _ => return Err(QueryError::InvalidRow),
             }
-            if encoded.len() > tablet_storage::MAX_ROW_BYTES {
+            if encoded.len() > engine::MAX_ROW_BYTES {
                 return Err(QueryError::RowTooLarge);
             }
         }
@@ -392,11 +401,12 @@ impl Table {
         Self::encode_with_layout(&layout.layout, values)
     }
 
-    pub(crate) fn decode_values(&self, bytes: &[u8]) -> Result<Vec<Value>, QueryError> {
-        Ok(self.decode(bytes)?.values().to_vec())
+    pub(crate) fn decode_values(&self, key: &[u8], bytes: &[u8]) -> Result<Vec<Value>, QueryError> {
+        Ok(self.decode(key, bytes)?.values().to_vec())
     }
 
-    fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
+    fn decode(&self, key: &[u8], mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
+        if let Some(table) = &self.versioned { return Ok(table.decode(key, bytes, None)?); }
         let mut values = Vec::with_capacity(self.layout.len());
         for slot in 0..self.layout.len() {
             if matches!(self.columns[slot].visibility, ColumnVisibility::RecordField(_)) {
@@ -448,7 +458,7 @@ fn lob_scalar(kind: LobKind) -> ScalarType {
 }
 
 fn append_bytes(encoded: &mut Vec<u8>, value: &[u8]) -> Result<(), QueryError> {
-    if encoded.len().saturating_add(4).saturating_add(value.len()) > tablet_storage::MAX_ROW_BYTES {
+    if encoded.len().saturating_add(4).saturating_add(value.len()) > engine::MAX_ROW_BYTES {
         return Err(QueryError::RowTooLarge);
     }
     let len = u32::try_from(value.len()).map_err(|_| QueryError::RowTooLarge)?;
@@ -481,22 +491,33 @@ fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
     }
 }
 
+use std::cell::RefCell;
+use crate::RowStore;
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RelationDependency {
+    database: String,
+    name: String,
+    id: std::num::NonZeroU32,
+}
+
 pub(crate) struct Access<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a RowStore,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
+    pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
 }
 
 pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
-) -> Result<engine_runtime::TableName<'a>, QueryError> {
+) -> Result<native_catalog::TableName<'a>, QueryError> {
+    if source.database.is_some_and(crate::system_view::reserved_schema) { return Err(QueryError::UnknownTable); }
     let database = match source.database {
         Some(schema) if schema.eq_ignore_ascii_case(b"public")
             || schema.eq_ignore_ascii_case(b"pg_temp") => selected,
         other => other.unwrap_or(selected),
     };
-    Ok(engine_runtime::TableName {
+    Ok(native_catalog::TableName {
         database: std::str::from_utf8(database)
             .map_err(|_| QueryError::Syntax)?,
         table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
@@ -504,19 +525,78 @@ pub(crate) fn table_name<'a>(
 }
 
 impl Access<'_> {
+    pub(crate) fn check_dependencies(
+        &self,
+        dependencies: &[RelationDependency],
+    ) -> Result<(), QueryError> {
+        for dependency in dependencies {
+            let name = native_catalog::TableName {
+                database: &dependency.database,
+                table: &dependency.name,
+            };
+            let table = self.instance.find_table(&self.snapshot, name);
+            match table {
+                Ok(Some(table)) if table.oid == dependency.id => {}
+                Ok(_) | Err(native_catalog::Error::DatabaseNotFound) => {
+                    return Err(QueryError::ChangedRelation);
+                }
+                Err(error) => return Err(QueryError::catalog(error)),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
-        let table = self
-            .instance
-            .find_table(&self.snapshot, table_name(self.database, source)?)
-            .map_err(QueryError::storage)?
+        let name = table_name(self.database, source)?;
+        let table = self.instance
+            .find_table(&self.snapshot, name)
+            .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
-        let parsed = sql_engine::parse_statement(
+        if let Some(dependencies) = self.dependencies {
+            let dependency = RelationDependency {
+                database: name.database.into(),
+                name: name.table.into(),
+                id: table.oid,
+            };
+            let mut dependencies = dependencies.borrow_mut();
+            if !dependencies.contains(&dependency) {
+                dependencies.push(dependency);
+            }
+        }
+        if !table.schema.is_empty() {
+            let stored = native_catalog::Catalog::new(self.instance.engine())
+                .find_table(&self.snapshot, name).map_err(QueryError::catalog)?
+                .ok_or(QueryError::UnknownTable)?;
+            let versioned = crate::Table::new(stored)?;
+            let columns = versioned.columns().to_vec();
+            let checks = if table.definition.is_empty() { Vec::new() } else {
+                let parsed = crate::parse_statement(&table.definition,
+                    crate::StackBounds { low:0, high:usize::MAX }, crate::CompileSettings::postgres())
+                    .map_err(|_| QueryError::InvalidRow)?;
+                let crate::Statement::Ddl { command: crate::DdlStatement::CreateTable(create), .. } =
+                    parsed.classify::<()>().map_err(|_| QueryError::InvalidRow)?
+                else { return Err(QueryError::InvalidRow); };
+                create.bind_checks(&columns).map_err(QueryError::plan)?
+            };
+            return Ok(Table {
+                partitions: vec![Partition {
+                    child: None, target: table.write_target(),
+                    plans: IndexPlan::load(&table.indexes, &columns)?, indexes: table.indexes,
+                }],
+                name: name.table.to_owned(), records: Vec::new(), checks, routing: None,
+                hash_slot: None, revision: table.revision,
+                layout: versioned.layout().clone(),
+                defaults: (0..columns.len()).map(|slot| versioned.default_value(slot).cloned()).collect(),
+                primary_key: columns.first().map(|c| c.id), columns, versioned: Some(versioned),
+            });
+        }
+        let parsed = crate::compiler::parse_statement(
             &table.definition,
-            sql_engine::StackBounds { low: 0, high: usize::MAX },
-            sql_engine::CompileSettings::postgres(),
+            crate::compiler::StackBounds { low: 0, high: usize::MAX },
+            crate::compiler::CompileSettings::postgres(),
         ).map_err(|_| QueryError::Unsupported)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(create),
+        let crate::compiler::Statement::Ddl {
+            command: crate::compiler::DdlStatement::CreateTable(create),
             ..
         } = parsed
             .classify::<()>()
@@ -533,7 +613,7 @@ impl Access<'_> {
         let partitions = table.data_tablets().enumerate().map(|(ordinal, tablet)| Partition {
             plans: plans.clone(),
             child: None,
-            target: transaction::WriteTarget { tablet, schema_version: Some(table.revision) },
+            target: engine::WriteTarget { tablet, schema_version: Some(table.revision) },
             indexes: table.indexes.iter().map(|index| index.for_partition(ordinal)).collect(),
         }).collect::<Vec<_>>();
         if partitions.len() != partitioning.as_ref().map_or(1, |hash| hash.count)
@@ -542,6 +622,7 @@ impl Access<'_> {
         }
         let name = table_name(self.database, source)?;
         let mut result = Table {
+            versioned: None,
             records: self.records(&create)?,
             name: name.table.to_owned(),
             checks: create.bind_checks(&columns).map_err(QueryError::plan)?,
@@ -563,10 +644,10 @@ impl Access<'_> {
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
-        kind: &sql_engine::WriteKind,
+        kind: &crate::compiler::WriteKind,
     ) -> Result<WriteTable<Table>, QueryError> {
         let mut table = self.table(source)?;
-        if !matches!(kind, sql_engine::WriteKind::Insert) {
+        if !matches!(kind, crate::compiler::WriteKind::Insert) {
             table.expose_record_fields()?;
         }
         let columns = table
@@ -600,11 +681,11 @@ impl ReadCatalog for Access<'_> {
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Table>, sql_engine::StatementError<QueryError>> {
+    ) -> Result<ReadTable<Table>, crate::compiler::StatementError<QueryError>> {
         let mut table = self
             .table(source)
-            .map_err(sql_engine::StatementError::Catalog)?;
-        table.expose_record_fields().map_err(sql_engine::StatementError::Catalog)?;
+            .map_err(crate::compiler::StatementError::Catalog)?;
+        table.expose_record_fields().map_err(crate::compiler::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
@@ -655,8 +736,8 @@ enum Lookup {
 }
 
 impl Lookup {
-    fn open<'a>(self, partition: &'a PinnedRows) -> Result<TabletScan<'a>, QueryError> {
-        let open = |read: &'a tablet_storage::TabletRead, lower: Option<&[u8]>, upper: Option<&[u8]>| {
+    fn open<'a>(self, partition: &'a PinnedRows) -> Result<TabletScan, QueryError> {
+        let open = |read: &'a engine::TabletRead, lower: Option<&[u8]>, upper: Option<&[u8]>| {
             read.scan(ScanRange {
                 lower: lower.map_or(Unbounded, Included),
                 upper: upper.map_or(Unbounded, Included),
@@ -706,7 +787,7 @@ pub(crate) struct RowCursor<'a> {
     storage: &'a PinnedTable,
     lookup: Lookup,
     partitions: std::ops::Range<usize>,
-    current: Option<(usize, TabletScan<'a>)>,
+    current: Option<(usize, TabletScan)>,
 }
 
 pub(crate) struct RowLocation {
@@ -734,7 +815,8 @@ impl<'a> RowCursor<'a> {
                         partition,
                         key: key.try_into().map_err(|_| QueryError::InvalidRow)?,
                     };
-                    return Ok(Some((location, self.storage.table.decode(&row.value)?)));
+                    let values = self.storage.table.decode(&location.key, &row.value)?;
+                    return Ok(Some((location, values)));
                 }
             }
             let Some(ordinal) = self.partitions.next() else { return Ok(None) };
@@ -762,7 +844,7 @@ impl ScanReader for Access<'_> {
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
         let partitions = table.partitions.iter().map(|part| {
             self.instance.pin_table(&self.snapshot, part.target.tablet, &part.indexes)
-                .map_err(QueryError::storage)
+                .map_err(QueryError::catalog)
         }).collect::<Result<_, _>>()?;
         Ok(PinnedTable { table: table.clone(), partitions })
     }
@@ -885,12 +967,12 @@ impl FulltextSource for NoIndex {
 pub(crate) struct Writer<'a> {
     pub instance: &'a Instance,
     pub tx: &'a Transaction,
-    pub statement: &'a transaction::Statement,
+    pub statement: &'a engine::Statement,
 }
 
-impl From<engine_runtime::Error> for QueryError {
-    fn from(error: engine_runtime::Error) -> Self {
-        Self::storage(error)
+impl From<native_catalog::Error> for QueryError {
+    fn from(error: native_catalog::Error) -> Self {
+        Self::catalog(error)
     }
 }
 
@@ -920,8 +1002,11 @@ impl Writer<'_> {
     }
 
     fn insert_at(&self, table: &Table, at: RowLocation, row: &[Value]) -> Result<(), QueryError> {
+        if let Some(native) = table.standard_storage() {
+            return Ok(self.instance.insert(self.tx, self.statement, native, row)?);
+        }
         let value = table.encode(row)?;
-        self.instance.write_row(
+        self.instance.write_heap_row(
             self.tx, self.statement, table.partitions[at.partition].target,
             RowWrite::Insert { key: &at.key, value: &value },
             index_keys(table, at.partition, &at.key, None, Some(row)),
@@ -984,8 +1069,11 @@ impl StatementWriter for Writer<'_> {
     }
 
     fn delete(&mut self, storage: &PinnedTable, at: RowLocation, row: &[Value]) -> Result<(), QueryError> {
+        if let Some(native) = storage.table.standard_storage() {
+            return Ok(self.instance.delete(self.tx, self.statement, native, row)?);
+        }
         let old = storage.table.encode(row)?;
-        self.instance.write_row(
+        self.instance.write_heap_row(
             self.tx,
             self.statement,
             storage.table.partitions[at.partition].target,
@@ -1003,6 +1091,7 @@ impl StatementWriter for Writer<'_> {
         at: RowLocation,
         before: &[Value],
         after: &[Value],
+        assigned: &[u64],
         control: executor::ExecContext<'_>,
     ) -> Result<(), QueryError> {
         let table = &storage.table;
@@ -1023,9 +1112,12 @@ impl StatementWriter for Writer<'_> {
             self.delete(storage, at, before)?;
             return self.insert_at(table, RowLocation { partition, key }, after);
         }
+        if let Some(native) = table.standard_storage() {
+            return Ok(self.instance.update(self.tx, self.statement, native, before, after, assigned)?);
+        }
         let old = storage.table.encode(before)?;
         let new = storage.table.encode(after)?;
-        self.instance.write_row(
+        self.instance.write_heap_row(
             self.tx,
             self.statement,
             storage.table.partitions[at.partition].target,
@@ -1036,5 +1128,18 @@ impl StatementWriter for Writer<'_> {
             },
             index_keys(&storage.table, at.partition, &at.key, Some(before), Some(after)),
         )
+    }
+}
+
+impl From<crate::RowStoreError> for QueryError {
+    fn from(error: crate::RowStoreError) -> Self {
+        match error {
+            crate::RowStoreError::Unsupported => Self::Unsupported,
+            crate::RowStoreError::InvalidRow => Self::InvalidRow,
+            crate::RowStoreError::RowTooLarge => Self::RowTooLarge,
+            crate::RowStoreError::Tablet(error) => Self::tablet(error),
+            crate::RowStoreError::Transaction(error) => Self::Transaction(error),
+            crate::RowStoreError::RowConflict(release) => Self::RowConflict(release),
+        }
     }
 }

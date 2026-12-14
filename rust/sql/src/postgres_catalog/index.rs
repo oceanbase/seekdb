@@ -20,8 +20,8 @@ use row_data::Value;
 use sql_types::{DomainType, FloatingWidth, IntegerType, IntegerWidth, SqlType};
 
 pub(super) fn describe(
-    owner: &engine_runtime::CatalogTable,
-    index: &engine_runtime::Index,
+    owner: &native_catalog::relation::CatalogTable,
+    index: &native_catalog::relation::Index,
     query: &str,
 ) -> Result<SettingsResult, QueryError> {
     let flag = |value| text(if value { "t" } else { "f" });

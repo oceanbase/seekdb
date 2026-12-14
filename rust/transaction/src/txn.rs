@@ -1095,7 +1095,7 @@ impl TxEntry {
 
     fn creates_tablet(&self, tablet: TabletId) -> bool {
         self.workspace().effects.as_ref().is_some_and(|effects| {
-            effects.iter().any(|effect| effect.created_native_tablets()
+            effects.iter().any(|effect| effect.created_tablets()
                 .is_some_and(|mut ids| ids.any(|id| id == tablet)))
         })
     }
@@ -4178,7 +4178,7 @@ impl Engine {
     /// A new root has no durable sequence yet. Install its high water mark
     /// after the root in the same commit, including during WAL replay.
     pub fn reserve_pending_sequence(
-        &self, tx: &Transaction, tablet: TabletId, count: NonZeroU64,
+        &self, tx: &Transaction, tablet: TabletId, count: NonZeroU64, kind: log::EffectKind,
     ) -> Result<Option<std::ops::Range<u64>>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
@@ -4190,7 +4190,7 @@ impl Engine {
         let id = tablet.0.to_be_bytes();
         let mut start = 1;
         for effect in entry.workspace().effects.iter().flat_map(|batch| batch.iter()) {
-            if effect.kind == log::EffectKind::ReserveTabletSequence && effect.payload.starts_with(&id) {
+            if effect.kind == kind && effect.payload.starts_with(&id) {
                 let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
                 start = start.max(u64::from_be_bytes(end));
             }
@@ -4199,15 +4199,15 @@ impl Engine {
         let mut payload = [0; 16];
         payload[..8].copy_from_slice(&id);
         payload[8..].copy_from_slice(&end.to_be_bytes());
-        Self::stage_effect(&mut state, tx.id, StorageEffect {
-            kind: log::EffectKind::ReserveTabletSequence, payload: &payload,
+        self.stage_effect(&mut state, tx.id, StorageEffect {
+            kind, payload: &payload,
         })?;
         Ok(Some(start..end))
     }
 
     /// Stage a native tablet root group for installation at the commit version.
-    pub fn stage_native_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
-        self.stage_tablet_group(tx, tablets, log::EffectKind::CreateNativeTablets)
+    pub fn stage_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
+        self.stage_tablet_group(tx, tablets, log::EffectKind::CreateTablets)
     }
 
     /// Stage the retirement of each Tablet at this transaction's commit version.

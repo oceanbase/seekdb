@@ -39,7 +39,7 @@ impl Session {
             let table = self
                 .instance
                 .find_table(&snapshot, name)
-                .map_err(QueryError::storage)?
+                .map_err(QueryError::catalog)?
                 .ok_or_else(|| {
                     QueryError::semantic("42P01", format!("relation {:?} does not exist", name.table))
                 })?;

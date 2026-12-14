@@ -68,7 +68,7 @@ impl Session {
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
-        let clock = sql_engine::StatementTime::capture();
+        let clock = crate::compiler::StatementTime::capture();
         self.with_statement(database, |access, writer, control| {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
