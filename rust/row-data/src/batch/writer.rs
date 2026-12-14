@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use super::numeric::Numbers;
-use super::{Batch, ColumnData, ColumnReader};
+use super::{Batch, ByteKind, ColumnData, ColumnReader};
 use crate::{Error, Value};
+use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
 use arrow_buffer::NullBufferBuilder;
 use sql_types::LogicalType;
 
@@ -37,6 +38,8 @@ pub struct ColumnWriter {
 enum Values {
     Nulls(usize, Option<LogicalType>),
     Numeric(Numbers, NullBufferBuilder),
+    Bytes(ByteKind, BinaryBuilder),
+    Single(Value),
     Other(Vec<Value>),
 }
 
@@ -151,6 +154,8 @@ impl ColumnWriter {
         match &self.values {
             Values::Nulls(n, _) => *n,
             Values::Numeric(_, validity) => validity.len(),
+            Values::Bytes(_, data) => data.len(),
+            Values::Single(_) => 1,
             Values::Other(v) => v.len(),
         }
     }
@@ -170,6 +175,14 @@ impl ColumnWriter {
                     validity.append_n_nulls(*n);
                     validity.append_non_null();
                     self.values = Values::Numeric(data, validity);
+                } else if self.rows == 1 {
+                    // Keep shared expression results alive. Copying a single string into
+                    // offsets and data buffers would break sharing with other outputs.
+                    self.values = Values::Single(value);
+                } else if let Some((kind, data)) =
+                    ByteKind::start(declaration.as_ref(), &value, *n, capacity)
+                {
+                    self.values = Values::Bytes(kind, data);
                 } else {
                     let mut values = Vec::with_capacity(capacity);
                     values.resize(*n, Value::Null);
@@ -195,6 +208,16 @@ impl ColumnWriter {
                     self.values = Values::Other(mixed);
                 }
             }
+            (Values::Bytes(kind, data), value) => {
+                if !kind.push(data, &value) {
+                    let packed = data.finish();
+                    let mut mixed = Vec::with_capacity(row + 1);
+                    mixed.extend((0..row).map(|i| kind.get(&packed, i).into_owned()));
+                    mixed.push(value);
+                    self.values = Values::Other(mixed);
+                }
+            }
+            (Values::Single(_), _) => return Err(Error::InvalidRow),
             (Values::Other(values), value) => values.push(value),
         }
         Ok(())
@@ -224,6 +247,8 @@ impl ColumnWriter {
             Values::Numeric(numbers, validity) => {
                 ColumnData::Numeric(numbers.finish(validity.build()))
             }
+            Values::Bytes(kind, mut data) => ColumnData::Bytes(kind, data.finish()),
+            Values::Single(value) => ColumnData::Constant(value),
             Values::Other(values) => ColumnData::Values(values.into_boxed_slice()),
         };
         Ok(ColumnReader::new(data, self.rows))

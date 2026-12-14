@@ -15,7 +15,7 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{Batch, BatchWriter, ColumnData, ColumnReader, NumberArray};
+use super::{Batch, BatchWriter, ByteKind, ColumnData, ColumnReader, NumberArray};
 use crate::{RowLayout, Value, ValueRef};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
@@ -40,6 +40,17 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
             .ok()
             .and_then(|n| offset.checked_add(n))
             .ok_or_else(|| invalid("variable-width column exceeds 32-bit Arrow offsets"))?;
+    }
+    Ok(())
+}
+
+fn check_text_width(strings: &StringArray, declaration: CharacterType) -> Result<(), ArrowError> {
+    if strings
+        .iter()
+        .flatten()
+        .any(|s| s.chars().count() > declaration.max_chars as usize)
+    {
+        return Err(invalid("Arrow string exceeds SQL character length"));
     }
     Ok(())
 }
@@ -267,7 +278,7 @@ impl ColumnReader {
                 return Ok(array);
             }
         }
-        if let (DataType::Binary, ColumnData::Binary(array), None) =
+        if let (DataType::Binary, ColumnData::Bytes(ByteKind::Binary, array), None) =
             (arrow_type, self.data.as_ref(), &self.indices)
         {
             return Ok(Arc::new(array.slice(self.start, self.len)));
@@ -323,10 +334,15 @@ impl ColumnReader {
             }
             DataType::Utf8 => {
                 let c = character(field)?;
-                if let (ColumnData::Utf8(array, src), None) = (self.data.as_ref(), &self.indices) {
-                    if src.text == c.text && src.max_chars <= c.max_chars {
-                        return Ok(Arc::new(array.slice(self.start, self.len)));
+                if let (ColumnData::Bytes(ByteKind::Text(text), array), None) =
+                    (self.data.as_ref(), &self.indices)
+                {
+                    if *text != c.text {
+                        return Err(invalid("SQL text metadata mismatch"));
                     }
+                    let strings = StringArray::try_from_binary(array.slice(self.start, self.len))?;
+                    check_text_width(&strings, c)?;
+                    return Ok(Arc::new(strings));
                 }
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
@@ -392,18 +408,12 @@ impl ColumnReader {
             DataType::Float64 => {
                 ColumnData::Numeric(NumberArray::Float64(downcast!(Float64Array).clone()))
             }
-            DataType::Binary => ColumnData::Binary(downcast!(BinaryArray).clone()),
+            DataType::Binary => ColumnData::Bytes(ByteKind::Binary, downcast!(BinaryArray).clone()),
             DataType::Utf8 => {
                 let c = character(field)?;
                 let strings = downcast!(StringArray);
-                if strings
-                    .iter()
-                    .flatten()
-                    .any(|s| s.chars().count() > c.max_chars as usize)
-                {
-                    return Err(invalid("Arrow string exceeds SQL character length"));
-                }
-                ColumnData::Utf8(strings.clone(), c)
+                check_text_width(strings, c)?;
+                ColumnData::Bytes(ByteKind::Text(c.text), strings.clone().into())
             }
             _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
         };

@@ -597,3 +597,117 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
         }
     }
 }
+
+#[test]
+fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{
+        BinaryStringType, CharacterType, CollationCoercibility, LobKind, TextCollation,
+        TextLobType, TextType,
+    };
+    let coercibility = CollationCoercibility::Implicit;
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility);
+    let types = [
+        LogicalType::char(CharacterType { max_chars: 2, text }),
+        LogicalType::varbinary(BinaryStringType {
+            max_bytes: 2,
+            coercibility,
+        }),
+        LogicalType::text(TextLobType {
+            kind: LobKind::Regular,
+            text,
+        }),
+        LogicalType::blob(LobKind::Regular),
+        LogicalType::JSON,
+        LogicalType::GEOMETRY,
+    ];
+    let text_value = Value::Text("中 ".as_bytes().into(), text);
+    let binary = Value::Binary(Arc::from([0xff, 0]));
+    let values = [
+        text_value.clone(),
+        binary.clone(),
+        text_value,
+        binary,
+        Value::Json(Arc::from([1])),
+        Value::Geometry(Arc::from([2])),
+    ];
+    let mut writer = BatchWriter::with_types(4, types.iter().map(Some));
+    for (slot, value) in values.iter().enumerate() {
+        let column = writer.column(slot).unwrap();
+        column.set_null(0).unwrap();
+        column.set(1, value.clone()).unwrap();
+        column.set(2, value.clone()).unwrap();
+        column.set_null(3).unwrap();
+    }
+    let batch = writer.finish().unwrap();
+    assert_eq!(batch.row(1).unwrap(), values);
+    for (slot, len) in [4, 2, 4, 2, 1, 1].into_iter().enumerate() {
+        let ColumnData::Bytes(_, data) = batch.column(slot).unwrap().data.as_ref() else {
+            panic!()
+        };
+        assert_eq!(data.value_offsets(), &[0, 0, len, 2 * len, 2 * len]);
+        assert!(data.is_null(0) && data.is_null(3));
+    }
+
+    let schema = RowLayout::new(
+        types[..2]
+            .iter()
+            .map(|logical_type| ColumnDesc {
+                logical_type: logical_type.clone(),
+                nullable: true,
+            })
+            .collect(),
+    )
+    .arrow_schema(&["c", "b"])
+    .unwrap();
+    let batch = batch.prefix(2).unwrap().select(vec![1, 2, 3]).unwrap();
+    let exported = batch.to_arrow(schema).unwrap();
+    assert_eq!(exported.column(0).data_type(), &DataType::Utf8);
+    assert_eq!(exported.column(1).data_type(), &DataType::Binary);
+    let restored = Batch::from_arrow(&exported).unwrap();
+    for slot in 0..2 {
+        let column = |batch: &Batch| {
+            let ColumnData::Bytes(_, a) = batch.column(slot).unwrap().data.as_ref() else {
+                panic!()
+            };
+            a.value_data().as_ptr()
+        };
+        assert_eq!(column(&batch), column(&restored));
+    }
+    assert_eq!(restored.into_rows(), batch.into_rows());
+}
+
+#[test]
+fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{CharacterType, CollationCoercibility, TextCollation, TextType};
+    let implicit = CollationCoercibility::Implicit;
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, implicit);
+    let other = TextType::utf8mb4(TextCollation::Utf8mb4Bin, implicit);
+    let logical_type = LogicalType::varchar(CharacterType { max_chars: 1, text });
+    let schema = RowLayout::new(vec![ColumnDesc {
+        logical_type: logical_type.clone(),
+        nullable: true,
+    }])
+    .arrow_schema(&["v"])
+    .unwrap();
+    for last in [
+        Value::Text(Arc::from([0xff]), text),
+        Value::Text(Arc::from(&b"b"[..]), other),
+        Value::Binary(Arc::from([0])),
+        Value::Text(Arc::from(&b"ab"[..]), text),
+    ] {
+        let mut writer = BatchWriter::with_types(3, [Some(&logical_type)].into_iter());
+        let column = writer.column(0).unwrap();
+        let first = Value::Text(Arc::from(&b"a"[..]), text);
+        column.set(0, first.clone()).unwrap();
+        column.set_null(1).unwrap();
+        column.set(2, last.clone()).unwrap();
+        let batch = writer.finish().unwrap();
+        assert!(batch.to_arrow(schema.clone()).is_err());
+        assert_eq!(
+            batch.into_rows(),
+            vec![vec![first], vec![Value::Null], vec![last]]
+        );
+    }
+}

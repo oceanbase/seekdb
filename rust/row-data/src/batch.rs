@@ -14,11 +14,13 @@
 
 use std::sync::Arc;
 
-use arrow_array::{types::ArrowPrimitiveType, Array, BinaryArray, PrimitiveArray, StringArray};
+use arrow_array::{types::ArrowPrimitiveType, Array, BinaryArray, PrimitiveArray};
 use arrow_buffer::NullBuffer;
 
 use crate::{Error, Value, ValueRef};
 
+mod bytes;
+use bytes::ByteKind;
 mod decimal;
 pub use decimal::{DecimalRef, DecimalView};
 mod numeric;
@@ -49,8 +51,7 @@ pub struct ColumnReader {
 #[derive(Debug)]
 enum ColumnData {
     Numeric(NumberArray),
-    Binary(BinaryArray),
-    Utf8(StringArray, sql_types::CharacterType),
+    Bytes(ByteKind, BinaryArray),
     Constant(Value),
     Values(Box<[Value]>),
 }
@@ -117,11 +118,7 @@ impl ColumnReader {
         let i = self.index(row)?;
         Ok(match self.data.as_ref() {
             ColumnData::Numeric(array) => array.get(i),
-            ColumnData::Binary(a) if a.is_valid(i) => ValueRef::Binary(a.value(i)),
-            ColumnData::Utf8(a, c) if a.is_valid(i) => {
-                ValueRef::Text(a.value(i).as_bytes(), c.text)
-            }
-            ColumnData::Binary(_) | ColumnData::Utf8(..) => ValueRef::Null,
+            ColumnData::Bytes(kind, a) => kind.get(a, i),
             ColumnData::Constant(value) => value.as_ref(),
             ColumnData::Values(values) => values[i].as_ref(),
         })
