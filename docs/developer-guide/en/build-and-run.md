@@ -118,8 +118,12 @@ cd ./data
 "$seekdb_bin"
 ```
 
-On first start the server creates an empty `etc/seekdb.conf` if the file
-is missing. The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
+The working directory is the instance root. The server creates
+`etc/seekdb.conf` if missing and writes its PID to `run/instance.lock` after
+acquiring the exclusive lock. A normal exit clears the PID. After a crash the
+PID can be stale, so leave the lock file in place for the next start.
+
+The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
 to override the port for one run. To change it on subsequent starts, set
 `pg_port = 5433` in that file or run `ALTER SYSTEM SET pg_port = 5433;` and
 restart the server.
@@ -137,6 +141,28 @@ SELECT 1;
 
 To require a password, set `SEEKDB_ROOT_PASSWORD` when starting the server and
 use `psql -W` to enter it. A non-loopback listener requires this setting.
+
+### Choose a data directory
+
+For a new instance, set `data_dir = "/path/to/data"` in `etc/seekdb.conf` or
+start the server with `--data-dir /path/to/data`. On successful startup the
+server saves an initial command-line data directory in the configuration file.
+The default is `store`. Relative paths resolve from the instance root.
+Configuration, logs and the PID stay under the instance root.
+
+The server assigns permanent directory numbers within `data_dir`. Store `1`
+holds the metadata KV store and its `meta/` files. Store `2` holds the default
+row store. Each has its own `sstables` file and `wal/` directory. Keep both
+stores together. Use a fresh instance root and data directory for this layout.
+There is no automatic conversion of older `tablet/` and `wal/` directories.
+
+The setting is read-only in SQL. To check the selected path and its source, run
+
+```sql
+SELECT current_value, file_value, source, pending_restart
+FROM information_schema.instance_settings
+WHERE name = 'data_dir';
+```
 
 ## Stop the local instance
 

@@ -29,7 +29,7 @@ def wait_for_log(process, log, pattern):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL):
+def server(binary, directory, password, log, stop=signal.SIGKILL, options=()):
     directory.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -41,7 +41,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         environment["SEEKDB_ROOT_PASSWORD"] = password
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary, f"--pg-port={port}"], cwd=directory, stderr=stderr,
+            [binary, f"--pg-port={port}", *options], cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
@@ -82,6 +82,59 @@ def run_instance_lock(binary, work):
     with server(binary, directory, None, log, stop=signal.SIGTERM):
         assert lock.read_text() != pid
     assert lock.read_bytes() == b""
+
+
+def run_data_directory(binary, work):
+    invalid = work / "invalid"
+    invalid.mkdir()
+    (invalid / "regular-file").touch()
+    for value in ("", "  ", "regular-file"):
+        rejected = subprocess.run([binary, "--data-dir", value], cwd=invalid,
+                                  capture_output=True, text=True, timeout=10)
+        assert rejected.returncode and "data_dir" in rejected.stderr, rejected
+    assert not (invalid / "etc/seekdb.conf").read_bytes()
+
+    query = ("SELECT current_value, file_value, source, pending_restart "
+             "FROM information_schema.instance_settings WHERE name='data_dir'")
+    for source, value in [("DEFAULT", "store"), ("FILE", "db files"),
+                          ("COMMAND_LINE", str(work.resolve() / "external #data"))]:
+        directory = work / source
+        log = work / f"{source}.log"
+        options = []
+        if source == "FILE":
+            (directory / "etc").mkdir(parents=True)
+            (directory / "etc/seekdb.conf").write_text(f'data_dir = "{value}"\n')
+        elif source == "COMMAND_LINE":
+            options = ["--data-dir", value]
+        data = directory / value
+        saved = None if source == "DEFAULT" else value
+        with server(binary, directory, None, log, options=options) as port:
+            with closing(connect(port, "")) as client:
+                assert client.execute(query).fetchone() == (value, saved, source, 0)
+                client.execute("CREATE TABLE restart_test (id BIGINT PRIMARY KEY)")
+                client.execute("INSERT INTO restart_test VALUES (42)")
+                for store in ("1", "2"):
+                    assert (data / store / "sstables").is_file()
+                    assert (data / store / "wal/manifest").is_file()
+                assert (data / "1/meta/manifest").is_file()
+                assert not (data / "2/meta").exists()
+                assert not list(data.rglob("*.lock"))
+                if source != "DEFAULT":
+                    assert not (directory / "store").exists()
+                other = directory / "another-server"
+                other.mkdir()
+                rejected = subprocess.run([binary, "--data-dir", str(data.resolve())], cwd=other,
+                                          capture_output=True, text=True, timeout=10)
+                assert rejected.returncode and "data_dir" in rejected.stderr, rejected
+                assert client.execute("SELECT * FROM restart_test").fetchone() == (42,)
+        rejected = subprocess.run([binary, "--data-dir=wrong"], cwd=directory,
+                                  capture_output=True, text=True, timeout=10)
+        assert rejected.returncode and "data_dir" in rejected.stderr, rejected
+        assert not (directory / "wrong").exists()
+        with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
+            with closing(connect(port, "")) as client:
+                assert client.execute("SELECT * FROM restart_test").fetchone() == (42,)
+                assert client.execute(query).fetchone() == (value, saved, "FILE" if saved else source, 0)
 
 
 def run_local_login(binary, work):
@@ -576,6 +629,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
         run_instance_lock(binary, Path(directory))
+        run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))

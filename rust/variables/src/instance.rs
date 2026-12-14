@@ -57,7 +57,7 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
     values
         .iter()
         .map(|(&key, value)| {
-            key.require_writable()?;
+            key.require_writable(true)?;
             Ok((key, key.parse(value)?))
         })
         .collect()
@@ -130,6 +130,14 @@ impl Config {
             }
         }
         let file = parse(&fs::read_to_string(path)?)?;
+        if let (Some(saved), Some(requested)) = (file.get(&Key::DataDir), overrides.get(&Key::DataDir)) {
+            if saved != requested {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "data_dir conflicts with the saved directory",
+                ));
+            }
+        }
         let mut effective = Settings::from_values(file.clone());
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
@@ -157,14 +165,30 @@ impl Config {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
+    /// Save the initial --data-dir only after storage has opened successfully.
+    /// Other command-line options (in particular the port) remain transient.
+    pub fn save_data_dir(&self) -> io::Result<()> {
+        let current = self.snapshot();
+        let key = Key::DataDir;
+        if current.overrides.contains_key(&key) && current.file_value(key).is_none() {
+            let value = Input::Text(current.effective.text(key).to_owned());
+            self.apply(&[Change::new(key, Some(value))], true)?;
+        }
+        Ok(())
+    }
+
     pub fn update(&self, changes: &[Change]) -> io::Result<()> {
+        self.apply(changes, false)
+    }
+
+    fn apply(&self, changes: &[Change], startup: bool) -> io::Result<()> {
         let _writer = self.writer.lock().expect("configuration writer lock");
         let current = self.snapshot();
         // Preserve unrelated edits and validate the entire batch before publication.
         let mut file = parse(&fs::read_to_string(&self.path)?)?;
         for change in changes {
             let key = change.key;
-            key.require_writable()?;
+            key.require_writable(startup)?;
             if let Some(value) = &change.value {
                 file.insert(key, value.parse(key)?);
             } else {
@@ -213,7 +237,7 @@ fn parse(text: &str) -> io::Result<FileValues> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_writable()
+        key.require_writable(true)
             .map_err(|error| invalid(&error.to_string()))?;
         let value = value.trim();
         let decoded = read_value(value).map_err(invalid)?;

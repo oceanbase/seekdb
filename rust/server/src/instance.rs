@@ -21,6 +21,7 @@ use engine::kv::Store;
 use engine::{Error, StorageDirectory};
 use kv::KVStore;
 use sql::RowStore;
+use variables::{Key, Settings};
 
 /// Keep the same inode across restarts. Only the lock owner may change the PID.
 pub(crate) struct InstanceLock(File);
@@ -65,10 +66,31 @@ impl StoreId {
 pub(crate) struct Instance {
     pub(crate) main: RowStore,
     pub(crate) kv: KVStore,
+    // Different working directories can resolve to the same data directory.
+    _data_dir: File,
 }
 
 impl Instance {
-    pub(crate) fn open(data_dir: &Path, create: bool) -> Result<Self, Error> {
+    pub(crate) fn start(data_dir: &Path) -> io::Result<Self> {
+        // A default instance may have no data_dir line in its configuration.
+        let defaults = Settings::default();
+        let default_dir = Path::new(defaults.text(Key::DataDir));
+        if data_dir != default_dir
+            && StoreId::DEFAULT_ROW.path(default_dir).try_exists()?
+            && (!data_dir.try_exists()? || data_dir.canonicalize()? != default_dir.canonicalize()?)
+        {
+            return Err(io::Error::other("data_dir conflicts with the existing default store"));
+        }
+        Self::open(data_dir, true)
+            .map_err(|error| io::Error::other(format!("open data_dir {}: {error}", data_dir.display())))
+    }
+
+    fn open(data_dir: &Path, create: bool) -> Result<Self, Error> {
+        if create {
+            fs::create_dir_all(data_dir)?;
+        }
+        let owner = File::open(data_dir)?;
+        owner.try_lock().map_err(io::Error::from)?;
         let row = StorageDirectory::open(&StoreId::DEFAULT_ROW.path(data_dir), create)?;
         let kv_path = StoreId::KV.path(data_dir);
         // Never bootstrap a replacement metadata store for a live row WAL.
@@ -79,7 +101,7 @@ impl Instance {
         }
         .map_err(engine::kv::Error::from)?;
         let main = RowStore::open(row, Store::new(kv.clone()))?;
-        Ok(Self { main, kv })
+        Ok(Self { main, kv, _data_dir: owner })
     }
 }
 

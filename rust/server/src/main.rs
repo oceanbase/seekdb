@@ -72,7 +72,8 @@ fn configure_logging(config: &mut Config) {
 }
 
 fn run(config: Arc<Config>) -> io::Result<()> {
-    let address = config.snapshot().effective.socket_address();
+    let settings = config.snapshot();
+    let address = settings.effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
         Ok(value) => Some(value).filter(|value| !value.is_empty()),
         Err(env::VarError::NotPresent) => None,
@@ -85,8 +86,8 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         ));
     }
     shutdown::install()?;
-    let instance = Instance::open(Path::new("store"), true)
-        .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
+    let data_dir = Path::new(settings.effective.text(Key::DataDir));
+    let instance = Instance::start(data_dir)?;
     let database = &instance.main;
     Catalog::new(database.engine())
         .validate_storage_references()
@@ -102,6 +103,7 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
     let address = listener.local_addr()?;
+    config.save_data_dir()?;
     tracing::info!(%address, "server ready");
     // Process supervisors and sqltest consume this readiness notification.
     eprintln!("listening on {address}");
@@ -142,7 +144,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP]")
+    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP] [--data-dir PATH]")
 }
 
 struct WorkerConnection {

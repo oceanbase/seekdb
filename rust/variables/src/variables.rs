@@ -23,6 +23,7 @@ use std::sync::Arc;
 enum Mode {
     Dynamic,
     Restart,
+    Bootstrap,
     SessionDefault,
     ReadOnly,
 }
@@ -82,6 +83,7 @@ const fn validate(entries: &[Definition]) {
 
 settings! {
     Autocommit => autocommit: SessionDefault, Bool(true);
+    DataDir => data_dir: Bootstrap, Text(Cow::Borrowed("store"));
     ListenAddress => listen_address: Restart, Address(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
@@ -128,11 +130,13 @@ impl Key {
     }
 
     pub(crate) fn restart(self) -> bool {
-        self.definition().mode == Mode::Restart
+        matches!(self.definition().mode, Mode::Restart | Mode::Bootstrap)
     }
 
-    pub(crate) fn require_writable(self) -> io::Result<()> {
-        if self.definition().mode == Mode::ReadOnly {
+    pub(crate) fn require_writable(self, startup: bool) -> io::Result<()> {
+        if self.definition().mode == Mode::ReadOnly
+            || (!startup && self.definition().mode == Mode::Bootstrap)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} is read-only in this scope", self.name()),
@@ -146,6 +150,9 @@ impl Key {
     }
 
     pub fn parse(self, text: &str) -> io::Result<Value> {
+        if self == Self::DataDir && text.trim().is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty data_dir"));
+        }
         if self == Self::SyslogLevel {
             text.parse::<logger::Filter>()?;
         }
