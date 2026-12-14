@@ -226,7 +226,6 @@ impl QueryHandler {
         // Only debug logging needs a span during successful execution. Otherwise
         // create it on error, before converting the cause to a PG diagnostic.
         let span = (LevelFilter::current() >= LevelFilter::DEBUG).then(enter);
-        tracing::debug!("processing SQL request");
         let mut session = self.session.lock().unwrap();
         session.start(database).and_then(|_| execute(&mut session)).map_err(|error| {
             let _request = span.unwrap_or_else(enter);
