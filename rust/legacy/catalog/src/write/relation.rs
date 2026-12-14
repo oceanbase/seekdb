@@ -52,6 +52,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
                 sql_types::LogicalTypeId::I24 => 3,
                 sql_types::LogicalTypeId::I32 => 4,
                 sql_types::LogicalTypeId::I64 => 5,
+                _ => return Err(Error::InvalidArgument),
             };
             (kind, BINARY)
         }

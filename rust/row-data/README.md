@@ -18,7 +18,7 @@ use row_data::{ColumnarBatchWriter, Error, TypedValue, Vector};
 use sql_types::LogicalType;
 
 fn main() -> Result<(), Error> {
-    let declarations = [LogicalType::BIGINT, LogicalType::BIGINT];
+    let declarations = [LogicalType::I64, LogicalType::I64];
     let mut out = ColumnarBatchWriter::with_types(3, declarations.iter().map(Some));
     let totals = out.column(0)?;
     totals.set_i64(0, 20)?;
