@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{LogicalTypeId, TextCollation};
+use types::LogicalTypeId;
+use charset::TextCollation;
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -330,7 +331,7 @@ fn decode_kind(
         40..=43 => ColumnKind::Text(lob_kind(code)?, collation()?),
         44..=47 => ColumnKind::Blob(lob_kind(code)?),
         _ => ColumnKind::Signed(
-            sql_types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
+            types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
         ),
     })
 }
@@ -394,7 +395,7 @@ fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], InvalidDefinition>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_types::TextCollation::{Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
+    use charset::TextCollation::{Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
     #[test]
     fn text_rules_survive_a_schema_change_without_tagging_byte_columns() {
@@ -402,8 +403,8 @@ mod tests {
             ColumnKind::Utf8mb4(Utf8mb4GeneralCi),
             ColumnKind::Varbinary,
             ColumnKind::Utf8mb4Char(Utf8mb4Bin),
-            ColumnKind::Blob(sql_types::LogicalTypeId::TinyBlob),
-            ColumnKind::Text(sql_types::LogicalTypeId::Text, Utf8mb4UnicodeCi),
+            ColumnKind::Blob(types::LogicalTypeId::TinyBlob),
+            ColumnKind::Text(types::LogicalTypeId::Text, Utf8mb4UnicodeCi),
             ColumnKind::Utf8mb4(Utf8mb4GeneralCi),
             ColumnKind::Utf8mb4(Utf8mb4UnicodeCi),
         ];
@@ -478,7 +479,7 @@ mod tests {
     #[test]
     fn raw_byte_marker_is_not_a_table_text_default() {
         let mut bytes = NUMERIC_FORMAT.to_vec();
-        bytes.extend_from_slice(&sql_types::column::BINARY_COLLATION.to_le_bytes());
+        bytes.extend_from_slice(&charset::compat::BINARY_COLLATION.to_le_bytes());
         assert!(VersionedColumns::decode(&bytes).is_err());
     }
 }

@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use crate::{
-    CharacterAssignment, Error, EvalContext, TypedValue, ScalarView, Warning, assign_character,
+    CharacterAssignment, Error, EvalContext, ScalarValue, ScalarValueView, Warning, assign_character,
     canonical_datetime, cast_integer,
 };
-use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
-use sql_types::{LogicalType, LogicalTypeId};
+use values::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
+use types::{LogicalType, LogicalTypeId};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -56,12 +56,12 @@ pub struct AssignmentDiagnostic {
 }
 
 pub(super) fn apply(
-    value: TypedValue,
+    value: ScalarValue,
     target_type: &LogicalType,
     context: EvalContext<'_>,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     match value.view() {
-        ScalarView::Null(_) => Ok(TypedValue::NULL),
+        ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         _ if let Some(target) = target_type.integer_id() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
@@ -76,7 +76,7 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        ScalarView::Text { .. } if target_type.max_chars().is_some() => {
+        ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
@@ -90,10 +90,10 @@ pub(super) fn apply(
                 |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
             )
         }
-        ScalarView::Binary { bytes, .. } if target_type.id() == LogicalTypeId::Varbinary => {
+        ScalarValueView::Binary { bytes, .. } if target_type.id() == LogicalTypeId::Varbinary => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {
-                return Ok(TypedValue::from_bytes(target_type, bytes)?);
+                return Ok(ScalarValue::from_bytes(target_type, bytes)?);
             }
             apply_policy(
                 context,
@@ -103,7 +103,7 @@ pub(super) fn apply(
                     if overflow == OverflowPolicy::Error {
                         Err(Error::ValueTooLong)
                     } else {
-                        Ok(TypedValue::binary(bytes[..target as usize].into()))
+                        Ok(ScalarValue::binary(bytes[..target as usize].into()))
                     }
                 },
             )
@@ -130,8 +130,8 @@ fn apply_policy(
     context: EvalContext<'_>,
     issue: AssignmentIssue,
     is_conversion_issue: impl FnOnce(Error) -> bool,
-    convert: impl Fn(OverflowPolicy) -> Result<TypedValue, Error>,
-) -> Result<TypedValue, Error> {
+    convert: impl Fn(OverflowPolicy) -> Result<ScalarValue, Error>,
+) -> Result<ScalarValue, Error> {
     let error = match convert(OverflowPolicy::Error) {
         Ok(value) => return Ok(value),
         Err(error) => error,
@@ -154,10 +154,10 @@ fn apply_policy(
 }
 
 fn assign_temporal(
-    input: ScalarView<'_>,
+    input: ScalarValueView<'_>,
     target: &LogicalType,
     context: EvalContext<'_>,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     let policy = context.assignment_mode;
     let mode = if policy.truncate_fraction {
         FractionalSecondsMode::Truncate
@@ -165,10 +165,10 @@ fn assign_temporal(
         FractionalSecondsMode::Round
     };
     let temporal = match input {
-        ScalarView::Null(_) => return Ok(TypedValue::NULL),
-        ScalarView::Temporal { value, .. } => Some(value),
-        ScalarView::Binary { bytes, .. } | ScalarView::Text { bytes, .. } => {
-            let full = sql_types::LogicalType::check_fractional_seconds(6).unwrap();
+        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
+        ScalarValueView::Temporal { value, .. } => Some(value),
+        ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
+            let full = types::LogicalType::check_fractional_seconds(6).unwrap();
             canonical_datetime(bytes, full, mode)
         }
         _ => return Err(Error::TypeMismatch),
@@ -179,7 +179,7 @@ fn assign_temporal(
         _ => return Err(Error::TypeMismatch),
     };
     let converted = temporal
-        .ok_or(row_data::Error::InvalidTemporal)
+        .ok_or(values::Error::InvalidTemporal)
         .and_then(|temporal| {
             temporal
                 .assign(
@@ -190,17 +190,17 @@ fn assign_temporal(
                     context.temporal(),
                     OverflowPolicy::Error,
                 )?
-                .ok_or(row_data::Error::InvalidTemporal)
+                .ok_or(values::Error::InvalidTemporal)
         });
     match converted {
         Ok(value) if value == zero && policy.strict && policy.reject_zero_dates => {
             Err(Error::InvalidTemporal)
         }
-        Ok(value) => Ok(TypedValue::temporal(value).with_type(target)?),
-        Err(row_data::Error::InvalidTemporal | row_data::Error::UnexpectedTimeZoneTransition)
+        Ok(value) => Ok(ScalarValue::temporal(value).with_type(target)?),
+        Err(values::Error::InvalidTemporal | values::Error::UnexpectedTimeZoneTransition)
             if !policy.strict =>
         {
-            Ok(TypedValue::temporal(zero).with_type(target)?)
+            Ok(ScalarValue::temporal(zero).with_type(target)?)
         }
         Err(error) => Err(error.into()),
     }

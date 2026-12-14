@@ -16,9 +16,10 @@ use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
-use row_data::{RowView, ScalarView, TypedValue};
+use values::{RowView, ScalarValueView, ScalarValue};
 use sql::SelectColumn;
-use sql_types::{LogicalType, LogicalTypeId, TextCollation};
+use ::types::{LogicalType, LogicalTypeId};
+use charset::TextCollation;
 
 use sql::QueryError;
 
@@ -89,26 +90,26 @@ pub(super) fn encode(
     for (index, column) in columns.iter().enumerate() {
         let value = values.value(index).map_err(|_| QueryError::InvalidRow)?;
         let result = match value {
-            ScalarView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-            ScalarView::Signed { value, .. } => {
+            ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
+            ScalarValueView::Signed { value, .. } => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            ScalarView::Unsigned { value, .. } => {
+            ScalarValueView::Unsigned { value, .. } => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            ScalarView::Float32 { value, .. } => encoder.encode_field(&value),
-            ScalarView::Float64 { value, .. } => encoder.encode_field(&value),
-            ScalarView::Decimal { value, .. } => {
+            ScalarValueView::Float32 { value, .. } => encoder.encode_field(&value),
+            ScalarValueView::Float64 { value, .. } => encoder.encode_field(&value),
+            ScalarValueView::Decimal { value, .. } => {
                 encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
             }
-            ScalarView::Text { bytes, .. } => {
+            ScalarValueView::Text { bytes, .. } => {
                 let text = std::str::from_utf8(bytes).map_err(|_| QueryError::InvalidRow)?;
                 if text.contains('\0') {
                     return Err(QueryError::InvalidRow);
                 }
                 encoder.encode_field(&text)
             }
-            ScalarView::Binary { bytes, .. } => encoder.encode_field(&bytes),
+            ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
             _ => return Err(QueryError::Unsupported),
         };
         result.map_err(|_| QueryError::InvalidRow)?;
@@ -151,7 +152,7 @@ fn wire_declaration(pg_type: &Type) -> LogicalType {
     }
 }
 
-pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedValue>> {
+pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarValue>> {
     let statement = &portal.statement.statement;
     let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
@@ -174,7 +175,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                 .cloned()
                 .unwrap_or_else(|| parameter_type(expected_type.as_ref()));
             if portal.parameters[i].is_none() {
-                return Ok(TypedValue::null(
+                return Ok(ScalarValue::null(
                     expected_type
                         .clone()
                         .unwrap_or_else(|| wire_declaration(&pg_type)),
@@ -183,23 +184,23 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
             let value = match pg_type {
                 Type::INT2 => portal
                     .parameter::<i16>(i, &pg_type)?
-                    .map(TypedValue::smallint),
+                    .map(ScalarValue::smallint),
                 Type::INT4 => portal
                     .parameter::<i32>(i, &pg_type)?
-                    .map(TypedValue::integer),
+                    .map(ScalarValue::integer),
                 Type::INT8 => portal
                     .parameter::<i64>(i, &pg_type)?
-                    .map(TypedValue::bigint),
-                Type::FLOAT4 => portal.parameter::<f32>(i, &pg_type)?.map(TypedValue::float),
+                    .map(ScalarValue::bigint),
+                Type::FLOAT4 => portal.parameter::<f32>(i, &pg_type)?.map(ScalarValue::float),
                 Type::FLOAT8 => portal
                     .parameter::<f64>(i, &pg_type)?
-                    .map(TypedValue::double),
+                    .map(ScalarValue::double),
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
-                    .map(|b| TypedValue::bigint(i64::from(b))),
+                    .map(|b| ScalarValue::bigint(i64::from(b))),
                 Type::BYTEA => portal
                     .parameter::<Vec<u8>>(i, &pg_type)?
-                    .map(|bytes| TypedValue::binary(bytes.into())),
+                    .map(|bytes| ScalarValue::binary(bytes.into())),
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = expected_type
                         .as_ref()
@@ -207,7 +208,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                         .unwrap_or(TextCollation::Utf8mb4Bin);
                     portal
                         .parameter::<String>(i, &pg_type)?
-                        .map(|s| TypedValue::text(s.into_bytes().into(), text))
+                        .map(|s| ScalarValue::text(s.into_bytes().into(), text))
                 }
                 Type::NUMERIC => {
                     let bytes = portal.parameters[i].as_ref().unwrap();
@@ -229,11 +230,11 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                             .ok_or_else(|| {
                                 error("22003", "unsigned integer parameter is out of range")
                             })?;
-                        Some(TypedValue::unsigned(value))
+                        Some(ScalarValue::unsigned(value))
                     } else {
                         Some(
-                            TypedValue::decimal(
-                                sql_decimal::Decimal::from_sql_text(bytes)
+                            ScalarValue::decimal(
+                                values::Decimal::from_sql_text(bytes)
                                     .map_err(|_| error("22P02", "invalid numeric parameter"))?,
                             )
                             .map_err(|_| error("22003", "numeric parameter out of range"))?,
@@ -248,7 +249,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                 }
             };
             let Some(value) = value else {
-                return Ok(TypedValue::null(
+                return Ok(ScalarValue::null(
                     expected_type
                         .clone()
                         .unwrap_or_else(|| wire_declaration(&pg_type)),

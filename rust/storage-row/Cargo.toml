@@ -8,4 +8,4 @@ publish = false
 layer = 10
 
 [dependencies]
-physical-types = { workspace = true }
+types = { workspace = true }

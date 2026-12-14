@@ -22,7 +22,8 @@ use fulltext::{
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
 use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowAccess, RowLayout, TypedValue};
+use values::{Row, RowAccess, ScalarValue};
+use types::RowLayout;
 use crate::{PinnedTable, RowStore, Table};
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use std::cell::RefCell;
@@ -221,7 +222,7 @@ impl Cursor for QueryCursor<'_> {
 
     fn advance_into(
         &mut self,
-        output: &mut row_data::ColumnarBatchWriter,
+        output: &mut values::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<bool, QueryError> {
         Ok(self.0.advance_into(output, row_index)?)
@@ -265,9 +266,9 @@ impl IndexReader for Access<'_> {
         &'a self,
         table: &'a PinnedTable,
         index: &'a TabletId,
-        value: &TypedValue,
+        value: &ScalarValue,
     ) -> Result<QueryCursor<'a>, QueryError> {
-        let row_data::ScalarView::Signed { value, .. } = value.view() else {
+        let values::ScalarValueView::Signed { value, .. } = value.view() else {
             return Err(QueryError::Unsupported);
         };
         Ok(QueryCursor(table.lookup(*index, value)?))
@@ -322,7 +323,7 @@ pub(crate) struct NoIndex;
 
 impl CandidateLookup for NoIndex {
     type Error = QueryError;
-    fn lookup(&mut self, _: u64) -> Result<Option<TypedValue>, QueryError> {
+    fn lookup(&mut self, _: u64) -> Result<Option<ScalarValue>, QueryError> {
         Err(QueryError::Unsupported)
     }
 }
@@ -349,7 +350,7 @@ impl FulltextSource for NoIndex {
     fn terms(&self) -> usize {
         0
     }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<TypedValue>, QueryError> {
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<ScalarValue>, QueryError> {
         Err(QueryError::Unsupported)
     }
     fn rank_error(&self, _: RankError) -> QueryError {
@@ -387,13 +388,13 @@ impl StatementWriter for Writer<'_> {
         Ok(())
     }
 
-    fn insert(&mut self, storage: &PinnedTable, row: &[TypedValue]) -> Result<(), QueryError> {
+    fn insert(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> Result<(), QueryError> {
         Ok(self
             .instance
             .insert(self.tx, self.statement, storage.table(), row)?)
     }
 
-    fn delete(&mut self, storage: &PinnedTable, row: &[TypedValue]) -> Result<(), QueryError> {
+    fn delete(&mut self, storage: &PinnedTable, row: &[ScalarValue]) -> Result<(), QueryError> {
         Ok(self
             .instance
             .delete(self.tx, self.statement, storage.table(), row)?)
@@ -402,8 +403,8 @@ impl StatementWriter for Writer<'_> {
     fn update(
         &mut self,
         storage: &PinnedTable,
-        before: &[TypedValue],
-        after: &[TypedValue],
+        before: &[ScalarValue],
+        after: &[ScalarValue],
         assigned: &[u64],
     ) -> Result<(), QueryError> {
         Ok(self

@@ -1,0 +1,99 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The physical layout is always available. SQL declarations require logical.
+mod physical_type;
+pub use physical_type::PhysicalType;
+
+#[cfg(feature = "logical")]
+pub mod cast;
+#[cfg(feature = "logical")]
+mod ddl_history;
+#[cfg(feature = "logical")]
+pub mod declaration;
+#[cfg(feature = "logical")]
+pub mod expression;
+#[cfg(feature = "logical")]
+mod logical_type;
+#[cfg(feature = "logical")]
+pub mod query;
+#[cfg(feature = "logical")]
+mod schema;
+#[cfg(feature = "logical")]
+pub use ddl_history::is_table_ddl_operation;
+#[cfg(feature = "logical")]
+pub use declaration::{FloatingDeclarationError, TemporalDeclaration};
+#[cfg(feature = "logical")]
+pub use expression::CollationCoercibility;
+#[cfg(feature = "logical")]
+pub use logical_type::{DecimalDeclarationError, LogicalType, LogicalTypeId};
+#[cfg(feature = "logical")]
+pub use schema::{ColumnDesc, RowLayout};
+
+#[cfg(all(test, feature = "logical"))]
+mod enum_set_tests {
+    use super::*;
+    use charset::TextCollation;
+    use std::sync::Arc;
+
+    #[test]
+    fn enum_set_definition_includes_order_kind_and_collation() {
+        let a = Arc::<[u8]>::from(b"a".as_slice());
+        let b = Arc::<[u8]>::from(b"b".as_slice());
+        let en = |labels, collation| LogicalType::enumeration(labels, collation).unwrap();
+        let ci = TextCollation::Utf8mb4GeneralCi;
+        let original = en(vec![a.clone(), b.clone()], ci);
+        assert_eq!(original, original.clone());
+        assert_ne!(original, en(vec![b.clone(), a.clone()], ci));
+        assert_ne!(
+            original,
+            en(vec![a.clone(), b.clone()], TextCollation::Utf8mb4Bin)
+        );
+        assert_ne!(original, LogicalType::set(vec![a, b], ci).unwrap());
+    }
+}
+
+#[cfg(all(test, feature = "logical"))]
+mod lob_tests {
+    use super::*;
+    #[test]
+    fn width_thresholds_include_one_byte_above_the_assignment_limit() {
+        use LogicalTypeId::*;
+        for (width, binary, id) in [
+            (0, true, Blob),
+            (256, true, TinyBlob),
+            (257, true, Blob),
+            (65_536, true, Blob),
+            (65_537, true, MediumBlob),
+            (0, false, Text),
+            (64, false, TinyText),
+            (65, false, Text),
+            (16_384, false, Text),
+            (16_385, false, MediumText),
+            (4_194_304, false, MediumText),
+            (4_194_305, false, LongText),
+            (134_217_727, false, LongText),
+        ] {
+            assert_eq!(LogicalTypeId::lob_for_width(width, binary), Ok(id));
+        }
+        assert_eq!(
+            LogicalTypeId::lob_for_width(134_217_728, false),
+            Err(134_217_727)
+        );
+        assert_eq!(
+            LogicalTypeId::lob_for_width(u32::MAX, true),
+            Err(536_870_911)
+        );
+    }
+}

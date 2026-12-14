@@ -17,7 +17,7 @@ use parser::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTable
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
 
-use sql_types::TextCollation;
+use charset::TextCollation;
 
 use crate::{StatementError, TableReference};
 

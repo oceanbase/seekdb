@@ -17,12 +17,12 @@ use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
-use row_data::{ColumnarBatch, ColumnarBatchWriter, NullOrder, ScalarView, TypedValue};
+use values::{ColumnarBatch, ColumnarBatchWriter, NullOrder, ScalarValueView, ScalarValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
-    previous: &[TypedValue],
+    previous: &[ScalarValue],
     batch: &ColumnarBatch,
     row: usize,
     keys: &[SortKey],
@@ -36,7 +36,7 @@ fn same_group(
     Ok(true)
 }
 
-fn group_keys(batch: &ColumnarBatch, row: usize, keys: &[SortKey]) -> Result<Vec<TypedValue>, Error> {
+fn group_keys(batch: &ColumnarBatch, row: usize, keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
     keys.iter()
         .map(|k| Ok(batch.column(k.slot.0)?.get_value(row)?))
         .collect()
@@ -48,7 +48,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut previous: Option<Vec<TypedValue>> = None;
+    let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| loop {
         let Some(batch) = child(max)? else {
@@ -83,7 +83,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let mut number = 0_u64;
-    let mut previous: Option<Vec<TypedValue>> = None;
+    let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
         let Some(batch) = child(max)? else {
@@ -113,7 +113,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
             column
-                .set(row, TypedValue::unsigned(number))
+                .set(row, ScalarValue::unsigned(number))
                 .map_err(Error::from)?;
         }
         Ok(Some(out.finish().map_err(Error::from)?))
@@ -121,9 +121,9 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
 }
 
 struct Group {
-    key: Vec<TypedValue>,
+    key: Vec<ScalarValue>,
     // Only GROUP BY outputs and accumulator states survive an input batch.
-    output_keys: Vec<TypedValue>,
+    output_keys: Vec<ScalarValue>,
     states: Vec<Option<i128>>,
 }
 
@@ -172,13 +172,13 @@ impl Group {
                 AggregateExpr::GroupKey(_) => continue,
                 AggregateExpr::CountAll => 1,
                 AggregateExpr::Count(slot) => match batch.column(slot.0)?.get(row)? {
-                    ScalarView::Null(_) => continue,
+                    ScalarValueView::Null(_) => continue,
                     _ => 1,
                 },
                 AggregateExpr::Sum { slot, .. } => match batch.column(slot.0)?.get(row)? {
-                    ScalarView::Null(_) => continue,
-                    ScalarView::Signed { value: x, .. } => i128::from(x),
-                    ScalarView::Unsigned { value: x, .. } => i128::from(x),
+                    ScalarValueView::Null(_) => continue,
+                    ScalarValueView::Signed { value: x, .. } => i128::from(x),
+                    ScalarValueView::Unsigned { value: x, .. } => i128::from(x),
                     _ => return Err(Error::TypeMismatch),
                 },
             };
@@ -202,7 +202,7 @@ impl Group {
         for (slot, (expr, state)) in expressions.iter().zip(self.states).enumerate() {
             let value = match expr {
                 AggregateExpr::GroupKey(_) => keys.next().ok_or(Error::InvalidRow)?,
-                AggregateExpr::CountAll | AggregateExpr::Count(_) => TypedValue::bigint(
+                AggregateExpr::CountAll | AggregateExpr::Count(_) => ScalarValue::bigint(
                     i64::try_from(state.unwrap_or_default())
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
                 ),
@@ -210,12 +210,12 @@ impl Group {
                     result_decimal_type,
                     ..
                 } => match state {
-                    Some(n) => TypedValue::decimal_with_type(
+                    Some(n) => ScalarValue::decimal_with_type(
                         result_decimal_type,
                         Decimal::parse_literal(n.to_string().as_bytes(), result_decimal_type)
                             .map_err(Error::Decimal)?,
                     )?,
-                    None => TypedValue::null(result_decimal_type.clone()),
+                    None => ScalarValue::null(result_decimal_type.clone()),
                 },
             };
             out.column(slot)?.set(row, value)?;

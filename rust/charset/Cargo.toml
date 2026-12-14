@@ -1,0 +1,9 @@
+[package]
+name = "charset"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "UTF-8 and SQL text comparison"
+
+[package.metadata.architecture]
+layer = 10

@@ -16,7 +16,8 @@ use crate::plan::{
     write::{WriteOperation, WriteRows},
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
-use row_data::{Row, RowAccess, RowLayout, TypedValue};
+use values::{Row, RowAccess, ScalarValue};
+use types::RowLayout;
 use scalar::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.
@@ -35,20 +36,20 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
-    fn insert(&mut self, storage: &Self::Storage, row: &[TypedValue]) -> Result<(), Self::Error>;
-    fn delete(&mut self, storage: &Self::Storage, row: &[TypedValue]) -> Result<(), Self::Error>;
+    fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
+    fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
     fn update(
         &mut self,
         storage: &Self::Storage,
-        before: &[TypedValue],
-        after: &[TypedValue],
+        before: &[ScalarValue],
+        after: &[ScalarValue],
         columns: &[u64],
     ) -> Result<(), Self::Error>;
 }
 
 pub fn execute_write<W: StatementWriter>(
     operation: &WriteOperation,
-    parameters: &[TypedValue],
+    parameters: &[ScalarValue],
     writer: &mut W,
     storage: &W::Storage,
     eval: EvalContext<'_>,
@@ -116,7 +117,7 @@ fn read_images<W: StatementWriter>(
     input: &WriteRows,
     writer: &mut W,
     storage: &W::Storage,
-    parameters: &[TypedValue],
+    parameters: &[ScalarValue],
     eval: EvalContext<'_>,
     control: ExecContext<'_>,
 ) -> Result<Vec<Row>, W::Error> {

@@ -15,7 +15,7 @@
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use row_data::{TypedValue,ColumnarBatch,ColumnarBatchWriter};
+use values::{ScalarValue,ColumnarBatch,ColumnarBatchWriter};
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
@@ -127,7 +127,7 @@ fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
     let inputs = (0..layout.len()).filter_map(|slot| layout.column(slot));
     let mut row_bytes = size_of::<usize>();
     for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
-        use sql_types::PhysicalType::*;
+        use types::PhysicalType::*;
         let width = match column.logical_type.physical_type() {
             Null => 0,
             U16 => 2,
@@ -150,7 +150,7 @@ fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
     NonZeroUsize::new((PAYLOAD_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
 }
 
-pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<TypedValue>>);
+pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -197,7 +197,7 @@ impl QueryError {
 pub struct PreparedMetadata {
     database: String,
     dependencies: Vec<RelationDependency>,
-    pub parameters: Vec<Option<sql_types::LogicalType>>,
+    pub parameters: Vec<Option<types::LogicalType>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 
@@ -212,12 +212,12 @@ fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::Parse
 type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
 
 enum ReadExecution {
-    Ordinary(ReadPlan, Vec<TypedValue>),
-    Point(Arc<ReadPlan>, TypedValue),
+    Ordinary(ReadPlan, Vec<ScalarValue>),
+    Point(Arc<ReadPlan>, ScalarValue),
 }
 
 impl ReadExecution {
-    fn parts(&self) -> (&ReadPlan, &[TypedValue]) {
+    fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
             Self::Ordinary(plan, values) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
@@ -381,7 +381,7 @@ impl Session {
     pub fn query(
         &mut self,
         query: &[u8],
-        prepared: Option<(&PreparedMetadata, &[TypedValue])>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
@@ -428,8 +428,8 @@ impl Session {
                 self.select_database(database).map(|()| Reply::Command("USE", None))
             }
             Statement::Session(SessionCommand::SetNames { charset, collation }) => {
-                let rule = sql_types::TextCollation::resolve(
-                    Some(charset), collation, sql_types::TextCollation::DEFAULT,
+                let rule = charset::TextCollation::resolve(
+                    Some(charset), collation, charset::TextCollation::DEFAULT,
                 ).ok_or(QueryError::Unsupported)?;
                 self.settings.set_names(rule);
                 Ok(Reply::Command("SET", None))
@@ -488,7 +488,7 @@ impl Session {
         &mut self,
         database: &[u8],
         query: crate::QuerySource<'_>,
-        parameters: Option<&[TypedValue]>,
+        parameters: Option<&[ScalarValue]>,
         dependencies: &[RelationDependency],
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
@@ -848,21 +848,21 @@ fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> 
     Ok(Some(Input::Text(text)))
 }
 
-fn sql_value(value: &Setting) -> TypedValue {
+fn sql_value(value: &Setting) -> ScalarValue {
     match value {
-        Setting::Null => TypedValue::NULL,
+        Setting::Null => ScalarValue::NULL,
         Setting::Charset(charset) => {
-            TypedValue::bigint(i64::from(charset.default_collation().catalog_id()))
+            ScalarValue::bigint(i64::from(charset.default_collation().catalog_id()))
         }
-        Setting::Collation(rule) => TypedValue::bigint(i64::from(rule.catalog_id())),
-        Setting::Signed(value) => TypedValue::bigint(*value),
-        Setting::Decimal(value) => TypedValue::decimal(
+        Setting::Collation(rule) => ScalarValue::bigint(i64::from(rule.catalog_id())),
+        Setting::Signed(value) => ScalarValue::bigint(*value),
+        Setting::Decimal(value) => ScalarValue::decimal(
             Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
         )
         .expect("validated variable decimal"),
-        Setting::Bool(value) => TypedValue::bigint(i64::from(*value)),
+        Setting::Bool(value) => ScalarValue::bigint(i64::from(*value)),
         Setting::Integer(value) | Setting::DurationMicros(value) => {
-            i64::try_from(*value).map_or(TypedValue::unsigned(*value), TypedValue::bigint)
+            i64::try_from(*value).map_or(ScalarValue::unsigned(*value), ScalarValue::bigint)
         }
         Setting::Text(value) => system_view::text(value.as_bytes()),
         other => system_view::text(other.to_string()),

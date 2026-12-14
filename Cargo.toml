@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "rust/binding",
     "rust/catalog-metadata",
+    "rust/charset",
     "rust/checksum",
     "rust/compression",
     "rust/engine",
@@ -19,18 +20,16 @@ members = [
     "rust/number-parser",
     "rust/parser",
     "rust/path-utils",
-    "rust/physical-types",
-    "rust/row-data",
     "rust/scalar",
     "rust/server",
     "rust/spatial-covering",
     "rust/sql",
-    "rust/sql-decimal",
-    "rust/sql-types",
     "rust/storage",
     "rust/storage-row",
     "rust/transaction",
+    "rust/types",
     "rust/uuid-generator",
+    "rust/values",
     "rust/variables",
     "rust/vector-kernels",
     "rust/wal",
@@ -54,6 +53,7 @@ layers = [
 [workspace.dependencies]
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
+charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
@@ -64,15 +64,13 @@ json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 native-catalog = { path = "rust/native-catalog" }
 parser = { path = "rust/parser" }
-physical-types = { path = "rust/physical-types" }
-row-data = { path = "rust/row-data" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
-sql-decimal = { path = "rust/sql-decimal" }
-sql-types = { path = "rust/sql-types" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
 transaction = { path = "rust/transaction" }
+types = { path = "rust/types", default-features = false }
+values = { path = "rust/values", default-features = false }
 variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }
 

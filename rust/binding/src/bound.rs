@@ -15,7 +15,8 @@
 //! Relation identities, bound values and the logical FROM tree.
 //! The binder supplies predicates after resolving their column and operand types.
 
-use sql_types::{ColumnDesc, ColumnWidth};
+use ::types::ColumnDesc;
+use catalog_metadata::ColumnWidth;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationId(pub usize);
@@ -26,7 +27,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
     pub bytes: Box<[u8]>,
-    pub return_type: sql_types::LogicalType,
+    pub return_type: ::types::LogicalType,
     pub form: LiteralForm,
 }
 
@@ -54,8 +55,8 @@ pub enum ColumnIdentity {
 pub struct ColumnRef {
     pub relation: RelationId,
     pub identity: ColumnIdentity,
-    pub column_type: sql_types::ColumnDesc,
-    pub width: sql_types::ColumnWidth,
+    pub column_type: ::types::ColumnDesc,
+    pub width: catalog_metadata::ColumnWidth,
     pub generated: bool,
 }
 
@@ -73,20 +74,20 @@ pub enum BoundColumnRef {
     Column(ColumnRef),
     Coalesced {
         index: usize,
-        column_type: sql_types::ColumnDesc,
-        width: sql_types::ColumnWidth,
+        column_type: ::types::ColumnDesc,
+        width: catalog_metadata::ColumnWidth,
     },
 }
 
 impl BoundColumnRef {
-    pub fn descriptor(&self) -> &sql_types::ColumnDesc {
+    pub fn descriptor(&self) -> &::types::ColumnDesc {
         match self {
             Self::Column(column) => &column.column_type,
             Self::Coalesced { column_type, .. } => column_type,
         }
     }
 
-    pub(crate) fn width(&self) -> sql_types::ColumnWidth {
+    pub(crate) fn width(&self) -> catalog_metadata::ColumnWidth {
         match self {
             Self::Column(column) => column.width,
             Self::Coalesced { width, .. } => *width,
@@ -175,7 +176,7 @@ pub use bound_query::*;
 mod expression;
 pub use expression::*;
 
-pub use sql_types::query::FulltextMode;
+pub use ::types::query::FulltextMode;
 
 /// One fulltext predicate satisfied by a chosen index.
 pub struct FulltextMatch {

@@ -84,21 +84,21 @@ mod tests {
 
     #[test]
     fn selective_limit_stops_after_the_last_qualifying_row() {
-        use row_data::{ColumnarBatch, TypedValue};
+        use values::{ColumnarBatch, ScalarValue};
         let mut reads = 0i64;
         {
             let mut filtered = |max| execute::collect_batches(max, |request| {
                 let mut rows = Vec::new();
                 for _ in 0..request.get() {
                     reads += 1;
-                    if reads % 3 == 0 { rows.push(vec![TypedValue::bigint(reads)]); }
+                    if reads % 3 == 0 { rows.push(vec![ScalarValue::bigint(reads)]); }
                 }
                 Ok::<_, scalar::Error>(Some(ColumnarBatch::from_rows(rows)?))
             });
             let mut remaining = 2;
             for expected in [3, 6] {
                 let rows = execute::limited(&mut filtered, &mut remaining, NonZeroUsize::MIN).unwrap().unwrap();
-                assert_eq!(rows.into_rows(), [vec![TypedValue::bigint(expected)]]);
+                assert_eq!(rows.into_rows(), [vec![ScalarValue::bigint(expected)]]);
             }
             assert!(execute::limited(&mut filtered, &mut remaining, NonZeroUsize::new(64).unwrap()).unwrap().is_none());
         }

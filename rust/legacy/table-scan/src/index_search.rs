@@ -14,7 +14,7 @@
 
 use std::{cmp::Ordering, ops::Range};
 
-use sql_types::TextCollation;
+use charset::TextCollation;
 
 use super::Cell;
 

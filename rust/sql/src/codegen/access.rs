@@ -19,17 +19,18 @@ pub(super) use fulltext::{fulltext_search, match_predicate};
 use crate::logical_plan::Unsupported;
 use catalog_metadata::{column_history::ColumnKind, FulltextIndex};
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
-use row_data::TypedValue;
+use values::ScalarValue;
 use binding::bound::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundPredicate, RelationId,
     BoundColumnRef,
 };
-use sql_types::column::{LogicalTypeId, BINARY_COLLATION};
-use sql_types::{TextCollation};
+use types::LogicalTypeId;
+use charset::compat::BINARY_COLLATION;
+use charset::TextCollation;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
-    Index { storage: I, value: TypedValue },
+    Index { storage: I, value: ScalarValue },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: binding::bound::FulltextMatch, output: u64 },
 }
@@ -48,7 +49,7 @@ pub(super) fn read_access<I, E>(
     filter: &[BoundPredicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, TypedValue)>, E>,
+    find_index: impl FnOnce(u64) -> Result<Option<(I, ScalarValue)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
@@ -128,9 +129,9 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelecti
     })
 }
 
-pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<TypedValue> {
+pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        BoundExpr::SignedInteger { value, .. } => Some(TypedValue::bigint(*value)),
+        BoundExpr::SignedInteger { value, .. } => Some(ScalarValue::bigint(*value)),
         BoundExpr::Literal(literal)
             if column.column_type.id() == LogicalTypeId::Varchar
                 && column.column_type.collation()
@@ -147,13 +148,13 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
                 literal.form,
             ) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
-                    Some(TypedValue::binary(literal.bytes.as_ref().into()))
+                    Some(ScalarValue::binary(literal.bytes.as_ref().into()))
                 }
                 (id, LiteralForm::Text) => {
                     let rule = TextCollation::from_catalog_id(id)?;
                     ColumnKind::Utf8mb4(rule)
                         .supports_native_index_key()
-                        .then(|| TypedValue::text(literal.bytes.as_ref().into(), rule))
+                        .then(|| ScalarValue::text(literal.bytes.as_ref().into(), rule))
                 }
                 _ => None,
             }
@@ -197,7 +198,7 @@ mod tests {
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
             let column_type =
-                sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(12, rule), false);
+                types::ColumnDesc::new(types::LogicalType::varchar(12, rule), false);
             let predicate = BoundPredicate::Compare {
                 operator: Comparison::Equal,
                 comparison_type: ComparisonType::Text(rule),
@@ -205,7 +206,7 @@ mod tests {
                     relation: RelationId(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
                     column_type: column_type.clone(),
-                    width: sql_types::ColumnWidth::Default,
+                    width: catalog_metadata::ColumnWidth::Default,
                     generated: false,
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {
@@ -217,7 +218,7 @@ mod tests {
             index_search_key(&[predicate], 17)
         };
         assert!(
-            matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text { bytes, collation: text_type, .. })
+            matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(ScalarValue::view), Some(values::ScalarValueView::Text { bytes, collation: text_type, .. })
             if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi)
         );
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());

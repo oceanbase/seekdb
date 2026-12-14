@@ -12,28 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{TextCollation, Error, OverflowPolicy, ScalarView, TypedValue};
-use sql_types::{LogicalTypeId, LogicalType};
+use crate::{TextCollation, Error, OverflowPolicy, ScalarValueView, ScalarValue};
+use types::{LogicalTypeId, LogicalType};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 pub(crate) fn cast(
     declaration: &LogicalType,
-    value: ScalarView<'_>,
+    value: ScalarValueView<'_>,
     policy: OverflowPolicy,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     declaration.labels().ok_or(Error::TypeMismatch)?;
     match value {
-        ScalarView::Null(_) => Ok(TypedValue::null(declaration.clone())),
-        ScalarView::Signed { value, .. } => cast_integer(declaration, value as u64, policy),
-        ScalarView::Unsigned { value, .. } => cast_integer(declaration, value, policy),
-        ScalarView::Enum {
+        ScalarValueView::Null(_) => Ok(ScalarValue::null(declaration.clone())),
+        ScalarValueView::Signed { value, .. } => cast_integer(declaration, value as u64, policy),
+        ScalarValueView::Unsigned { value, .. } => cast_integer(declaration, value, policy),
+        ScalarValueView::Enum {
             index,
             declaration: source,
             ..
         } if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
             if index == 0 {
-                return Ok(TypedValue::enumeration(declaration, 0)?);
+                return Ok(ScalarValue::enumeration(declaration, 0)?);
             }
             let label = source
                 .labels()
@@ -41,7 +41,7 @@ pub(crate) fn cast(
                 .ok_or(Error::DataTruncated)?;
             parse_enum(declaration, label, policy)
         }
-        ScalarView::Text { bytes, .. } => match declaration.id() {
+        ScalarValueView::Text { bytes, .. } => match declaration.id() {
             LogicalTypeId::Enum => parse_enum(declaration, bytes, policy),
             LogicalTypeId::Set => parse_set(declaration, bytes, policy),
             _ => Err(Error::TypeMismatch),
@@ -52,14 +52,14 @@ pub(crate) fn cast(
 
 pub(crate) fn to_text(
     declaration: &LogicalType,
-    value: ScalarView<'_>,
+    value: ScalarValueView<'_>,
     text_type: TextCollation,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     let bytes = match (declaration.id(), value) {
-        (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),
+        (_, ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
         (
             LogicalTypeId::Enum,
-            ScalarView::Enum {
+            ScalarValueView::Enum {
                 index,
                 declaration: t,
                 ..
@@ -67,7 +67,7 @@ pub(crate) fn to_text(
         ) if t == declaration => enum_label(declaration, index)?,
         (
             LogicalTypeId::Set,
-            ScalarView::Set {
+            ScalarValueView::Set {
                 mask,
                 declaration: t,
                 ..
@@ -75,7 +75,7 @@ pub(crate) fn to_text(
         ) if t == declaration => set_labels(declaration, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
-    Ok(TypedValue::text(bytes, text_type))
+    Ok(ScalarValue::text(bytes, text_type))
 }
 
 fn enum_label(declaration: &LogicalType, index: u16) -> Result<Arc<[u8]>, Error> {
@@ -117,19 +117,19 @@ fn cast_integer(
     declaration: &LogicalType,
     value: u64,
     policy: OverflowPolicy,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     match declaration.id() {
         LogicalTypeId::Enum
             if value != 0 && value <= declaration.labels().expect("label domain").len() as u64 =>
         {
-            Ok(TypedValue::enumeration(declaration, value as u16)?)
+            Ok(ScalarValue::enumeration(declaration, value as u16)?)
         }
-        LogicalTypeId::Enum => truncated(TypedValue::enumeration(declaration, 0)?, policy),
+        LogicalTypeId::Enum => truncated(ScalarValue::enumeration(declaration, 0)?, policy),
         LogicalTypeId::Set if value <= mask_limit(declaration) => {
-            Ok(TypedValue::set(declaration, value)?)
+            Ok(ScalarValue::set(declaration, value)?)
         }
         LogicalTypeId::Set => truncated(
-            TypedValue::set(declaration, value & mask_limit(declaration))?,
+            ScalarValue::set(declaration, value & mask_limit(declaration))?,
             policy,
         ),
         _ => Err(Error::TypeMismatch),
@@ -140,15 +140,15 @@ fn parse_enum(
     declaration: &LogicalType,
     bytes: &[u8],
     policy: OverflowPolicy,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     if let Some(index) = find_label(declaration, trim_spaces(bytes)) {
-        Ok(TypedValue::enumeration(declaration, (index + 1) as u16)?)
+        Ok(ScalarValue::enumeration(declaration, (index + 1) as u16)?)
     } else if let Some(value) = parse_unsigned(bytes)
         .filter(|&n| n <= declaration.labels().expect("label domain").len() as u64)
     {
-        Ok(TypedValue::enumeration(declaration, value as u16)?)
+        Ok(ScalarValue::enumeration(declaration, value as u16)?)
     } else {
-        truncated(TypedValue::enumeration(declaration, 0)?, policy)
+        truncated(ScalarValue::enumeration(declaration, 0)?, policy)
     }
 }
 
@@ -156,9 +156,9 @@ fn parse_set(
     declaration: &LogicalType,
     bytes: &[u8],
     policy: OverflowPolicy,
-) -> Result<TypedValue, Error> {
+) -> Result<ScalarValue, Error> {
     if bytes.is_empty() {
-        return Ok(TypedValue::set(declaration, 0)?);
+        return Ok(ScalarValue::set(declaration, 0)?);
     }
     let mut mask = 0;
     let mut unmatched = false;
@@ -170,15 +170,15 @@ fn parse_set(
         }
     }
     if !unmatched {
-        Ok(TypedValue::set(declaration, mask)?)
+        Ok(ScalarValue::set(declaration, mask)?)
     } else if let Some(value) = parse_unsigned(bytes) {
         if value <= mask_limit(declaration) {
-            Ok(TypedValue::set(declaration, value)?)
+            Ok(ScalarValue::set(declaration, value)?)
         } else {
-            truncated(TypedValue::set(declaration, 0)?, policy)
+            truncated(ScalarValue::set(declaration, 0)?, policy)
         }
     } else {
-        truncated(TypedValue::set(declaration, mask)?, policy)
+        truncated(ScalarValue::set(declaration, mask)?, policy)
     }
 }
 
@@ -214,7 +214,7 @@ fn parse_unsigned(bytes: &[u8]) -> Option<u64> {
     })
 }
 
-fn truncated(value: TypedValue, policy: OverflowPolicy) -> Result<TypedValue, Error> {
+fn truncated(value: ScalarValue, policy: OverflowPolicy) -> Result<ScalarValue, Error> {
     match policy {
         OverflowPolicy::Clamp => Ok(value),
         OverflowPolicy::Error => Err(Error::DataTruncated),

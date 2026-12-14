@@ -24,7 +24,6 @@ const SQL: &[&str] = &[
     "scalar",
 ];
 const CATALOG: &[&str] = &["native_catalog", "catalog_metadata"];
-const SQL_DATA: &[&str] = &["sql_types", "sql_decimal", "row_data"];
 const STORAGE: &[&str] = &["wal", "transaction", "storage"];
 const ENGINE: &[&str] = &["wal", "transaction", "storage", "engine", "kv"];
 
@@ -42,14 +41,36 @@ pub fn check(workspace: &Workspace, root: &Path) {
 
     forbid_dependency(
         "shared data types stay independent of database services",
-        &[SQL_DATA, &["physical_types", "storage_row"]].concat(),
+        &["values", "charset", "types", "storage_row"],
         &[SQL, CATALOG, ENGINE].concat(),
+    );
+    // Feature unification can make SQL declarations visible in a workspace
+    // build even when storage-row requested only the physical representation.
+    rule("storage-row imports only the physical layout")
+        .modules(any_of(["storage_row::**"]))
+        .must_only_use(any_of(["std", "core", "alloc", "storage_row", "types::physical_type"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::TransitiveDependency])
+        .check(workspace);
+    forbid_direct(
+        "the engine takes physical layouts through storage-row",
+        ENGINE,
+        &["types", "charset"],
+    );
+    forbid_direct(
+        "storage rows do not depend directly on SQL values or charsets",
+        &["storage_row"],
+        &["values", "charset"],
+    );
+    forbid_dependency(
+        "declarations are independent of runtime values",
+        &["types", "charset"],
+        &["values"],
     );
     forbid_dependency("catalog is independent of SQL processing", CATALOG, SQL);
     forbid_dependency(
         "storage does not interpret SQL or catalog definitions",
         ENGINE,
-        &[SQL, CATALOG, SQL_DATA].concat(),
+        &[SQL, CATALOG, &["values"]].concat(),
     );
     forbid_dependency(
         "WAL is independent of its consumers",

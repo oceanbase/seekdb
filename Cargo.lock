@@ -148,9 +148,10 @@ name = "binding"
 version = "0.1.0"
 dependencies = [
  "catalog-metadata",
+ "charset",
  "json",
  "parser",
- "sql-types",
+ "types",
 ]
 
 [[package]]
@@ -216,7 +217,8 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 name = "catalog-metadata"
 version = "0.1.0"
 dependencies = [
- "sql-types",
+ "charset",
+ "types",
 ]
 
 [[package]]
@@ -253,6 +255,10 @@ dependencies = [
  "cpufeatures",
  "rand_core 0.10.1",
 ]
+
+[[package]]
+name = "charset"
+version = "0.1.0"
 
 [[package]]
 name = "checksum"
@@ -422,9 +428,11 @@ dependencies = [
 name = "executor"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "fulltext",
- "row-data",
  "scalar",
+ "types",
+ "values",
 ]
 
 [[package]]
@@ -825,6 +833,7 @@ name = "native-catalog"
 version = "0.1.0"
 dependencies = [
  "catalog-metadata",
+ "charset",
  "engine",
 ]
 
@@ -895,7 +904,7 @@ version = "0.1.0"
 dependencies = [
  "peg",
  "psm",
- "sql-types",
+ "types",
 ]
 
 [[package]]
@@ -983,10 +992,6 @@ dependencies = [
  "tokio-util",
  "x509-certificate",
 ]
-
-[[package]]
-name = "physical-types"
-version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"
@@ -1165,17 +1170,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "row-data"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-schema",
- "sql-decimal",
- "sql-types",
-]
-
-[[package]]
 name = "rustix"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1258,9 +1252,9 @@ dependencies = [
 name = "scalar"
 version = "0.1.0"
 dependencies = [
- "row-data",
- "sql-decimal",
- "sql-types",
+ "charset",
+ "types",
+ "values",
 ]
 
 [[package]]
@@ -1334,6 +1328,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "charset",
  "engine",
  "futures-util",
  "kv",
@@ -1343,13 +1338,12 @@ dependencies = [
  "postgres-types",
  "rand",
  "refpact",
- "row-data",
  "sql",
- "sql-decimal",
- "sql-types",
  "tempfile",
  "tokio",
  "toml",
+ "types",
+ "values",
  "variables",
 ]
 
@@ -1443,34 +1437,20 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog-metadata",
+ "charset",
  "engine",
  "executor",
  "fulltext",
  "kv",
  "native-catalog",
  "parser",
- "row-data",
  "scalar",
- "sql-types",
  "storage-row",
  "tempfile",
+ "types",
+ "values",
  "variables",
  "wal",
-]
-
-[[package]]
-name = "sql-decimal"
-version = "0.1.0"
-dependencies = [
- "num-bigint 0.4.8",
- "sql-types",
-]
-
-[[package]]
-name = "sql-types"
-version = "0.1.0"
-dependencies = [
- "physical-types",
 ]
 
 [[package]]
@@ -1489,7 +1469,7 @@ dependencies = [
 name = "storage-row"
 version = "0.1.0"
 dependencies = [
- "physical-types",
+ "types",
 ]
 
 [[package]]
@@ -1685,6 +1665,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "types"
+version = "0.1.0"
+dependencies = [
+ "charset",
+]
+
+[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1743,13 +1730,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "values"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "charset",
+ "num-bigint 0.4.8",
+ "types",
+]
+
+[[package]]
 name = "variables"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "serde",
  "serde_yaml_ng",
- "sql-decimal",
- "sql-types",
+ "values",
 ]
 
 [[package]]

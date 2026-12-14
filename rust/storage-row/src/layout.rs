@@ -15,7 +15,7 @@
 //! Physical types describe stored bytes. SQL names and expressions stay above storage.
 
 use crate::{Fields, Selection};
-use physical_types::PhysicalType;
+use types::PhysicalType;
 
 #[cfg(test)]
 mod tests;

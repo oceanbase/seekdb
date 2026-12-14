@@ -15,9 +15,9 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use native_catalog::{Catalog, TableName};
-use row_data::TypedValue;
+use values::ScalarValue;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
-use sql_types::{LogicalType};
+use types::{LogicalType};
 
 use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -89,7 +89,7 @@ impl PointReads {
                 if point.value() as u64 <= entry.max_key {
                     return Ok(ReadExecution::Point(
                         Arc::clone(&entry.plan),
-                        TypedValue::bigint(point.value()),
+                        ScalarValue::bigint(point.value()),
                     ));
                 }
                 return compile_literal(access, point, query, settings);
@@ -99,7 +99,7 @@ impl PointReads {
 
         if let Some(entry) = compile_template(access, point, settings) {
             let execution =
-                ReadExecution::Point(Arc::clone(&entry.plan), TypedValue::bigint(point.value()));
+                ReadExecution::Point(Arc::clone(&entry.plan), ScalarValue::bigint(point.value()));
             if self.0.len() == MAX_PLANS {
                 self.0.pop_front();
             }

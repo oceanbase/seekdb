@@ -134,7 +134,7 @@ impl DuplicateKeyScope<'_, '_> {
         Ok(Some(BoundExpr::InsertSelectColumn {
             index,
             nullable: inserted_value || source.column_type.nullable,
-            display_width: sql_types::ColumnWidth::Default,
+            display_width: catalog_metadata::ColumnWidth::Default,
             return_type: (!inserted_value).then(|| source.column_type.logical_type.clone()),
             inserted_value,
         }))
@@ -186,7 +186,7 @@ impl DuplicateKeyScope<'_, '_> {
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
                             column_type: column.column_type.clone(),
-                            width: sql_types::ColumnWidth::Default,
+                            width: catalog_metadata::ColumnWidth::Default,
                             generated: false,
                         }))
                 })
@@ -263,7 +263,7 @@ impl<'sql, E> InsertSelect<'sql, E> {
 
 pub struct WriteColumn {
     pub id: u64,
-    pub column_type: sql_types::ColumnDesc,
+    pub column_type: ::types::ColumnDesc,
 }
 
 pub struct InsertRows<E> {

@@ -15,9 +15,9 @@
 //! Typed kernels and row-ordered evaluation for a positional batch.
 use crate::{
     BinaryOp, Error, EvalContext, IntegerOperation, PhysicalExpr, PhysicalExprKind, Truth,
-    TypedValue,
+    ScalarValue,
 };
-use row_data::{ColumnarBatch, ColumnarBatchWriter, I64View, Vector, VectorWriter};
+use values::{ColumnarBatch, ColumnarBatchWriter, I64View, Vector, VectorWriter};
 use std::sync::Arc;
 
 impl PhysicalExpr {
@@ -32,7 +32,7 @@ impl PhysicalExpr {
         expressions: &[(usize, &Self)],
         memo_slots: usize,
         input: &ColumnarBatch,
-        parameters: &[TypedValue],
+        parameters: &[ScalarValue],
         eval: EvalContext<'_>,
         out: &mut ColumnarBatchWriter,
     ) -> Result<(), Error> {
@@ -65,7 +65,7 @@ impl PhysicalExpr {
     pub fn filter_batch(
         input: ColumnarBatch,
         predicates: &[Arc<PhysicalExpr>],
-        params: &[TypedValue],
+        params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<ColumnarBatch, Error> {
         let mut selected: Option<Vec<usize>> = None;

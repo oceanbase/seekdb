@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{BoundExpr, BoundPredicate};
-use sql_types::LogicalType;
+use ::types::LogicalType;
 
 pub enum AssignmentValue {
     Default,

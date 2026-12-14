@@ -95,12 +95,12 @@ mod tests {
     use std::sync::Arc;
 
     use crate::session::tests::Instance;
-    use row_data::TypedValue;
+    use values::ScalarValue;
     use variables::instance::Config;
 
     use super::{Catalog, Session};
 
-    fn query(session: &mut Session, sql: &str) -> Vec<Vec<TypedValue>> {
+    fn query(session: &mut Session, sql: &str) -> Vec<Vec<ScalarValue>> {
         let mut rows = Vec::new();
         session
             .query(sql.as_bytes(), None, false, |_, batch| {
@@ -246,9 +246,9 @@ mod tests {
         assert_eq!(
             query(&mut session, "SELECT id, score FROM events ORDER BY id"),
             [
-                vec![TypedValue::bigint(1), TypedValue::bigint(7)],
-                vec![TypedValue::bigint(2), TypedValue::bigint(9)],
-                vec![TypedValue::bigint(3), TypedValue::bigint(13)],
+                vec![ScalarValue::bigint(1), ScalarValue::bigint(7)],
+                vec![ScalarValue::bigint(2), ScalarValue::bigint(9)],
+                vec![ScalarValue::bigint(3), ScalarValue::bigint(13)],
             ]
         );
         instance.engine().checkpoint().unwrap();

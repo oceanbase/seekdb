@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
-use row_data::{DateRepresentation, FractionalSecondsMode, Temporal};
+use values::{DateRepresentation, FractionalSecondsMode, Temporal};
 
 pub(super) struct NativeTemporalLiterals;
 
@@ -26,13 +26,13 @@ impl TemporalConverter for NativeTemporalLiterals {
             .iter()
             .position(|&byte| byte == b'.')
             .map_or(0, |dot| text.len() - dot - 1);
-        let Some(precision) = sql_types::LogicalType::check_fractional_seconds(digits as u64)
+        let Some(precision) = types::LogicalType::check_fractional_seconds(digits as u64)
         else {
             return Ok(TemporalValue::Invalid);
         };
         let temporal = Temporal::parse_canonical_literal(
             text,
-            sql_types::LogicalTypeId::DateTime,
+            types::LogicalTypeId::DateTime,
             precision,
             DateRepresentation::Epoch,
             FractionalSecondsMode::Round,

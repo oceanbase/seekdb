@@ -22,7 +22,7 @@ use pgwire::api::portal::Format;
 use pgwire::api::results::DataRowEncoder;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
-use row_data::ColumnarBatch;
+use values::ColumnarBatch;
 use sql::SelectColumn;
 
 use sql::QueryError;

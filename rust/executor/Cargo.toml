@@ -9,5 +9,9 @@ layer = 20
 
 [dependencies]
 fulltext = { workspace = true }
-row-data = { workspace = true }
+types = { workspace = true, features = ["logical"] }
+values = { workspace = true, features = ["runtime"] }
 scalar = { workspace = true }
+
+[dev-dependencies]
+charset = { workspace = true }

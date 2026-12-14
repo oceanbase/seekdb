@@ -16,7 +16,7 @@
 
 use binding::bound::{BoundExpr, BoundQuery, BoundRelation, JoinKind, RelationId, SetInput, Source};
 use crate::logical_plan::{LogicalPlan, Unsupported};
-use sql_types::query::SetOperator;
+use types::query::SetOperator;
 
 pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows

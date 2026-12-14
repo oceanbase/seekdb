@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, LogicalType, TypedValue};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, LogicalType, ScalarValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ pub struct FulltextSearch {
 
 pub enum ScanAccess<I> {
     Table(PrimaryScan),
-    Secondary { index: I, key: scalar::TypedValue },
+    Secondary { index: I, key: scalar::ScalarValue },
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
 }
@@ -102,7 +102,7 @@ pub enum Projection {
 #[derive(Debug)]
 pub enum ProjectionItem {
     Forward(InputSlot),
-    Constant(TypedValue),
+    Constant(ScalarValue),
     Compute {
         expr: Arc<PhysicalExpr>,
         result_type: LogicalType,

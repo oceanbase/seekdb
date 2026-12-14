@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::LogicalTypeId;
-use sql_types::cast::CastSyntax;
+use ::types::cast::CastSyntax;
 use parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
 
@@ -75,8 +75,8 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                     let mut body = table.columns[0].clone();
                     body.id = 21;
                     body.name = b"body".to_vec();
-                    body.column_type = sql_types::ColumnDesc::new(
-                        sql_types::LogicalType::varchar(4, sql_types::TextCollation::DEFAULT),
+                    body.column_type = ::types::ColumnDesc::new(
+                        ::types::LogicalType::varchar(4, charset::TextCollation::DEFAULT),
                         true,
                     );
                     table.columns.push(body);
@@ -199,7 +199,8 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use sql_types::{CollationCoercibility, LogicalType, TextCollation};
+    use ::types::{CollationCoercibility, LogicalType};
+    use charset::TextCollation;
     let text = TextCollation::Utf8mb4UnicodeCi;
     let varchar = LogicalType::varchar(20, text);
     let binary = LogicalType::varbinary(20);
@@ -211,15 +212,15 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     let mut columns = vec![
         LogicalType::I64,
         decimal,
-        LogicalType::blob(sql_types::LogicalTypeId::Blob).unwrap(),
+        LogicalType::blob(::types::LogicalTypeId::Blob).unwrap(),
     ];
     columns.extend([varchar, binary]);
     for logical_type in columns {
         let mut column = BoundColumnRef::Column(ColumnRef {
             relation: RelationId(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
-            column_type: sql_types::ColumnDesc::new(logical_type.clone(), false),
-            width: sql_types::ColumnWidth::Default,
+            column_type: ::types::ColumnDesc::new(logical_type.clone(), false),
+            width: catalog_metadata::ColumnWidth::Default,
             generated: false,
         });
         column.extend_null();
@@ -235,7 +236,8 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
 
 #[test]
 fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
-    use sql_types::{LogicalType, TextCollation};
+    use ::types::LogicalType;
+    use charset::TextCollation;
     let bind = |parameter_type| {
         BoundExpr::Parameter(BoundParameter::Value {
             index: 0,
@@ -244,11 +246,11 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     };
     let labels = |first: &[u8], second: &[u8]| vec![first.into(), second.into()];
     for kind in [
-        sql_types::LogicalTypeId::Enum,
-        sql_types::LogicalTypeId::Set,
+        ::types::LogicalTypeId::Enum,
+        ::types::LogicalTypeId::Set,
     ] {
         let domain = |labels| {
-            (if kind == sql_types::LogicalTypeId::Enum {
+            (if kind == ::types::LogicalTypeId::Enum {
                 LogicalType::enumeration
             } else {
                 LogicalType::set
@@ -267,7 +269,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         assert_eq!(strings.id(), LogicalTypeId::Varchar);
         assert_eq!(
             strings.max_chars().unwrap(),
-            if kind == sql_types::LogicalTypeId::Enum {
+            if kind == ::types::LogicalTypeId::Enum {
                 2
             } else {
                 4
@@ -1097,7 +1099,7 @@ fn values_string_columns_expose_the_longest_character_length() {
     ));
     assert_eq!(
         (column_type.max_chars(), column_type.collation()),
-        (Some(5), Some(sql_types::TextCollation::DEFAULT))
+        (Some(5), Some(charset::TextCollation::DEFAULT))
     );
 }
 
@@ -1208,8 +1210,8 @@ impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
 
     fn explicit_collation(&self, name: &[u8], source: u16) -> Option<u16> {
-        sql_types::TextCollation::from_catalog_id(source)?;
-        sql_types::TextCollation::from_sql_name(name).map(sql_types::TextCollation::catalog_id)
+        charset::TextCollation::from_catalog_id(source)?;
+        charset::TextCollation::from_sql_name(name).map(charset::TextCollation::catalog_id)
     }
 
     fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
@@ -1242,10 +1244,10 @@ impl ParameterFacts for TestCatalog {
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.database == b"db" && name.name == b"integer_types" {
         let types = [
-            ("tiny", sql_types::LogicalTypeId::I8, 4, false),
-            ("medium_unsigned", sql_types::LogicalTypeId::U24, 8, false),
-            ("big_signed", sql_types::LogicalTypeId::I64, 20, true),
-            ("big_unsigned", sql_types::LogicalTypeId::U64, 20, false),
+            ("tiny", ::types::LogicalTypeId::I8, 4, false),
+            ("medium_unsigned", ::types::LogicalTypeId::U24, 8, false),
+            ("big_signed", ::types::LogicalTypeId::I64, 20, true),
+            ("big_unsigned", ::types::LogicalTypeId::U64, 20, false),
         ];
         RelationLookup::Table(Table {
             id: 911,
@@ -1261,11 +1263,11 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: !nullable,
                     auto_increment: false,
                     generated: false,
-                    column_type: sql_types::ColumnDesc::new(
-                        sql_types::LogicalType::integer(integer).unwrap(),
+                    column_type: ::types::ColumnDesc::new(
+                        ::types::LogicalType::integer(integer).unwrap(),
                         nullable,
                     ),
-                    width: sql_types::ColumnWidth::declared(precision, precision.into()),
+                    width: catalog_metadata::ColumnWidth::declared(precision, precision.into()),
                 })
                 .collect(),
         })
@@ -1285,7 +1287,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             unreachable!()
         };
         table.columns[0].column_type =
-            sql_types::ColumnDesc::new(sql_types::LogicalType::datetime(0).unwrap(), true);
+            ::types::ColumnDesc::new(::types::LogicalType::datetime(0).unwrap(), true);
         table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"auto_id" {
@@ -1307,8 +1309,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I32, true),
-                    width: sql_types::ColumnWidth::declared(11, 4),
+                    column_type: ::types::ColumnDesc::new(::types::LogicalType::I32, true),
+                    width: catalog_metadata::ColumnWidth::declared(11, 4),
                 },
                 Column {
                     id: 20,
@@ -1317,8 +1319,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I64, false),
-                    width: sql_types::ColumnWidth::declared(20, 8),
+                    column_type: ::types::ColumnDesc::new(::types::LogicalType::I64, false),
+                    width: catalog_metadata::ColumnWidth::declared(20, 8),
                 },
             ],
         })
@@ -1403,10 +1405,10 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
         .unwrap()
         .unwrap();
     let expected = [
-        (sql_types::LogicalTypeId::I64, 2, false),
-        (sql_types::LogicalTypeId::U64, 4, false),
-        (sql_types::LogicalTypeId::I64, 0, true),
-        (sql_types::LogicalTypeId::I64, 5, false),
+        (::types::LogicalTypeId::I64, 2, false),
+        (::types::LogicalTypeId::U64, 4, false),
+        (::types::LogicalTypeId::I64, 0, true),
+        (::types::LogicalTypeId::I64, 5, false),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
@@ -1565,7 +1567,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             relation: RelationId(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ref column_type,
-            width: sql_types::ColumnWidth::Numeric { precision: 11, .. },
+            width: catalog_metadata::ColumnWidth::Numeric { precision: 11, .. },
             ..
         })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
@@ -2241,7 +2243,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: BoundExpr::Null,
                 negated: false
             },
-        ] if expected == &sql_types::LogicalType::I32
+        ] if expected == &::types::LogicalType::I32
     ));
 }
 
@@ -2269,7 +2271,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 BoundExpr::Parameter(BoundParameter::Prepare {
                     index,
                     expected: Some(expected),
-                }) if *index == slot && expected == &sql_types::LogicalType::I32
+                }) if *index == slot && expected == &::types::LogicalType::I32
             ));
         }
     }
@@ -2288,7 +2290,7 @@ fn binds_text_collation_on_the_range_before_planning() {
     let BoundPredicate::Between { comparison_types, .. } = predicate.as_ref() else {
         panic!("expected a bound range");
     };
-    let expected = crate::bound::ComparisonType::Text(sql_types::TextCollation::Utf8mb4GeneralCi);
+    let expected = crate::bound::ComparisonType::Text(charset::TextCollation::Utf8mb4GeneralCi);
     assert_eq!(*comparison_types, [expected; 2]);
 }
 
@@ -2927,7 +2929,7 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     assert!(matches!(&rows[1], BoundExpr::Literal(value)
         if value.bytes.as_ref() == "ø".as_bytes()
             && value.return_type.max_chars() == Some(1)
-            && value.return_type.collation() == Some(sql_types::TextCollation::Utf8mb4GeneralCi)));
+            && value.return_type.collation() == Some(charset::TextCollation::Utf8mb4GeneralCi)));
     assert!(
         matches!(&rows[2], BoundExpr::Literal(value) if value.return_type.decimal_precision() == Some(4))
     );
@@ -3041,7 +3043,7 @@ fn keeps_row_width_for_compared_subquery_results() {
 
 #[test]
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
-    use sql_types::LogicalType;
+    use ::types::LogicalType;
     let unbound = BoundExpr::Parameter(BoundParameter::Prepare {
         index: 0,
         expected: Some(LogicalType::I32),
@@ -3073,14 +3075,14 @@ fn identical_predicate_types_have_distinct_nullability() {
         .unwrap()
         .unwrap();
     for (field, nullable) in query.projection.iter().zip([true, false, false]) {
-        assert_eq!(field.expression.return_type(), &sql_types::LogicalType::I32);
+        assert_eq!(field.expression.return_type(), &::types::LogicalType::I32);
         assert_eq!(field.expression.nullable(), nullable);
     }
 }
 
 #[test]
 fn bound_cast_keeps_only_irrecoverable_syntax() {
-    use sql_types::cast::{CastLength, CastTarget, StringCastKind};
+    use ::types::cast::{CastLength, CastTarget, StringCastKind};
     let sql = b"SELECT CAST(3 AS DECIMAL(0)), CAST(3 AS DECIMAL(10)), CAST('abc' AS CHAR), CAST('abc' AS CHAR(3)), BINARY 'abc'";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
@@ -3124,7 +3126,8 @@ fn bound_cast_keeps_only_irrecoverable_syntax() {
 
 #[test]
 fn explicit_collation_changes_priority_without_changing_the_declaration() {
-    use sql_types::{CollationCoercibility, TextCollation};
+    use ::types::CollationCoercibility;
+    use charset::TextCollation;
     let sql = b"SELECT 'a', 'a' COLLATE utf8mb4_general_ci, CONCAT('b', 'x' COLLATE utf8mb4_bin)";
     let context = BindingContext {
         connection_collation: TextCollation::DEFAULT.catalog_id(),
@@ -3165,7 +3168,7 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
-    use sql_types::{ColumnDesc, LogicalType};
+    use ::types::{ColumnDesc, LogicalType};
     let prepare = |expected| BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected });
     assert!(prepare(None).projection_column().is_none());
     let parameter = prepare(Some(LogicalType::I32));

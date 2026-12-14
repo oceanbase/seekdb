@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use sql_types::expression::{
+pub use types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
 };
 
@@ -851,11 +851,11 @@ impl Node {
         (target.kind == Kind::CastType).then(|| (cast_argument(node), type_syntax(target)))
     }
 
-    pub fn integer_cast(&self) -> Option<(&Node, sql_types::LogicalTypeId)> {
+    pub fn integer_cast(&self) -> Option<(&Node, types::LogicalTypeId)> {
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
-            TypeName::Signed => sql_types::LogicalTypeId::I64,
-            TypeName::Unsigned => sql_types::LogicalTypeId::U64,
+            TypeName::Signed => types::LogicalTypeId::I64,
+            TypeName::Unsigned => types::LogicalTypeId::U64,
             _ => return None,
         };
         Some((argument, integer))
@@ -866,7 +866,7 @@ impl Node {
         (target.name == TypeName::Decimal).then_some(argument)
     }
 
-    pub fn temporal_cast_syntax(&self) -> Option<(&Node, sql_types::TemporalDeclaration)> {
+    pub fn temporal_cast_syntax(&self) -> Option<(&Node, types::TemporalDeclaration)> {
         let (argument, target) = self.cast_parts()?;
         if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {
             return None;

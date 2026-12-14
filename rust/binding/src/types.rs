@@ -14,8 +14,11 @@
 
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
-pub use sql_types::column::*;
-use sql_types::{LogicalType, TextCollation};
+pub use catalog_metadata::{ColumnWidth, integer_display_precision};
+pub use charset::compat::{BINARY_COLLATION, BINARY_COLLATION_NAME, max_bytes_per_unit};
+pub use ::types::{ColumnDesc, LogicalTypeId};
+use ::types::LogicalType;
+use charset::TextCollation;
 
 pub(crate) fn collation_id(declaration: &LogicalType) -> u16 {
     if declaration.id() == LogicalTypeId::Json {

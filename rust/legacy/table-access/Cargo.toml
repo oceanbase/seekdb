@@ -9,7 +9,8 @@ description = "Transactional access to internal tables on the database storage e
 catalog-metadata = { path = "../../catalog-metadata" }
 cxx = "1"
 json = { path = "../../json" }
-sql-decimal = { path = "../../sql-decimal" }
-sql-types = { path = "../../sql-types" }
+charset = { path = "../../charset" }
+types = { path = "../../types", default-features = false, features = ["logical"] }
+values = { path = "../../values", default-features = false }
 table-scan = { path = "../table-scan" }
 transactions = { path = "../transactions" }

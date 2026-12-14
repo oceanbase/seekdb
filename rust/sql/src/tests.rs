@@ -26,8 +26,9 @@ use executor::{
 };
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, Row, RowAccess, RowLayout, TypedValue, ScalarView};
-use sql_types::LogicalType;
+use types::{ColumnDesc, RowLayout};
+use values::{Row, RowAccess, ScalarValue, ScalarValueView};
+use types::LogicalType;
 
 use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
@@ -76,8 +77,8 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: sql_types::ColumnDesc::new(LogicalType::I32, false),
-                    width: sql_types::ColumnWidth::Default,
+                    column_type: types::ColumnDesc::new(LogicalType::I32, false),
+                    width: catalog_metadata::ColumnWidth::Default,
                 }],
             },
             slots: vec![16],
@@ -114,7 +115,7 @@ impl Cursor for PointCursor<'_> {
     type Error = StorageError;
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, StorageError> {
         self.reader.advances.fetch_add(1, Ordering::Relaxed);
-        Ok(self.keys.next().map(|key| Row::new(self.layout, vec![TypedValue::bigint(key)]).unwrap()))
+        Ok(self.keys.next().map(|key| Row::new(self.layout, vec![ScalarValue::bigint(key)]).unwrap()))
     }
 }
 
@@ -160,7 +161,7 @@ impl IndexReader for PointReader {
     type Index = ();
     const INVALID_ROW: StorageError = StorageError::Storage;
 
-    fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &TypedValue) -> Result<PointCursor<'a>, StorageError> {
+    fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &ScalarValue) -> Result<PointCursor<'a>, StorageError> {
         panic!("unexpected index lookup")
     }
 }
@@ -189,7 +190,7 @@ impl PartitionedReader for PointReader {
 
 impl CandidateLookup for PointReader {
     type Error = StorageError;
-    fn lookup(&mut self, _: u64) -> Result<Option<TypedValue>, StorageError> { Err(StorageError::Storage) }
+    fn lookup(&mut self, _: u64) -> Result<Option<ScalarValue>, StorageError> { Err(StorageError::Storage) }
 }
 
 impl PartitionReader for PointReader {
@@ -210,7 +211,7 @@ impl Source for PointReader {
 impl FulltextSource for PointReader {
     type Error = StorageError;
     fn terms(&self) -> usize { panic!("unexpected fulltext read") }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<TypedValue>, StorageError> { Err(StorageError::Storage) }
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<ScalarValue>, StorageError> { Err(StorageError::Storage) }
     fn rank_error(&self, _: RankError) -> StorageError { StorageError::Storage }
 }
 
@@ -235,7 +236,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     assert_eq!(plan.columns()[0].name, b"n");
     assert_eq!(plan.columns()[0].database, b"test");
     assert_eq!(plan.columns()[0].original_table, b"sample");
-    assert_eq!(values, [vec![TypedValue::bigint(8)]]);
+    assert_eq!(values, [vec![ScalarValue::bigint(8)]]);
 }
 
 #[test]
@@ -251,7 +252,7 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
     let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("CTE binding failed"));
     plan.execute(&[], &PointReader::default(), Default::default(), Default::default(), |mut batches| {
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![TypedValue::bigint(7)]]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(7)]]));
         Ok(())
     }).unwrap();
 }
@@ -313,7 +314,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
         }
         Ok(())
     }).unwrap();
-    assert_eq!(values, [vec![TypedValue::bigint(-32768), TypedValue::bigint(-32768), TypedValue::bigint(9)]]);
+    assert_eq!(values, [vec![ScalarValue::bigint(-32768), ScalarValue::bigint(-32768), ScalarValue::bigint(9)]]);
 }
 
 #[test]
@@ -327,7 +328,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
         prepare_select(b"test", query, true, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
     };
-    let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [TypedValue; 2]| {
+    let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [ScalarValue; 2]| {
         let mut values = Vec::new();
         plan.execute(&bounds, &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -347,51 +348,51 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
         [Some(key_type.clone()), Some(key_type)]
     );
     assert_eq!(
-        run(&ordered, [TypedValue::bigint(1), TypedValue::bigint(3)]),
+        run(&ordered, [ScalarValue::bigint(1), ScalarValue::bigint(3)]),
         [
-            vec![TypedValue::integer(3)],
-            vec![TypedValue::integer(2)],
-            vec![TypedValue::integer(1)]
+            vec![ScalarValue::integer(3)],
+            vec![ScalarValue::integer(2)],
+            vec![ScalarValue::integer(1)]
         ],
     );
-    assert!(run(&ordered, [TypedValue::bigint(3), TypedValue::bigint(1)]).is_empty());
-    assert!(run(&ordered, [TypedValue::NULL, TypedValue::bigint(1)]).is_empty());
+    assert!(run(&ordered, [ScalarValue::bigint(3), ScalarValue::bigint(1)]).is_empty());
+    assert!(run(&ordered, [ScalarValue::NULL, ScalarValue::bigint(1)]).is_empty());
 
     let hidden_key = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC LIMIT 2".to_vec());
     assert_eq!(
-        run(&hidden_key, [TypedValue::bigint(1), TypedValue::bigint(3)]),
-        [vec![TypedValue::bigint(13)], vec![TypedValue::bigint(12)]],
+        run(&hidden_key, [ScalarValue::bigint(1), ScalarValue::bigint(3)]),
+        [vec![ScalarValue::bigint(13)], vec![ScalarValue::bigint(12)]],
     );
 
     let no_rows = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id LIMIT 0".to_vec());
-    assert!(run(&no_rows, [TypedValue::bigint(1), TypedValue::bigint(3)]).is_empty());
+    assert!(run(&no_rows, [ScalarValue::bigint(1), ScalarValue::bigint(3)]).is_empty());
 
     let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN ? AND ? ORDER BY v".to_vec());
     assert_eq!(
-        run(&distinct, [TypedValue::bigint(1), TypedValue::bigint(4)]),
-        [vec![TypedValue::integer(0)], vec![TypedValue::integer(1)]],
+        run(&distinct, [ScalarValue::bigint(1), ScalarValue::bigint(4)]),
+        [vec![ScalarValue::integer(0)], vec![ScalarValue::integer(1)]],
     );
 
     let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
-    let values = run(&sum, [TypedValue::bigint(1), TypedValue::bigint(3)]);
+    let values = run(&sum, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
     let value=values[0][0].as_decimal().unwrap().unwrap();
     assert_eq!(value.to_sql_text(), "6");
-    assert_eq!(run(&sum, [TypedValue::bigint(3), TypedValue::bigint(1)]), [vec![TypedValue::null(sum.columns()[0].descriptor.logical_type.clone())]]);
+    assert_eq!(run(&sum, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![ScalarValue::null(sum.columns()[0].descriptor.logical_type.clone())]]);
 
     let count = compile(b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
-    let values = run(&count, [TypedValue::bigint(1), TypedValue::bigint(3)]);
-    assert_eq!(&values[0][..3], [TypedValue::bigint(3),TypedValue::bigint(3),TypedValue::bigint(0)]);
+    let values = run(&count, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
+    assert_eq!(&values[0][..3], [ScalarValue::bigint(3),ScalarValue::bigint(3),ScalarValue::bigint(0)]);
     let total=values[0][3].as_decimal().unwrap().unwrap();
     assert_eq!(total.to_sql_text(), "6");
-    assert_eq!(run(&count, [TypedValue::bigint(3), TypedValue::bigint(1)]), [vec![
-        TypedValue::bigint(0), TypedValue::bigint(0), TypedValue::bigint(0), TypedValue::null(count.columns()[3].descriptor.logical_type.clone()),
+    assert_eq!(run(&count, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![
+        ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::null(count.columns()[3].descriptor.logical_type.clone()),
     ]]);
 }
 
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     use crate::compiler::{CompileSettings, SqlMode};
-    use sql_types::TextCollation;
+    use charset::TextCollation;
 
     let compile = |sql: &[u8], settings| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
@@ -415,13 +416,13 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
     settings.connection_collation = TextCollation::Utf8mb4Bin;
     let second = compile(source, settings);
-    assert_eq!(run(&second), [vec![TypedValue::bigint(4), TypedValue::integer(0)]]);
-    assert_eq!(run(&first), [vec![TypedValue::bigint(3), TypedValue::integer(1)]]);
+    assert_eq!(run(&second), [vec![ScalarValue::bigint(4), ScalarValue::integer(0)]]);
+    assert_eq!(run(&first), [vec![ScalarValue::bigint(3), ScalarValue::integer(1)]]);
 
     let bytes = b"SELECT LENGTH(X'FF'), CHAR_LENGTH(X'FF')";
-    assert_eq!(run(&compile(bytes, settings)), [vec![TypedValue::bigint(1), TypedValue::bigint(1)]]);
+    assert_eq!(run(&compile(bytes, settings)), [vec![ScalarValue::bigint(1), ScalarValue::bigint(1)]]);
     assert_eq!(run(&compile("SELECT LENGTH('é'), CHAR_LENGTH('é')".as_bytes(), settings)), [
-        vec![TypedValue::bigint(2), TypedValue::bigint(1)],
+        vec![ScalarValue::bigint(2), ScalarValue::bigint(1)],
     ]);
 }
 
@@ -442,7 +443,7 @@ fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
         let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
         assert!(!changed.same_plan_inputs(base));
     }
-    assert!(!CompileSettings { connection_collation: sql_types::TextCollation::Utf8mb4Bin, ..base }.same_plan_inputs(base));
+    assert!(!CompileSettings { connection_collation: charset::TextCollation::Utf8mb4Bin, ..base }.same_plan_inputs(base));
 }
 
 #[test]
@@ -482,8 +483,8 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
 
     struct Zone;
     impl TimestampTimeZone for Zone {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> { Ok(19_800) }
-        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(19_800) }
+        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> { Ok(19_800) }
+        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(19_800) }
     }
 
     let sql = b"SELECT NOW(6), CURRENT_TIMESTAMP(6), UTC_TIMESTAMP(6), NOW()";
@@ -494,7 +495,7 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let timestamp = 1_700_000_000_987_654;
-    let value = |timestamp| TypedValue::temporal(Temporal::DateTime(Some(timestamp)));
+    let value = |timestamp| ScalarValue::temporal(Temporal::DateTime(Some(timestamp)));
     let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let local = timestamp + 19_800_000_000;
@@ -511,12 +512,12 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
 
     struct Transition;
     impl TimestampTimeZone for Transition {
-        fn offset_at_utc(&self, seconds: i64) -> Result<i32, row_data::Error> {
+        fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
             Ok(if seconds < 7200 { 7200 } else { 3600 })
         }
 
-        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
-            Err(row_data::Error::InvalidTemporal)
+        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> {
+            Err(values::Error::InvalidTemporal)
         }
     }
 
@@ -531,9 +532,9 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
         .unwrap_or_else(|_| panic!("expected an executable time conversion"));
     let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
-        let repeated = TypedValue::temporal(Temporal::DateTime(Some(10_800_125_000))).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
+        let repeated = ScalarValue::temporal(Temporal::DateTime(Some(10_800_125_000))).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
-            repeated.clone(), repeated, TypedValue::null(plan.columns()[2].descriptor.logical_type.clone()), TypedValue::null(plan.columns()[3].descriptor.logical_type.clone()),
+            repeated.clone(), repeated, ScalarValue::null(plan.columns()[2].descriptor.logical_type.clone()), ScalarValue::null(plan.columns()[3].descriptor.logical_type.clone()),
         ]]));
         Ok(())
     }).unwrap();
@@ -541,7 +542,7 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
 
 #[test]
 fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
-    use sql_types::TextCollation;
+    use charset::TextCollation;
 
     let bounds = || StackBounds { low: 0, high: usize::MAX };
     let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE utf8mb4_bin ELSE 'A' END = 'A', CONCAT('a' COLLATE utf8mb4_bin,'A') = 'Aa'";
@@ -553,7 +554,7 @@ fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
         .unwrap_or_else(|_| panic!("expected binary collation on both comparisons"));
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
-            TypedValue::integer(0), TypedValue::integer(0),
+            ScalarValue::integer(0), ScalarValue::integer(0),
         ]]));
         Ok(())
     }).unwrap();
@@ -598,12 +599,12 @@ fn membership_uses_three_valued_logic_for_lists() {
             assert_eq!(
                 batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![
-                    TypedValue::integer(1),
-                    TypedValue::null(LogicalType::I32),
-                    TypedValue::integer(0),
-                    TypedValue::integer(1),
-                    TypedValue::null(LogicalType::I32),
-                    TypedValue::integer(1),
+                    ScalarValue::integer(1),
+                    ScalarValue::null(LogicalType::I32),
+                    ScalarValue::integer(0),
+                    ScalarValue::integer(1),
+                    ScalarValue::null(LogicalType::I32),
+                    ScalarValue::integer(1),
                 ]])
             );
             Ok(())
@@ -632,8 +633,8 @@ fn searched_case_converts_only_the_selected_result() {
             assert_eq!(
                 batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
                 [vec![
-                    TypedValue::bigint(7),
-                    TypedValue::null(LogicalType::I64)
+                    ScalarValue::bigint(7),
+                    ScalarValue::null(LogicalType::I64)
                 ]]
             );
             Ok(())
@@ -660,11 +661,11 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     #[derive(Default)]
     struct Zone(Cell<usize>);
     impl TimestampTimeZone for Zone {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> {
             self.0.set(self.0.get() + 1);
             Ok(0)
         }
-        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(0) }
+        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(0) }
     }
 
     let compile = |sql: &[u8]| {
@@ -695,7 +696,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
         1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
     unreachable.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![
-            vec![TypedValue::bigint(7), TypedValue::integer(0), TypedValue::integer(1)],
+            vec![ScalarValue::bigint(7), ScalarValue::integer(0), ScalarValue::integer(1)],
         ]));
         Ok(())
     }).unwrap();
@@ -727,9 +728,9 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let datetime = |value, precision| {
-        TypedValue::temporal_at(
+        ScalarValue::temporal_at(
             Temporal::DateTime(value),
-            sql_types::LogicalType::check_fractional_seconds(precision).unwrap(),
+            types::LogicalType::check_fractional_seconds(precision).unwrap(),
         )
         .unwrap()
     };
@@ -746,8 +747,8 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
                     datetime(Some(1_796_823_951_123_000), 3),
                     datetime(Some(1_796_774_400_000_000), 0),
                     datetime(None, 0),
-                    TypedValue::null(plan.columns()[4].descriptor.logical_type.clone()),
-                    TypedValue::null(plan.columns()[5].descriptor.logical_type.clone()),
+                    ScalarValue::null(plan.columns()[4].descriptor.logical_type.clone()),
+                    ScalarValue::null(plan.columns()[5].descriptor.logical_type.clone()),
                 ]]
             );
             Ok(())
@@ -776,7 +777,7 @@ fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
     plan.execute(&[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
         let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         assert_eq!(rows[0].len(),6);
-        assert!(rows[0][1..].iter().all(TypedValue::is_null));
+        assert!(rows[0][1..].iter().all(ScalarValue::is_null));
         assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), "é".as_bytes());
         Ok(())
     }).unwrap();
@@ -804,7 +805,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
     let cancelled = AtomicBool::new(false);
     let control = ExecContext::new(Instant::now() + Duration::from_secs(1), Some(&cancelled));
     let result = plan.execute(&[], &reader, control, eval, |mut batches| {
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![TypedValue::integer(10)]]);
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(10)]]);
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN).map(|_| ())
     });
@@ -825,7 +826,7 @@ fn row_number_uses_window_order_and_retains_partition_state() {
     assert!(!plan.columns()[1].descriptor.nullable);
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
-            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![TypedValue::integer(id), TypedValue::unsigned(number)]]);
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(id), ScalarValue::unsigned(number)]]);
         }
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
@@ -871,11 +872,11 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
     };
     assert_eq!(
         run(b"SELECT (SELECT 42)", false).unwrap(),
-        Some(vec![vec![TypedValue::bigint(42)]])
+        Some(vec![vec![ScalarValue::bigint(42)]])
     );
     assert_eq!(
         run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(),
-        Some(vec![vec![TypedValue::null(LogicalType::I64)]])
+        Some(vec![vec![ScalarValue::null(LogicalType::I64)]])
     );
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true)
@@ -901,8 +902,8 @@ fn inline_queries_read_bound_output_ordinals() {
         }).unwrap();
         output
     };
-    assert_eq!(run(b"WITH c AS (SELECT 11 AS n UNION ALL SELECT 12) SELECT n + 1 FROM c WHERE n > 11"), [vec![TypedValue::bigint(13)]]);
-    assert_eq!(run(b"SELECT d.b, d.a FROM (SELECT 7 AS a, 9 AS b) AS d"), [vec![TypedValue::bigint(9), TypedValue::bigint(7)]]);
+    assert_eq!(run(b"WITH c AS (SELECT 11 AS n UNION ALL SELECT 12) SELECT n + 1 FROM c WHERE n > 11"), [vec![ScalarValue::bigint(13)]]);
+    assert_eq!(run(b"SELECT d.b, d.a FROM (SELECT 7 AS a, 9 AS b) AS d"), [vec![ScalarValue::bigint(9), ScalarValue::bigint(7)]]);
 }
 
 #[test]
@@ -946,18 +947,18 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
     assert_eq!(
         run(b"SELECT 7 AS n UNION ALL SELECT NULL UNION ALL SELECT 7 ORDER BY n DESC"),
         [
-            vec![TypedValue::bigint(7)],
-            vec![TypedValue::bigint(7)],
-            vec![TypedValue::null(LogicalType::I64)],
+            vec![ScalarValue::bigint(7)],
+            vec![ScalarValue::bigint(7)],
+            vec![ScalarValue::null(LogicalType::I64)],
         ]
     );
     assert_eq!(
         run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 1"),
-        [vec![TypedValue::bigint(1)]]
+        [vec![ScalarValue::bigint(1)]]
     );
     assert_eq!(
         run(b"SELECT NULL UNION SELECT NULL"),
-        [vec![TypedValue::NULL]]
+        [vec![ScalarValue::NULL]]
     );
     assert!(run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 0").is_empty());
 }
@@ -974,7 +975,7 @@ fn grouped_counts_pull_across_multiple_output_batches() {
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for id in (1..=4).rev() {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
-                TypedValue::integer(id), TypedValue::bigint(1), TypedValue::bigint(1),
+                ScalarValue::integer(id), ScalarValue::bigint(1), ScalarValue::bigint(1),
             ]]);
         }
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
@@ -994,10 +995,10 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let two = NonZeroUsize::new(2).unwrap();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         let first = batches.next_batch(two)?.unwrap();
-        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![TypedValue::integer(3)], vec![TypedValue::integer(2)]]);
-        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![TypedValue::integer(1)]]);
+        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![ScalarValue::integer(3)], vec![ScalarValue::integer(2)]]);
+        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![ScalarValue::integer(1)]]);
         assert_eq!(batches.next_batch(two)?, None);
-        assert_eq!(first, [vec![TypedValue::integer(5)], vec![TypedValue::integer(4)]]);
+        assert_eq!(first, [vec![ScalarValue::integer(5)], vec![ScalarValue::integer(4)]]);
         Ok(())
     }).unwrap();
 }
@@ -1015,17 +1016,17 @@ fn composed_projections_evaluate_the_child_output() {
         input: Box::new(input),
         expressions: Projection::bind(vec![expression], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
     };
-    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(TypedValue::bigint(19)));
+    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19)));
     let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
         BinaryOp::AddSigned,
         PhysicalExpr::input(InputSlot(0)),
-        PhysicalExpr::constant(TypedValue::bigint(23)),
+        PhysicalExpr::constant(ScalarValue::bigint(23)),
     )).unwrap());
 
     let plan = executor::plan::PhysicalPlan { root: second, output: layout.clone() };
     executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.layout(), &layout);
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![TypedValue::bigint(42)]]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
     }).unwrap();
@@ -1048,8 +1049,8 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
                 for row in 0..batch.row_count() {
                     results.push([0, 1, 2].map(|i| col(i).read_i64(row).unwrap().unwrap()));
                 }
-                let row_data::I64View::Dense { values: first, .. } = col(0).i64_view().unwrap() else { panic!() };
-                let row_data::I64View::Dense { values: last, .. } = col(2).i64_view().unwrap() else { panic!() };
+                let values::I64View::Dense { values: first, .. } = col(0).i64_view().unwrap() else { panic!() };
+                let values::I64View::Dense { values: last, .. } = col(2).i64_view().unwrap() else { panic!() };
                 assert_eq!(first.as_ptr(), last.as_ptr());
             }
             Ok(())
@@ -1069,18 +1070,18 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     struct FixedOffset(i32);
 
     impl TimestampTimeZone for FixedOffset {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> { Ok(self.0) }
+        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> { Ok(self.0) }
 
-        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(self.0) }
+        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(self.0) }
     }
 
-    let target = sql_types::LogicalType::timestamp(6).unwrap();
+    let target = types::LogicalType::timestamp(6).unwrap();
     let layout = RowLayout::new(vec![ColumnDesc {
         logical_type: target.clone(),
         nullable: false,
     }]);
     let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
-        input: PhysicalExpr::constant(TypedValue::temporal(Temporal::Time(3_600_000_000))),
+        input: PhysicalExpr::constant(ScalarValue::temporal(Temporal::Time(3_600_000_000))),
         target,
         mode: FractionalSecondsMode::Round,
         dates: DateRepresentation::Epoch,
@@ -1101,7 +1102,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
         executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
-                Some(vec![vec![TypedValue::temporal(Temporal::Timestamp(Some(expected)))]]));
+                Some(vec![vec![ScalarValue::temporal(Temporal::Timestamp(Some(expected)))]]));
             Ok(())
         }).unwrap();
     }
@@ -1121,7 +1122,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         nullable: true,
     };
     let rows = [0xff, 0xfe]
-        .map(|b| vec![PhysicalExpr::constant(TypedValue::binary(vec![b].into()))])
+        .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()))])
         .into();
     let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 {
         input: PhysicalExpr::input(InputSlot(0)),
@@ -1134,8 +1135,8 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     };
     let overflow = PhysicalExpr::try_new(Kind::Binary(
         BinaryOp::MulSigned,
-        PhysicalExpr::constant(TypedValue::bigint(i64::MAX)),
-        PhysicalExpr::constant(TypedValue::bigint(2)),
+        PhysicalExpr::constant(ScalarValue::bigint(i64::MAX)),
+        PhysicalExpr::constant(ScalarValue::bigint(2)),
     ))
     .unwrap();
     let plan = PhysicalPlan {
@@ -1171,7 +1172,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let reader = PointReader::default();
     limited.execute(&[], &reader, ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
-            vec![TypedValue::integer(4)], vec![TypedValue::integer(5)],
+            vec![ScalarValue::integer(4)], vec![ScalarValue::integer(5)],
         ]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
@@ -1183,7 +1184,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let cancelled = AtomicBool::new(false);
     let control = ExecContext::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
     let result = limited.execute(&[], &reader, control, scalar::EvalContext::default(), |mut batches| {
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![TypedValue::integer(4)]]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(4)]]));
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN)?;
         panic!("pull succeeded after cancellation");
@@ -1211,8 +1212,8 @@ fn native_abs_and_round_execute_exact_values() {
         Ok(())
     }).unwrap();
     let [result] = values.as_slice() else { panic!("expected one row") };
-    assert_eq!(result[0], TypedValue::bigint(42));
-    assert_eq!(result[2], TypedValue::bigint(-20));
+    assert_eq!(result[0], ScalarValue::bigint(42));
+    assert_eq!(result[2], ScalarValue::bigint(-20));
     for (slot, text) in [(1, "12.30"), (3, "-1.3"), (4, "2")] {
         let value=result[slot].as_decimal().unwrap().unwrap();
         assert_eq!(value.to_sql_text(), text);
@@ -1247,19 +1248,19 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let [result] = values.as_slice() else {
         panic!("expected one row")
     };
-    assert!(matches!(result[0].view(), ScalarView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
+    assert!(matches!(result[0].view(), ScalarValueView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
     assert!(
-        matches!(result[1].view(), ScalarView::Text { bytes, .. } if bytes == "é123-0.20".as_bytes())
+        matches!(result[1].view(), ScalarValueView::Text { bytes, .. } if bytes == "é123-0.20".as_bytes())
     );
     assert!(
-        matches!(result[2].view(), ScalarView::Binary { bytes, .. } if bytes == "a好".as_bytes())
+        matches!(result[2].view(), ScalarValueView::Binary { bytes, .. } if bytes == "a好".as_bytes())
     );
-    assert!(matches!(result[3].view(), ScalarView::Binary { bytes, .. } if bytes == [0xa5]));
+    assert!(matches!(result[3].view(), ScalarValueView::Binary { bytes, .. } if bytes == [0xa5]));
     assert!(result[4].is_null());
     assert!(
-        matches!(result[5].view(), ScalarView::Text { bytes, collation: text_type, .. }
+        matches!(result[5].view(), ScalarValueView::Text { bytes, collation: text_type, .. }
         if bytes == "é好".as_bytes()
-        && text_type == sql_types::TextCollation::Utf8mb4Bin)
+        && text_type == charset::TextCollation::Utf8mb4Bin)
     );
 }
 
@@ -1289,14 +1290,14 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
             .zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"])
     {
         assert!(
-            matches!(label.view(), ScalarView::Text { bytes, collation: text_type, .. }
-            if bytes == expected.as_bytes() && text_type == sql_types::TextCollation::DEFAULT)
+            matches!(label.view(), ScalarValueView::Text { bytes, collation: text_type, .. }
+            if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT)
         );
     }
     assert!(row[4..7]
         .iter()
         .all(|v| v.is_null() && v.to_logical_type().max_chars().is_some()));
-    assert_eq!(&row[7..], [TypedValue::integer(1), TypedValue::integer(0)]);
+    assert_eq!(&row[7..], [ScalarValue::integer(1), ScalarValue::integer(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
 }
@@ -1346,16 +1347,16 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     assert_eq!(
         values,
         [vec![
-            TypedValue::bigint(3),
-            TypedValue::bigint(1),
-            TypedValue::bigint(3),
-            TypedValue::bigint(3),
-            TypedValue::bigint(0),
-            TypedValue::bigint(4),
-            TypedValue::bigint(6),
-            TypedValue::bigint(4),
-            TypedValue::null(LogicalType::I64),
-            TypedValue::NULL,
+            ScalarValue::bigint(3),
+            ScalarValue::bigint(1),
+            ScalarValue::bigint(3),
+            ScalarValue::bigint(3),
+            ScalarValue::bigint(0),
+            ScalarValue::bigint(4),
+            ScalarValue::bigint(6),
+            ScalarValue::bigint(4),
+            ScalarValue::null(LogicalType::I64),
+            ScalarValue::NULL,
         ]]
     );
 }
@@ -1397,10 +1398,10 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     assert_eq!(
         values,
         [vec![
-            TypedValue::integer(1),
-            TypedValue::integer(0),
-            TypedValue::integer(0),
-            TypedValue::null(LogicalType::I32)
+            ScalarValue::integer(1),
+            ScalarValue::integer(0),
+            ScalarValue::integer(0),
+            ScalarValue::null(LogicalType::I32)
         ]]
     );
 }

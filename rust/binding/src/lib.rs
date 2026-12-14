@@ -202,8 +202,8 @@ impl Default for BindingContext<'_> {
             allow_stored_rowid_hint: false,
             creating_view: None,
             values_target: &[],
-            connection_collation: sql_types::TextCollation::DEFAULT.catalog_id(),
-            cast_default_collation: sql_types::TextCollation::DEFAULT.catalog_id(),
+            connection_collation: charset::TextCollation::DEFAULT.catalog_id(),
+            cast_default_collation: charset::TextCollation::DEFAULT.catalog_id(),
             max_allowed_packet: None,
         }
     }
@@ -249,7 +249,7 @@ impl QueryUse {
 
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
-    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
+    CollationConflict(charset::TextCollation, charset::TextCollation),
     InvalidView { database: Vec<u8>, name: Vec<u8> },
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,

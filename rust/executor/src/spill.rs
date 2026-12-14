@@ -21,13 +21,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::plan::SortKey;
-use row_data::{TypedValue,ScalarView};
+use values::{ScalarValue,ScalarValueView};
 use scalar::{Error, LogicalType};
 
 use crate::memory::row_bytes;
 
 pub(super) struct SortRow {
-    pub(crate) values: Vec<TypedValue>,
+    pub(crate) values: Vec<ScalarValue>,
     pub(super) ordinal: usize,
     payloads: Vec<Payload>,
 }
@@ -40,7 +40,7 @@ struct Payload {
 }
 
 impl SortRow {
-    pub(super) fn new(values: Vec<TypedValue>, ordinal: usize) -> Self {
+    pub(super) fn new(values: Vec<ScalarValue>, ordinal: usize) -> Self {
         Self { values, ordinal, payloads: Vec::new() }
     }
 
@@ -72,7 +72,7 @@ impl SortRow {
                 declaration,
             });
             // Only entries in payloads are restored. SQL NULL has no spill record.
-            *value = TypedValue::NULL;
+            *value = ScalarValue::NULL;
         }
         Ok(())
     }
@@ -81,21 +81,21 @@ impl SortRow {
         self.values.iter().enumerate().any(|(slot, value)| eligible(slot, value, keys))
     }
 
-    pub(super) fn restore(mut self, file: Option<&mut Spill>) -> Result<Vec<TypedValue>, Error> {
+    pub(super) fn restore(mut self, file: Option<&mut Spill>) -> Result<Vec<ScalarValue>, Error> {
         if self.payloads.is_empty() {
             return Ok(self.values);
         }
         let file = file.ok_or(Error::InvalidRow)?;
         for payload in self.payloads {
             let bytes = file.read(payload.offset, payload.len)?;
-            self.values[payload.slot] = TypedValue::bytes(&payload.declaration, bytes.into())?;
+            self.values[payload.slot] = ScalarValue::bytes(&payload.declaration, bytes.into())?;
         }
         Ok(self.values)
     }
 }
 
-fn eligible(slot: usize, value: &TypedValue, keys: &[SortKey]) -> bool {
-    matches!(value.view(), ScalarView::Binary { bytes, .. } | ScalarView::Text { bytes, .. } if bytes.len() > size_of::<Payload>())
+fn eligible(slot: usize, value: &ScalarValue, keys: &[SortKey]) -> bool {
+    matches!(value.view(), ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } if bytes.len() > size_of::<Payload>())
         && !keys.iter().any(|key| key.slot.0 == slot)
 }
 
@@ -201,10 +201,10 @@ mod tests {
         let t = LogicalType::varchar(512, text);
         let b = LogicalType::blob(scalar::LogicalTypeId::LongBlob).unwrap();
         let values = vec![
-            TypedValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
-            TypedValue::null(t.clone()),
-            TypedValue::from_bytes(&b, &[0, 255].repeat(128)).unwrap(),
-            TypedValue::null(b),
+            ScalarValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
+            ScalarValue::null(t.clone()),
+            ScalarValue::from_bytes(&b, &[0, 255].repeat(128)).unwrap(),
+            ScalarValue::null(b),
         ];
         let mut row = SortRow::new(values.clone(), 73);
         let before = row.retained_bytes();

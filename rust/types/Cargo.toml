@@ -1,0 +1,16 @@
+[package]
+name = "types"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Physical layouts and logical SQL declarations"
+
+[package.metadata.architecture]
+layer = 10
+
+[features]
+default = ["logical"]
+logical = ["dep:charset"]
+
+[dependencies]
+charset = { workspace = true, optional = true }

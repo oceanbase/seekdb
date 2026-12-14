@@ -249,20 +249,20 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 operands,
                 return_type: None,
                 nullable: true,
-                display_width: sql_types::ColumnWidth::Default,
+                display_width: catalog_metadata::ColumnWidth::Default,
             },
             ScalarFunction::Coalesce => BoundExpr::Coalesce {
                 operands,
                 return_type: None,
                 nullable: true,
-                display_width: sql_types::ColumnWidth::Default,
+                display_width: catalog_metadata::ColumnWidth::Default,
             },
             ScalarFunction::NullIf => BoundExpr::NullIf {
                 name: name.as_bytes().into(),
                 operands,
                 return_type: None,
                 nullable: true,
-                display_width: sql_types::ColumnWidth::Default,
+                display_width: catalog_metadata::ColumnWidth::Default,
             },
         }));
     }

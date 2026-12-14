@@ -19,7 +19,8 @@ use parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
+use catalog_metadata::ColumnWidth;
+use ::types::{LogicalType, LogicalTypeId};
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,

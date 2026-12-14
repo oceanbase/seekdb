@@ -17,9 +17,9 @@ use executor::plan::{
     PrimaryKeySelection,
 };
 use binding::bound::{AssignmentValue, BoundWrite};
-use scalar::{PhysicalExpr, TypedValue};
+use scalar::{PhysicalExpr, ScalarValue};
 use std::sync::Arc;
-use sql_types::LogicalType;
+use types::LogicalType;
 
 use super::{Lowering, LoweringError};
 
@@ -31,12 +31,12 @@ pub struct WriteColumn {
 
 pub enum ColumnDefault {
     Absent,
-    Constant(TypedValue),
+    Constant(ScalarValue),
     Unsupported,
 }
 
 pub struct LoweredWrite {
-    pub parameter_types: std::collections::BTreeMap<usize, sql_types::LogicalType>,
+    pub parameter_types: std::collections::BTreeMap<usize, types::LogicalType>,
     pub operation: WriteOperation,
 }
 
@@ -132,7 +132,7 @@ fn lower_default(
     column: &WriteColumn,
 ) -> Result<Arc<PhysicalExpr>, LoweringError> {
     let value = match &column.default {
-        ColumnDefault::Absent => TypedValue::NULL,
+        ColumnDefault::Absent => ScalarValue::NULL,
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };

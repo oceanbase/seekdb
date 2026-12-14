@@ -14,14 +14,15 @@
 
 use std::borrow::Cow;
 
-use sql_types::cast::{CastSyntax, CastTarget};
-use sql_types::expression::{
+use ::types::cast::{CastSyntax, CastTarget};
+use ::types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
 };
-use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use sql_types::LogicalTypeId;
-use sql_types::{CollationCoercibility, LogicalType, TextCollation};
+use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
+use ::types::LogicalTypeId;
+use ::types::{CollationCoercibility, LogicalType};
+use charset::TextCollation;
 
 use super::{BoundLiteral, ColumnRef, BoundColumnRef};
 
@@ -53,7 +54,7 @@ pub enum BoundExpr {
         index: usize,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
         inserted_value: bool,
     },
     OuterColumn {
@@ -65,14 +66,14 @@ pub enum BoundExpr {
         index: super::OutputOrdinal,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
     },
     Subquery {
         index: usize,
         width: usize,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
         set: bool,
     },
     Quantified {
@@ -184,20 +185,20 @@ pub enum BoundExpr {
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
     },
     Coalesce {
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
     },
     MatchAgainst {
         mode: FulltextMode,
@@ -233,7 +234,7 @@ pub enum BoundExpr {
         index: super::OutputOrdinal,
         return_type: Option<LogicalType>,
         nullable: bool,
-        display_width: sql_types::ColumnWidth,
+        display_width: catalog_metadata::ColumnWidth,
     },
 }
 
@@ -308,7 +309,7 @@ pub struct Aggregate {
     pub order: Vec<BoundOrder>,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub display_width: sql_types::ColumnWidth,
+    pub display_width: catalog_metadata::ColumnWidth,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -339,7 +340,7 @@ pub struct BoundCase {
     pub otherwise: BoundExpr,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub display_width: sql_types::ColumnWidth,
+    pub display_width: catalog_metadata::ColumnWidth,
 }
 
 #[derive(Clone, PartialEq)]
@@ -453,7 +454,7 @@ pub enum CastOutput {
         target: CastTarget,
         return_type: LogicalType,
         nullable: bool,
-        width: sql_types::ColumnWidth,
+        width: catalog_metadata::ColumnWidth,
     },
     Deferred {
         syntax: CastSyntax,
@@ -522,7 +523,7 @@ pub struct Window {
     pub distinct: bool,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub display_width: sql_types::ColumnWidth,
+    pub display_width: catalog_metadata::ColumnWidth,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
@@ -831,12 +832,12 @@ impl BoundExpr {
 
     /// Build a slot only after its type is known. A prepared parameter
     /// can reserve a nullable slot before it has a concrete value.
-    pub fn projection_column(&self) -> Option<sql_types::ColumnDesc> {
+    pub fn projection_column(&self) -> Option<::types::ColumnDesc> {
         let declaration = match self {
             Self::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
             _ => self.try_return_type()?,
         };
-        Some(sql_types::ColumnDesc::new(
+        Some(::types::ColumnDesc::new(
             declaration.clone(),
             self.nullable(),
         ))
@@ -892,8 +893,8 @@ impl BoundExpr {
         }
     }
 
-    pub(crate) fn width(&self) -> sql_types::ColumnWidth {
-        use sql_types::ColumnWidth;
+    pub(crate) fn width(&self) -> catalog_metadata::ColumnWidth {
+        use catalog_metadata::ColumnWidth;
         match self {
             Self::Column(column) | Self::OuterColumn { value: column, .. } => column.width(),
             Self::InsertedValue(column) => column.width,

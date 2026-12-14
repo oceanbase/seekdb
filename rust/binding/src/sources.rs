@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{ColumnDesc, ColumnWidth};
+use ::types::ColumnDesc;
+use catalog_metadata::ColumnWidth;
 use crate::arithmetic::BindArithmeticOperator;
 use std::{
     borrow::Cow,
@@ -619,11 +620,11 @@ impl<'sql> SourceInput<'sql> {
                             generated: false,
                             not_null_for_read: false,
                             auto_increment: false,
-                            column_type: sql_types::ColumnDesc::new(
-                                sql_types::LogicalType::I64,
+                            column_type: ::types::ColumnDesc::new(
+                                ::types::LogicalType::I64,
                                 true,
                             ),
-                            width: sql_types::ColumnWidth::declared(20, 0),
+                            width: catalog_metadata::ColumnWidth::declared(20, 0),
                         }],
                         has_triggers: false,
                         null_extended: false,
@@ -1001,9 +1002,9 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
     use parser::{JsonColumnKind, TypeName};
 
     if kind == JsonColumnKind::Ordinality {
-        let precision = crate::types::integer_display_precision(sql_types::LogicalTypeId::I32);
+        let precision = crate::types::integer_display_precision(::types::LogicalTypeId::I32);
         return (
-            ColumnDesc::new(sql_types::LogicalType::I64, true),
+            ColumnDesc::new(::types::LogicalType::I64, true),
             ColumnWidth::declared(precision, precision.into()),
         );
     }
@@ -1016,13 +1017,13 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
         TypeName::BigInteger => 64,
         _ => {
             return (
-                ColumnDesc::new(sql_types::LogicalType::NULL, true),
+                ColumnDesc::new(::types::LogicalType::NULL, true),
                 ColumnWidth::Default,
             )
         }
     };
     let integer =
-        sql_types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
+        ::types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
             .expect("SQL integer width");
     let precision = if syntax.name == TypeName::Boolean {
         1
@@ -1033,7 +1034,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
     };
     (
         ColumnDesc::new(
-            sql_types::LogicalType::integer(integer).expect("integer"),
+            ::types::LogicalType::integer(integer).expect("integer"),
             true,
         ),
         ColumnWidth::declared(precision, precision.into()),

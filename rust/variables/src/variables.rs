@@ -19,8 +19,8 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-pub use sql_decimal::Decimal;
-use sql_types::{CharacterSet, TextCollation};
+pub use values::Decimal;
+use charset::{CharacterSet, TextCollation};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Key(&'static str);

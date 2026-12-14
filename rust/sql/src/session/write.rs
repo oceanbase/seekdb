@@ -14,7 +14,7 @@
 
 use std::io;
 
-use row_data::TypedValue;
+use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use executor::{ExecContext, ScanReader};
@@ -65,7 +65,7 @@ impl Session {
         &mut self,
         database: &[u8],
         write: crate::WriteSource<'_>,
-        parameters: Option<&[TypedValue]>,
+        parameters: Option<&[ScalarValue]>,
         dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
         self.with_statement(database, |access, writer, control| {

@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
-use row_data::ScalarView;
-use sql_types::{TextCollation};
+use values::ScalarValueView;
+use charset::TextCollation;
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -32,7 +32,7 @@ enum Key {
     BinaryLiteral(Arc<[u8]>),
     TextLiteral(Arc<[u8]>, TextCollation),
     Binary(BinaryOp, usize, usize),
-    AbsoluteInteger(usize, sql_types::LogicalTypeId),
+    AbsoluteInteger(usize, types::LogicalTypeId),
     AbsoluteDecimal(usize, (u8, u8)),
     ToUtf8Text(usize, TextCollation),
     ConvertUtf8(usize, TextCollation),
@@ -50,11 +50,11 @@ impl Key {
             Input(slot) => Self::Input(slot.0),
             Parameter { slot, .. } => Self::Parameter(*slot),
             Constant(value) => match value.view() {
-                ScalarView::Null(_) => Self::Null,
-                ScalarView::Signed { value: n, .. } => Self::Signed(n),
-                ScalarView::Unsigned { value: n, .. } => Self::Unsigned(n),
-                ScalarView::Binary { bytes, .. } => Self::BinaryLiteral(bytes.into()),
-                ScalarView::Text {
+                ScalarValueView::Null(_) => Self::Null,
+                ScalarValueView::Signed { value: n, .. } => Self::Signed(n),
+                ScalarValueView::Unsigned { value: n, .. } => Self::Unsigned(n),
+                ScalarValueView::Binary { bytes, .. } => Self::BinaryLiteral(bytes.into()),
+                ScalarValueView::Text {
                     bytes,
                     collation: text,
                     ..
@@ -138,7 +138,7 @@ impl Sharing {
     }
 }
 
-pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[row_data::ColumnDesc]) -> Result<Projection, Error> {
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[types::ColumnDesc]) -> Result<Projection, Error> {
     if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
         return Ok(Projection::Prefix(expressions.len()));
     }

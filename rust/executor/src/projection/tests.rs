@@ -17,7 +17,7 @@ use scalar::{ColumnDesc, InputSlot, IntegerOperation, LogicalType};
 
 fn double(reversed: bool) -> Projection {
     let number = PhysicalExpr::input(InputSlot(0));
-    let two = PhysicalExpr::constant(TypedValue::bigint(2));
+    let two = PhysicalExpr::constant(ScalarValue::bigint(2));
     let (l, r) = if reversed {
         (two, number)
     } else {
@@ -37,9 +37,9 @@ fn double(reversed: bool) -> Projection {
 
 #[test]
 fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
-    let mut rows = vec![vec![TypedValue::bigint(3)]; 1026];
-    rows[1024][0] = TypedValue::bigint(i64::MIN);
-    rows[1025][0] = TypedValue::bigint(i64::MAX);
+    let mut rows = vec![vec![ScalarValue::bigint(3)]; 1026];
+    rows[1024][0] = ScalarValue::bigint(i64::MIN);
+    rows[1025][0] = ScalarValue::bigint(i64::MAX);
     let batch = ColumnarBatch::from_rows(rows).unwrap();
     for reversed in [false, true] {
         let projection = double(reversed);
@@ -62,18 +62,18 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
             p.apply(selected, &[], Default::default())
                 .unwrap()
                 .into_rows(),
-            vec![vec![TypedValue::bigint(6)]; 3]
+            vec![vec![ScalarValue::bigint(6)]; 3]
         );
         let nullable =
-            ColumnarBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]])
+            ColumnarBatch::from_rows(vec![vec![ScalarValue::bigint(-3)], vec![ScalarValue::NULL]])
                 .unwrap();
         assert_eq!(
             p.apply(nullable, &[], Default::default())
                 .unwrap()
                 .into_rows(),
             [
-                vec![TypedValue::bigint(-6)],
-                vec![TypedValue::null(scalar::LogicalType::I64)]
+                vec![ScalarValue::bigint(-6)],
+                vec![ScalarValue::null(scalar::LogicalType::I64)]
             ]
         );
     }
@@ -82,23 +82,23 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
 #[test]
 fn reselecting_mixed_projected_columns_preserves_logical_order() {
     let input = ColumnarBatch::from_rows(vec![
-        vec![TypedValue::bigint(1), TypedValue::bigint(10)],
-        vec![TypedValue::bigint(2), TypedValue::bigint(i64::MAX)],
-        vec![TypedValue::bigint(3), TypedValue::null(LogicalType::I64)],
-        vec![TypedValue::bigint(4), TypedValue::bigint(30)],
+        vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
+        vec![ScalarValue::bigint(2), ScalarValue::bigint(i64::MAX)],
+        vec![ScalarValue::bigint(3), ScalarValue::null(LogicalType::I64)],
+        vec![ScalarValue::bigint(4), ScalarValue::bigint(30)],
     ])
     .unwrap();
     let total = PhysicalExpr::try_new(PhysicalExprKind::Binary(
         BinaryOp::MulSigned,
         PhysicalExpr::input(InputSlot(1)),
-        PhysicalExpr::constant(TypedValue::bigint(2)),
+        PhysicalExpr::constant(ScalarValue::bigint(2)),
     ))
     .unwrap();
     let projection = Projection::bind(
         vec![
             PhysicalExpr::input(InputSlot(0)),
             total,
-            PhysicalExpr::constant(TypedValue::bigint(100)),
+            PhysicalExpr::constant(ScalarValue::bigint(100)),
         ],
         &[false, true, false].map(|nullable| ColumnDesc {
             logical_type: LogicalType::I64,

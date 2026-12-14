@@ -15,7 +15,7 @@
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::{BatchSource, MemoryLimit};
-use row_data::{ColumnarBatch, ColumnarBatchWriter, TypedValue, Vector};
+use values::{ColumnarBatch, ColumnarBatchWriter, ScalarValue, Vector};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
 
@@ -24,16 +24,16 @@ use std::num::NonZeroUsize;
 pub(super) fn join<S, E>(
     outer: &mut Pull<'_, E>,
     slot: InputSlot,
-    mut probe: impl FnMut(&TypedValue) -> Result<S, E>,
+    mut probe: impl FnMut(&ScalarValue) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E>
 where
-    S: BatchSource<Row = Vec<TypedValue>, Error = E>,
+    S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
     E: From<Error> + From<MemoryLimit>,
 {
     let mut inner: Option<S> = None;
-    let mut held = Vec::<TypedValue>::new();
+    let mut held = Vec::<ScalarValue>::new();
     let mut reservation = budget.reserve();
     run(&mut |max| loop {
         if let Some(source) = &mut inner {
@@ -96,10 +96,10 @@ mod tests {
     #[test]
     fn preserves_both_cursors_across_short_and_full_batches() {
         let mut keys = [
-            TypedValue::NULL,
-            TypedValue::bigint(1),
-            TypedValue::bigint(2),
-            TypedValue::bigint(3),
+            ScalarValue::NULL,
+            ScalarValue::bigint(1),
+            ScalarValue::bigint(2),
+            ScalarValue::bigint(3),
         ]
         .into_iter();
         let mut outer = |_| {
@@ -114,14 +114,14 @@ mod tests {
             InputSlot(0),
             |key| {
                 let n = match key.view() {
-                    row_data::ScalarView::Signed { value: 1, .. } => 5,
-                    row_data::ScalarView::Signed { value: 2, .. } => 0,
-                    row_data::ScalarView::Signed { value: 3, .. } => 3,
+                    values::ScalarValueView::Signed { value: 1, .. } => 5,
+                    values::ScalarValueView::Signed { value: 2, .. } => 0,
+                    values::ScalarValueView::Signed { value: 3, .. } => 3,
                     _ => panic!(),
                 };
                 let mut matches = 0..n;
                 Ok(Scan(move || {
-                    Ok(matches.next().map(|i| vec![TypedValue::bigint(i)]))
+                    Ok(matches.next().map(|i| vec![ScalarValue::bigint(i)]))
                 }))
             },
             &MemoryBudget::new(1 << 16, None),

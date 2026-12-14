@@ -15,8 +15,9 @@
 use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
-use row_data::{ColumnDesc, Row, RowLayout, TypedValue};
-use sql_types::LogicalType;
+use types::{ColumnDesc, RowLayout};
+use values::{Row, ScalarValue};
+use types::LogicalType;
 use engine::{
     DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
     TabletRead, TabletScan,
@@ -180,7 +181,7 @@ pub struct RowCursor<'a> {
 impl<'a> RowCursor<'a> {
     pub(super) fn advance_into(
         &mut self,
-        output: &mut row_data::ColumnarBatchWriter,
+        output: &mut values::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<bool, Error> {
         if self.index_key.is_some() {
@@ -208,8 +209,8 @@ impl<'a> RowCursor<'a> {
             return Row::new(
                 &INDEX_LAYOUT,
                 vec![
-                    TypedValue::bigint(secondary),
-                    TypedValue::bigint((primary ^ (1 << 63)) as i64),
+                    ScalarValue::bigint(secondary),
+                    ScalarValue::bigint((primary ^ (1 << 63)) as i64),
                 ],
             )
             .map(Some)

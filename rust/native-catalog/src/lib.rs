@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_metadata::{native_table::VersionedColumns, TextCollation};
+use catalog_metadata::native_table::VersionedColumns;
+use charset::TextCollation;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     ops::Bound::{Excluded, Included, Unbounded},

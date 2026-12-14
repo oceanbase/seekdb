@@ -15,7 +15,7 @@
 //! Session inputs that affect parsing and binding.
 
 use binding::BindingContext;
-use sql_types::TextCollation;
+use charset::TextCollation;
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

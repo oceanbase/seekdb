@@ -17,7 +17,8 @@ use parser::{
     query::{Query, SetQuery},
 };
 
-use sql_types::{ColumnWidth, LogicalType};
+use catalog_metadata::ColumnWidth;
+use ::types::LogicalType;
 use crate::{
     BindError, BindingCatalog, BoundQuery, BoundExpr, OutputColumn, BindingContext, QueryUse,
     SelectOptions, Sources, bind_query_block,
@@ -403,8 +404,8 @@ pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
 }
 
 fn merge_integers(
-    left: sql_types::LogicalTypeId,
-    right: sql_types::LogicalTypeId,
+    left: ::types::LogicalTypeId,
+    right: ::types::LogicalTypeId,
 ) -> LogicalTypeId {
     use LogicalTypeId::*;
     if left == right {

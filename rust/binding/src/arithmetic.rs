@@ -257,11 +257,11 @@ impl NumericSigns for BoundExpr {
 /// operation. Division computes in groups of nine decimal digits.
 pub fn decimal_calculation(
     operator: ArithmeticOperator,
-    (left, left_scale): (&sql_types::LogicalType, u8),
-    (right, right_scale): (&sql_types::LogicalType, u8),
+    (left, left_scale): (&::types::LogicalType, u8),
+    (right, right_scale): (&::types::LogicalType, u8),
     increment: u8,
-) -> Option<(sql_types::LogicalType, u8)> {
-    use sql_types::LogicalType;
+) -> Option<(::types::LogicalType, u8)> {
+    use ::types::LogicalType;
     use ArithmeticOperator::{Add, Divide, Multiply, Subtract};
     let (lp, ls) = left.decimal_parts()?;
     let (rp, rs) = right.decimal_parts()?;
@@ -296,7 +296,7 @@ pub fn decimal_calculation(
 #[cfg(test)]
 mod decimal_tests {
     use super::{decimal_calculation, ArithmeticOperator::*};
-    use sql_types::LogicalType;
+    use ::types::LogicalType;
 
     #[test]
     fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {

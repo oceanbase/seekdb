@@ -107,7 +107,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 } else {
                     column_types[index] = Some(BoundValuesColumn {
                         type_cell: cells.len(),
-                        column_type: sql_types::ColumnDesc::new(
+                        column_type: ::types::ColumnDesc::new(
                             declaration.clone(),
                             value.nullable(),
                         ),
@@ -131,7 +131,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 let declaration = &column.column_type.logical_type;
                 let precision = crate::set::numeric_accuracy(declaration, column.width).0;
                 column.width =
-                    sql_types::ColumnWidth::declared(precision, column.width.length(declaration));
+                    catalog_metadata::ColumnWidth::declared(precision, column.width.length(declaration));
             }
             Column {
                 id: index as u64,

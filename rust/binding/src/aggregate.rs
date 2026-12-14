@@ -18,7 +18,8 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
+use catalog_metadata::ColumnWidth;
+use ::types::{LogicalType, LogicalTypeId};
 use crate::{BindError, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::AggregateFunction;
@@ -186,9 +187,9 @@ pub(crate) fn result_type(
 ) -> Option<(LogicalType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {
-        Count => Some(sql_types::LogicalTypeId::I64),
+        Count => Some(::types::LogicalTypeId::I64),
         AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => {
-            Some(sql_types::LogicalTypeId::U64)
+            Some(::types::LogicalTypeId::U64)
         }
         _ => None,
     };

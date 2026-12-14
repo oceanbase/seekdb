@@ -20,8 +20,8 @@ use std::path::PathBuf;
 
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_yaml_ng::Value;
-use sql_decimal::Decimal;
-use sql_types::{CharacterSet, TextCollation};
+use values::Decimal;
+use charset::{CharacterSet, TextCollation};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]

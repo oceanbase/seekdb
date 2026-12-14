@@ -18,10 +18,9 @@ use crate::bound::{
     Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundColumnRef,
     same_comparison_type,
 };
-use sql_types::{
-    CollationCoercibility, LogicalType, TextCollation,
-    column::{LogicalTypeId, BINARY_COLLATION},
-};
+use ::types::{CollationCoercibility, LogicalType, LogicalTypeId};
+use charset::TextCollation;
+use charset::compat::BINARY_COLLATION;
 
 pub(crate) fn bind_comparison(
     left: &mut BoundExpr,
@@ -38,7 +37,7 @@ pub(crate) fn bind_comparison(
 
 pub(crate) fn explicit_collation<'a, E>(
     values: impl IntoIterator<Item = &'a BoundExpr>,
-) -> Result<Option<sql_types::TextCollation>, crate::BindError<E>> {
+) -> Result<Option<charset::TextCollation>, crate::BindError<E>> {
     let mut chosen = None;
     for value in values {
         if value.collation_coercibility() != CollationCoercibility::Explicit {
@@ -114,7 +113,7 @@ fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
 
 pub(crate) fn bind_assignment(
     column: crate::CatalogColumnId,
-    declared_type: sql_types::ColumnDesc,
+    declared_type: ::types::ColumnDesc,
     mut value: AssignmentValue,
 ) -> Option<Assignment> {
     let target_type = declared_type.logical_type;
@@ -132,7 +131,7 @@ pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
     constrain_parameter(
         expression,
         Some(LogicalType::varbinary(
-            sql_types::LogicalType::MAX_VARBINARY_BYTES,
+            ::types::LogicalType::MAX_VARBINARY_BYTES,
         )),
     );
 }
@@ -188,13 +187,13 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
 
 pub(crate) fn common_text_collation<'a>(
     operands: impl IntoIterator<Item = &'a BoundExpr>,
-) -> Option<sql_types::TextCollation> {
+) -> Option<charset::TextCollation> {
     let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
     let first = expression_text_collation(text.next()?)?;
     let (id, _) = text.try_fold(first, |current, operand| {
         merge_string_collation(current, expression_text_collation(operand)?)
     })?;
-    sql_types::TextCollation::from_catalog_id(id)
+    charset::TextCollation::from_catalog_id(id)
 }
 
 pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {

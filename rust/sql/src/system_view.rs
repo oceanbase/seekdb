@@ -24,9 +24,10 @@ use executor::{
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
 };
 use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, Row, RowAccess, RowLayout, TypedValue};
+use types::{ColumnDesc, RowLayout};
+use values::{Row, RowAccess, ScalarValue};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{LogicalType};
+use types::{LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
@@ -120,16 +121,16 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
 
 fn text_type(nullable: bool) -> ColumnDesc {
     ColumnDesc::new(
-        LogicalType::varchar(256, sql_types::TextCollation::DEFAULT),
+        LogicalType::varchar(256, charset::TextCollation::DEFAULT),
         nullable,
     )
 }
 
-pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
-    TypedValue::text(value.as_ref().into(), sql_types::TextCollation::DEFAULT)
+pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
+    ScalarValue::text(value.as_ref().into(), charset::TextCollation::DEFAULT)
 }
 
-pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
+pub(crate) fn column(name: &[u8], value: &ScalarValue) -> SelectColumn {
     let logical_type = if value.is_null() || value.type_id().is_text() {
         text_type(false).logical_type
     } else {
@@ -169,7 +170,7 @@ pub(crate) fn select(
     query: QuerySource<'_>,
     relation: Relation,
     config: &Snapshot,
-    parameters: Option<&[TypedValue]>,
+    parameters: Option<&[ScalarValue]>,
 ) -> Result<QueryRows, QueryError> {
     let plan = select_plan(query, relation, parameters.is_some())?;
     let view = View {
@@ -183,9 +184,9 @@ pub(crate) fn select(
                         text(config.effective.get(key).to_string()),
                         config
                             .file_value(key)
-                            .map_or(TypedValue::NULL, |value| text(value.to_string())),
+                            .map_or(ScalarValue::NULL, |value| text(value.to_string())),
                         text(config.source(key)),
-                        TypedValue::bigint(i64::from(config.pending_restart(key))),
+                        ScalarValue::bigint(i64::from(config.pending_restart(key))),
                     ]
                 })
                 .collect(),
@@ -198,17 +199,17 @@ pub(crate) fn select(
                     .into_iter()
                     .map(|(name, oid)| {
                         vec![
-                            TypedValue::bigint(i64::from(oid)),
+                            ScalarValue::bigint(i64::from(oid)),
                             text(name),
-                            TypedValue::bigint(PUBLIC_NAMESPACE_OID),
+                            ScalarValue::bigint(PUBLIC_NAMESPACE_OID),
                             text("r"),
                         ]
                     })
                     .collect()
             }
             Relation::Namespace => vec![
-                vec![TypedValue::bigint(PUBLIC_NAMESPACE_OID), text("public")],
-                vec![TypedValue::bigint(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
+                vec![ScalarValue::bigint(PUBLIC_NAMESPACE_OID), text("public")],
+                vec![ScalarValue::bigint(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
             ],
         },
     };
@@ -230,7 +231,7 @@ pub(crate) fn select(
 
 struct View {
     relation: Relation,
-    rows: Vec<Vec<TypedValue>>,
+    rows: Vec<Vec<ScalarValue>>,
 }
 
 impl ReadCatalog for View {
@@ -262,7 +263,7 @@ impl ReadCatalog for View {
                     auto_increment: false,
                     generated: false,
                     column_type,
-                    width: sql_types::ColumnWidth::Default,
+                    width: catalog_metadata::ColumnWidth::Default,
                 }
             })
             .collect();
@@ -305,7 +306,7 @@ impl ReadCatalog for View {
 }
 
 struct ViewCursor<'a> {
-    rows: std::slice::Iter<'a, Vec<TypedValue>>,
+    rows: std::slice::Iter<'a, Vec<ScalarValue>>,
     layout: &'static RowLayout,
 }
 
@@ -372,7 +373,7 @@ impl IndexReader for View {
         &'a self,
         _: &'a Relation,
         _: &'a (),
-        _: &TypedValue,
+        _: &ScalarValue,
     ) -> Result<ViewCursor<'a>, QueryError> {
         Err(QueryError::Unsupported)
     }
@@ -417,13 +418,13 @@ mod tests {
     use super::*;
     #[test]
     fn view_columns_keep_the_declared_text_width_and_other_payload_types() {
-        let text_type = LogicalType::varchar(256, sql_types::TextCollation::DEFAULT);
-        for value in [text("x"), text("a longer string"), TypedValue::null(LogicalType::I64)] {
+        let text_type = LogicalType::varchar(256, charset::TextCollation::DEFAULT);
+        for value in [text("x"), text("a longer string"), ScalarValue::null(LogicalType::I64)] {
             let desc = column(b"title", &value).descriptor;
             assert_eq!(desc.logical_type, text_type);
             assert_eq!(desc.nullable, value.is_null());
         }
-        for value in [TypedValue::bigint(5), TypedValue::binary(b"ok".as_slice().into())] {
+        for value in [ScalarValue::bigint(5), ScalarValue::binary(b"ok".as_slice().into())] {
             assert_eq!(column(b"v", &value).descriptor.logical_type, value.to_logical_type());
         }
     }

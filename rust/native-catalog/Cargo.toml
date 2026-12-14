@@ -8,5 +8,6 @@ publish = false
 layer = 30
 
 [dependencies]
+charset = { workspace = true }
 engine = { workspace = true }
 catalog-metadata = { workspace = true }

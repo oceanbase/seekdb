@@ -23,14 +23,14 @@ use executor::plan::{
     AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey, PrimaryScan,
     ScanAccess,
 };
-use row_data::{ColumnDesc, RowLayout};
+use types::{ColumnDesc, RowLayout};
 use binding::bound::{
     AggregateFunction, BoundExpr, BoundOrder, BoundPredicate, OutputColumn, WindowFunction,
 };
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
-use sql_types::LogicalType;
+use types::LogicalType;
 use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
@@ -124,7 +124,7 @@ pub(super) fn project_query<'sql, T, I>(
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
                 columns.push(ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
-                slots.push(scalar::PhysicalExpr::constant(row_data::TypedValue::NULL));
+                slots.push(scalar::PhysicalExpr::constant(values::ScalarValue::NULL));
                 slot_expressions.push(&item.expression);
                 continue;
             }
@@ -308,9 +308,9 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
 
-    use row_data::TypedValue;
+    use values::ScalarValue;
     use super::Lowering;
-    use sql_types::{TextCollation};
+    use charset::TextCollation;
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
@@ -322,11 +322,11 @@ mod tests {
                     id,
                 )),
                 generated: false,
-                column_type: sql_types::ColumnDesc::new(
-                    sql_types::LogicalType::varchar(20, rule),
+                column_type: types::ColumnDesc::new(
+                    types::LogicalType::varchar(20, rule),
                     true,
                 ),
-                width: sql_types::ColumnWidth::Default,
+                width: catalog_metadata::ColumnWidth::Default,
             }))
         };
         let text_type = rule;
@@ -336,9 +336,9 @@ mod tests {
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
-        let row = [TypedValue::bigint(5), TypedValue::text(b"e"[..].into(), text_type),
-            TypedValue::text("É ".as_bytes().into(), text_type)];
-        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(row_data::Truth::True));
+        let row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type),
+            ScalarValue::text("É ".as_bytes().into(), text_type)];
+        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::True));
         assert_eq!(projection.evaluate(&row).unwrap(), row[2]);
     }
 }

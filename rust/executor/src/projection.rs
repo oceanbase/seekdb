@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use row_data::{ColumnarBatch, ColumnarBatchWriter, TypedValue, Vector};
+use values::{ColumnarBatch, ColumnarBatchWriter, ScalarValue, Vector};
 use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
@@ -147,7 +147,7 @@ impl<'a> Project<'a> {
     pub(super) fn apply(
         &self,
         input: ColumnarBatch,
-        params: &[TypedValue],
+        params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<ColumnarBatch, Error> {
         let (items, memo) = match self.projection {
@@ -179,7 +179,7 @@ impl<'a> Project<'a> {
 pub(super) fn filter(
     input: ColumnarBatch,
     predicates: &[Arc<PhysicalExpr>],
-    params: &[TypedValue],
+    params: &[ScalarValue],
     eval: EvalContext<'_>,
 ) -> Result<ColumnarBatch, Error> {
     PhysicalExpr::filter_batch(input, predicates, params, eval)

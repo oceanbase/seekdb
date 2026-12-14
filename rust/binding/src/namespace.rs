@@ -204,7 +204,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     }
     let projected = (width == 1).then(|| &query.projection[0].expression);
     let return_type = projected.and_then(BoundExpr::operand_type).cloned();
-    let display_width = projected.map_or(sql_types::ColumnWidth::Default, BoundExpr::width);
+    let display_width = projected.map_or(catalog_metadata::ColumnWidth::Default, BoundExpr::width);
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);

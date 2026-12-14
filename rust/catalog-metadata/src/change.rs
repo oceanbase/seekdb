@@ -22,7 +22,7 @@ pub const FIRST_USER_COLUMN_ID: i64 = 16;
 pub struct ObjectId(pub u64);
 
 pub struct RelationDefinition {
-    pub collation: sql_types::TextCollation,
+    pub collation: charset::TextCollation,
     pub database_id: u64,
     pub user_id: u64,
     pub name: Vec<u8>,
@@ -41,7 +41,7 @@ pub struct RelationRemoval {
 }
 
 pub struct DatabaseDefinition<'a> {
-    pub collation: sql_types::TextCollation,
+    pub collation: charset::TextCollation,
     pub name: &'a [u8],
     pub source_sql: &'a [u8],
 }

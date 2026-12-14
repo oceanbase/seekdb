@@ -1,0 +1,1117 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::{ScalarValueView, ScalarValue};
+use arrow_array::{Array, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use types::LogicalType;
+
+fn schema(names: &[&str]) -> Arc<Schema> {
+    Arc::new(Schema::new(
+        names
+            .iter()
+            .map(|&n| Field::new(n, DataType::Int64, true))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[test]
+fn slices_forward_the_same_arrow_allocation_and_keep_validity_offsets() {
+    let source = Int64Array::from(vec![Some(99), None, Some(20), Some(30), None, Some(50)]);
+    let start = source.values()[1..].as_ptr();
+    let batch = RecordBatch::try_new(schema(&["original"]), vec![Arc::new(source)]).unwrap();
+    let input = ColumnarBatch::from_arrow(&batch)
+        .unwrap()
+        .select(vec![1, 2, 3, 4])
+        .unwrap();
+    drop(batch);
+    let mut out = ColumnarBatchWriter::new(4, 2);
+    out.forward(0, &input, 0).unwrap();
+    out.forward(1, &input, 0).unwrap();
+    drop(input);
+    let result = out.finish().unwrap().to_arrow(schema(&["x", "x"])).unwrap();
+    for column in result.columns() {
+        let a = column.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(a.values().as_ptr(), start);
+        assert_eq!(
+            a.iter().collect::<Vec<_>>(),
+            [None, Some(20), Some(30), None]
+        );
+    }
+}
+
+#[test]
+fn compose_selections_and_align_a_new_dense_column_by_logical_row() {
+    let input = ColumnarBatch::from_rows(vec![
+        vec![ScalarValue::bigint(10)],
+        vec![ScalarValue::NULL],
+        vec![ScalarValue::bigint(30)],
+    ])
+    .unwrap()
+    .select(vec![2, 0, 1, 2])
+    .unwrap()
+    .select(vec![2, 0, 0])
+    .unwrap();
+    let I64View::Indexed { indices, .. } = input.column(0).unwrap().i64_view().unwrap() else {
+        panic!()
+    };
+    assert_eq!(indices, [1, 2, 2]);
+    let mut out = ColumnarBatchWriter::new(3, 2);
+    out.forward(0, &input, 0).unwrap();
+    let dense = out.column(1).unwrap().i64_output().unwrap();
+    dense.values.copy_from_slice(&[1, 2, 3]);
+    let result = out.finish().unwrap().to_arrow(schema(&["a", "b"])).unwrap();
+    let restored = ColumnarBatch::from_arrow(&result).unwrap().into_rows();
+    assert_eq!(
+        restored,
+        [
+            vec![ScalarValue::null(LogicalType::I64), ScalarValue::bigint(1)],
+            vec![ScalarValue::bigint(30), ScalarValue::bigint(2)],
+            vec![ScalarValue::bigint(30), ScalarValue::bigint(3)]
+        ]
+    );
+}
+
+#[test]
+fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
+    let input = ColumnarBatch::empty_columns(2);
+    assert_eq!(input.clone().into_rows(), vec![Vec::<ScalarValue>::new(); 2]);
+    assert_eq!(input.select(vec![2]).unwrap_err(), Error::InvalidRow);
+    let mut out = ColumnarBatchWriter::new(2, 1);
+    assert_eq!(out.column(0).unwrap().set_null(1), Err(Error::InvalidRow));
+    out.column(0).unwrap().set_null(0).unwrap();
+    assert_eq!(out.finish().unwrap_err(), Error::InvalidRow);
+    let mut out = ColumnarBatchWriter::new(2, 1);
+    out.column(0).unwrap().set_null(0).unwrap();
+    out.column(0).unwrap().set_bytes(1, b"xyz").unwrap();
+    let result = out.finish().unwrap();
+    let col = result.column(0).unwrap();
+    assert_eq!(col.is_null(0), Ok(true));
+    assert_eq!(col.read_bytes(1), Ok(Some(b"xyz".as_slice())));
+    assert_eq!(col.read_i64(1), Err(Error::TypeMismatch));
+    assert!(col.get(2).is_err());
+    let zero = ColumnarBatch::empty_columns(7).to_arrow(schema(&[])).unwrap();
+    assert_eq!(ColumnarBatch::from_arrow(&zero).unwrap().row_count(), 7);
+}
+
+#[test]
+fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
+    let value = ScalarValue::bigint(-7);
+    assert_eq!(value.to_logical_type(), LogicalType::I64);
+    assert_eq!(value.as_i64(), Ok(Some(-7)));
+    let null = ScalarValue::null(LogicalType::I64);
+    assert_eq!(null.to_logical_type(), value.to_logical_type());
+    assert_eq!(null.as_i64(), Ok(None));
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(size_of::<ScalarValue>(), 16);
+        // Adding wide coefficients and byte buffers must not enlarge simple values.
+        assert!(size_of::<ScalarValue>() <= 32);
+        assert!(size_of::<ScalarValueView<'_>>() <= 32);
+        assert!(size_of::<VectorWriter>() <= 96);
+    }
+}
+
+#[test]
+fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
+    use types::{ColumnDesc, RowLayout};
+
+    let field = |logical_type| {
+        arrow::schema(&RowLayout::new(vec![ColumnDesc {
+            logical_type,
+            nullable: false,
+        }]), &["n"])
+    };
+    for (logical_type, expected, bits) in [
+        (LogicalType::I24, DataType::Int32, Some("24")),
+        (LogicalType::I32, DataType::Int32, None),
+        (LogicalType::U24, DataType::UInt32, Some("24")),
+        (LogicalType::U32, DataType::UInt32, None),
+        (LogicalType::F32, DataType::Float32, None),
+        (LogicalType::F64, DataType::Float64, None),
+    ] {
+        let schema = field(logical_type).unwrap();
+        let column = schema.field(0);
+        assert_eq!(column.data_type(), &expected);
+        assert_eq!(
+            column
+                .metadata()
+                .get("seekdb.sql.integer_bits")
+                .map(String::as_str),
+            bits
+        );
+    }
+    for floating_type in [
+        LogicalType::computed_floating(types::LogicalTypeId::F64, Some(2)).unwrap(),
+        LogicalType::declare_floating(types::LogicalTypeId::F32, 8, Some(2)).unwrap(),
+        LogicalType::UNSIGNED_F32,
+    ] {
+        assert!(field(floating_type).is_err());
+    }
+}
+
+#[test]
+fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
+    use types::{ColumnDesc, RowLayout};
+    use charset::TextCollation;
+
+    for rule in [
+        TextCollation::Utf8mb4GeneralCi,
+        TextCollation::Utf8mb4UnicodeCi,
+        TextCollation::Utf8mb4Bin,
+    ] {
+        let text = rule;
+        let logical_type = LogicalType::varchar(8, text);
+        let schema = arrow::schema(&RowLayout::new(vec![ColumnDesc {
+            logical_type,
+            nullable: false,
+        }]), &["s"])
+        .unwrap();
+        let field = schema.field(0);
+        assert_eq!(field.metadata()["seekdb.sql.charset"], "utf8mb4");
+        assert_eq!(field.metadata()["seekdb.sql.collation"], rule.sql_name());
+        let import = |charset: &str, collation: &str| {
+            let mut metadata = field.metadata().clone();
+            metadata.insert("seekdb.sql.charset", charset);
+            metadata.insert("seekdb.sql.collation", collation);
+            let schema = Arc::new(Schema::new(vec![field.clone().with_metadata(metadata)]));
+            let batch = RecordBatch::try_new(
+                schema,
+                vec![Arc::new(arrow_array::StringArray::from(vec!["猫😀"]))],
+            )
+            .unwrap();
+            ColumnarBatch::from_arrow(&batch)
+        };
+        let alias = rule.sql_name().replacen("utf8mb4", "utf8", 1);
+        assert_eq!(
+            import("UTF8", &alias)
+                .unwrap()
+                .column(0)
+                .unwrap()
+                .get(0)
+                .unwrap(),
+            ScalarValueView::Text {
+                bytes: "猫😀".as_bytes(),
+                collation: text,
+                kind: crate::TextKind::Varchar(8)
+            }
+        );
+        assert!(import("latin1", &alias).is_err());
+        assert!(import("binary", &alias).is_err());
+        assert!(import("utf8", "binary").is_err());
+        assert!(import("utf8", "utf8mb4_0900_ai_ci").is_err());
+    }
+}
+
+#[test]
+fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
+    use types::{ColumnDesc, RowLayout};
+    let bytes = 2;
+    let layout = RowLayout::new(vec![ColumnDesc {
+        logical_type: LogicalType::varbinary(bytes),
+        nullable: false,
+    }]);
+    let schema = arrow::schema(&layout, &["raw"]).unwrap();
+    assert!(!schema
+        .field(0)
+        .metadata()
+        .contains_key("seekdb.sql.charset"));
+    assert!(!schema
+        .field(0)
+        .metadata()
+        .contains_key("seekdb.sql.collation"));
+    let raw = ColumnarBatch::from_rows(vec![vec![ScalarValue::binary(
+        [0xff, 0x20].as_slice().into(),
+    )]])
+    .unwrap();
+    let arrow = raw.to_arrow(schema.clone()).unwrap();
+    assert_eq!(
+        ColumnarBatch::from_arrow(&arrow)
+            .unwrap()
+            .column(0)
+            .unwrap()
+            .get(0)
+            .unwrap(),
+        ScalarValueView::Binary {
+            bytes: &[0xff, 0x20],
+            kind: crate::BinaryKind::String {
+                fixed: false,
+                declaration: bytes
+            }
+        }
+    );
+    for (key, value) in [
+        ("seekdb.sql.max_bytes", "1"),
+        ("seekdb.sql.charset", "utf8"),
+        ("seekdb.sql.charset", "binary"),
+        ("seekdb.sql.collation", "utf8_bin"),
+    ] {
+        let mut meta = schema.field(0).metadata().clone();
+        meta.insert(key, value);
+        let bad = Arc::new(Schema::new(vec![schema
+            .field(0)
+            .clone()
+            .with_metadata(meta)]));
+        assert!(raw.to_arrow(bad.clone()).is_err());
+        assert!(ColumnarBatch::from_arrow(
+            &RecordBatch::try_new(bad, arrow.columns().to_vec()).unwrap()
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
+    use types::{ColumnDesc, RowLayout};
+    use charset::TextCollation;
+    let text = TextCollation::Utf8mb4Bin;
+    let logical_type = LogicalType::varchar(2, text);
+    let schema = arrow::schema(&RowLayout::new(vec![ColumnDesc {
+        logical_type,
+        nullable: true,
+    }]), &["显示名"])
+    .unwrap();
+    assert_eq!(schema.field(0).metadata()["seekdb.sql.max_chars"], "2");
+    let input = ColumnarBatch::from_rows(vec![
+        vec![ScalarValue::from_bytes(&LogicalType::varchar(2, text), "你好".as_bytes()).unwrap()],
+        vec![ScalarValue::NULL],
+    ])
+    .unwrap();
+    let batch = input.to_arrow(schema.clone()).unwrap();
+    assert_eq!(
+        ColumnarBatch::from_arrow(&batch).unwrap().into_rows(),
+        input.into_rows()
+    );
+    let long = arrow_array::StringArray::from(vec!["你好啊"]);
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(long)]).unwrap();
+    assert!(ColumnarBatch::from_arrow(&batch).is_err());
+}
+
+#[test]
+fn unsigned_and_floating_kernels_share_native_buffers_and_write_validity() {
+    let mut out = ColumnarBatchWriter::new(3, 2);
+    let mut first = out.column(0).unwrap().u64_output().unwrap();
+    first.values.copy_from_slice(&[u64::MAX, 9, 3]);
+    first.set_valid(1, false).unwrap();
+    assert!(first.set_valid(3, false).is_err());
+    let second = out.column(1).unwrap().f64_output().unwrap();
+    second.values.copy_from_slice(&[1.5, -0.0, 4.0]);
+    let result = out.finish().unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("u", DataType::UInt64, true),
+        Field::new("f", DataType::Float64, false),
+    ]));
+    let batch = result.to_arrow(schema).unwrap();
+    let read = ColumnarBatch::from_arrow(&batch).unwrap();
+    let NumericView::Dense { values, validity } = read.column(0).unwrap().u64_view().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(values[0], u64::MAX);
+    assert!(!validity.unwrap().is_valid(1));
+    let NumericView::Dense { values: f, .. } = read.column(1).unwrap().f64_view().unwrap() else {
+        panic!()
+    };
+    let NumericView::Dense {
+        values: original, ..
+    } = result.column(1).unwrap().f64_view().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(f.as_ptr(), original.as_ptr());
+    assert!(f[1].is_sign_negative());
+}
+
+#[test]
+fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
+    use crate::Temporal::*;
+
+    let precision = types::LogicalType::check_fractional_seconds(6).unwrap();
+    let types = [
+        LogicalType::DATE,
+        types::LogicalType::datetime(u64::from(precision)).unwrap(),
+        types::LogicalType::timestamp(u64::from(precision)).unwrap(),
+        types::LogicalType::time(u64::from(precision)).unwrap(),
+        LogicalType::YEAR,
+    ];
+    let mut writer = ColumnarBatchWriter::with_types(4, types.iter().map(Some));
+    let rows = [
+        [
+            Date(None),
+            DateTime(None),
+            Timestamp(None),
+            Time(-1),
+            Year(0),
+        ],
+        [
+            Date(Some(0)),
+            DateTime(Some(0)),
+            Timestamp(Some(0)),
+            Time(0),
+            Year(1970),
+        ],
+        [
+            Date(Some(-1)),
+            DateTime(Some(-1)),
+            Timestamp(Some(1)),
+            Time(42),
+            Year(2026),
+        ],
+    ];
+    for slot in 0..types.len() {
+        let column = writer.column(slot).unwrap();
+        assert!(column.i64_output().is_none());
+        column.set_null(0).unwrap();
+        for (row, values) in rows.iter().enumerate() {
+            column
+                .set(row + 1, ScalarValue::temporal(values[slot]))
+                .unwrap();
+        }
+    }
+    let batch = writer.finish().unwrap();
+    for slot in 0..types.len() {
+        let column = batch.column(slot).unwrap();
+        assert!(column.i64_view().is_none());
+        assert!(matches!(column.data.as_ref(), ColumnData::Numeric(_)));
+    }
+    let selected = batch.select(vec![3, 0, 1, 2, 1]).unwrap();
+    for (index, src) in [3, 0, 1, 2, 1].into_iter().enumerate() {
+        let expected = if src == 0 {
+            types.iter().cloned().map(ScalarValue::null).collect()
+        } else {
+            rows[src - 1]
+                .into_iter()
+                .zip(&types)
+                .map(|(v, t)| ScalarValue::temporal(v).with_type(t).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            selected
+                .row(index)
+                .unwrap()
+                .to_owned_row()
+                .unwrap()
+                .into_values(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
+    use crate::Temporal::*;
+    let dates = [
+        Date(None),
+        Date(Some(i32::MIN)),
+        CalendarDate(crate::CalendarDate {
+            year: 2026,
+            month: 0,
+            day: 3,
+        }),
+    ];
+    let mut writer = ColumnarBatchWriter::with_types(3, std::iter::once(Some(&LogicalType::DATE)));
+    for (i, value) in dates.into_iter().enumerate() {
+        writer
+            .column(0)
+            .unwrap()
+            .set(i, ScalarValue::temporal(value))
+            .unwrap();
+    }
+    assert_eq!(
+        writer.finish().unwrap().into_rows(),
+        dates.map(|date| vec![ScalarValue::temporal(date)])
+    );
+    let rows = vec![
+        vec![
+            ScalarValue::null(ScalarValue::temporal(DateTime(None)).to_logical_type()),
+            ScalarValue::temporal(Timestamp(None)),
+        ],
+        vec![
+            ScalarValue::temporal(DateTime(None)),
+            ScalarValue::temporal(Timestamp(Some(i64::MIN))),
+        ],
+        vec![
+            ScalarValue::temporal(DateTime(Some(i64::MIN))),
+            ScalarValue::temporal(Timestamp(Some(1))),
+        ],
+    ];
+    assert_eq!(
+        ColumnarBatch::from_rows(rows.clone()).unwrap().into_rows(),
+        rows
+    );
+}
+
+#[test]
+fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
+    use charset::TextCollation;
+    let labeled = |kind| {
+        (if kind == types::LogicalTypeId::Enum {
+            LogicalType::enumeration
+        } else {
+            LogicalType::set
+        })(vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT)
+        .unwrap()
+    };
+    let types = [
+        LogicalType::bit(1).unwrap(),
+        labeled(types::LogicalTypeId::Enum),
+        labeled(types::LogicalTypeId::Set),
+        LogicalType::U64,
+    ];
+    let mut writer = ColumnarBatchWriter::with_types(2, types.iter().map(Some));
+    let values = [
+        ScalarValue::bit_value(types[0].bit_width().unwrap(), 1).unwrap(),
+        ScalarValue::enumeration(&types[1], 1).unwrap(),
+        ScalarValue::set(&types[2], 1).unwrap(),
+        ScalarValue::unsigned(u64::MAX),
+    ];
+    for (slot, value) in values.iter().enumerate() {
+        let column = writer.column(slot).unwrap();
+        if slot < 3 {
+            assert!(column.u64_output().is_none());
+        }
+        column.set_null(0).unwrap();
+        column.set(1, value.clone()).unwrap();
+    }
+    let batch = writer.finish().unwrap();
+    assert!(batch.column(3).unwrap().u64_view().is_some());
+    for slot in 0..3 {
+        assert!(batch.column(slot).unwrap().u64_view().is_none());
+    }
+    assert_eq!(
+        batch.row(0).unwrap().to_owned_row().unwrap().into_values(),
+        types.clone().map(ScalarValue::null)
+    );
+    for (slot, v) in values.iter().enumerate() {
+        assert_eq!(
+            batch.row(1).unwrap().value(slot).unwrap().into_owned(),
+            v.clone().with_type(&types[slot]).unwrap()
+        );
+    }
+}
+
+fn decimal_value(text: &str) -> ScalarValue {
+    ScalarValue::decimal(crate::decimal::Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
+}
+
+fn decimal_column(precision: u8, scale: u8, values: &[ScalarValue]) -> ColumnarBatch {
+    let declaration = LogicalType::decimal(precision, scale).unwrap();
+    let mut output =
+        ColumnarBatchWriter::with_types(values.len(), [Some(&declaration)].into_iter());
+    let column = output.column(0).unwrap();
+    assert!(column.i64_output().is_none());
+    for (row, value) in values.iter().enumerate() {
+        column.set(row, value.clone()).unwrap();
+    }
+    output.finish().unwrap()
+}
+
+#[test]
+fn decimal_columns_store_signed_coefficients_and_a_shared_scale() {
+    use crate::Truth;
+    use std::cmp::Ordering;
+    for precision in [9, 10, 18, 19, 38, 39, 65] {
+        let magnitude = format!("{}.99", "9".repeat(precision - 2));
+        let values = [
+            ScalarValue::NULL,
+            decimal_value(&format!("-{magnitude}")),
+            decimal_value("0.00"),
+            decimal_value(&magnitude),
+            ScalarValue::NULL,
+        ];
+        let batch = decimal_column(precision as u8, 2, &values);
+        let column = batch.column(0).unwrap();
+        assert!(column.i64_view().is_none());
+        assert_eq!(column.read_i64(1), Err(Error::TypeMismatch));
+        let width = match column.decimal_view().unwrap() {
+            DecimalView::I32(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I64(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I128(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I256(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            _ => panic!("expected dense coefficients at scale 2"),
+        };
+        let stride = match precision {
+            9 => 4,
+            10 | 18 => 8,
+            19 | 38 => 16,
+            _ => 32,
+        };
+        assert_eq!(width, values.len() * stride);
+        for (i, value) in values.iter().enumerate() {
+            let expected = value.clone().with_type(column.logical_type()).unwrap();
+            assert_eq!(column.get(i).unwrap(), expected.view());
+            assert_eq!(column.get_value(i).unwrap(), expected);
+        }
+        let negative = column.get(1).unwrap();
+        let zero = column.get(2).unwrap();
+        assert_eq!(negative.truth(), Ok(Truth::True));
+        assert_eq!(zero.truth(), Ok(Truth::False));
+        assert_eq!(negative.compare(zero), Ok(Ordering::Less));
+        assert_eq!(
+            zero.compare(decimal_value("0.0").view()),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(zero.to_double(), Ok(0.0));
+    }
+}
+
+#[test]
+fn decimal_selection_preserves_the_buffer_and_logical_row_order() {
+    let original = decimal_column(
+        12,
+        2,
+        &[
+            decimal_value("-12.34"),
+            ScalarValue::NULL,
+            decimal_value("5.60"),
+        ],
+    );
+    let Some(DecimalView::I64(NumericView::Dense { values, .. }, 2)) =
+        original.column(0).unwrap().decimal_view()
+    else {
+        panic!()
+    };
+    assert_eq!(values, &[-1234, 0, 560]);
+    let selected = original.clone().select(vec![2, 1, 0, 2]).unwrap();
+    let column = selected.column(0).unwrap();
+    let Some(DecimalView::I64(
+        NumericView::Indexed {
+            values: backing,
+            validity: Some(validity),
+            indices,
+        },
+        2,
+    )) = column.decimal_view()
+    else {
+        panic!()
+    };
+    assert_eq!(backing.as_ptr(), values.as_ptr());
+    assert_eq!(indices, &[2, 1, 0, 2]);
+    assert!(!validity.is_valid(1));
+    assert_eq!(
+        column.get_value(0).unwrap(),
+        decimal_value("5.60")
+            .with_type(column.logical_type())
+            .unwrap()
+    );
+    assert_eq!(
+        column.get_value(1).unwrap(),
+        ScalarValue::null(column.logical_type().clone())
+    );
+    assert_eq!(
+        column.get_value(2).unwrap(),
+        decimal_value("-12.34")
+            .with_type(column.logical_type())
+            .unwrap()
+    );
+}
+
+#[test]
+fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
+    use crate::decimal::{Decimal, DecimalDisplay};
+    // Coefficients too wide for any SQL declaration fail before column packing.
+    for bytes in [29, 33, 120] {
+        assert!(
+            ScalarValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err()
+        );
+    }
+    let displayed = Decimal::from_sql_text(b"3.50")
+        .unwrap()
+        .with_display(DecimalDisplay::FixedScale(1));
+    for (precision, exceptional) in [
+        (9, decimal_value("10000000.00")), // Fits i32 but exceeds the declaration.
+        (9, decimal_value("-999999999.99")),
+        (18, decimal_value("1.230")),
+        (38, ScalarValue::decimal(displayed).unwrap()),
+        (12, ScalarValue::bigint(125)),
+    ] {
+        let values = [
+            ScalarValue::NULL,
+            decimal_value("-1.25"),
+            exceptional,
+            ScalarValue::NULL,
+        ];
+        let t = LogicalType::decimal(precision, 2).unwrap();
+        if precision == 38 {
+            let batch = decimal_column(precision, 2, &values);
+            assert!(batch.column(0).unwrap().decimal_view().is_none());
+            for (i, value) in values.iter().enumerate() {
+                assert_eq!(
+                    batch.column(0).unwrap().get_value(i).unwrap(),
+                    value.clone().with_type(&t).unwrap()
+                );
+            }
+        } else {
+            let mut out = ColumnarBatchWriter::with_types(4, std::iter::once(Some(&t)));
+            let column = out.column(0).unwrap();
+            column.set_null(0).unwrap();
+            column.set(1, values[1].clone()).unwrap();
+            assert_eq!(column.set(2, values[2].clone()), Err(Error::TypeMismatch));
+            assert_eq!(
+                out.finish_rows(2)
+                    .unwrap()
+                    .column(0)
+                    .unwrap()
+                    .get_value(1)
+                    .unwrap(),
+                values[1].clone().with_type(&t).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
+    use types::{ColumnDesc, RowLayout};
+    use charset::TextCollation;
+    let text = TextCollation::Utf8mb4GeneralCi;
+    let types = [
+        LogicalType::char(2, text),
+        LogicalType::varbinary(2),
+        LogicalType::text(types::LogicalTypeId::Text, text).unwrap(),
+        LogicalType::blob(types::LogicalTypeId::Blob).unwrap(),
+        LogicalType::JSON,
+        LogicalType::GEOMETRY,
+    ];
+    let text_value = ScalarValue::text("中 ".as_bytes().into(), text);
+    let binary = ScalarValue::binary(Arc::from([0xff, 0]));
+    let values = [
+        text_value.clone(),
+        binary.clone(),
+        text_value,
+        binary,
+        ScalarValue::json(Arc::from([1])),
+        ScalarValue::geometry(Arc::from([2])),
+    ];
+    let mut writer = ColumnarBatchWriter::with_types(4, types.iter().map(Some));
+    for (slot, value) in values.iter().enumerate() {
+        let column = writer.column(slot).unwrap();
+        column.set_null(0).unwrap();
+        column.set(1, value.clone()).unwrap();
+        column.set(2, value.clone()).unwrap();
+        column.set_null(3).unwrap();
+    }
+    let batch = writer.finish().unwrap();
+    for (slot, v) in values.iter().enumerate() {
+        assert_eq!(
+            batch.row(1).unwrap().value(slot).unwrap().into_owned(),
+            v.clone().with_type(&types[slot]).unwrap()
+        );
+    }
+    for (slot, len) in [4, 2, 4, 2, 1, 1].into_iter().enumerate() {
+        let ColumnData::Bytes(_, data) = batch.column(slot).unwrap().data.as_ref() else {
+            panic!()
+        };
+        assert_eq!(data.value_offsets(), &[0, 0, len, 2 * len, 2 * len]);
+        assert!(data.is_null(0) && data.is_null(3));
+    }
+
+    let schema = arrow::schema(&RowLayout::new(
+        types[..2]
+            .iter()
+            .map(|logical_type| ColumnDesc {
+                logical_type: logical_type.clone(),
+                nullable: true,
+            })
+            .collect(),
+    ), &["c", "b"])
+    .unwrap();
+    let batch = batch.prefix(2).unwrap().select(vec![1, 2, 3]).unwrap();
+    let exported = batch.to_arrow(schema).unwrap();
+    assert_eq!(exported.column(0).data_type(), &DataType::Utf8);
+    assert_eq!(exported.column(1).data_type(), &DataType::Binary);
+    let restored = ColumnarBatch::from_arrow(&exported).unwrap();
+    for slot in 0..2 {
+        let column = |batch: &ColumnarBatch| {
+            let ColumnData::Bytes(_, a) = batch.column(slot).unwrap().data.as_ref() else {
+                panic!()
+            };
+            a.value_data().as_ptr()
+        };
+        assert_eq!(column(&batch), column(&restored));
+    }
+    assert_eq!(restored.into_rows(), batch.into_rows());
+}
+
+#[test]
+fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
+    use types::{ColumnDesc, RowLayout};
+    use charset::TextCollation;
+    let text = TextCollation::Utf8mb4GeneralCi;
+    let other = TextCollation::Utf8mb4Bin;
+    let logical_type = LogicalType::varchar(1, text);
+    let schema = arrow::schema(&RowLayout::new(vec![ColumnDesc {
+        logical_type: logical_type.clone(),
+        nullable: true,
+    }]), &["v"])
+    .unwrap();
+    for last in [
+        ScalarValue::text(Arc::from([0xff]), text),
+        ScalarValue::text(Arc::from(&b"b"[..]), other),
+        ScalarValue::binary(Arc::from([0])),
+        ScalarValue::text(Arc::from(&b"ab"[..]), text),
+    ] {
+        let mut writer = ColumnarBatchWriter::with_types(3, [Some(&logical_type)].into_iter());
+        let column = writer.column(0).unwrap();
+        let first = ScalarValue::text(Arc::from(&b"a"[..]), text);
+        column.set(0, first.clone()).unwrap();
+        column.set_null(1).unwrap();
+        assert_eq!(column.set(2, last), Err(Error::TypeMismatch));
+        let batch = writer.finish_rows(2).unwrap();
+        assert!(batch.to_arrow(schema.clone()).is_ok());
+        assert_eq!(
+            batch.into_rows(),
+            vec![vec![first], vec![ScalarValue::null(logical_type.clone())]]
+        );
+    }
+}
+
+#[test]
+fn declarations_and_cells_survive_the_original_batch() {
+    use charset::TextCollation;
+    let text = TextCollation::Utf8mb4Bin;
+    let row = {
+        let labels = vec![
+            Arc::from(b"first".as_slice()),
+            Arc::from(b"second".as_slice()),
+        ];
+        let domain = LogicalType::enumeration(labels, TextCollation::DEFAULT).unwrap();
+        let varchar = LogicalType::varchar(20, text);
+        let mut out = ColumnarBatchWriter::with_types(
+            2,
+            [&LogicalType::I32, &varchar, &domain, &varchar]
+                .into_iter()
+                .map(Some),
+        );
+        for i in 0..2 {
+            out.column(0).unwrap().set_i64(i, 42).unwrap();
+            out.column(1)
+                .unwrap()
+                .set_bytes(
+                    i,
+                    if i == 0 {
+                        b"short"
+                    } else {
+                        b"longer than inline"
+                    },
+                )
+                .unwrap();
+            out.column(2)
+                .unwrap()
+                .set(i, ScalarValue::enumeration(&domain, 2).unwrap())
+                .unwrap();
+            out.column(3).unwrap().set_null(i).unwrap();
+        }
+        let batch = out.finish().unwrap().select(vec![1, 0, 1]).unwrap();
+        let view = batch.row(0).unwrap();
+        assert_eq!(
+            view.value(1).unwrap().as_bytes(),
+            Ok(Some(b"longer than inline".as_slice()))
+        );
+        assert!(batch.row(3).is_err());
+        assert!(view.value(4).is_err());
+        view.to_owned_row().unwrap()
+    };
+    let values = row.values();
+    assert_eq!(values[0], ScalarValue::integer(42));
+    assert_eq!(
+        values[1].as_bytes(),
+        Ok(Some(b"longer than inline".as_slice()))
+    );
+    assert_eq!(values[1].to_logical_type(), LogicalType::varchar(20, text));
+    assert_eq!(
+        values[2].to_logical_type().labels().unwrap()[1].as_ref(),
+        b"second"
+    );
+    assert!(values[3].is_null());
+    assert_eq!(values[3].to_logical_type(), values[1].to_logical_type());
+}
+
+#[test]
+fn empty_and_null_vectors_check_their_declared_types() {
+    let empty = |t: &LogicalType| {
+        ColumnarBatchWriter::with_types(0, std::iter::once(Some(t)))
+            .finish()
+            .unwrap()
+    };
+    let ints = empty(&LogicalType::I32);
+    assert_eq!(ints.column(0).unwrap().logical_type(), &LogicalType::I32);
+    assert!(ColumnarBatch::concat(vec![ints, empty(&LogicalType::I64)]).is_err());
+    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::I8)));
+    assert!(out
+        .attach(0, Vector::constant(ScalarValue::null(LogicalType::I64), 1))
+        .is_err());
+    assert_eq!(
+        out.column(0).unwrap().set_i64(0, 128),
+        Err(Error::TypeMismatch)
+    );
+    out.column(0).unwrap().set_null(0).unwrap();
+    let batch = out.finish().unwrap();
+    let column = batch.column(0).unwrap();
+    assert_eq!(column.read_i64(0), Ok(None));
+    assert_eq!(column.read_bytes(0), Err(Error::TypeMismatch));
+    assert_eq!(column.get_value(0).unwrap().to_logical_type(), LogicalType::I8);
+}
+
+#[test]
+fn concatenation_preserves_constants_signed_zero_and_sparse_validity() {
+    fn batch(n: usize, sign: f64) -> ColumnarBatch {
+        let mut out = ColumnarBatchWriter::new(n, 3);
+        out.attach(0, Vector::constant(ScalarValue::bigint(100), n))
+            .unwrap();
+        out.attach(1, Vector::constant(ScalarValue::double(sign), n))
+            .unwrap();
+        let mut dst = out.column(2).unwrap().i64_output().unwrap();
+        for i in 0..n {
+            dst.values[i] = i as i64;
+            if i % 7 == 3 {
+                dst.set_valid(i, false).unwrap();
+            }
+        }
+        out.finish().unwrap()
+    }
+    for n in [0, 1, 63, 64, 65, 1024, 1025] {
+        let first = batch(n + 4, -0.0).select((3..n + 3).collect()).unwrap();
+        let second = batch(1, 0.0);
+        let joined = ColumnarBatch::concat(vec![first, second]).unwrap();
+        assert!(matches!(
+            joined.column(0).unwrap().i64_view(),
+            Some(I64View::Constant(Some(100)))
+        ));
+        let Some(NumericView::Dense { values, .. }) = joined.column(1).unwrap().f64_view() else {
+            panic!()
+        };
+        assert!(values[..n].iter().all(|x| x.is_sign_negative()));
+        assert!(values[n].is_sign_positive());
+        for i in 0..n {
+            assert_eq!(
+                joined.column(2).unwrap().read_i64(i),
+                Ok((i % 7 != 0).then_some((i + 3) as i64))
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_construction_rejects_wrong_ranges_and_label_domains() {
+    use charset::TextCollation;
+    let domain = |labels: [&[u8]; 2]| {
+        LogicalType::enumeration(
+            labels.into_iter().map(Arc::from).collect(),
+            TextCollation::DEFAULT,
+        )
+        .unwrap()
+    };
+    let first = domain([b"a", b"b"]);
+    let reverse = domain([b"b", b"a"]);
+    let value = ScalarValue::enumeration(&first, 2).unwrap();
+    assert_ne!(value, ScalarValue::enumeration(&reverse, 2).unwrap());
+    assert_eq!(value.with_type(&reverse), Err(Error::TypeMismatch));
+    assert!(ScalarValue::enumeration(&first, 3).is_err());
+    assert!(
+        ScalarValue::bit_value(LogicalType::declare_bit(3).unwrap().bit_width().unwrap(), 8)
+            .is_err()
+    );
+    assert!(ScalarValue::unsigned_integer(types::LogicalTypeId::U8, 256).is_err());
+    assert_eq!(
+        ScalarValue::unsigned(u64::MAX).view().integer_bits(),
+        Ok(u64::MAX)
+    );
+    assert_ne!(ScalarValue::integer(7), ScalarValue::bigint(7));
+    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::I8)));
+    assert!(out.column(0).unwrap().i64_output().is_none());
+}
+
+#[test]
+fn byte_boundary_roundtrips_keep_limits_and_collation() {
+    use charset::TextCollation;
+    let text = TextCollation::Utf8mb4UnicodeCi;
+    for (t, limit) in [
+        (LogicalType::varchar(20, text), 8),
+        (LogicalType::varbinary(32), 10),
+        (
+            LogicalType::blob(types::LogicalTypeId::Blob).unwrap(),
+            12,
+        ),
+    ] {
+        for len in [limit - 1, limit, limit + 1] {
+            let bytes = vec![b'x'; len];
+            let v = ScalarValue::from_bytes(&t, &bytes).unwrap();
+            assert_eq!(v.to_logical_type(), t);
+            assert_eq!(v.as_bytes(), Ok(Some(bytes.as_slice())));
+            assert_eq!(v.retained_payload_bytes() == 0, len <= limit);
+            assert_eq!(v.view().into_owned(), v);
+        }
+    }
+}
+
+#[test]
+fn arrow_collation_ranks_follow_projected_fields_not_values() {
+    use crate::field_coercibility;
+    use types::{ColumnDesc, RowLayout};
+    use charset::TextCollation;
+    use types::{
+        CollationCoercibility::{Explicit, Implicit, Coercible},
+
+    };
+    let t = LogicalType::varchar(20, TextCollation::DEFAULT);
+    let col = ColumnDesc {
+        logical_type: t.clone(),
+        nullable: true,
+    };
+    let layout = RowLayout::new(vec![col.clone(), col]);
+    let names = ["column", "literal"];
+    assert!(arrow::schema_with_coercibility(&layout, &names, &[Explicit])
+        .is_err());
+    let schema = arrow::schema_with_coercibility(&layout, &names, &[Implicit, Coercible])
+        .unwrap();
+    let empty = ColumnarBatchWriter::with_types(0, [Some(&t), Some(&t)].into_iter())
+        .finish()
+        .unwrap();
+    let batch = empty.to_arrow(schema.clone()).unwrap();
+    let projected = batch.project(&[1, 0]).unwrap();
+    assert_eq!(
+        field_coercibility(projected.schema_ref().field(0)).unwrap(),
+        Coercible
+    );
+    assert_eq!(
+        field_coercibility(projected.schema_ref().field(1)).unwrap(),
+        Implicit
+    );
+    let restored = ColumnarBatch::from_arrow(&projected).unwrap();
+    assert_eq!(restored.column(0).unwrap().logical_type(), &t);
+    let field = schema.field(0);
+    for bad in [None, Some("99")] {
+        let mut metadata = field.metadata().clone();
+        metadata.remove("seekdb.sql.coercibility");
+        if let Some(value) = bad {
+            metadata.insert("seekdb.sql.coercibility", value);
+        }
+        let invalid = field.clone().with_metadata(metadata);
+        assert!(field_coercibility(&invalid).is_err());
+        let batch = RecordBatch::new_empty(Arc::new(Schema::new(vec![invalid])));
+        assert!(ColumnarBatch::from_arrow(&batch).is_err());
+    }
+    assert_eq!(
+        field_coercibility(&Field::new("bytes", DataType::Binary, true)).unwrap(),
+        Coercible
+    );
+}
+
+#[test]
+fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
+    use crate::Temporal;
+    use types::LogicalTypeId as Id;
+    use charset::TextCollation;
+
+    fn check(declared: LogicalType, value: ScalarValue) {
+        for sample in [value, ScalarValue::null(declared.clone())] {
+            assert_eq!(sample.type_id(), declared.id());
+            assert_eq!(sample.physical_type(), declared.physical_type());
+            assert_eq!(sample.to_logical_type(), declared);
+            let saved = {
+                let column = Vector::constant(sample, 3);
+                let view = column.get(2).unwrap();
+                assert_eq!(column.logical_type(), &declared);
+                assert_eq!(view.type_id(), declared.id());
+                assert_eq!(view.physical_type(), declared.physical_type());
+                assert!(view.matches_declaration(&declared));
+                view.to_logical_type()
+            };
+            assert_eq!(saved, declared);
+        }
+    }
+
+    check(LogicalType::NULL, ScalarValue::NULL);
+    for id in [Id::I8, Id::I16, Id::I24, Id::I32, Id::I64] {
+        check(LogicalType::integer(id).unwrap(), ScalarValue::signed_integer(id, -1).unwrap());
+    }
+    for id in [Id::U8, Id::U16, Id::U24, Id::U32, Id::U64] {
+        check(LogicalType::integer(id).unwrap(), ScalarValue::unsigned_integer(id, 1).unwrap());
+    }
+    for (declaration, value) in [
+        (LogicalType::F32, ScalarValue::float(-1.0)),
+        (LogicalType::F64, ScalarValue::double(-1.0)),
+        (LogicalType::UNSIGNED_F32, ScalarValue::float(1.0)),
+        (LogicalType::UNSIGNED_F64, ScalarValue::double(1.0)),
+    ] {
+        let value = value.with_type(&declaration).unwrap();
+        check(declaration, value);
+    }
+    for (declaration, value) in [
+        (LogicalType::YEAR, Temporal::Year(2020)),
+        (LogicalType::DATE, Temporal::Date(Some(0))),
+        (LogicalType::datetime(3).unwrap(), Temporal::DateTime(Some(0))),
+        (LogicalType::timestamp(3).unwrap(), Temporal::Timestamp(Some(0))),
+        (LogicalType::time(3).unwrap(), Temporal::Time(0)),
+    ] {
+        check(declaration, ScalarValue::temporal_at(value, 3).unwrap());
+    }
+    let rule = TextCollation::DEFAULT;
+    for declaration in [
+        LogicalType::char(1, rule),
+        LogicalType::varchar(20, rule),
+        LogicalType::binary(1),
+        LogicalType::varbinary(32),
+        LogicalType::JSON,
+        LogicalType::GEOMETRY,
+    ].into_iter()
+        .chain([Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob].map(|id| LogicalType::blob(id).unwrap()))
+        .chain([Id::TinyText, Id::Text, Id::MediumText, Id::LongText].map(|id| LogicalType::text(id, rule).unwrap())) {
+        let value = ScalarValue::from_bytes(&declaration, b"x").unwrap();
+        check(declaration, value);
+    }
+    let bits = ScalarValue::bit_value(3, 1).unwrap();
+    assert!(!bits.view().matches_declaration(&LogicalType::bit(4).unwrap()));
+    check(LogicalType::bit(3).unwrap(), bits);
+    let small = LogicalType::decimal(18, 2).unwrap();
+    let wide = LogicalType::decimal(19, 2).unwrap();
+    let amount = ScalarValue::decimal_with_type(&wide, crate::decimal::Decimal::from_sql_text(b"1.23").unwrap()).unwrap();
+    assert!(!amount.view().matches_declaration(&small));
+    check(wide, amount);
+    let a = Arc::<[u8]>::from(&b"a"[..]);
+    let b = Arc::<[u8]>::from(&b"b"[..]);
+    let domain = LogicalType::enumeration(vec![a.clone(), b.clone()], rule).unwrap();
+    let label = ScalarValue::enumeration(&domain, 1).unwrap();
+    let reversed = LogicalType::enumeration(vec![b.clone(), a.clone()], rule).unwrap();
+    assert!(!label.view().matches_declaration(&reversed));
+    check(domain, label);
+    let domain = LogicalType::set(vec![a, b], rule).unwrap();
+    let mask = ScalarValue::set(&domain, 3).unwrap();
+    check(domain, mask);
+}
+
+#[test]
+fn failed_row_assignments_preserve_the_original_value_and_declared_limit() {
+    use types::{ColumnDesc, RowLayout};
+    use crate::Row;
+    let text = LogicalType::varchar(20, charset::TextCollation::DEFAULT);
+    let layout = RowLayout::new(vec![ColumnDesc::new(text.clone(), true)]);
+    let wider = LogicalType::varchar(80, charset::TextCollation::DEFAULT);
+    let short = ScalarValue::from_bytes(&wider, b"ok").unwrap();
+    assert!(!short.view().matches_declaration(&text));
+    assert!(!short.view().matches_declaration(&LogicalType::varbinary(80)));
+    let mut row = Row::nulls(&layout);
+    row.set_with_layout(&layout, 0, short).unwrap();
+    let original = row.clone();
+    let long = ScalarValue::from_bytes(&wider, &[b'x';21]).unwrap();
+    assert_eq!(row.set_with_layout(&layout, 0, long.clone()), Err(Error::TypeMismatch));
+    assert_eq!(row.set(0, long), Err(Error::TypeMismatch));
+    assert_eq!(row.set_with_layout(&layout, 1, ScalarValue::NULL), Err(Error::MissingInput));
+    assert_eq!(row, original);
+    assert_eq!(row.values()[0].to_logical_type(), text);
+    row.set_with_layout(&layout, 0, ScalarValue::NULL).unwrap();
+    assert_eq!(row.values()[0].to_logical_type(), text);
+}

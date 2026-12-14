@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, BoundPredicate};
-use sql_types::{LogicalType, LogicalTypeId};
+use ::types::{LogicalType, LogicalTypeId};
 
 impl BoundPredicate {
     pub fn membership(
@@ -102,7 +102,7 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
         (
             BoundExpr::Parameter(BoundParameter::Value { parameter_type: left, .. }),
             BoundExpr::Parameter(BoundParameter::Value { parameter_type: right, .. }),
-        ) if *left == sql_types::LogicalType::NULL && *right == sql_types::LogicalType::NULL => true,
+        ) if *left == ::types::LogicalType::NULL && *right == ::types::LogicalType::NULL => true,
         (BoundExpr::Literal(left), BoundExpr::Literal(right)) => {
             same_decimal_bound_type(&left.return_type, &right.return_type)
                 || (left.form == super::LiteralForm::Double
@@ -127,7 +127,7 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
     }
 }
 
-fn same_decimal_bound_type(left: &sql_types::LogicalType, right: &sql_types::LogicalType) -> bool {
+fn same_decimal_bound_type(left: &::types::LogicalType, right: &::types::LogicalType) -> bool {
     // Decimal comparisons do not depend on the scale of either constant.
     left.id() == LogicalTypeId::Decimal && right.id() == LogicalTypeId::Decimal
 }

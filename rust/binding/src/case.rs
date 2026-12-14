@@ -16,7 +16,8 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
+use catalog_metadata::ColumnWidth;
+use ::types::{LogicalType, LogicalTypeId};
 use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::BoundCase;
@@ -69,7 +70,7 @@ impl BindCase for BoundCase {
             otherwise,
             return_type: None,
             nullable: true,
-            display_width: sql_types::ColumnWidth::Default,
+            display_width: catalog_metadata::ColumnWidth::Default,
         }))
     }
 }

@@ -14,9 +14,9 @@
 
 use binding::bound::{BoundExpr};
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
-use row_data::{ColumnDesc, RowLayout};
+use types::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
-use sql_types::LogicalType;
+use types::LogicalType;
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
 

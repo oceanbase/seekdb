@@ -137,7 +137,7 @@ impl WeightString {
         self,
         input: &BoundExpr,
         connection_collation: u16,
-    ) -> Option<sql_types::LogicalType> {
+    ) -> Option<::types::LogicalType> {
         let source = input.operand_type();
         let length = if let Some(length) = source.and_then(temporal_width) {
             length
@@ -147,7 +147,7 @@ impl WeightString {
             self.weights
         } else {
             let collation = source.map_or(BINARY_COLLATION, crate::types::collation_id);
-            let bytes = u64::from(sql_types::column::max_bytes_per_unit(collation)?);
+            let bytes = u64::from(charset::compat::max_bytes_per_unit(collation)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
@@ -159,7 +159,7 @@ impl WeightString {
     }
 }
 
-fn temporal_width(column_type: &sql_types::LogicalType) -> Option<u64> {
+fn temporal_width(column_type: &::types::LogicalType) -> Option<u64> {
     let base = match column_type.id() {
         LogicalTypeId::Date => return Some(10),
         LogicalTypeId::DateTime | LogicalTypeId::Timestamp => 19,

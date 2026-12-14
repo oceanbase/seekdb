@@ -24,7 +24,7 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
         ColumnDefinition::for_create(
             16,
             name.to_vec(),
-            ColumnKind::Signed(sql_types::LogicalTypeId::I64),
+            ColumnKind::Signed(types::LogicalTypeId::I64),
             8,
             1,
             false,
@@ -32,7 +32,7 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
         ColumnDefinition::for_create(
             17,
             b"payload".to_vec(),
-            ColumnKind::Blob(sql_types::LogicalTypeId::LongBlob),
+            ColumnKind::Blob(types::LogicalTypeId::LongBlob),
             0,
             0,
             false,
@@ -432,8 +432,8 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     };
     let (base, retired_index, neighbor_tablet) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        Ddl::new(&instance).create_database("app", sql_types::TextCollation::Utf8mb4UnicodeCi).unwrap();
-        Ddl::new(&instance).create_database("app_next", sql_types::TextCollation::DEFAULT).unwrap();
+        Ddl::new(&instance).create_database("app", charset::TextCollation::Utf8mb4UnicodeCi).unwrap();
+        Ddl::new(&instance).create_database("app_next", charset::TextCollation::DEFAULT).unwrap();
         let base = Ddl::new(&instance).create_table(app, &schema(b"schema")).unwrap();
         let neighbor_tablet = Ddl::new(&instance).create_table(neighbor, &schema(b"schema")).unwrap();
         insert(&instance, base, b"key", b"value", true);

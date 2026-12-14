@@ -6,6 +6,6 @@ publish = false
 
 [dependencies]
 catalog-metadata = { path = "../../catalog-metadata" }
-sql-types = { path = "../../sql-types" }
+types = { path = "../../types", default-features = false, features = ["logical"] }
 table-access = { path = "../table-access" }
 transactions = { path = "../transactions" }

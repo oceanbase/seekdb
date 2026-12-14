@@ -15,14 +15,14 @@
 /// The stored column type and collation numbers come from the catalog schema.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
-    Signed(sql_types::LogicalTypeId),
+    Signed(types::LogicalTypeId),
     Varbinary,
-    Utf8mb4(sql_types::TextCollation),
-    Utf8mb4Char(sql_types::TextCollation),
+    Utf8mb4(charset::TextCollation),
+    Utf8mb4Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(sql_types::LogicalTypeId, sql_types::TextCollation),
-    Blob(sql_types::LogicalTypeId),
+    Text(types::LogicalTypeId, charset::TextCollation),
+    Blob(types::LogicalTypeId),
     Other,
 }
 
@@ -30,8 +30,8 @@ impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
         // The native text index reader orders its keys with general_ci.
         matches!(self, Self::Signed(_) | Self::Varbinary
-            | Self::Utf8mb4(sql_types::TextCollation::Utf8mb4GeneralCi)
-            | Self::Utf8mb4Char(sql_types::TextCollation::Utf8mb4GeneralCi))
+            | Self::Utf8mb4(charset::TextCollation::Utf8mb4GeneralCi)
+            | Self::Utf8mb4Char(charset::TextCollation::Utf8mb4GeneralCi))
     }
 }
 
@@ -42,7 +42,7 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
         (22 | 23, id) => {
-            let Some(text) = u16::try_from(id).ok().and_then(sql_types::TextCollation::from_catalog_id) else {
+            let Some(text) = u16::try_from(id).ok().and_then(charset::TextCollation::from_catalog_id) else {
                 return ColumnKind::Other;
             };
             if column_type == 22 { ColumnKind::Utf8mb4(text) } else { ColumnKind::Utf8mb4Char(text) }
@@ -53,18 +53,18 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::LogicalTypeId> {
+pub fn catalog_integer_type(physical_id: i64) -> Option<types::LogicalTypeId> {
     Some(match physical_id {
-        1 => sql_types::LogicalTypeId::I8,
-        2 => sql_types::LogicalTypeId::I16,
-        3 => sql_types::LogicalTypeId::I24,
-        4 => sql_types::LogicalTypeId::I32,
-        5 => sql_types::LogicalTypeId::I64,
-        6 => sql_types::LogicalTypeId::U8,
-        7 => sql_types::LogicalTypeId::U16,
-        8 => sql_types::LogicalTypeId::U24,
-        9 => sql_types::LogicalTypeId::U32,
-        10 => sql_types::LogicalTypeId::U64,
+        1 => types::LogicalTypeId::I8,
+        2 => types::LogicalTypeId::I16,
+        3 => types::LogicalTypeId::I24,
+        4 => types::LogicalTypeId::I32,
+        5 => types::LogicalTypeId::I64,
+        6 => types::LogicalTypeId::U8,
+        7 => types::LogicalTypeId::U16,
+        8 => types::LogicalTypeId::U24,
+        9 => types::LogicalTypeId::U32,
+        10 => types::LogicalTypeId::U64,
         _ => return None,
     })
 }

@@ -8,6 +8,6 @@ publish = false
 layer = 20
 
 [dependencies]
-row-data = { workspace = true }
-sql-decimal = { workspace = true }
-sql-types = { workspace = true }
+charset = { workspace = true }
+types = { workspace = true, features = ["logical"] }
+values = { workspace = true, features = ["runtime"] }

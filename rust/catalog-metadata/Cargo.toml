@@ -8,4 +8,5 @@ publish = false
 layer = 10
 
 [dependencies]
-sql-types = { workspace = true }
+charset = { workspace = true }
+types = { workspace = true, features = ["logical"] }

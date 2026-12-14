@@ -19,12 +19,12 @@ use crate::{
     saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError, Node,
     NodeKind, TypeName, TypeSyntax,
 };
-use sql_types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
-use sql_types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
+use types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
+use types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
-    pub fn integer_type(&self) -> Option<sql_types::LogicalTypeId> {
+    pub fn integer_type(&self) -> Option<types::LogicalTypeId> {
         let width = match self.name {
             TypeName::TinyInteger | TypeName::Boolean => 8,
             TypeName::SmallInteger => 16,
@@ -33,7 +33,7 @@ impl<'a> TypeSyntax<'a> {
             TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => 64,
             _ => return None,
         };
-        sql_types::LogicalTypeId::from_integer_bits(
+        types::LogicalTypeId::from_integer_bits(
             width,
             self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
         )
@@ -71,8 +71,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => sql_types::LogicalTypeId::F32,
-            TypeName::Double => sql_types::LogicalTypeId::F64,
+            TypeName::Float => types::LogicalTypeId::F32,
+            TypeName::Double => types::LogicalTypeId::F64,
             _ => return Ok(None),
         };
         let mut precision = self.precision;
@@ -164,8 +164,8 @@ impl<'a> TypeSyntax<'a> {
         }
         let temporal = |kind, scale| CastDeclaration::Temporal { kind, scale };
         let target = match self.name {
-            TypeName::Signed => CastDeclaration::Integer(sql_types::LogicalTypeId::I64),
-            TypeName::Unsigned => CastDeclaration::Integer(sql_types::LogicalTypeId::U64),
+            TypeName::Signed => CastDeclaration::Integer(types::LogicalTypeId::I64),
+            TypeName::Unsigned => CastDeclaration::Integer(types::LogicalTypeId::U64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),
@@ -208,7 +208,7 @@ mod tests {
         routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,
     };
-    use sql_types::{declaration::TemporalDeclarationError};
+    use types::{declaration::TemporalDeclarationError};
 
     fn parse_declaration(source: &[u8]) -> crate::Parsed {
         parse(
@@ -252,10 +252,10 @@ mod tests {
 
     #[test]
     fn stored_sql_temporal_declarations_bind_logical_type_and_precision() {
-        let precision = |digits| sql_types::LogicalType::check_fractional_seconds(digits).unwrap();
+        let precision = |digits| types::LogicalType::check_fractional_seconds(digits).unwrap();
         for (declaration, expected) in [
-            ("DATE", Ok(Some(sql_types::LogicalType::DATE))),
-            ("YEAR(2)", Ok(Some(sql_types::LogicalType::YEAR))),
+            ("DATE", Ok(Some(types::LogicalType::DATE))),
+            ("YEAR(2)", Ok(Some(types::LogicalType::YEAR))),
             (
                 "YEAR(18446744073709551616)",
                 Err(TemporalDeclarationError::InvalidParameter(
@@ -265,19 +265,19 @@ mod tests {
             (
                 "TIME",
                 Ok(Some(
-                    sql_types::LogicalType::time(u64::from(precision(0))).unwrap(),
+                    types::LogicalType::time(u64::from(precision(0))).unwrap(),
                 )),
             ),
             (
                 "DATETIME(6)",
                 Ok(Some(
-                    sql_types::LogicalType::datetime(u64::from(precision(6))).unwrap(),
+                    types::LogicalType::datetime(u64::from(precision(6))).unwrap(),
                 )),
             ),
             (
                 "TIMESTAMP(3)",
                 Ok(Some(
-                    sql_types::LogicalType::timestamp(u64::from(precision(3))).unwrap(),
+                    types::LogicalType::timestamp(u64::from(precision(3))).unwrap(),
                 )),
             ),
             (

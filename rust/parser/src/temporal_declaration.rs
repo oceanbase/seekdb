@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{type_parameter_integer_part, IntegerDeclarationError, TypeName, TypeSyntax};
-use sql_types::TemporalDeclaration;
+use types::TemporalDeclaration;
 
 /// Read the temporal type name and its numeric syntax for shared validation.
 pub fn temporal_declaration<'a>(

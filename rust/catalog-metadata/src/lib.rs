@@ -21,7 +21,10 @@ pub mod integer_defaults;
 pub mod native_table;
 pub mod revision;
 
-pub use sql_types::{ColumnDesc, ColumnWidth, TextCollation};
+mod column_width;
+pub use column_width::{integer_display_precision, ColumnWidth};
+pub use types::ColumnDesc;
+pub use charset::TextCollation;
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -88,6 +91,6 @@ pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
     if sensitive {
         name == other
     } else {
-        sql_types::TextCollation::Utf8mb4GeneralCi.compare_no_pad(name, other).is_eq()
+        charset::TextCollation::Utf8mb4GeneralCi.compare_no_pad(name, other).is_eq()
     }
 }

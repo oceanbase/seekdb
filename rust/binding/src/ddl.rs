@@ -18,7 +18,8 @@ use parser::{
     ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
     NodeKind, TypeName,
 };
-use sql_types::{declaration::IntegerDeclarationInput, TemporalDeclaration, TextCollation};
+use ::types::{declaration::IntegerDeclarationInput, TemporalDeclaration};
+use charset::TextCollation;
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -104,8 +105,8 @@ pub fn default_text_collation<'a>(options: impl IntoIterator<Item = DatabaseOpti
     let mut collation = None;
     for option in options {
         match option {
-            DatabaseOption::Charset(name) if sql_types::CharacterSet::from_sql_name(name.as_text())
-                == Some(sql_types::CharacterSet::Utf8mb4) => has_charset = true,
+            DatabaseOption::Charset(name) if charset::CharacterSet::from_sql_name(name.as_text())
+                == Some(charset::CharacterSet::Utf8mb4) => has_charset = true,
             DatabaseOption::Collation(name) => {
                 let rule = TextCollation::from_sql_name(name.as_text()).ok_or(CreateTableError::Unsupported)?;
                 if collation.is_some_and(|previous| previous != rule) {
@@ -185,7 +186,7 @@ fn bind_column_definitions<'a>(
             _ => None,
         }
         .map(|(kind, digits)| {
-            let precision = sql_types::LogicalType::check_fractional_seconds(digits)
+            let precision = ::types::LogicalType::check_fractional_seconds(digits)
                 .ok_or(ColumnError::Unsupported)?;
             Ok((kind, precision))
         })
@@ -223,7 +224,7 @@ fn bind_column_definitions<'a>(
                 }
                 let kind = ColumnKind::Signed(width);
                 let size =
-                    sql_types::column::integer_display_precision(integer.integer_type) as u32;
+                    catalog_metadata::integer_display_precision(integer.integer_type) as u32;
                 (
                     kind,
                     integer
@@ -239,7 +240,7 @@ fn bind_column_definitions<'a>(
                 if !syntax.has_length
                     || syntax.argument_count != 1
                     || syntax.length == 0
-                    || syntax.length > u64::from(sql_types::LogicalType::MAX_VARBINARY_BYTES)
+                    || syntax.length > u64::from(::types::LogicalType::MAX_VARBINARY_BYTES)
                 {
                     return Err(ColumnError::Unsupported);
                 }
@@ -248,7 +249,7 @@ fn bind_column_definitions<'a>(
                     TypeName::VarChar | TypeName::Char => {
                         let text = text.ok_or(ColumnError::Unsupported)?;
                         if syntax.name == TypeName::Char {
-                            if syntax.length > u64::from(sql_types::LogicalType::MAX_CHAR_WIDTH) {
+                            if syntax.length > u64::from(::types::LogicalType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
                             ColumnKind::Utf8mb4Char(text)
@@ -330,14 +331,14 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: Option<TextCollation>, raw_by
         return None;
     }
     let (tier, binary) = match syntax.name {
-        TypeName::TinyText => (sql_types::LogicalTypeId::TinyText, false),
-        TypeName::Text => (sql_types::LogicalTypeId::Text, false),
-        TypeName::MediumText => (sql_types::LogicalTypeId::MediumText, false),
-        TypeName::LongText => (sql_types::LogicalTypeId::LongText, false),
-        TypeName::TinyBlob => (sql_types::LogicalTypeId::TinyBlob, true),
-        TypeName::Blob => (sql_types::LogicalTypeId::Blob, true),
-        TypeName::MediumBlob => (sql_types::LogicalTypeId::MediumBlob, true),
-        TypeName::LongBlob => (sql_types::LogicalTypeId::LongBlob, true),
+        TypeName::TinyText => (::types::LogicalTypeId::TinyText, false),
+        TypeName::Text => (::types::LogicalTypeId::Text, false),
+        TypeName::MediumText => (::types::LogicalTypeId::MediumText, false),
+        TypeName::LongText => (::types::LogicalTypeId::LongText, false),
+        TypeName::TinyBlob => (::types::LogicalTypeId::TinyBlob, true),
+        TypeName::Blob => (::types::LogicalTypeId::Blob, true),
+        TypeName::MediumBlob => (::types::LogicalTypeId::MediumBlob, true),
+        TypeName::LongBlob => (::types::LogicalTypeId::LongBlob, true),
         _ => return None,
     };
     if binary {

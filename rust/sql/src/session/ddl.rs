@@ -21,7 +21,7 @@ use crate::Table;
 use engine::{Isolation, TabletId, Transaction};
 
 use crate::rows::{table_name, Access};
-use sql_types::TextCollation;
+use charset::TextCollation;
 
 use super::{QueryError, Session};
 

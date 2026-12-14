@@ -17,8 +17,9 @@ use crate::arithmetic::BindArithmeticOperator;
 use crate::arithmetic::BindArithmetic;
 use std::borrow::Cow;
 
-use sql_types::cast::{CastSyntax, CastTarget, StringCastKind, TemporalCastKind};
-use sql_types::{LogicalType, TextCollation};
+use ::types::cast::{CastSyntax, CastTarget, StringCastKind, TemporalCastKind};
+use ::types::LogicalType;
+use charset::TextCollation;
 use parser::expression::{
     JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction,
     StringIntegerFunction, StringLengthKind, TrimFunction,
@@ -242,7 +243,7 @@ impl<'sql> OperandInput<'sql> {
         if let Some((utc, precision)) = node.statement_timestamp() {
             return Some(Self::StatementTimestamp {
                 utc,
-                precision: sql_types::LogicalType::check_fractional_seconds(precision)?,
+                precision: ::types::LogicalType::check_fractional_seconds(precision)?,
             });
         }
         if let Some((name, args)) = node.unqualified_function() {
@@ -288,7 +289,7 @@ impl<'sql> OperandInput<'sql> {
             {
                 let collation = match charset {
                     "" => context.connection_collation,
-                    name => sql_types::CharacterSet::from_sql_name(name.as_bytes())?.default_collation().catalog_id(),
+                    name => charset::CharacterSet::from_sql_name(name.as_bytes())?.default_collation().catalog_id(),
                 };
                 let (bytes, form) = if literal.kind == LiteralKind::Binary {
                     (Cow::Owned(parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
@@ -805,7 +806,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(seconds) = seconds.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                use sql_types::LogicalType;
+                use ::types::LogicalType;
                 let digits = match seconds.try_return_type() {
                     Some(logical_type)
                         if logical_type.is_integer() || logical_type == &LogicalType::NULL =>
@@ -815,12 +816,12 @@ impl<'sql> OperandInput<'sql> {
                     Some(logical_type) if let Some(decimal) = logical_type.decimal_parts() => {
                         decimal
                             .1
-                            .min(sql_types::LogicalType::MAX_FRACTIONAL_SECONDS)
+                            .min(::types::LogicalType::MAX_FRACTIONAL_SECONDS)
                     }
                     _ => return Ok(None),
                 };
                 let precision =
-                    sql_types::LogicalType::check_fractional_seconds(u64::from(digits)).unwrap();
+                    ::types::LogicalType::check_fractional_seconds(u64::from(digits)).unwrap();
                 BoundExpr::FromUnixTime {
                     seconds: Box::new(seconds),
                     return_type: LogicalType::datetime(precision.into()).unwrap(),
@@ -834,7 +835,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(local) = local.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                use sql_types::{LogicalType};
+                use ::types::{LogicalType};
                 let digits = match local.try_return_type() {
                     Some(logical_type) if logical_type == &LogicalType::NULL => 0,
                     Some(logical_type)
@@ -1617,7 +1618,7 @@ fn string_length_type(
         }
         characters || input.nullable()
     };
-    let integer = sql_types::LogicalTypeId::I64;
+    let integer = ::types::LogicalTypeId::I64;
     let precision = crate::types::integer_display_precision(integer);
     Some(Some((LogicalType::integer(integer)?, precision, nullable)))
 }
@@ -1900,7 +1901,7 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::Depth
         | JsonDocumentFunction::StorageSize
         | JsonDocumentFunction::StorageFree => {
-            let precision = crate::types::integer_display_precision(sql_types::LogicalTypeId::I64);
+            let precision = crate::types::integer_display_precision(::types::LogicalTypeId::I64);
             Some((
                 LogicalType::I32,
                 ColumnWidth::declared(precision, precision.into()),
@@ -1962,7 +1963,7 @@ fn string_integer_type(
     }
     if function == StringIntegerFunction::Coercibility {
         known_collation_input(&operands[0])?;
-        let integer = sql_types::LogicalTypeId::I64;
+        let integer = ::types::LogicalTypeId::I64;
         let precision = crate::types::integer_display_precision(integer);
         return Some((LogicalType::integer(integer)?, precision, true));
     }
@@ -1979,9 +1980,9 @@ fn string_integer_type(
         };
         let is_ord = function == StringIntegerFunction::Ord;
         let integer = if is_ord {
-            sql_types::LogicalTypeId::I64
+            ::types::LogicalTypeId::I64
         } else {
-            sql_types::LogicalTypeId::I32
+            ::types::LogicalTypeId::I32
         };
         let precision = character_code_precision(is_ord);
         return Some((LogicalType::integer(integer)?, precision, nullable));
@@ -2014,8 +2015,8 @@ fn string_integer_type(
         .iter()
         .any(|operand| operand.operand_type().is_none() || operand.nullable());
     let integer = match function {
-        StringIntegerFunction::FindInSet => sql_types::LogicalTypeId::U64,
-        _ => sql_types::LogicalTypeId::I64,
+        StringIntegerFunction::FindInSet => ::types::LogicalTypeId::U64,
+        _ => ::types::LogicalTypeId::I64,
     };
     let precision = crate::types::integer_display_precision(integer);
     Some((LogicalType::integer(integer)?, precision, nullable))
@@ -2232,11 +2233,11 @@ fn string_edit_type(
             let source_width = match source {
                 BoundExpr::SignedInteger { value, .. } if *value != 0 && *value != i64::MIN => {
                     i32::from(crate::types::integer_display_precision(
-                        sql_types::LogicalTypeId::I64,
+                        ::types::LogicalTypeId::I64,
                     )) + i32::from(*value < 0)
                 }
                 BoundExpr::UnsignedInteger { .. } => i32::from(
-                    crate::types::integer_display_precision(sql_types::LogicalTypeId::U64),
+                    crate::types::integer_display_precision(::types::LogicalTypeId::U64),
                 ),
                 _ if supported_source || null_source => output.length,
                 _ => return None,
@@ -2385,7 +2386,7 @@ fn base_conversion_type(
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
             let collation = source.operand_type().map_or(BINARY_COLLATION, collation_id);
-            let character_width = i64::from(sql_types::column::max_bytes_per_unit(collation)?);
+            let character_width = i64::from(charset::compat::max_bytes_per_unit(collation)?);
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
                 let characters = ((i64::from(width) + 2) / 3) * 4;
@@ -2409,7 +2410,7 @@ pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: u16
     Some(match source {
         BoundExpr::SignedInteger { value, .. } => {
             i32::from(crate::types::integer_display_precision(
-                sql_types::LogicalTypeId::I64,
+                ::types::LogicalTypeId::I64,
             )) + i32::from(*value < 0)
         }
         BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } => match source.operand_type()?.id() {
@@ -2480,7 +2481,7 @@ fn string_choice_type(
         let width = match choice {
             BoundExpr::SignedInteger { value, .. } if *value != i64::MIN => {
                 i32::from(crate::types::integer_display_precision(
-                    sql_types::LogicalTypeId::I64,
+                    ::types::LogicalTypeId::I64,
                 )) + i32::from(*value < 0)
             }
             _ => result.length,
@@ -2597,7 +2598,7 @@ fn case_conversion_type(input: &BoundExpr, connection_collation: u16) -> Option<
     StringBounds::new(id, result.length, result.collation)
 }
 
-fn integer_string_width(precision: i16, integer: sql_types::LogicalTypeId) -> i32 {
+fn integer_string_width(precision: i16, integer: ::types::LogicalTypeId) -> i32 {
     if precision < 0 {
         i32::from(crate::types::integer_display_precision(integer))
     } else {
@@ -2610,7 +2611,7 @@ fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<St
 
     if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
         expected: Some(expected_type), ..
-    }) if matches!(expected_type.id(), sql_types::LogicalTypeId::Varchar | sql_types::LogicalTypeId::Varbinary))
+    }) if matches!(expected_type.id(), ::types::LogicalTypeId::Varchar | ::types::LogicalTypeId::Varbinary))
     {
         return StringBounds::new(Varchar, i32::from(u16::MAX), connection_collation);
     }
@@ -2678,8 +2679,8 @@ impl StringWidthClass {
 }
 
 fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
-    use sql_types::CollationCoercibility::{Explicit, Implicit, Coercible, Numeric};
-    if operand.collation_coercibility() == sql_types::CollationCoercibility::Explicit {
+    use ::types::CollationCoercibility::{Explicit, Implicit, Coercible, Numeric};
+    if operand.collation_coercibility() == ::types::CollationCoercibility::Explicit {
         return Some(Explicit as u8);
     }
     if matches!(
@@ -3115,7 +3116,7 @@ fn sign_type(mut input: &BoundExpr) -> Option<(LogicalType, i16, bool)> {
         }
         input.nullable()
     };
-    let integer = sql_types::LogicalTypeId::I64;
+    let integer = ::types::LogicalTypeId::I64;
     let precision = crate::types::integer_display_precision(integer);
     Some((LogicalType::integer(integer)?, precision, nullable))
 }

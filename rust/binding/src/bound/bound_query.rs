@@ -15,8 +15,9 @@
 use std::{borrow::Cow, ops::Range};
 
 use catalog_metadata::Column;
-use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
-use sql_types::{ColumnDesc, ColumnWidth};
+use ::types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
+use ::types::ColumnDesc;
+use catalog_metadata::ColumnWidth;
 
 use super::{BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, BoundColumnRef};
 

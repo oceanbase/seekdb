@@ -15,7 +15,8 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use crate::plan::{AnnSearch, FulltextSearch};
-use row_data::{RowAccess, RowLayout, TypedValue};
+use values::{RowAccess, ScalarValue};
+use types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -84,7 +85,7 @@ pub trait Cursor {
     /// the output. Borrowing cursors need no intermediate owned row.
     fn advance_into(
         &mut self,
-        output: &mut row_data::ColumnarBatchWriter,
+        output: &mut values::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<bool, Self::Error>
     where
@@ -136,7 +137,7 @@ pub trait IndexReader: ScanReader {
     const INVALID_ROW: Self::Error;
 
     fn lookup<'a>(
-        &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &TypedValue,
+        &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &ScalarValue,
     ) -> Result<Self::Cursor<'a>, Self::Error>;
 }
 

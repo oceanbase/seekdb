@@ -18,7 +18,8 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
-use row_data::{ColumnarBatch, ColumnarBatchWriter, RowAccess, RowLayout, ScalarView, TypedValue};
+use values::{ColumnarBatch, ColumnarBatchWriter, RowAccess, ScalarValueView, ScalarValue};
+use types::RowLayout;
 use scalar::{Error, EvalContext};
 
 use crate::memory::MemoryBudget;
@@ -75,7 +76,7 @@ pub(super) fn limited<E>(
 struct Rows<'a, 'b, E>(&'a mut Pull<'b, E>);
 
 impl<E> BatchSource for Rows<'_, '_, E> {
-    type Row = Vec<TypedValue>;
+    type Row = Vec<ScalarValue>;
     type Error = E;
     fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
         Ok((self.0)(max)?.map(ColumnarBatch::into_rows))
@@ -83,7 +84,7 @@ impl<E> BatchSource for Rows<'_, '_, E> {
 }
 
 fn send_rows<E: From<Error>>(
-    mut source: impl BatchSource<Row = Vec<TypedValue>, Error = E>,
+    mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     run(&mut |max| {
@@ -123,14 +124,14 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
     }
 
     /// Row result adapter for consumers that serialize individual records.
-    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Vec<TypedValue>>>, E> {
+    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
         Ok(self.next_columns(max)?.map(ColumnarBatch::into_rows))
     }
 }
 
 pub fn execute<R: StatementReader>(
     plan: &PhysicalPlan<R::Table, R::Index>,
-    parameters: &[TypedValue],
+    parameters: &[ScalarValue],
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
@@ -174,7 +175,7 @@ pub fn execute<R: StatementReader>(
 
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
-    parameters: &'a [TypedValue],
+    parameters: &'a [ScalarValue],
     scan_slots: Option<&'a [usize]>,
 }
 
@@ -245,7 +246,7 @@ fn instantiate<R: StatementReader>(
                     check()?;
                     let Some(result) = child(NonZeroUsize::MIN)? else {
                         return Ok(Some(
-                            ColumnarBatch::from_rows(vec![vec![TypedValue::null(
+                            ColumnarBatch::from_rows(vec![vec![ScalarValue::null(
                                 result_type.clone(),
                             )]])
                             .map_err(Error::from)?,
@@ -333,9 +334,9 @@ fn index_rows<'a, R: IndexReader>(
     reader: &'a R,
     table: &'a R::Storage,
     index: &'a R::Index,
-    key: &TypedValue,
+    key: &ScalarValue,
     control: ExecContext<'a>,
-) -> Result<impl BatchSource<Row = Vec<TypedValue>, Error = R::Error> + 'a, R::Error> {
+) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
     let mut keys = reader.lookup(table, index, key)?;
     Ok(Scan(move || loop {
@@ -343,7 +344,7 @@ fn index_rows<'a, R: IndexReader>(
         let Some(entry) = keys.advance()? else {
             return Ok(None);
         };
-        let ScalarView::Signed { value: key, .. } = entry.value(1).map_err(Error::from)? else {
+        let ScalarValueView::Signed { value: key, .. } = entry.value(1).map_err(Error::from)? else {
             return Err(R::INVALID_ROW);
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
@@ -441,14 +442,14 @@ fn scan<R: StatementReader>(
 }
 
 fn retrieval_rows<E: From<Error>>(
-    mut source: impl BatchSource<Row = TypedValue, Error = E>,
+    mut source: impl BatchSource<Row = ScalarValue, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     run(&mut |max| {
         source
             .next_batch(max)?
             .map(|values| {
-                let mut out = row_data::ColumnarBatchWriter::new(values.len(), 1);
+                let mut out = values::ColumnarBatchWriter::new(values.len(), 1);
                 let col = out.column(0)?;
                 for (i, v) in values.into_iter().enumerate() {
                     col.set(i, v)?;

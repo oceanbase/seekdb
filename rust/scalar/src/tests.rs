@@ -36,13 +36,13 @@ fn membership_stops_on_cancellation_and_disconnect() {
         let eval = EvalContext { control, ..EvalContext::default() };
         let result = expression.evaluate_with_input(|slot| {
             if slot.0 == 0 {
-                return Ok(TypedValue::bigint(1));
+                return Ok(ScalarValue::bigint(1));
             }
             reads.set(reads.get() + 1);
             if reads.get() == 12 {
                 signal.store(true, Ordering::Release);
             }
-            Ok(TypedValue::bigint(2))
+            Ok(ScalarValue::bigint(2))
         }, &[], eval);
         assert_eq!(result, Err(Error::Interrupted(reason)));
         assert!((12..200).contains(&reads.get()));
@@ -62,7 +62,7 @@ fn prepare_expressions(nodes: Vec<Node>) -> Result<Vec<Arc<PhysicalExpr>>, Error
 }
 
 fn signed(value: i64) -> Node {
-    Node::Constant(TypedValue::bigint(value))
+    Node::Constant(ScalarValue::bigint(value))
 }
 
 #[test]
@@ -76,19 +76,19 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
     let time = LogicalType::time(6).unwrap();
     let bit = LogicalType::bit(8).unwrap();
     assert_eq!(
-        absolute(TypedValue::bigint(-3), LogicalType::I32),
-        Ok(TypedValue::bigint(3))
+        absolute(ScalarValue::bigint(-3), LogicalType::I32),
+        Ok(ScalarValue::bigint(3))
     );
     assert_eq!(
-        absolute(TypedValue::unsigned(u64::MAX), LogicalType::U64),
-        Ok(TypedValue::unsigned(u64::MAX))
+        absolute(ScalarValue::unsigned(u64::MAX), LogicalType::U64),
+        Ok(ScalarValue::unsigned(u64::MAX))
     );
     assert_eq!(
-        absolute(TypedValue::bigint(-3), time),
+        absolute(ScalarValue::bigint(-3), time),
         Err(Error::TypeMismatch)
     );
     assert_eq!(
-        absolute(TypedValue::unsigned(1), bit),
+        absolute(ScalarValue::unsigned(1), bit),
         Err(Error::TypeMismatch)
     );
     for precision in [9, 18, 38, 65] {
@@ -97,12 +97,12 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         let kind = Node::assignment(0, &target, OverflowPolicy::Error).unwrap();
         assert!(matches!(kind, Node::AssignDecimal { target, .. } if target == decimal));
         assert_eq!(
-            absolute(TypedValue::bigint(-3), target.clone()),
+            absolute(ScalarValue::bigint(-3), target.clone()),
             Err(Error::TypeMismatch)
         );
-        let input = TypedValue::decimal(Decimal::from_sql_text(b"-3.25").unwrap()).unwrap();
+        let input = ScalarValue::decimal(Decimal::from_sql_text(b"-3.25").unwrap()).unwrap();
         let expected =
-            TypedValue::decimal_with_type(&target, Decimal::from_sql_text(b"3.25").unwrap())
+            ScalarValue::decimal_with_type(&target, Decimal::from_sql_text(b"3.25").unwrap())
                 .unwrap();
         assert_eq!(absolute(input, target), Ok(expected));
     }
@@ -117,26 +117,26 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
     };
     let time = LogicalType::time(3).unwrap();
     assert_eq!(
-        assign(TypedValue::temporal(Temporal::Time(123_600)), time),
-        Ok(TypedValue::temporal_at(Temporal::Time(124_000), 3).unwrap())
+        assign(ScalarValue::temporal(Temporal::Time(123_600)), time),
+        Ok(ScalarValue::temporal_at(Temporal::Time(124_000), 3).unwrap())
     );
     assert_eq!(
         assign(
-            TypedValue::temporal(Temporal::Year(2026)),
+            ScalarValue::temporal(Temporal::Year(2026)),
             LogicalType::YEAR
         ),
-        Ok(TypedValue::temporal(Temporal::Year(2026)))
+        Ok(ScalarValue::temporal(Temporal::Year(2026)))
     );
     let bit = LogicalType::bit(2).unwrap();
     assert_eq!(
-        assign(TypedValue::unsigned(4), bit),
+        assign(ScalarValue::unsigned(4), bit),
         Err(Error::ValueTooLong)
     );
     for kind in [
-        sql_types::LogicalTypeId::Enum,
-        sql_types::LogicalTypeId::Set,
+        types::LogicalTypeId::Enum,
+        types::LogicalTypeId::Set,
     ] {
-        let domain = (if kind == sql_types::LogicalTypeId::Enum {
+        let domain = (if kind == types::LogicalTypeId::Enum {
             LogicalType::enumeration
         } else {
             LogicalType::set
@@ -161,11 +161,11 @@ fn mixed_integer_operators_use_the_declared_result_sign() {
     .unwrap();
 
     assert_eq!(
-        program[2].evaluate(&[TypedValue::bigint(-1), TypedValue::unsigned(4)]),
-        Ok(TypedValue::unsigned(0)),
+        program[2].evaluate(&[ScalarValue::bigint(-1), ScalarValue::unsigned(4)]),
+        Ok(ScalarValue::unsigned(0)),
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::bigint(-11), TypedValue::unsigned(4)]),
+        program[2].evaluate(&[ScalarValue::bigint(-11), ScalarValue::unsigned(4)]),
         Err(Error::MixedIntegerOverflow {
             operation: IntegerOperation::Div,
             signed: -11,
@@ -174,20 +174,20 @@ fn mixed_integer_operators_use_the_declared_result_sign() {
         }),
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::unsigned(1), TypedValue::bigint(0)]),
+        program[2].evaluate(&[ScalarValue::unsigned(1), ScalarValue::bigint(0)]),
         Err(Error::DivisionByZero),
     );
     assert_eq!(
-        program[3].evaluate(&[TypedValue::bigint(i64::MIN), TypedValue::unsigned(u64::MAX)]),
-        Ok(TypedValue::bigint(i64::MIN)),
+        program[3].evaluate(&[ScalarValue::bigint(i64::MIN), ScalarValue::unsigned(u64::MAX)]),
+        Ok(ScalarValue::bigint(i64::MIN)),
     );
     assert_eq!(
-        program[4].evaluate(&[TypedValue::unsigned(11), TypedValue::bigint(i64::MIN)]),
-        Ok(TypedValue::unsigned(11)),
+        program[4].evaluate(&[ScalarValue::unsigned(11), ScalarValue::bigint(i64::MIN)]),
+        Ok(ScalarValue::unsigned(11)),
     );
     assert_eq!(
-        program[5].evaluate(&[TypedValue::unsigned(u64::MAX - 1), TypedValue::unsigned(u64::MAX)]),
-        Ok(TypedValue::bigint(-1)),
+        program[5].evaluate(&[ScalarValue::unsigned(u64::MAX - 1), ScalarValue::unsigned(u64::MAX)]),
+        Ok(ScalarValue::bigint(-1)),
     );
 }
 
@@ -213,7 +213,7 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let text_type = TextCollation::Utf8mb4GeneralCi;
     let definition = |kind, labels: &[&[u8]]| {
-        (if kind == sql_types::LogicalTypeId::Enum {
+        (if kind == types::LogicalTypeId::Enum {
             LogicalType::enumeration
         } else {
             LogicalType::set
@@ -223,16 +223,16 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
         )
         .unwrap()
     };
-    let enumeration = definition(sql_types::LogicalTypeId::Enum, &[b"z", b"a", b"3", b""]);
-    let set = definition(sql_types::LogicalTypeId::Set, &[b"z", b"a", b"b", b""]);
+    let enumeration = definition(types::LogicalTypeId::Enum, &[b"z", b"a", b"3", b""]);
+    let set = definition(types::LogicalTypeId::Set, &[b"z", b"a", b"b", b""]);
     let enum_type = enumeration.clone();
     let set_type = set.clone();
     let varchar = LogicalType::varchar(32, text_type);
-    let text = |bytes| ScalarView::try_bytes(&varchar, bytes).unwrap();
+    let text = |bytes| ScalarValueView::try_bytes(&varchar, bytes).unwrap();
     for (input, expected) in [
-        (&b"Z  "[..], TypedValue::enumeration(&enum_type, 1).unwrap()),
-        (&b"2"[..], TypedValue::enumeration(&enum_type, 2).unwrap()),
-        (&b""[..], TypedValue::enumeration(&enum_type, 4).unwrap()),
+        (&b"Z  "[..], ScalarValue::enumeration(&enum_type, 1).unwrap()),
+        (&b"2"[..], ScalarValue::enumeration(&enum_type, 2).unwrap()),
+        (&b""[..], ScalarValue::enumeration(&enum_type, 4).unwrap()),
     ] {
         assert_eq!(
             crate::enumset::cast(&enum_type, text(input), OverflowPolicy::Error),
@@ -245,7 +245,7 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     );
     assert_eq!(
         crate::enumset::cast(&set_type, text(b"a,z,invalid"), OverflowPolicy::Clamp),
-        Ok(TypedValue::set(&set_type, 3).unwrap())
+        Ok(ScalarValue::set(&set_type, 3).unwrap())
     );
     assert_eq!(
         crate::enumset::cast(&set_type, text(b"a,z,invalid"), OverflowPolicy::Error),
@@ -253,26 +253,26 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     );
     assert_eq!(
         crate::enumset::cast(&set_type, text(b"a ,z"), OverflowPolicy::Clamp),
-        Ok(TypedValue::set(&set_type, 1).unwrap())
+        Ok(ScalarValue::set(&set_type, 1).unwrap())
     );
     assert_eq!(
         crate::enumset::cast(&set_type, text(b"9"), OverflowPolicy::Error),
-        Ok(TypedValue::set(&set_type, 9).unwrap())
+        Ok(ScalarValue::set(&set_type, 9).unwrap())
     );
     assert_eq!(
         crate::enumset::to_text(
             &set,
-            TypedValue::set(&set_type, 9).unwrap().view(),
+            ScalarValue::set(&set_type, 9).unwrap().view(),
             text_type
         ),
-        Ok(TypedValue::text(Arc::from(&b"z,"[..]), text_type))
+        Ok(ScalarValue::text(Arc::from(&b"z,"[..]), text_type))
     );
 }
 
 #[test]
 fn logical_nodes_preserve_nulls_and_short_circuit() {
     let program = prepare_expressions(vec![
-        Node::Constant(TypedValue::NULL),
+        Node::Constant(ScalarValue::NULL),
         signed(0),
         signed(1),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 1),
@@ -301,15 +301,15 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
     .unwrap();
 
     for (root, expected) in [
-        (4, Ok(TypedValue::bigint(0))),
-        (5, Ok(TypedValue::bigint(1))),
-        (6, Ok(TypedValue::NULL)),
-        (7, Ok(TypedValue::NULL)),
+        (4, Ok(ScalarValue::bigint(0))),
+        (5, Ok(ScalarValue::bigint(1))),
+        (6, Ok(ScalarValue::NULL)),
+        (7, Ok(ScalarValue::NULL)),
         (8, Err(Error::DivisionByZero)),
-        (9, Ok(TypedValue::NULL)),
-        (10, Ok(TypedValue::bigint(1))),
-        (11, Ok(TypedValue::bigint(0))),
-        (12, Ok(TypedValue::bigint(1))),
+        (9, Ok(ScalarValue::NULL)),
+        (10, Ok(ScalarValue::bigint(1))),
+        (11, Ok(ScalarValue::bigint(0))),
+        (12, Ok(ScalarValue::bigint(1))),
     ] {
         assert_eq!(program[root].evaluate(&[]), expected, "root {root}");
     }
@@ -319,8 +319,8 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextCollation::Utf8mb4GeneralCi;
     let program = prepare_expressions(vec![
-        Node::Constant(TypedValue::NULL),
-        Node::Constant(TypedValue::text(Arc::from("首".as_bytes()), text_type)),
+        Node::Constant(ScalarValue::NULL),
+        Node::Constant(ScalarValue::text(Arc::from("首".as_bytes()), text_type)),
         signed(-42),
         Node::ToUtf8Text { input: 2, target: text_type },
         Node::Concat {
@@ -339,10 +339,10 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
         },
     ])
     .unwrap();
-    assert_eq!(program[5].evaluate(&[]), Ok(TypedValue::bigint(6)));
+    assert_eq!(program[5].evaluate(&[]), Ok(ScalarValue::bigint(6)));
     assert_eq!(
         program[8].evaluate(&[]),
-        Ok(TypedValue::text(Arc::from("首".as_bytes()), text_type)),
+        Ok(ScalarValue::text(Arc::from("首".as_bytes()), text_type)),
     );
     assert_eq!(program[9].evaluate(&[]), Err(Error::StringTooLong));
 }
@@ -363,19 +363,19 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
     .unwrap();
 
     assert_eq!(
-        program[4].evaluate(&[TypedValue::bigint(7)]),
-        Ok(TypedValue::bigint(6))
+        program[4].evaluate(&[ScalarValue::bigint(7)]),
+        Ok(ScalarValue::bigint(6))
     );
-    assert_eq!(program[4].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
+    assert_eq!(program[4].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
     assert_eq!(
-        program[4].evaluate(&[TypedValue::bigint(i64::MIN)]),
+        program[4].evaluate(&[ScalarValue::bigint(i64::MIN)]),
         Err(Error::Overflow {
             operation: IntegerOperation::Add,
             left: i64::MIN,
             right: -1
         })
     );
-    assert_eq!(program[5].evaluate(&[]), Ok(TypedValue::NULL));
+    assert_eq!(program[5].evaluate(&[]), Ok(ScalarValue::NULL));
     assert_eq!(
         program[6].evaluate(&[]),
         Err(Error::Overflow {
@@ -384,24 +384,24 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
             right: -1
         })
     );
-    assert_eq!(program[7].evaluate(&[]), Ok(TypedValue::bigint(0)));
+    assert_eq!(program[7].evaluate(&[]), Ok(ScalarValue::bigint(0)));
     assert_eq!(program[8].evaluate(&[]), Err(Error::DivisionByZero));
 }
 
 #[test]
 fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
     assert_eq!(
-        TypedValue::bit_value(9, 0x101)
+        ScalarValue::bit_value(9, 0x101)
             .unwrap()
             .view()
-            .compare(TypedValue::bit_value(9, 1).unwrap().view()),
+            .compare(ScalarValue::bit_value(9, 1).unwrap().view()),
         Ok(Ordering::Greater)
     );
     let program = prepare_expressions(vec![
         signed(-1),
         signed(i64::MAX),
-        Node::Constant(TypedValue::unsigned(u64::MAX)),
-        Node::Constant(TypedValue::unsigned(i64::MAX as u64)),
+        Node::Constant(ScalarValue::unsigned(u64::MAX)),
+        Node::Constant(ScalarValue::unsigned(i64::MAX as u64)),
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 2),
@@ -410,18 +410,18 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
     ])
     .unwrap();
     let bytes = [
-        TypedValue::binary(Arc::from([0, 255])),
-        TypedValue::binary(Arc::from([1, 0])),
+        ScalarValue::binary(Arc::from([0, 255])),
+        ScalarValue::binary(Arc::from([1, 0])),
     ];
 
-    assert_eq!(program[6].evaluate(&[]), Ok(TypedValue::bigint(1)));
-    assert_eq!(program[7].evaluate(&[]), Ok(TypedValue::bigint(1)));
-    assert_eq!(program[8].evaluate(&bytes), Ok(TypedValue::bigint(1)));
+    assert_eq!(program[6].evaluate(&[]), Ok(ScalarValue::bigint(1)));
+    assert_eq!(program[7].evaluate(&[]), Ok(ScalarValue::bigint(1)));
+    assert_eq!(program[8].evaluate(&bytes), Ok(ScalarValue::bigint(1)));
 }
 
 #[test]
 fn physical_expressions_limit_depth_and_evaluation_work() {
-    let mut root = PhysicalExpr::constant(TypedValue::bigint(0));
+    let mut root = PhysicalExpr::constant(ScalarValue::bigint(0));
     for _ in 1..MAX_DEPTH {
         root = PhysicalExpr::try_new(PhysicalExprKind::Not(root)).unwrap();
     }
@@ -430,7 +430,7 @@ fn physical_expressions_limit_depth_and_evaluation_work() {
         Err(Error::ProgramLimit)
     ));
 
-    let mut shared = PhysicalExpr::constant(TypedValue::bigint(1));
+    let mut shared = PhysicalExpr::constant(ScalarValue::bigint(1));
     for _ in 0..15 {
         shared = PhysicalExpr::try_new(PhysicalExprKind::Binary(
             BinaryOp::AddSigned, shared.clone(), shared,
@@ -455,10 +455,10 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
     .unwrap();
     assert_eq!(
         program[2].evaluate(&[
-            TypedValue::decimal(left).unwrap(),
-            TypedValue::unsigned(u64::MAX)
+            ScalarValue::decimal(left).unwrap(),
+            ScalarValue::unsigned(u64::MAX)
         ]),
-        Ok(TypedValue::decimal_with_type(
+        Ok(ScalarValue::decimal_with_type(
             &result_type,
             Decimal::from_sql_text(b"18446744073709551615.2345").unwrap()
         )
@@ -485,7 +485,7 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
         Node::assignment(2, &destination, OverflowPolicy::Error).unwrap(),
     ])
     .unwrap();
-    let value = |text: &[u8]| TypedValue::decimal(Decimal::from_sql_text(text).unwrap()).unwrap();
+    let value = |text: &[u8]| ScalarValue::decimal(Decimal::from_sql_text(text).unwrap()).unwrap();
     let input = [value(b"-1.00"), value(b"6.00")];
     assert_eq!(
         program[2].evaluate(&input),
@@ -498,8 +498,8 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
         Ok(value(b"-0.1667").with_type(&destination).unwrap())
     );
     assert_eq!(
-        program[2].evaluate(&[value(b"1.00"), TypedValue::bigint(0)]),
-        Ok(TypedValue::NULL)
+        program[2].evaluate(&[value(b"1.00"), ScalarValue::bigint(0)]),
+        Ok(ScalarValue::NULL)
     );
 }
 
@@ -515,7 +515,7 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
-        Node::Constant(TypedValue::decimal(sum.clone()).unwrap()),
+        Node::Constant(ScalarValue::decimal(sum.clone()).unwrap()),
         Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide.clone()), 0, 1),
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 3, 2),
         Node::Binary(
@@ -526,26 +526,26 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     ])
     .unwrap();
     let inputs = [
-        TypedValue::decimal(left).unwrap(),
-        TypedValue::decimal(addend).unwrap(),
+        ScalarValue::decimal(left).unwrap(),
+        ScalarValue::decimal(addend).unwrap(),
     ];
 
     assert_eq!(
         program[3].evaluate(&inputs),
-        Ok(TypedValue::decimal_with_type(&wide, sum).unwrap())
+        Ok(ScalarValue::decimal_with_type(&wide, sum).unwrap())
     );
-    assert_eq!(program[4].evaluate(&inputs), Ok(TypedValue::bigint(1)));
+    assert_eq!(program[4].evaluate(&inputs), Ok(ScalarValue::bigint(1)));
 
     let one = Decimal::parse_literal(b"1.00", &wide).unwrap();
     let negative_two =
         Decimal::parse_literal(b"-2.0", &LogicalType::decimal(65, 1).unwrap()).unwrap();
     assert_eq!(
         program[5].evaluate(&[
-            TypedValue::decimal(one).unwrap(),
-            TypedValue::decimal(negative_two).unwrap()
+            ScalarValue::decimal(one).unwrap(),
+            ScalarValue::decimal(negative_two).unwrap()
         ]),
         Ok(
-            TypedValue::decimal_with_type(&unit, Decimal::parse_literal(b"-1", &unit).unwrap())
+            ScalarValue::decimal_with_type(&unit, Decimal::parse_literal(b"-1", &unit).unwrap())
                 .unwrap()
         )
     );
@@ -566,13 +566,13 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
         .is_zero());
     assert_eq!(
         LogicalType::decimal(65, 31),
-        Err(sql_types::DecimalDeclarationError::ScaleTooLarge)
+        Err(types::DecimalDeclarationError::ScaleTooLarge)
     );
 }
 
 #[test]
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
-    let width = sql_types::LogicalTypeId::I8;
+    let width = types::LogicalTypeId::I8;
     let target = width;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
@@ -589,40 +589,40 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     ])
     .unwrap();
     assert_eq!(
-        program[1].evaluate(&[TypedValue::bigint(127)]),
-        Ok(TypedValue::bigint(127))
+        program[1].evaluate(&[ScalarValue::bigint(127)]),
+        Ok(ScalarValue::bigint(127))
     );
     assert_eq!(
-        program[1].evaluate(&[TypedValue::bigint(128)]),
+        program[1].evaluate(&[ScalarValue::bigint(128)]),
         Err(Error::SignedOutOfRange { width, value: 128 })
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::bigint(128)]),
-        Ok(TypedValue::bigint(127))
+        program[2].evaluate(&[ScalarValue::bigint(128)]),
+        Ok(ScalarValue::bigint(127))
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::bigint(-129)]),
-        Ok(TypedValue::bigint(-128))
+        program[2].evaluate(&[ScalarValue::bigint(-129)]),
+        Ok(ScalarValue::bigint(-128))
     );
-    assert_eq!(program[2].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
+    assert_eq!(program[2].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 #[test]
 fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
-    let width = sql_types::LogicalTypeId::U24;
+    let width = types::LogicalTypeId::U24;
     let narrow = width;
-    let full_range = TypedValue::unsigned(u64::MAX);
+    let full_range = ScalarValue::unsigned(u64::MAX);
     assert_eq!(
         cast_integer(narrow, &full_range, OverflowPolicy::Error),
         Err(Error::UnsignedOutOfRange { width, value: u64::MAX })
     );
     assert_eq!(
         cast_integer(narrow, &full_range, OverflowPolicy::Clamp),
-        Ok(TypedValue::unsigned(16_777_215))
+        Ok(ScalarValue::unsigned(16_777_215))
     );
     assert_eq!(
         cast_integer(
-            sql_types::LogicalTypeId::U64,
+            types::LogicalTypeId::U64,
             &full_range,
             OverflowPolicy::Error
         ),
@@ -632,25 +632,25 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
 
 #[test]
 fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
-    let signed = sql_types::LogicalTypeId::I8;
-    let unsigned = sql_types::LogicalTypeId::U64;
+    let signed = types::LogicalTypeId::I8;
+    let unsigned = types::LogicalTypeId::U64;
     let decimal =
-        |text: &str| TypedValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
+        |text: &str| ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
     let strict = OverflowPolicy::Error;
     let loose = OverflowPolicy::Clamp;
 
     assert_eq!(
         cast_integer(signed, &decimal("-2.5"), strict),
-        Ok(TypedValue::bigint(-3))
+        Ok(ScalarValue::bigint(-3))
     );
     assert_eq!(
         cast_integer(signed, &decimal("127.49"), strict),
-        Ok(TypedValue::bigint(127))
+        Ok(ScalarValue::bigint(127))
     );
     assert_eq!(
         cast_integer(signed, &decimal("127.5"), strict),
         Err(Error::SignedOutOfRange {
-            width: sql_types::LogicalTypeId::I8,
+            width: types::LogicalTypeId::I8,
             value: 128
         }),
     );
@@ -660,19 +660,19 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
     );
     assert_eq!(
         cast_integer(unsigned, &decimal("-0.4"), loose),
-        Ok(TypedValue::unsigned(0))
+        Ok(ScalarValue::unsigned(0))
     );
     assert_eq!(
-        cast_integer(unsigned, &TypedValue::bigint(-1), strict),
+        cast_integer(unsigned, &ScalarValue::bigint(-1), strict),
         Err(Error::IntegerDomainOutOfRange)
     );
     assert_eq!(
-        cast_integer(signed, &TypedValue::unsigned(200), loose),
-        Ok(TypedValue::bigint(127))
+        cast_integer(signed, &ScalarValue::unsigned(200), loose),
+        Ok(ScalarValue::bigint(127))
     );
     assert_eq!(
         cast_integer(unsigned, &decimal("18446744073709551615.49"), strict),
-        Ok(TypedValue::unsigned(u64::MAX)),
+        Ok(ScalarValue::unsigned(u64::MAX)),
     );
     assert_eq!(
         cast_integer(unsigned, &decimal("18446744073709551615.5"), strict),
@@ -680,7 +680,7 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
     );
     assert_eq!(
         cast_integer(unsigned, &decimal("9999999999999999999999999999999999999999"), loose),
-        Ok(TypedValue::unsigned(u64::MAX)),
+        Ok(ScalarValue::unsigned(u64::MAX)),
     );
 }
 
@@ -693,32 +693,32 @@ fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
     let default_width = LogicalType::declare_bit(0).unwrap().bit_width().unwrap();
     assert_eq!(LogicalType::declare_bit(65), None);
     assert_eq!(
-        cast_bit(full, &TypedValue::bigint(-1), strict),
-        Ok(TypedValue::bit_value(full, u64::MAX).unwrap())
+        cast_bit(full, &ScalarValue::bigint(-1), strict),
+        Ok(ScalarValue::bit_value(full, u64::MAX).unwrap())
     );
     assert_eq!(
-        cast_bit(narrow, &TypedValue::bigint(-1), strict),
+        cast_bit(narrow, &ScalarValue::bigint(-1), strict),
         Err(Error::ValueTooLong)
     );
     assert_eq!(
-        cast_bit(narrow, &TypedValue::bigint(-1), loose),
-        Ok(TypedValue::bit_value(narrow, 511).unwrap())
+        cast_bit(narrow, &ScalarValue::bigint(-1), loose),
+        Ok(ScalarValue::bit_value(narrow, 511).unwrap())
     );
     assert_eq!(
-        cast_bit(default_width, &TypedValue::unsigned(2), strict),
+        cast_bit(default_width, &ScalarValue::unsigned(2), strict),
         Err(Error::ValueTooLong)
     );
     assert_eq!(
-        cast_bit(narrow, &TypedValue::binary(Arc::from([1, 1])), strict),
-        Ok(TypedValue::bit_value(narrow, 257).unwrap())
+        cast_bit(narrow, &ScalarValue::binary(Arc::from([1, 1])), strict),
+        Ok(ScalarValue::bit_value(narrow, 257).unwrap())
     );
     assert_eq!(
         cast_integer(
-            sql_types::LogicalTypeId::I64,
-            &TypedValue::bit_value(full, u64::MAX).unwrap(),
+            types::LogicalTypeId::I64,
+            &ScalarValue::bit_value(full, u64::MAX).unwrap(),
             strict
         ),
-        Ok(TypedValue::bigint(-1)),
+        Ok(ScalarValue::bigint(-1)),
     );
 }
 
@@ -726,14 +726,14 @@ fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
 fn bit_division_retains_the_out_of_range_condition_for_negative_quotients() {
     let operation = BinaryOp::BitDivision(DivisionByZero::Null);
     assert_eq!(
-        operation.apply(&TypedValue::unsigned(257), &TypedValue::bigint(-2)),
+        operation.apply(&ScalarValue::unsigned(257), &ScalarValue::bigint(-2)),
         Err(Error::BitDivisionOutOfRange),
     );
     assert_eq!(
-        operation.apply(&TypedValue::bigint(-1), &TypedValue::unsigned(2)),
-        Ok(TypedValue::unsigned(0)),
+        operation.apply(&ScalarValue::bigint(-1), &ScalarValue::unsigned(2)),
+        Ok(ScalarValue::unsigned(0)),
     );
-    assert_eq!(operation.apply(&TypedValue::unsigned(1), &TypedValue::bigint(0)), Ok(TypedValue::NULL));
+    assert_eq!(operation.apply(&ScalarValue::unsigned(1), &ScalarValue::bigint(0)), Ok(ScalarValue::NULL));
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
 
 #[test]
 fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
-    let target = LogicalType::declare_floating(sql_types::LogicalTypeId::F32, 5, Some(2)).unwrap();
+    let target = LogicalType::declare_floating(types::LogicalTypeId::F32, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -785,20 +785,20 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
     ])
     .unwrap();
     assert_eq!(
-        program[1].evaluate(&[TypedValue::double(1.125)]),
-        Ok(TypedValue::float(1.12).with_type(&target).unwrap())
+        program[1].evaluate(&[ScalarValue::double(1.125)]),
+        Ok(ScalarValue::float(1.12).with_type(&target).unwrap())
     );
     assert_eq!(
-        program[1].evaluate(&[TypedValue::double(999.990001)]),
-        Ok(TypedValue::float(999.99).with_type(&target).unwrap())
+        program[1].evaluate(&[ScalarValue::double(999.990001)]),
+        Ok(ScalarValue::float(999.99).with_type(&target).unwrap())
     );
     assert_eq!(
-        program[1].evaluate(&[TypedValue::double(1000.0)]),
+        program[1].evaluate(&[ScalarValue::double(1000.0)]),
         Err(Error::FloatOutOfRange)
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::double(-1000.0)]),
-        Ok(TypedValue::float(-999.99).with_type(&target).unwrap())
+        program[2].evaluate(&[ScalarValue::double(-1000.0)]),
+        Ok(ScalarValue::float(-999.99).with_type(&target).unwrap())
     );
 }
 
@@ -813,13 +813,13 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
         Node::assignment(0, &unsigned, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &tiny, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
-    assert_eq!(program[1].evaluate(&[TypedValue::double(-1.5)]), Ok(TypedValue::bigint(-2)));
-    assert_eq!(program[1].evaluate(&[TypedValue::float(2.5)]), Ok(TypedValue::bigint(2)));
-    assert_eq!(program[2].evaluate(&[TypedValue::double(-0.5)]), Ok(TypedValue::unsigned(0)));
-    assert_eq!(program[2].evaluate(&[TypedValue::double(-0.500_000_000_000_000_1)]), Err(Error::FloatOutOfRange));
-    assert_eq!(program[1].evaluate(&[TypedValue::double(9_223_372_036_854_775_808.0)]), Ok(TypedValue::bigint(i64::MAX)));
-    assert_eq!(program[2].evaluate(&[TypedValue::double(18_446_744_073_709_551_616.0)]), Err(Error::FloatOutOfRange));
-    assert_eq!(program[3].evaluate(&[TypedValue::double(127.5)]), Ok(TypedValue::bigint(127)));
+    assert_eq!(program[1].evaluate(&[ScalarValue::double(-1.5)]), Ok(ScalarValue::bigint(-2)));
+    assert_eq!(program[1].evaluate(&[ScalarValue::float(2.5)]), Ok(ScalarValue::bigint(2)));
+    assert_eq!(program[2].evaluate(&[ScalarValue::double(-0.5)]), Ok(ScalarValue::unsigned(0)));
+    assert_eq!(program[2].evaluate(&[ScalarValue::double(-0.500_000_000_000_000_1)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program[1].evaluate(&[ScalarValue::double(9_223_372_036_854_775_808.0)]), Ok(ScalarValue::bigint(i64::MAX)));
+    assert_eq!(program[2].evaluate(&[ScalarValue::double(18_446_744_073_709_551_616.0)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program[3].evaluate(&[ScalarValue::double(127.5)]), Ok(ScalarValue::bigint(127)));
 }
 
 #[test]
@@ -841,34 +841,34 @@ fn set_mask_to_signed_bigint_checks_the_rounded_double() {
     .unwrap();
     let high = 1_u64 << 63;
     for (input, expected) in [
-        (TypedValue::NULL, TypedValue::NULL),
+        (ScalarValue::NULL, ScalarValue::NULL),
         (
-            TypedValue::set(&set_type, high - 1024).unwrap(),
-            TypedValue::bigint(i64::MAX - 1023),
+            ScalarValue::set(&set_type, high - 1024).unwrap(),
+            ScalarValue::bigint(i64::MAX - 1023),
         ),
         (
-            TypedValue::set(&set_type, high - 1).unwrap(),
-            TypedValue::bigint(i64::MAX),
+            ScalarValue::set(&set_type, high - 1).unwrap(),
+            ScalarValue::bigint(i64::MAX),
         ),
         (
-            TypedValue::set(&set_type, high).unwrap(),
-            TypedValue::bigint(i64::MAX),
+            ScalarValue::set(&set_type, high).unwrap(),
+            ScalarValue::bigint(i64::MAX),
         ),
         (
-            TypedValue::set(&set_type, high + 1).unwrap(),
-            TypedValue::bigint(i64::MAX),
+            ScalarValue::set(&set_type, high + 1).unwrap(),
+            ScalarValue::bigint(i64::MAX),
         ),
     ] {
         assert_eq!(program[2].evaluate(&[input]), Ok(expected));
     }
     for mask in [high + 4096, u64::MAX] {
         assert_eq!(
-            program[2].evaluate(&[TypedValue::set(&set_type, mask).unwrap()]),
+            program[2].evaluate(&[ScalarValue::set(&set_type, mask).unwrap()]),
             Err(Error::FloatOutOfRange)
         );
         assert_eq!(
-            program[3].evaluate(&[TypedValue::set(&set_type, mask).unwrap()]),
-            Ok(TypedValue::bigint(i64::MAX))
+            program[3].evaluate(&[ScalarValue::set(&set_type, mask).unwrap()]),
+            Ok(ScalarValue::bigint(i64::MAX))
         );
     }
 }
@@ -898,16 +898,16 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
         },
     ]).unwrap();
     let mut values = [
-        TypedValue::bigint(9_007_199_254_740_993),
-        TypedValue::double(0.0),
-        TypedValue::bigint(9_007_199_254_740_992),
+        ScalarValue::bigint(9_007_199_254_740_993),
+        ScalarValue::double(0.0),
+        ScalarValue::bigint(9_007_199_254_740_992),
     ];
-    assert_eq!(program[6].evaluate(&values), Ok(TypedValue::bigint(0)));
-    assert_eq!(program[7].evaluate(&values), Ok(TypedValue::bigint(0)));
+    assert_eq!(program[6].evaluate(&values), Ok(ScalarValue::bigint(0)));
+    assert_eq!(program[7].evaluate(&values), Ok(ScalarValue::bigint(0)));
 
-    values[1] = TypedValue::double(9_007_199_254_740_992.0);
-    assert_eq!(program[6].evaluate(&values), Ok(TypedValue::bigint(1)));
-    assert_eq!(program[7].evaluate(&values), Ok(TypedValue::bigint(1)));
+    values[1] = ScalarValue::double(9_007_199_254_740_992.0);
+    assert_eq!(program[6].evaluate(&values), Ok(ScalarValue::bigint(1)));
+    assert_eq!(program[7].evaluate(&values), Ok(ScalarValue::bigint(1)));
 }
 
 #[test]
@@ -920,8 +920,8 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     ])
     .unwrap();
     let input =
-        |text: &str| TypedValue::text(Arc::from(text.as_bytes()), TextCollation::Utf8mb4UnicodeCi);
-    let narrowed = TypedValue::from_bytes(&target, "中😀".as_bytes()).unwrap();
+        |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::Utf8mb4UnicodeCi);
+    let narrowed = ScalarValue::from_bytes(&target, "中😀".as_bytes()).unwrap();
     assert_eq!(program[1].evaluate(&[input("中😀")]), Ok(narrowed.clone()));
     assert_eq!(
         program[1].evaluate(&[input("中😀  ")]),
@@ -933,15 +933,15 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     );
     assert_eq!(program[2].evaluate(&[input("中😀é")]), Ok(narrowed));
     assert_eq!(
-        program[1].evaluate(&[TypedValue::NULL]),
-        Ok(TypedValue::NULL)
+        program[1].evaluate(&[ScalarValue::NULL]),
+        Ok(ScalarValue::NULL)
     );
 }
 
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextCollation::Utf8mb4Bin;
-    let target = LogicalType::text(sql_types::LogicalTypeId::TinyText, text).unwrap();
+    let target = LogicalType::text(types::LogicalTypeId::TinyText, text).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -949,27 +949,27 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     ])
     .unwrap();
     let prefix = "x".repeat(254);
-    let input = TypedValue::text(Arc::from(format!("{prefix}é").into_bytes()), text);
+    let input = ScalarValue::text(Arc::from(format!("{prefix}é").into_bytes()), text);
     assert_eq!(
         program[1].evaluate(std::slice::from_ref(&input)),
         Err(Error::ValueTooLong)
     );
     assert_eq!(
         program[2].evaluate(&[input]),
-        Ok(TypedValue::from_bytes(&target, prefix.as_bytes()).unwrap())
+        Ok(ScalarValue::from_bytes(&target, prefix.as_bytes()).unwrap())
     );
     let at_limit = "x".repeat(255);
-    let extra_space = TypedValue::text(Arc::from(format!("{at_limit} ").into_bytes()), text);
+    let extra_space = ScalarValue::text(Arc::from(format!("{at_limit} ").into_bytes()), text);
     assert_eq!(
         program[1].evaluate(&[extra_space]),
-        Ok(TypedValue::from_bytes(&target, at_limit.as_bytes()).unwrap()),
+        Ok(ScalarValue::from_bytes(&target, at_limit.as_bytes()).unwrap()),
     );
-    assert_eq!(program[1].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
-    let target = LogicalType::blob(sql_types::LogicalTypeId::TinyBlob).unwrap();
+    let target = LogicalType::blob(types::LogicalTypeId::TinyBlob).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -977,10 +977,10 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     ]).unwrap();
     let mut bytes = vec![0; 254];
     bytes.extend([0xc3, 0xff]);
-    let input = TypedValue::binary(Arc::from(bytes.as_slice()));
+    let input = ScalarValue::binary(Arc::from(bytes.as_slice()));
     assert_eq!(program[1].evaluate(std::slice::from_ref(&input)), Err(Error::ValueTooLong));
-    assert_eq!(program[2].evaluate(&[input]), Ok(TypedValue::binary(Arc::from(&bytes[..255]))));
-    assert_eq!(program[1].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
+    assert_eq!(program[2].evaluate(&[input]), Ok(ScalarValue::binary(Arc::from(&bytes[..255]))));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 #[test]
@@ -990,12 +990,12 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
         Node::assignment(0, &LogicalType::JSON, OverflowPolicy::Error).unwrap(),
         Node::IsNull(1),
     ]).unwrap();
-    let json_null = TypedValue::json(Arc::from([0, 0]));
+    let json_null = ScalarValue::json(Arc::from([0, 0]));
     let input = std::slice::from_ref(&json_null);
     assert_eq!(program[1].evaluate(input), Ok(json_null.clone()));
-    assert_eq!(program[2].evaluate(input), Ok(TypedValue::bigint(0)));
-    assert_eq!(program[2].evaluate(&[TypedValue::NULL]), Ok(TypedValue::bigint(1)));
-    assert_eq!(program[1].evaluate(&[TypedValue::bigint(0)]), Err(Error::TypeMismatch));
+    assert_eq!(program[2].evaluate(input), Ok(ScalarValue::bigint(0)));
+    assert_eq!(program[2].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::bigint(1)));
+    assert_eq!(program[1].evaluate(&[ScalarValue::bigint(0)]), Err(Error::TypeMismatch));
 }
 
 #[test]
@@ -1009,10 +1009,10 @@ fn geometry_assignment_preserves_srid_and_wkb() {
     bytes.extend(1_f64.to_le_bytes());
     bytes.extend(2_f64.to_le_bytes());
     let bytes = Arc::<[u8]>::from(bytes);
-    let shape = TypedValue::geometry(bytes.clone());
+    let shape = ScalarValue::geometry(bytes.clone());
     assert_eq!(program[1].evaluate(std::slice::from_ref(&shape)), Ok(shape.clone()));
-    assert_eq!(program[1].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
-    assert_eq!(program[1].evaluate(&[TypedValue::binary(bytes)]), Err(Error::TypeMismatch));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
+    assert_eq!(program[1].evaluate(&[ScalarValue::binary(bytes)]), Err(Error::TypeMismatch));
 }
 
 #[test]
@@ -1024,14 +1024,14 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ])
     .unwrap();
-    let source = TypedValue::binary(Arc::from("😀".as_bytes()));
+    let source = ScalarValue::binary(Arc::from("😀".as_bytes()));
     assert_eq!(program[1].evaluate(&[source.clone()]), Err(Error::ValueTooLong));
-    assert_eq!(program[2].evaluate(&[source]), Ok(TypedValue::binary(Arc::from(&[0xf0, 0x9f][..]))));
+    assert_eq!(program[2].evaluate(&[source]), Ok(ScalarValue::binary(Arc::from(&[0xf0, 0x9f][..]))));
     assert_eq!(
-        program[1].evaluate(&[TypedValue::binary(Arc::from(&b"a  "[..]))]),
+        program[1].evaluate(&[ScalarValue::binary(Arc::from(&b"a  "[..]))]),
         Err(Error::ValueTooLong),
     );
-    assert_eq!(program[1].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 #[test]
@@ -1049,7 +1049,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     ])
     .unwrap();
     let value =
-        |source: &str| TypedValue::text(Arc::from(source.as_bytes()), target.collation().unwrap());
+        |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap());
     assert_eq!(
         program[1].evaluate(&[value("中")]),
         Ok(value("中").with_type(&target).unwrap())
@@ -1071,8 +1071,8 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
         Err(Error::ValueTooLong)
     );
     assert_eq!(
-        program[2].evaluate(&[TypedValue::NULL]),
-        Ok(TypedValue::NULL)
+        program[2].evaluate(&[ScalarValue::NULL]),
+        Ok(ScalarValue::NULL)
     );
 }
 
@@ -1082,8 +1082,8 @@ mod rows {
 
     use crate::{BinaryOp};
 
-    use crate::{ColumnDesc, Row, RowAccess, RowLayout, LogicalType, TypedValue, ScalarView};
-    use row_data::Error;
+    use crate::{ColumnDesc, Row, RowAccess, RowLayout, LogicalType, ScalarValue, ScalarValueView};
+    use values::Error;
 
     struct BorrowedRow<'row> {
         row: &'row Row,
@@ -1095,7 +1095,7 @@ mod rows {
             self.row.column_count()
         }
 
-        fn value(&self, slot: usize) -> Result<ScalarView<'_>, Error> {
+        fn value(&self, slot: usize) -> Result<ScalarValueView<'_>, Error> {
             let mut reads = self.reads.get();
             *reads.get_mut(slot).ok_or(Error::MissingInput)? += 1;
             self.reads.set(reads);
@@ -1118,12 +1118,12 @@ mod rows {
         let payload = vec![b'x'; 32768];
         let mut row = Row::new(
             &layout,
-            vec![TypedValue::bigint(7), TypedValue::binary(payload.into())],
+            vec![ScalarValue::bigint(7), ScalarValue::binary(payload.into())],
         )
         .unwrap();
         let expr = prepare_expressions(vec![
             Node::Input(crate::InputSlot(0)),
-            Node::Constant(TypedValue::bigint(1)),
+            Node::Constant(ScalarValue::bigint(1)),
             Node::Binary(BinaryOp::AddSigned, 0, 1),
             Node::Input(crate::InputSlot(1)),
         ])
@@ -1133,17 +1133,17 @@ mod rows {
             row: &row,
             reads: &reads,
         };
-        assert_eq!(expr[2].evaluate_row(&borrowed), Ok(TypedValue::bigint(8)));
+        assert_eq!(expr[2].evaluate_row(&borrowed), Ok(ScalarValue::bigint(8)));
         assert_eq!(reads.get(), [1, 0]);
-        assert_eq!(expr[2].evaluate_row(&row), Ok(TypedValue::bigint(8)));
+        assert_eq!(expr[2].evaluate_row(&row), Ok(ScalarValue::bigint(8)));
         assert_eq!(expr[3].evaluate_row(&borrowed), Ok(row.values()[1].clone()));
         assert_eq!(reads.get(), [1, 1]);
 
-        row.set(0, TypedValue::NULL).unwrap();
-        assert_eq!(expr[2].evaluate_row(&row), Ok(TypedValue::NULL));
+        row.set(0, ScalarValue::NULL).unwrap();
+        assert_eq!(expr[2].evaluate_row(&row), Ok(ScalarValue::NULL));
         assert_eq!(row.value(2), Err(Error::MissingInput));
         assert!(matches!(
-            Row::new(&layout, vec![TypedValue::NULL]),
+            Row::new(&layout, vec![ScalarValue::NULL]),
             Err(Error::InvalidRow)
         ));
     }
@@ -1158,7 +1158,7 @@ fn set_labels_fit_the_mask_without_aliasing() {
     };
     let domain = |n| LogicalType::set(labels(n), TextCollation::DEFAULT);
     let parse = |t: &LogicalType, s: &[u8]| {
-        let value = TypedValue::text(s.into(), TextCollation::DEFAULT);
+        let value = ScalarValue::text(s.into(), TextCollation::DEFAULT);
         crate::enumset::cast(t, value.view(), OverflowPolicy::Error).unwrap()
     };
     assert!(domain(0).is_none());
@@ -1166,7 +1166,7 @@ fn set_labels_fit_the_mask_without_aliasing() {
         let target = domain(count).unwrap();
         assert_eq!(
             parse(&target, label),
-            TypedValue::set(&target, bit).unwrap()
+            ScalarValue::set(&target, bit).unwrap()
         );
     }
     assert!(domain(65).is_none());
@@ -1181,11 +1181,11 @@ fn enum_cast_resolves_the_source_label_in_the_target_domain() {
     let source = labels(b"z", b"a");
     let target = labels(b"a", b"z");
     for (input, expected) in [(0, 0), (1, 2), (2, 1)] {
-        let value = TypedValue::enumeration(&source, input).unwrap();
+        let value = ScalarValue::enumeration(&source, input).unwrap();
         let converted = crate::enumset::cast(&target, value.view(), OverflowPolicy::Error).unwrap();
         assert_eq!(
             converted,
-            TypedValue::enumeration(&target, expected).unwrap()
+            ScalarValue::enumeration(&target, expected).unwrap()
         );
     }
 }

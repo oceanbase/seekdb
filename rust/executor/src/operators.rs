@@ -17,13 +17,13 @@ use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
 use crate::plan::SortKey;
-use row_data::{NullOrder, TypedValue, ScalarView};
+use values::{NullOrder, ScalarValue, ScalarValueView};
 use scalar::Error;
 
 use crate::{BatchSource, MemoryLimit, memory::{MemoryBudget, Reservation}};
 use crate::spill::{SortRow, Spill, SpillBudget};
 
-type SortValues = Vec<TypedValue>;
+type SortValues = Vec<ScalarValue>;
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
 fn compare(left: &SortValues, right: &SortValues, keys: &[SortKey]) -> Result<Ordering, Error> {
@@ -39,8 +39,8 @@ fn compare(left: &SortValues, right: &SortValues, keys: &[SortKey]) -> Result<Or
         if order != Ordering::Equal {
             return Ok(
                 if key.descending
-                    && !matches!(left, ScalarView::Null(_))
-                    && !matches!(right, ScalarView::Null(_))
+                    && !matches!(left, ScalarValueView::Null(_))
+                    && !matches!(right, ScalarValueView::Null(_))
                 {
                     order.reverse()
                 } else {

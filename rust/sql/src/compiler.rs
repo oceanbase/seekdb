@@ -42,7 +42,7 @@ pub enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,
-    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
+    CollationConflict(charset::TextCollation, charset::TextCollation),
     NoDatabase,
     UnknownColumn,
     DuplicateIndex,

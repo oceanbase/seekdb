@@ -14,7 +14,7 @@
 
 use std::{cell::Cell, mem::size_of};
 
-use row_data::TypedValue;
+use values::ScalarValue;
 
 pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
@@ -67,9 +67,9 @@ impl Drop for Reservation<'_> {
     }
 }
 
-pub(super) fn row_bytes(row: &Vec<TypedValue>) -> usize {
+pub(super) fn row_bytes(row: &Vec<ScalarValue>) -> usize {
     row.iter().fold(
-        row.capacity().saturating_mul(size_of::<TypedValue>()),
+        row.capacity().saturating_mul(size_of::<ScalarValue>()),
         |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
     )
 }

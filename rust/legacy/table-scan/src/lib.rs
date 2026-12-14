@@ -25,18 +25,18 @@ pub enum Cell<'row> {
     Bytes(&'row [u8]),
 }
 
-impl<'row> TryFrom<row_data::ScalarView<'row>> for Cell<'row> {
-    type Error = row_data::Error;
+impl<'row> TryFrom<values::ScalarValueView<'row>> for Cell<'row> {
+    type Error = values::Error;
 
-    fn try_from(value: row_data::ScalarView<'row>) -> Result<Self, Self::Error> {
-        use row_data::ScalarView;
+    fn try_from(value: values::ScalarValueView<'row>) -> Result<Self, Self::Error> {
+        use values::ScalarValueView;
         match value {
-            ScalarView::Null(_) => Ok(Self::Null),
-            ScalarView::Signed { value: integer, .. } => Ok(Self::Signed(integer)),
-            ScalarView::Text { bytes, .. } | ScalarView::Binary { bytes, .. } => {
+            ScalarValueView::Null(_) => Ok(Self::Null),
+            ScalarValueView::Signed { value: integer, .. } => Ok(Self::Signed(integer)),
+            ScalarValueView::Text { bytes, .. } | ScalarValueView::Binary { bytes, .. } => {
                 Ok(Self::Bytes(bytes))
             }
-            _ => Err(row_data::Error::InvalidRow),
+            _ => Err(values::Error::InvalidRow),
         }
     }
 }

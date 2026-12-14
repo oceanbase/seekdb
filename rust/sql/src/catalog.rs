@@ -36,15 +36,16 @@ where
     type Error = E;
 
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
-        let charset = sql_types::CharacterSet::from_sql_name(name)?;
+        let charset = charset::CharacterSet::from_sql_name(name)?;
         Some(charset.default_collation().catalog_id())
     }
 
     fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
-        use sql_types::{TextCollation, column::BINARY_COLLATION};
+        use charset::TextCollation;
+        use charset::compat::BINARY_COLLATION;
 
         if source_collation == BINARY_COLLATION {
-            return name.eq_ignore_ascii_case(sql_types::column::BINARY_COLLATION_NAME.as_bytes())
+            return name.eq_ignore_ascii_case(charset::compat::BINARY_COLLATION_NAME.as_bytes())
                 .then_some(BINARY_COLLATION);
         }
 
