@@ -194,10 +194,10 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
             let value = match pg_type {
                 Type::INT2 => portal
                     .parameter::<i16>(i, &pg_type)?
-                    .map(|n| TypedValue::bigint(n.into())),
+                    .map(TypedValue::smallint),
                 Type::INT4 => portal
                     .parameter::<i32>(i, &pg_type)?
-                    .map(|n| TypedValue::bigint(n.into())),
+                    .map(TypedValue::integer),
                 Type::INT8 => portal
                     .parameter::<i64>(i, &pg_type)?
                     .map(TypedValue::bigint),
@@ -249,8 +249,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                     } else {
                         Some(TypedValue::decimal(
                             sql_decimal::Decimal::from_sql_text(bytes)
-                                .map_err(|_| error("22P02", "invalid numeric parameter"))?
-                                .into(),
+                                .map_err(|_| error("22P02", "invalid numeric parameter"))?,
                         ))
                     }
                 }
@@ -261,13 +260,21 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                     ))
                 }
             };
-            Ok(value.unwrap_or_else(|| {
-                TypedValue::null(
+            let Some(value) = value else {
+                return Ok(TypedValue::null(
                     expected_type
                         .clone()
                         .unwrap_or_else(|| wire_declaration(&pg_type)),
-                )
-            }))
+                ));
+            };
+            // Bind when lossless. Values outside the target range still need
+            // the normal SQL comparison or assignment diagnostics.
+            if let Some(target) = expected_type {
+                if let Ok(bound) = value.clone().with_type(target) {
+                    return Ok(bound);
+                }
+            }
+            Ok(value)
         })
         .collect()
 }

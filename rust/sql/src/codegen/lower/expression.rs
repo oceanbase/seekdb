@@ -414,5 +414,5 @@ fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExp
         literal.bytes.as_ref()
     };
     let value = Decimal::parse_literal(bytes, decimal_type).map_err(scalar::Error::Decimal)?;
-    Ok(PhysicalExprKind::Constant(TypedValue::decimal(value)))
+    Ok(PhysicalExprKind::Constant(TypedValue::decimal_with_type(decimal_type,value).map_err(scalar::Error::from)?))
 }

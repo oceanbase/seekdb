@@ -1549,7 +1549,7 @@ impl PhysicalExpr {
                             .ok_or(Error::TypeMismatch)?;
                         let unit = 10_i64.pow(u32::from(scale));
                         Decimal::from_coefficient((micros / unit).into(), *target)
-                            .map(|value| TypedValue::decimal(value))
+                            .map(TypedValue::decimal)
                             .map_err(Error::Decimal)
                     }
                     None => Ok(TypedValue::bigint(micros / MICROS_PER_SECOND)),
@@ -1753,10 +1753,10 @@ impl PhysicalExpr {
                 };
                 match (input.view(), text_type) {
                     (ScalarView::Binary(bytes, _), None) => {
-                        Ok(TypedValue::binary(Arc::from(substring(&bytes, position, length, false))))
+                        Ok(TypedValue::binary(Arc::from(substring(bytes, position, length, false))))
                     }
                     (ScalarView::Text(bytes, _, _), Some(text_type)) => Ok(TypedValue::text(
-                        Arc::from(substring(&bytes, position, length, true)),
+                        Arc::from(substring(bytes, position, length, true)),
                         *text_type,
                     )),
                     _ => Err(Error::TypeMismatch),
@@ -1852,7 +1852,7 @@ impl PhysicalExpr {
                     ScalarView::Unsigned(value, _) => Arc::from(value.to_string().into_bytes()),
                     ScalarView::Decimal(value, _) => Arc::from(value.as_decimal().to_sql_text().into_bytes()),
                     ScalarView::Text(bytes, _, _) => Arc::from(bytes),
-                    ScalarView::Binary(bytes, _) if convert || std::str::from_utf8(&bytes).is_ok() => Arc::from(bytes),
+                    ScalarView::Binary(bytes, _) if convert || std::str::from_utf8(bytes).is_ok() => Arc::from(bytes),
                     _ => return Err(Error::TypeMismatch),
                 };
                 if convert {
@@ -1941,7 +1941,7 @@ impl PhysicalExpr {
                     ScalarView::Null(_) => None,
                     ScalarView::Float32(_, _) | ScalarView::Float64(_, _) => {
                         return sql_decimal::assign_floating_decimal(value.view().to_double()?, *target, mode)
-                            .map(|decimal| TypedValue::decimal(decimal))
+                            .map(TypedValue::decimal)
                             .map_err(Error::Decimal);
                     }
                     _ => Some(decimal_operand(&value)?),
@@ -1949,7 +1949,7 @@ impl PhysicalExpr {
                 let context = sql_decimal::AssignmentContext { mode, warn_on_truncation: false };
                 let assignment = sql_decimal::assign_decimal(source.as_deref(), *target, context);
                 assignment.value
-                    .map(|value| value.map_or(TypedValue::NULL, |decimal| TypedValue::decimal(decimal)))
+                    .map(|value| value.map_or(TypedValue::NULL, TypedValue::decimal))
                     .map_err(Error::Decimal)
             }
             PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.view(), *overflow),

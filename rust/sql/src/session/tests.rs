@@ -139,3 +139,46 @@ fn index_snapshot_survives_main_wal_recycling() {
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
     assert!(rows == [vec![payload.with_type(&sql_types::LogicalType::blob(sql_types::LobKind::Long)).unwrap()]]);
 }
+
+#[test]
+fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
+    use row_data::I64View;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    Config::install(&path, Default::default()).unwrap();
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE TABLE t(id BIGINT PRIMARY KEY,amount BIGINT,enabled BIGINT)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES(1,10,1),(2,9223372036854775807,0),(3,NULL,1),(4,30,1)").unwrap();
+
+    let mut sizes = Vec::new();
+    session.query(b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1",None,false,|columns,batch|{
+        assert_eq!(columns.len(),3);
+        assert_eq!(batch.column_count(),3);
+        for (index,column) in columns.iter().enumerate(){
+            assert_eq!(batch.column(index).unwrap().logical_type(),&column.descriptor.logical_type);
+        }
+        sizes.push(batch.row_count());
+        if batch.row_count()!=0 {
+            let id=batch.column(0).unwrap();
+            assert!(matches!(id.i64_view(),Some(I64View::Indexed{indices,..}) if indices==[0,2,3]));
+            assert!(matches!(batch.column(2).unwrap().i64_view(),Some(I64View::Constant(Some(100)))));
+            let totals=batch.column(1).unwrap();
+            assert!(matches!(totals.i64_view(),Some(I64View::Dense{validity:Some(_),..})));
+            for (i,(key,total)) in [(1,Some(20)),(3,None),(4,Some(60))].into_iter().enumerate(){
+                assert_eq!(id.read_i64(i),Ok(Some(key)));
+                assert_eq!(totals.read_i64(i),Ok(total));
+            }
+        }
+        Ok(())
+    }).unwrap();
+    assert_eq!(sizes,[3,0]);
+    let mut calls=0;
+    session.query(b"SELECT id,amount FROM t WHERE enabled=9",None,false,|columns,batch|{
+        assert_eq!((columns.len(),batch.column_count(),batch.row_count()),(2,2,0));
+        calls+=1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(calls,1);
+}

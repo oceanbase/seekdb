@@ -110,10 +110,10 @@ pub fn execute_write<W: StatementWriter>(
     }
 }
 
-fn read_images<'a, W: StatementWriter>(
+fn read_images<W: StatementWriter>(
     input: &WriteRows,
     writer: &mut W,
-    storage: &'a W::Storage,
+    storage: &W::Storage,
     parameters: &[TypedValue],
     eval: EvalContext<'_>,
     control: ExecContext<'_>,

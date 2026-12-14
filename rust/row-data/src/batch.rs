@@ -201,6 +201,17 @@ impl Vector {
                 self.index(row)?;
                 Ok(value.clone())
             }
+            ColumnData::Bytes(_, array) => {
+                let index = self.index(row)?;
+                if array.is_null(index) {
+                    Ok(TypedValue::null(self.logical_type.clone()))
+                } else {
+                    Ok(TypedValue::retain_bytes(
+                        &self.logical_type,
+                        array.value(index),
+                    ))
+                }
+            }
             _ => Ok(self.get(row)?.into_owned()),
         }
     }

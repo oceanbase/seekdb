@@ -104,7 +104,7 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
     }
 }
 
-fn simple_predicate(expr: &PhysicalExpr) -> bool {
+pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
     use PhysicalExprKind::*;
     let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
     match expr.kind() {

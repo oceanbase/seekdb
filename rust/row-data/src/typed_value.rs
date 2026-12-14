@@ -93,6 +93,9 @@ impl TypedValue {
     pub const fn null(declaration: LogicalType) -> Self {
         Self(Repr::Null(declaration))
     }
+    pub const fn smallint(n: i16) -> Self {
+        Self(Repr::Signed(IntegerWidth::Bits16, n as i64))
+    }
     pub const fn integer(n: i32) -> Self {
         Self(Repr::Signed(IntegerWidth::Bits32, n as i64))
     }
@@ -280,22 +283,29 @@ impl TypedValue {
 
     pub fn from_bytes(declaration: &LogicalType, bytes: &[u8]) -> Result<Self, Error> {
         Self::validate_bytes(declaration, bytes)?;
-        Ok(ScalarView::from_bytes(declaration, bytes).into_owned())
+        Ok(Self::retain_bytes(declaration, bytes))
+    }
+
+    /// The caller already validated a byte column. Retain its declaration
+    /// directly instead of allocating an equivalent type for every long value.
+    pub(crate) fn retain_bytes(declaration: &LogicalType, bytes: &[u8]) -> Self {
+        if Self::fits_inline(declaration, bytes.len()) {
+            ScalarView::from_bytes(declaration, bytes).into_owned()
+        } else {
+            Self::shared_bytes(declaration.clone(), bytes.into())
+        }
+    }
+    fn fits_inline(t: &LogicalType, len: usize) -> bool {
+        (len <= 8 && t.as_character().is_some())
+            || (len <= 10
+                && t.as_binary()
+                    .is_some_and(|b| b.max_bytes <= u16::MAX.into()))
+            || (len <= 12 && t.as_blob().is_some())
     }
 
     pub fn bytes(declaration: &LogicalType, bytes: Arc<[u8]>) -> Result<Self, Error> {
         Self::validate_bytes(declaration, &bytes)?;
-        if let Some(c) = declaration.as_character() {
-            return Ok(Self::character(bytes, declaration.id() == Id::Char, c));
-        }
-        if let Some(b) = declaration.as_binary() {
-            return Ok(Self::binary_string(
-                bytes,
-                declaration.id() == Id::Binary,
-                b,
-            ));
-        }
-        if declaration.as_blob().is_some() && bytes.len() <= 12 {
+        if Self::fits_inline(declaration, bytes.len()) {
             return Ok(ScalarView::from_bytes(declaration, &bytes).into_owned());
         }
         Ok(Self::shared_bytes(declaration.clone(), bytes))
@@ -330,6 +340,9 @@ impl TypedValue {
         self.view().truth()
     }
     pub fn logical_type(&self) -> LogicalType {
+        if let Repr::Long(pair) = &self.0 {
+            return pair.0.clone();
+        }
         self.view().logical_type()
     }
     pub fn type_id(&self) -> Id {

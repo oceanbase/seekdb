@@ -111,14 +111,29 @@ fn result_writer(columns:&[crate::SelectColumn], rows:usize)->ColumnBatchWriter 
     ColumnBatchWriter::with_types(rows,columns.iter().map(|c| Some(&c.descriptor.logical_type)))
 }
 
-// Bound the data pulled before the next socket write. Variable-width results
-// and computations with statement diagnostics retain single-row backpressure.
-fn output_batch_size(columns:&[crate::SelectColumn])->NonZeroUsize {
-    if columns.iter().any(|c| c.computed || c.descriptor.logical_type.physical_type()==sql_types::PhysicalType::Bytes) {
-        return NonZeroUsize::MIN;
+// Limit read-ahead before the next socket write. Budget input and result
+// payloads together, with room for validity and a selection index. Large or
+// unknown widths and operations with ordered diagnostics stay row-at-a-time.
+fn output_batch_size(plan:&ReadPlan)->NonZeroUsize {
+    const MAX_ROWS:usize=1024;
+    const PAYLOAD_BUDGET:usize=64*1024;
+    let Some(table)=plan.streaming_scan() else {return NonZeroUsize::MIN};
+    let layout=table.layout();
+    let inputs=(0..layout.len()).filter_map(|slot| layout.column(slot));
+    let mut row_bytes=size_of::<usize>();
+    for column in inputs.chain(plan.columns().iter().map(|c|&c.descriptor)){
+        use sql_types::PhysicalType::*;
+        let width=match column.logical_type.physical_type(){
+            Null=>0, U16=>2, I32|F32=>4, I64|U64|F64=>8,I128=>16,I256=>32,
+            Bytes=>{
+                if let Some(c)=column.logical_type.as_character(){(c.max_chars as usize).saturating_mul(4).saturating_add(4)}
+                else if let Some(b)=column.logical_type.as_binary(){(b.max_bytes as usize).saturating_add(4)}
+                else{return NonZeroUsize::MIN}
+            }
+        };
+        row_bytes=row_bytes.saturating_add(width).saturating_add(1);
     }
-    let row_bytes=columns.len().max(1).saturating_mul(33);
-    NonZeroUsize::new((64*1024/row_bytes).min(1024)).unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new((PAYLOAD_BUDGET/row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<TypedValue>>);
@@ -507,7 +522,7 @@ impl Session {
             // suspend the scan before the executor materializes the next row.
             let columns = plan.columns();
             plan.execute(parameters, access, Default::default(), Default::default(), |mut batches| {
-                let limit=output_batch_size(columns);
+                let limit=output_batch_size(plan);
                 while let Some(batch) = batches.next_columns(limit)? {
                     emit(columns, batch)?;
                 }

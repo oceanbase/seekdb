@@ -126,6 +126,29 @@ pub struct PhysicalPlan<T, I> {
     pub output: RowLayout,
 }
 
+impl<T,I> PhysicalPlan<T,I> {
+    /// Only read ahead on a streaming range scan. A limit, point lookup,
+    /// ordered diagnostic stage or blocking operator keeps control of pulls.
+    pub fn streaming_scan(&self)->Option<&T>{
+        let mut node=&self.root;
+        loop {
+            match node {
+                PhysicalNode::Scan{table,access:ScanAccess::Table(PrimaryScan::Serial(
+                    PrimaryKeySelection::Full | PrimaryKeySelection::Range{..}
+                ))}=>return Some(table),
+                PhysicalNode::Projection{input,expressions}=>{
+                    if let Projection::Expressions{items,..}=expressions {
+                        if items.iter().any(|item|matches!(item,ProjectionItem::Compute{expr,..} if !expr.has_batch_kernel())){return None}
+                    }
+                    node=input;
+                }
+                PhysicalNode::Filter{input,predicates} if predicates.iter().all(|p|crate::projection::simple_predicate(p))=>node=input,
+                _=>return None,
+            }
+        }
+    }
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },

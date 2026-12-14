@@ -21,6 +21,10 @@ use row_data::{ColumnBatch, ColumnBatchWriter, I64View, Vector, VectorWriter};
 use std::sync::Arc;
 
 impl PhysicalExpr {
+    pub fn has_batch_kernel(&self) -> bool {
+        double_input(self).is_some()
+    }
+
     /// Compute only the supplied output slots. Forwarded and constant vectors
     /// have already been attached by the operator. Multiple expressions share
     /// one memo per logical row, preserving short circuit and diagnostic order.
