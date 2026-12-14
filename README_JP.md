@@ -542,7 +542,7 @@ seekdb のハイブリッド検索 + マルチモデルエンジンは、従来�
 # リポジトリをクローン
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-cargo build --locked --release -p server
+./build.py build --release
 mkdir -p ~/seekdb/bin
 cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb

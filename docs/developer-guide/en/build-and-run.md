@@ -17,8 +17,19 @@ Build the standalone Rust server on Linux or macOS with the pinned Rust toolchai
 
 ```bash
 ./build.py init
-cargo build --locked --release -p server
+./build.py build --release
 ```
+
+`./build.py build` runs `cargo build --locked -p server --bin seekdb` and
+forwards additional Cargo options. It records the Git commit, branch and UTC
+build time. Set `SOURCE_DATE_EPOCH` to supply a fixed Unix timestamp.
+The default product version comes from the repository's `VERSION` file.
+When packaging a release with a custom version, set `PACKAGE_VERSION`
+for the build and pass the same value to the packager's `--version` option.
+
+Direct `cargo build --locked --release -p server` also works. The binary uses
+the source version and reports unknown revision, branch and time when the
+build environment omits those values.
 
 Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
 or use `--target-dir` to select a different output directory. After populating
@@ -42,55 +53,23 @@ To collect the artifact list and dependencies for `package/package.py binary`,
 pass the resulting file to `--cargo-output`.
 
 ```bash
-cargo build --locked --release -p server --bin seekdb --message-format=json-render-diagnostics > seekdb.cargo.jsonl
+./build.py build --release --message-format=json-render-diagnostics > seekdb.cargo.jsonl
 ```
 
 ## Set build concurrency
 
 ```bash
-cargo build --locked --release -p server -j 32
+./build.py build --release -j 32
 ```
 
-## Use remote C++ compilation
+Use `cargo clean` to remove build artifacts from the Cargo target directory.
 
-Specify your REAPI service address and concurrency:
-
-```bash
-./build.py build --remote_executor=grpc://HOST:PORT --jobs=100 //unittest/oblib:test_jemalloc_hook
-```
-
-The default strategies in `.bazelrc` prefer remote execution for C++ compilation and use local execution when no remote executor is configured. Set `--remote_executor` without adding `--config=remote`. Generators and linking run locally. The default local strategy order is `worker,sandboxed,local` on Linux and macOS, and `worker,local` on Windows, where Bazel does not support sandboxing. Explicit execution strategies on the command line override these defaults. If the service requires an SSH tunnel, establish the tunnel separately.
-
-With `--config=remote` or a nonempty `--remote_executor` on the command line, `--jobs` only controls total concurrency. Bazel still detects the local CPU budget automatically unless you set it separately with `--local_resources=cpu=N`.
-
-## Build directories
-
-Cargo uses `target/` by default. Use `cargo clean` to remove its artifacts.
-The remaining C++ Bazel targets use `build/` by default.
-
-Run `./build.py info output_base` to locate the working directory and `./build.py clean --expunge` to remove it. For a custom directory, use `./build.py info -o build3 output_base` or `./build.py clean -o build3 --expunge`. Exclude build directories when searching source files, for example: `find . -path './build' -prune -o -type f -name '*.cpp' -print`.
-
-## Reuse build caches
-
-The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after the command to override the launcher cache root.
-
-To share build action results between checkouts, enable the disk cache in your user `~/.bazelrc`:
-
-```bazelrc
-build --disk_cache=/absolute/path/to/bazel-actions
-```
-
-You can override that path for one invocation with `./build.py build --disk_cache=PATH //unittest/oblib:test_jemalloc_hook`. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
-
-To change dependency download settings, use Bazel's `--registry=URL` or `--downloader_config=PATH` after the command.
-
-## Maintain build declarations
+## Maintain legacy C++ build declarations
 
 Choose the file by what you need to change:
 
 | File | Responsibility |
 | --- | --- |
-| `build.py` | Launch the pinned Bazel binary and prepare platform dependencies with `init`. |
 | `.bazelrc` | Default Bazel options and named platform configurations. |
 | `MODULE.bazel` | Bazel module dependencies and repository/toolchain registration. |
 | `bazel/defs.bzl` | Shared C++ and linking rule entry points for `BUILD.bazel` files. |
@@ -104,8 +83,6 @@ For C++ libraries, load `cc_library`, `unity_cc_library`, or `grouped_unity_cc_l
 - To keep a file out of a multi-file Unity group, add it to the standalone source list consumed by its target. These lists contain paths. Keep C and C++ lists separate; the rule call selects the language. A new list must be connected to a target in `BUILD.bazel`.
 - Put public headers in `hdrs` or the module's public header list. Put private headers in `srcs` or the module's internal header target; modules that use a header `glob()` pick up matching new files automatically. The Unity helpers call these attributes `public_hdrs` and `private_hdrs`.
 - Add dependencies used by public headers to `deps`. Put dependencies used only by implementation files in `implementation_deps`. Set `visibility` to the intended consumers. Dependencies are maintained explicitly; there is no include scanner that generates them.
-
-Build the affected target with `./build.py build //package:target`. Existing module-direction and header-layering checks run as part of the build.
 
 ## Run a local instance
 

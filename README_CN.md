@@ -542,7 +542,7 @@ seekdb 的混合检索 + 多模引擎同样适用于经典 AI 工作负载：
 # 克隆仓库
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-cargo build --locked --release -p server
+./build.py build --release
 mkdir -p ~/seekdb/bin
 cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb

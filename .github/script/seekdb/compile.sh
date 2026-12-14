@@ -15,7 +15,7 @@ host_target=$(rustc -vV | awk '$1 == "host:" {print $2}')
 flock --close "$CARGO_HOME/.seekdb-vendor.lock" \
   cargo fetch --locked --target "$host_target" 2>&1 | tee "$task_dir/compile_fetch.output"
 export CARGO_PROFILE_CI_DEBUG=line-tables-only
-cargo build --locked --offline --profile ci -p server --bin seekdb --jobs="${BUILD_JOBS:-24}" \
+python3 ./build.py build --offline --profile ci --jobs="${BUILD_JOBS:-24}" \
   --message-format=json-render-diagnostics >"$task_dir/seekdb.cargo.jsonl" \
   2> >(tee "$task_dir/compile.output" >&2)
 PYTHONPATH="$workspace/package" python3 - "$task_dir/seekdb.cargo.jsonl" <<'PYCODE'

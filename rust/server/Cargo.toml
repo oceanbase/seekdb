@@ -34,5 +34,4 @@ sql-types = { workspace = true }
 tempfile = "3"
 
 [build-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 refpact = "=0.9.0"

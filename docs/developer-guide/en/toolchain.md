@@ -96,8 +96,6 @@ where lib
 python build.py init
 ```
 
-`build.py` selects clang-cl from `deps\prebuilt\native\llvm`.
-
 The Windows allocator uses the bundled jemalloc `je_` APIs. Server startup sets decay to 1000/0 ms for new arenas and arena 0 through `je_mallctl`, before logger workers start. Background threads remain disabled because the upstream Windows backend does not support them.
 
 The DLLs required by the executable are emitted in the same directory, including the MSVC runtime. Packaging consumes this build output; it does not search the dependency SDK for server DLLs.

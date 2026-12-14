@@ -29,16 +29,10 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 Install the supported toolchain first, then build the Release target:
 
 ```bash
-cargo build --locked --release -p server
+./build.py build --release
 ```
 
 The seekdb binary is generated at `target/release/seekdb`.
-
-Build the existing C++ test on Linux without running it:
-
-```bash
-./build.py build --sanity //unittest/oblib:test_jemalloc_hook
-```
 
 Run the affected mysqltest cases when a change alters SQL or server behavior.
 

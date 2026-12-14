@@ -78,10 +78,13 @@ def run_cli(binary, work):
         assert result.returncode == 0 and not result.stdout, result
         return result.stderr
 
+    version_file = Path(__file__).resolve().parents[2] / "VERSION"
+    expected = os.environ.get("PACKAGE_VERSION") or version_file.read_text().strip()
     version = invoke("--version")
     assert version == invoke("-V") == invoke("--data-dir", "unused", "-V")
     assert re.fullmatch(
-        r"Starting seekdb \(OceanBase seekdb (\d+\.\d+\.\d+)\) source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
+        rf"Starting seekdb \(OceanBase seekdb ({re.escape(expected)})\) "
+        r"source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
         + re.escape(binary.name) + r" \(OceanBase seekdb \1\)\n\n"
         r"REVISION: \2\nBUILD_BRANCH: [^\n]+\nBUILD_TIME: [^\n]+\n"
         r"BUILD_FLAGS: [^\n]+\nBUILD_INFO: [^\n]*\n\n"

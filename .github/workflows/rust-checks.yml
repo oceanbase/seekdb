@@ -20,6 +20,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'VERSION'
       - 'rust-toolchain.toml'
       - 'rust/**'
       - 'package/ios/**'
@@ -61,7 +62,7 @@ jobs:
         run: ./build.py init
 
       - name: Build the Rust service and check architecture boundaries
-        run: cargo build --locked --release -p server
+        run: ./build.py build --release
 
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace -- -D warnings

@@ -16,7 +16,10 @@ use std::{env, io};
 use variables::{instance::Values, Key, Settings};
 
 const VERSION: &str = include_str!("../../../VERSION");
-const REVISION: &str = env!("BUILD_REVISION");
+const REVISION: &str = match option_env!("BUILD_REVISION") {
+    Some(revision) => revision,
+    None => "1-unknown",
+};
 const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
 /// Handle informational requests before opening the configuration or locking an instance.
@@ -87,8 +90,14 @@ fn usage() -> io::Error {
 fn print_version(name: &str, version: &str) {
     eprintln!("{name} (OceanBase seekdb {version})\n");
     eprintln!("REVISION: {REVISION}");
-    eprintln!("BUILD_BRANCH: {}", env!("BUILD_BRANCH"));
-    eprintln!("BUILD_TIME: {}", env!("BUILD_TIME"));
+    eprintln!(
+        "BUILD_BRANCH: {}",
+        option_env!("BUILD_BRANCH").unwrap_or("unknown")
+    );
+    eprintln!(
+        "BUILD_TIME: {}",
+        option_env!("BUILD_TIME").unwrap_or("unknown")
+    );
     eprintln!("BUILD_FLAGS: {}", env!("BUILD_FLAGS"));
     eprintln!("BUILD_INFO: {}\n", env!("BUILD_INFO"));
     eprintln!("{COPYRIGHT}\n");

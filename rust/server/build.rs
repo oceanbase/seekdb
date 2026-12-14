@@ -16,10 +16,6 @@ mod architecture;
 
 use std::env;
 use std::path::Path;
-use std::process::Command;
-use std::time::SystemTime;
-
-use chrono::{DateTime, Utc};
 
 fn main() {
     let root = Path::new("../..");
@@ -35,52 +31,7 @@ fn main() {
         println!("cargo::rerun-if-changed=../../{}/src", member.dir);
     }
     architecture::check(&workspace);
-    build_metadata(root);
-}
 
-fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).output().ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| text.trim().to_owned())
-}
-
-fn git_version(root: &Path) -> (String, String) {
-    if !root.join(".git").exists() {
-        return ("unknown".into(), "unknown".into());
-    }
-    let reference = git(&["symbolic-ref", "-q", "HEAD"]);
-    // A linked worktree has its own HEAD but shares branch refs with the main checkout.
-    for name in ["HEAD", "logs/HEAD", "packed-refs"]
-        .into_iter()
-        .chain(reference.as_deref())
-    {
-        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
-            if Path::new(&path).exists() {
-                println!("cargo::rerun-if-changed={path}");
-            }
-        }
-    }
-    let Some(revision) = git(&["rev-parse", "--verify", "HEAD"]) else {
-        return ("unknown".into(), "unknown".into());
-    };
-    let branch = reference
-        .as_deref()
-        .and_then(|name| name.strip_prefix("refs/heads/"))
-        .unwrap_or("HEAD");
-    (revision, branch.to_owned())
-}
-
-fn build_metadata(root: &Path) {
-    let (revision, branch) = git_version(root);
-    println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    let time = match env::var("SOURCE_DATE_EPOCH") {
-        Ok(seconds) => seconds
-            .parse()
-            .ok()
-            .and_then(|n| DateTime::from_timestamp(n, 0))
-            .expect("invalid SOURCE_DATE_EPOCH"),
-        Err(_) => DateTime::<Utc>::from(SystemTime::now()),
-    };
     let flags = match (
         env::var("OPT_LEVEL").as_deref(),
         env::var("DEBUG").as_deref(),
@@ -89,9 +40,6 @@ fn build_metadata(root: &Path) {
         (_, Ok("true")) => "RelWithDebInfo",
         _ => "Release",
     };
-    println!("cargo::rustc-env=BUILD_REVISION=1-{revision}");
-    println!("cargo::rustc-env=BUILD_BRANCH={branch}");
-    println!("cargo::rustc-env=BUILD_TIME={}", time.format("%b %e %Y %T"));
     println!("cargo::rustc-env=BUILD_FLAGS={flags}");
     println!(
         "cargo::rustc-env=BUILD_INFO={}",
