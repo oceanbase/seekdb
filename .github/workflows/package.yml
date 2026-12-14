@@ -89,11 +89,17 @@ jobs:
           tar -xzf dist/seekdb-binary-*.tar.gz -C "$RUNNER_TEMP/seekdb"
           python -m pip install 'psycopg[binary]==3.2.10'
           python tests/recovery/native_server.py "$RUNNER_TEMP/seekdb/bin/seekdb"
+      - name: Set up Go for pgtest
+        if: github.ref == 'refs/heads/seekrust'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: tools/sqltest/go.mod
+          cache-dependency-path: tools/sqltest/go.sum
       - name: Run pgtest against the packaged server
         if: github.ref == 'refs/heads/seekrust'
         run: |
-          go -C tools/sqltest build -mod=readonly -o "$RUNNER_TEMP/sqltest" .
-          "$RUNNER_TEMP/sqltest" --seekdb "$RUNNER_TEMP/seekdb/bin/seekdb"
+          go -C tools/sqltest run -mod=readonly . --test-root ../../tests/pgtest \
+            --seekdb "$RUNNER_TEMP/seekdb/bin/seekdb"
       - name: Upload the release and debug archives
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

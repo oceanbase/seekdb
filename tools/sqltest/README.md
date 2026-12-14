@@ -1,15 +1,19 @@
 # SeekDB SQL regression tests
 
-Run the bundled Linux x86-64 client from the repository root. Each case
-initializes its own local SeekDB instance and opens a session named
-`default` in database `test` as `root`. The client uses pgx directly.
-Running cases requires `--seekdb`. Listing them does not.
+Use Go 1.25 or later. From the repository root, run the client from source.
+Go builds the runner once per invocation and caches build artifacts.
+Each case initializes a fresh local SeekDB instance and opens a pgx session
+named `default` in database `test` as `root`. Running cases requires
+`--seekdb`. Listing them does not.
 
 ```sh
-tools/sqltest/bin/linux-amd64/sqltest --list-cases
-tools/sqltest/bin/linux-amd64/sqltest -j 24 --seekdb target/release/seekdb
-tools/sqltest/bin/linux-amd64/sqltest --seekdb target/release/seekdb basic.select_one index/
+go -C tools/sqltest run . --test-root ../../tests/pgtest --list-cases
+go -C tools/sqltest run . --test-root ../../tests/pgtest -j 24 --seekdb "$PWD/target/release/seekdb"
+go -C tools/sqltest run . --test-root ../../tests/pgtest --seekdb "$PWD/target/release/seekdb" basic.select_one index/
 ```
+
+`go -C tools/sqltest` changes the working directory before running the client.
+Relative paths such as `../../tests/pgtest` resolve from that directory.
 
 Pass a qualified case name, a suite ending in `/`, or `--case-list FILE`
 with one selector per line. Relative list paths start at `--test-root`
@@ -71,23 +75,7 @@ Test missing files and WAL recovery in [engine lifecycle tests](../../rust/engin
 Use [SQL session tests](../../rust/sql/src/session/tests.rs) when a SQL assertion
 requires observing the engine's WAL recycling progress.
 
-## Build
-
-Use Go 1.25 or later. To build for the local platform, run
-
-```sh
-mkdir -p build
-go -C tools/sqltest build -mod=readonly -o "$PWD/build/sqltest" .
-```
-
-Rebuild the bundled binary after changing the client. Update the SHA-256
-and dependency licenses in `tools/sqltest/THIRD_PARTY_NOTICES`.
-
-```sh
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools/sqltest build \
-  -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o bin/linux-amd64/sqltest .
-sha256sum tools/sqltest/bin/linux-amd64/sqltest
-```
+## Origins
 
 Case selection, result comparison and instance management were adapted
 from `seekdb_test/tools/sqltest` at

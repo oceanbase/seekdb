@@ -1,11 +1,7 @@
 sqltest third-party notices
 
-The Linux x86-64 PostgreSQL runner is built from the source in this directory.
-
-SHA-256: 282b4eb65eed689dcc9458d6c51ff2c3385b65d98d70eed250636fbda03c8293
-
-Go 1.25.5
-=========
+Go standard library
+===================
 
 Copyright 2009 The Go Authors.
 
