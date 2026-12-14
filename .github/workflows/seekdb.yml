@@ -158,15 +158,47 @@ jobs:
 
       - name: Set up Go for pgtest
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: tools/sqltest/go.mod
-          cache-dependency-path: tools/sqltest/go.sum
-      - name: Run pgtest
-        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         run: |
           set -euo pipefail
-          go -C tools/sqltest run -mod=readonly . -j 24 --test-root ../../tests/pgtest \
-            --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          # The self-hosted runner cannot reliably download GitHub release assets.
+          archive=go1.25.5.linux-amd64.tar.gz
+          sha256=9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b
+          dir=$(mktemp -d "${RUNNER_TEMP:?}/pgtest-go.XXXXXX")
+          download() {
+            curl -fsSL --retry 2 --connect-timeout 10 --max-time 90 "$1/$archive" -o "$dir/$archive" &&
+              echo "$sha256  $dir/$archive" | sha256sum -c -
+          }
+          download https://mirrors.aliyun.com/golang || download https://dl.google.com/go
+          tar -C "$dir" -xzf "$dir/$archive"
+          echo "$dir/go/bin" >> "$GITHUB_PATH"
+
+      - name: Run pgtest
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
+        shell: bash
+        env:
+          GOPROXY: https://goproxy.cn|https://proxy.golang.org
+        run: |
+          set -euo pipefail
+          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
+          TEST_ROOT="$GITHUB_WORKSPACE/tests/pgtest"
+          RESULT=0
+          go -C tools/sqltest run -mod=readonly . --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
+            --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
+            2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
+              { print; fflush() }
+              /^\[SUMMARY\] / { summary = $0 }
+              /^FAILS: / { fails = $0 }
+              END {
+                if (summary != "") {
+                  print "### pgtest\n\n" summary >> summary_file
+                  if (fails != "") {
+                    print "\n" fails >> summary_file
+                  }
+                }
+              }
+            ' || RESULT=$?
+          if ! grep -q '^### pgtest$' "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
+            printf '### pgtest\n\nNo pgtest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$RESULT"
