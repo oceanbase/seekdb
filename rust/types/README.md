@@ -33,6 +33,7 @@ Use the field or catalog codec for external IDs.
 | DecimalType and DecimalArithmeticType | LogicalType::declare_decimal for SQL input and LogicalType::decimal for canonical precision and scale. Read decimal_parts(). The values::decimal module owns coefficients and arithmetic. |
 | FloatingType and FloatingAccuracy | LogicalType::declare_floating for SQL syntax and computed_floating for computed results. |
 | BitType and TemporalType | declare_bit handles SQL defaults. bit requires 1 through 64. Use DATE, YEAR, datetime, timestamp or time. Read fractional_seconds_precision(). |
+| Calendar and optional epoch representations | Use the [checked time and decimal APIs](../values/README.md#rust-api-changes-for-time-and-decimal-values). The execution epoch is 2000-01-01. Clocks and Arrow exchange retain the Unix epoch. |
 | CharacterType, TextType and BinaryStringType | LogicalType::char or varchar takes a character count and TextCollation. binary and varbinary take bytes. text and blob accept matching LOB IDs. Table limits are checked when declaring columns. |
 | EnumSetType | LogicalType::enumeration or set takes ordered labels and a collation. Borrow labels() from the declaration. SET supports 1 through 64 labels, ENUM supports 1 through 65535. |
 | ExpressionType and BoundExprType | Borrow BoundExpr::return_type() for a resolved scalar. Use try_return_type() while binding. Read nullable() and collation_coercibility() separately. Inspect BoundParameter::Prepare for the expected type of an unbound parameter. |

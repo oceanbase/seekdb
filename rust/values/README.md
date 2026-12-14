@@ -96,4 +96,76 @@ Import `ColumnDesc` and `RowLayout` from `types`. Use
 `values::arrow::schema(&layout, &names)` or
 `values::arrow::schema_with_coercibility(&layout, &names, &ranks)`.
 Enable the runtime feature for these APIs. Disabling default features leaves
-only Decimal, DecimalDisplay, DecimalError and the decimal module.
+only Decimal, DecimalError and the decimal module.
+
+## Column layout and SQL semantics
+
+A vector stores its declaration, row count and one of three private layouts.
+
+| Layout | What a reader sees | What selection does |
+| --- | --- | --- |
+| Flat | One Arrow array | A contiguous slice shares the buffers and retains the validity offset. |
+| Constant | One scalar, including a typed NULL | Only the logical row count changes. |
+| Selected | An array and a window into physical row indices | A slice advances the window. Reordering composes indices once, including duplicates. |
+
+Use `i64_view()` for signed integer operations. A TIME, a timestamp and a
+DECIMAL(18,2) coefficient also occupy eight bytes. Their declarations exclude
+them from integer arithmetic. Use `decimal_view()` for borrowed coefficients.
+The direct output slices require the exact unrestricted numeric declaration.
+Use `set_view` for constrained values. A failed append leaves the written
+prefix available through `finish_rows`.
+
+DECIMAL uses 32, 64, 128 and 256 bits for precision 1–9, 10–18, 19–38 and
+39–65 respectively. A writer checks the coefficient and exact scale before
+appending. Convert explicitly to change the scale. For instance, 3.50 has
+coefficient 350 at scale 2. SQL compares it equal to 3.5 while Rust structural
+equality preserves the scale. SQL text and PG NUMERIC retain both fractional
+digits.
+
+## Time and interchange
+
+Use checked [temporal constructors](src/temporal.rs) for finite values.
+Dates count days from 2000-01-01. Local datetimes and UTC instants count
+microseconds from that epoch. TIME counts microseconds since midnight and
+includes 24:00:00. Use `Temporal::infinity(id, negative)` for explicit
+infinities. Invalid calendar fields produce SQLSTATE `22008` and malformed
+input produces `22007`. Timestamp precision rounds signed microseconds about
+the PG epoch, with half units rounded away from zero.
+
+| SQL type | Internal Arrow array | [Exchange format](src/batch/arrow.rs) |
+| --- | --- | --- |
+| DATE | Int32 | Date32, adding 10,957 days on export |
+| DATETIME(p) | Int64 | Timestamp in microseconds without a time zone |
+| TIMESTAMP(p) | Int64 | Timestamp in microseconds with the UTC time zone |
+| TIME(p) | Int64 | Time64 in microseconds |
+| DECIMAL(p,s) | Decimal32, Decimal64, Decimal128 or Decimal256 | Same coefficient width, precision and scale |
+
+Both timestamp formats add 946,684,800,000,000 microseconds on export.
+Import subtracts the same offset. The field key
+`seekdb.sql.fractional_seconds` records precision 0 through 6. A microsecond
+field without this key uses 6. Export rejects visible infinities, 24:00:00
+and Unix microsecond overflow. NULL and filtered rows skip conversion.
+
+Flat compatible numbers and binary data share buffers. UTF-8 conversion
+validates strings and shares their byte storage. TIME reuses the payload after
+checking the endpoint. Reordering, expanding constants, integer width changes
+and epoch conversion materialize data. The caller supplies field names,
+nullability and SQL metadata. Direct PG date and time result codecs remain
+unsupported.
+
+## Rust API changes for time and decimal values
+
+| Previous API | Migration |
+| --- | --- |
+| CalendarDate, CalendarDateTime, DateRepresentation and optional epoch offsets | Parse with `Temporal::parse_canonical_literal` or use `date`, `datetime`, `timestamp`, `time` and `year`. Use `ScalarValue::null` for SQL NULL. Inspect `id()` and `encoded()`. |
+| FractionalSecondsMode, assignment zero-date flags | Use `Temporal::assign(target, precision, inputs)`. Handle `Ok(None)` as a typed NULL when converting an infinite timestamp to TIME. |
+| EvalContext and TemporalInputs statement_timestamp | Pass Unix microseconds in `statement_unix_micros`. Zone callbacks receive Unix seconds. |
+| TemporalLiteralValue and the zero-date literal variant | Return `binding::TemporalValue { value, scale }` from the converter. The bound literal stores a checked PG payload and its declaration. |
+| PhysicalExprKind::CastDateTime | Use `PhysicalExprKind::AssignTemporal` with the target declaration. |
+| DecimalDisplay, with_display(), display() | Use `Decimal::scale()` and `to_sql_text()`. Keep presentation overrides in the formatter. |
+
+Rebuild transient plans and batches when upgrading. Only pass known PG
+encodings to `from_pg_encoded`. Reject legacy zero-date sentinels and
+unversioned external payloads. Explicitly convert recognized Unix values
+before constructing a SQL value. This change introduces no new on-disk row
+encoding.
