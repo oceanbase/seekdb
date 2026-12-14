@@ -1003,3 +1003,20 @@ mod rows {
         ));
     }
 }
+
+#[test]
+fn set_labels_fit_the_mask_without_aliasing() {
+    let labels = |n| (1..=n).map(|i| Arc::<[u8]>::from(format!("l{i}").into_bytes())).collect();
+    let domain = |n| EnumSetType::new(EnumSetKind::Set, labels(n), TextCollation::DEFAULT);
+    let parse = |t: &LogicalType, s: &[u8]| {
+        let value = TypedValue::text(s.into(), TextType::utf8mb4(TextCollation::DEFAULT, CollationCoercibility::Coercible));
+        crate::enumset::cast(t, value.view(), OverflowPolicy::Error).unwrap()
+    };
+    assert!(domain(0).is_none());
+    for (count, label, bit) in [(1, b"l1".as_slice(), 1), (64, b"l64", 1_u64 << 63)] {
+        let target = LogicalType::enum_set(domain(count).unwrap());
+        assert_eq!(parse(&target, label), TypedValue::set(&target, bit).unwrap());
+    }
+    assert!(domain(65).is_none());
+    assert!(EnumSetType::new(EnumSetKind::Enum, labels(65), TextCollation::DEFAULT).is_some());
+}

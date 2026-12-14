@@ -69,8 +69,8 @@ fn set_labels(definition: &EnumSetType, mask: u64) -> Result<Arc<[u8]>, Error> {
         return Err(Error::DataTruncated);
     }
     let mut bytes = Vec::new();
-    let count = definition.labels().len().min(u64::BITS as usize);
-    for (index, label) in definition.labels().iter().take(count).enumerate() {
+    let count = definition.labels().len();
+    for (index, label) in definition.labels().iter().enumerate() {
         let bit = 1_u64 << index;
         if mask & bit != 0 && !label.is_empty() {
             bytes.extend_from_slice(label);
@@ -133,7 +133,7 @@ fn parse_set(
     let mut unmatched = false;
     for label in trim_spaces(bytes).split(|&byte| byte == b',') {
         if let Some(index) = find_label(definition, label) {
-            mask |= 1_u64 << (index % u64::BITS as usize);
+            mask |= 1_u64 << index;
         } else {
             unmatched = true;
         }

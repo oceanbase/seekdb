@@ -319,7 +319,11 @@ pub struct EnumSetType {
 
 impl EnumSetType {
     pub fn new(kind: EnumSetKind, labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        if labels.is_empty() || labels.len() > usize::from(u16::MAX) {
+        let limit = match kind {
+            EnumSetKind::Enum => usize::from(u16::MAX),
+            EnumSetKind::Set => u64::BITS as usize,
+        };
+        if labels.is_empty() || labels.len() > limit {
             return None;
         }
         Some(Self { kind, labels: labels.into(), collation })
