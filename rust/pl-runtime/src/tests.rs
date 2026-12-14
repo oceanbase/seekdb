@@ -62,10 +62,10 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     let signed = LogicalType::TINYINT;
     let unsigned = LogicalType::UNSIGNED_TINYINT;
     let decimal = LogicalType::decimal(DecimalType::new(5, 2).unwrap());
-    let bind = |source: &[u8], ty| {
+    let bind = |source: &[u8], logical_type| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_constant_parameter_default(parsed.root(), ty, false, scalar::DateRepresentation::Epoch)
+        compile_constant_parameter_default(parsed.root(), logical_type, false, scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"-128", signed), Some(Value::Signed(-128)));
@@ -92,10 +92,10 @@ fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
     let unsigned = LogicalType::floating(FloatingType::unscaled(FloatingWidth::Double, true));
     let bit8 = LogicalType::bit(BitType::declare(8).unwrap());
     let bit64 = LogicalType::bit(BitType::declare(64).unwrap());
-    let bind = |source: &[u8], ty| {
+    let bind = |source: &[u8], logical_type| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_constant_parameter_default(parsed.root(), ty, false, scalar::DateRepresentation::Epoch)
+        compile_constant_parameter_default(parsed.root(), logical_type, false, scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"1.23456789e0", single), Some(Value::Float32(1.2345679)));
@@ -168,10 +168,23 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
     let chars = CharacterType { max_chars: 3, text };
     let bytes = BinaryStringType { max_bytes: 3, coercibility: CollationCoercibility::Implicit };
-    let bind = |source: &str, ty, source_is_utf8| {
-        let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
-            StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_constant_parameter_default(parsed.root(), ty, source_is_utf8, scalar::DateRepresentation::Epoch)
+    let bind = |source: &str, logical_type, source_is_utf8| {
+        let parsed = parse(
+            source.as_bytes(),
+            SqlMode::default(),
+            ParseMode::PlExpression,
+            StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+        )
+        .unwrap();
+        compile_constant_parameter_default(
+            parsed.root(),
+            logical_type,
+            source_is_utf8,
+            scalar::DateRepresentation::Epoch,
+        )
     };
 
     assert_eq!(bind("'é猫x'", LogicalType::varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
@@ -195,10 +208,10 @@ fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation()
         Temporal, TemporalType,
     };
 
-    let bind = |source: &[u8], ty, dates| {
+    let bind = |source: &[u8], temporal_type, dates| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_constant_parameter_default(parsed.root(), LogicalType::temporal(ty), true, dates)
+        compile_constant_parameter_default(parsed.root(), LogicalType::temporal(temporal_type), true, dates)
     };
     let calendar = DateRepresentation::Calendar;
     let epoch = DateRepresentation::Epoch;
@@ -333,12 +346,12 @@ fn package_default_comparison_preserves_expression_structure() {
     let integer = LogicalType::INTEGER;
     let decimal = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let timestamp = LogicalType::temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
-    let matches = |header: &str, body: &str, ty| {
+    let matches = |header: &str, body: &str, logical_type| {
         let parse_expr = |source: &str| {
             parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
                 StackBounds { low: 0, high: usize::MAX }).unwrap()
         };
-        equivalent_parameter_defaults(parse_expr(header).root(), parse_expr(body).root(), ty)
+        equivalent_parameter_defaults(parse_expr(header).root(), parse_expr(body).root(), logical_type)
     };
     assert!(matches("3", "((3))", integer));
     assert!(matches("1 + 2", "(1) + (2)", integer));
@@ -392,7 +405,7 @@ fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_preci
         ).unwrap_or_else(|_| panic!("{source} should parse"));
         let body = compile_routine(
             parsed.root(), source.as_bytes(),
-            &[Parameter { name: b"input_value", ty: LogicalType::temporal(from), output: false }],
+            &[Parameter { name: b"input_value", logical_type: LogicalType::temporal(from), output: false }],
             Some(LogicalType::temporal(to)), CompileOptions { fractional_seconds_mode: mode, ..COMPILE_OPTIONS },
         )?.unwrap();
         let mut runtime = Runtime::default();
@@ -443,12 +456,12 @@ fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_preci
             TemporalType::DateTime(precision(6)), TemporalType::DateTime(precision(0)), mode, value,
         ).unwrap(), expected);
     }
-    for (declaration, ty, value) in [
+    for (declaration, temporal_type, value) in [
         ("DATE", TemporalType::Date, temporal(Temporal::CalendarDate(date))),
         ("YEAR(2)", TemporalType::Year, temporal(Temporal::Year(2155))),
     ] {
         let source = format!("BEGIN DECLARE v {declaration} DEFAULT input_value; RETURN v; END");
-        assert_eq!(run(&source, ty, ty, Round, value.clone()).unwrap(), value);
+        assert_eq!(run(&source, temporal_type, temporal_type, Round, value.clone()).unwrap(), value);
     }
     assert_eq!(run(
         "RETURN input_value", TemporalType::Timestamp(precision(6)), TemporalType::Timestamp(precision(0)),
@@ -494,9 +507,9 @@ fn compiled_temporal_choices_keep_null_and_only_convert_the_selected_value() {
     let width = program(
         b"RETURN IFNULL(a, CASE WHEN flag * flag = 1 THEN b ELSE NULL END)",
         &[
-            Parameter { name: b"a", ty: clock, output: false },
-            Parameter { name: b"b", ty: narrow_clock, output: false },
-            Parameter { name: b"flag", ty: integer, output: false },
+            Parameter { name: b"a", logical_type: clock, output: false },
+            Parameter { name: b"b", logical_type: narrow_clock, output: false },
+            Parameter { name: b"flag", logical_type: integer, output: false },
         ],
         narrow_clock,
     );
@@ -519,9 +532,9 @@ fn compiled_temporal_choices_keep_null_and_only_convert_the_selected_value() {
         let mixed = program(
             source,
             &[
-                Parameter { name: b"a", ty: day, output: false },
-                Parameter { name: b"b", ty: date_time, output: false },
-                Parameter { name: b"c", ty: day, output: false },
+                Parameter { name: b"a", logical_type: day, output: false },
+                Parameter { name: b"b", logical_type: date_time, output: false },
+                Parameter { name: b"c", logical_type: day, output: false },
             ],
             date_time,
         );
@@ -559,11 +572,11 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
     let day = temporal(TemporalType::Date);
     let clock = temporal(TemporalType::Time(coarse));
     let parameters = [
-        Parameter { name: b"input_value", ty: temporal(TemporalType::DateTime(precise)), output: false },
-        Parameter { name: b"day_out", ty: day, output: true },
-        Parameter { name: b"assigned_clock", ty: clock, output: true },
-        Parameter { name: b"cast_clock", ty: clock, output: true },
-        Parameter { name: b"same_midnight", ty: LogicalType::BIGINT, output: true },
+        Parameter { name: b"input_value", logical_type: temporal(TemporalType::DateTime(precise)), output: false },
+        Parameter { name: b"day_out", logical_type: day, output: true },
+        Parameter { name: b"assigned_clock", logical_type: clock, output: true },
+        Parameter { name: b"cast_clock", logical_type: clock, output: true },
+        Parameter { name: b"same_midnight", logical_type: LogicalType::BIGINT, output: true },
     ];
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -636,10 +649,10 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
     let timestamp = LogicalType::temporal(TemporalType::Timestamp(precision));
     let datetime = LogicalType::temporal(TemporalType::DateTime(precision));
     let parameters = [
-        Parameter { name: b"stamp", ty: timestamp, output: false },
-        Parameter { name: b"original", ty: datetime, output: true },
-        Parameter { name: b"shifted", ty: datetime, output: true },
-        Parameter { name: b"round_trip", ty: timestamp, output: true },
+        Parameter { name: b"stamp", logical_type: timestamp, output: false },
+        Parameter { name: b"original", logical_type: datetime, output: true },
+        Parameter { name: b"shifted", logical_type: datetime, output: true },
+        Parameter { name: b"round_trip", logical_type: timestamp, output: true },
     ];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
         .unwrap_or_else(|_| panic!("stored procedure should parse"));
@@ -701,7 +714,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
     let precision = FractionalSecondsPrecision::new(6).unwrap();
     let parameter = Parameter {
         name: b"local_time",
-        ty: LogicalType::temporal(TemporalType::DateTime(precision)),
+        logical_type: LogicalType::temporal(TemporalType::DateTime(precision)),
         output: false,
     };
     let return_type = Some(LogicalType::temporal(TemporalType::Timestamp(precision)));
@@ -753,9 +766,9 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     let datetime = LogicalType::temporal(TemporalType::DateTime(precise));
     let integer = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"a", ty: timestamp, output: false },
-        Parameter { name: b"b", ty: timestamp, output: false },
-        Parameter { name: b"wall", ty: datetime, output: false },
+        Parameter { name: b"a", logical_type: timestamp, output: false },
+        Parameter { name: b"b", logical_type: timestamp, output: false },
+        Parameter { name: b"wall", logical_type: datetime, output: false },
     ];
     let local = CalendarDateTime {
         date: CalendarDate { year: 2024, month: 11, day: 3 },
@@ -803,10 +816,10 @@ fn unused_record_arguments_preserve_the_positions_of_scalar_parameters() {
     use crate::compiler::{Parameter, RecordParameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let scalar_parameters = [
-        Parameter { name: b"initial", ty, output: false },
-        Parameter { name: b"amount", ty, output: true },
+        Parameter { name: b"initial", logical_type, output: false },
+        Parameter { name: b"amount", logical_type, output: true },
     ];
     let records = [
         RecordParameter { position: 1, name: b"incoming", table_id: 41 },
@@ -840,7 +853,7 @@ fn sql_source_qualifiers_do_not_access_same_named_record_parameters() {
 
     let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
     let parameters = [Parameter {
-        name: b"result", ty: LogicalType::BIGINT, output: true,
+        name: b"result", logical_type: LogicalType::BIGINT, output: true,
     }];
     let options = CompileOptions { record_parameters: &records, ..COMPILE_OPTIONS };
     for (source, supported) in [
@@ -900,11 +913,11 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
         parameters: vec![
             ProcedureParameter {
                 name: b"row_value".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
-                ty: ProcedureParameterType::Record { table_id: 31, accepts_old: false, accepts_new: true },
+                parameter_type: ProcedureParameterType::Record { table_id: 31, accepts_old: false, accepts_new: true },
             },
             ProcedureParameter {
                 name: b"answer".to_vec(), mode: ProcedureMode::Out, default_argument: ParameterDefault::None,
-                ty: ProcedureParameterType::Scalar(LogicalType::BIGINT),
+                parameter_type: ProcedureParameterType::Scalar(LogicalType::BIGINT),
             },
         ],
     };
@@ -939,8 +952,8 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
     let source = b"CALL receive(answer=>amount, incoming=>incoming)";
     let syntax = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
         .unwrap();
-    let ty = LogicalType::BIGINT;
-    let parameters = [Parameter { name: b"amount", ty, output: true }];
+    let logical_type = LogicalType::BIGINT;
+    let parameters = [Parameter { name: b"amount", logical_type, output: true }];
     let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
     for (table_id, supported) in [(31, true), (97, true), (17, false)] {
         let procedure = if table_id == 31 {
@@ -953,11 +966,11 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
             parameters: vec![
                 ProcedureParameter {
                     name: b"incoming".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
-                    ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
+                    parameter_type: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
                 },
                 ProcedureParameter {
                     name: b"answer".to_vec(), mode: ProcedureMode::Out, default_argument: ParameterDefault::None,
-                    ty: ProcedureParameterType::Scalar(ty),
+                    parameter_type: ProcedureParameterType::Scalar(logical_type),
                 },
             ],
         };
@@ -998,7 +1011,7 @@ fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
                 target: ProcedureTarget::PackageMember { slot: table_id },
                 parameters: vec![ProcedureParameter {
                     name: b"incoming".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
-                    ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
+                    parameter_type: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
                 }],
             }).collect())
         };
@@ -1035,7 +1048,7 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
 
     let date = LogicalType::DATE;
     let integer = LogicalType::BIGINT;
-    let parameters = [Parameter { name: b"stamp", ty: date, output: false }];
+    let parameters = [Parameter { name: b"stamp", logical_type: date, output: false }];
     for (source, second_default, expected) in [
         ("CALL choose()", ParameterDefault::Exact, Some(2)),
         ("CALL choose(payload=>stamp)", ParameterDefault::Exact, Some(1)),
@@ -1045,13 +1058,13 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
             ProcedureLookup::Overloads([
                 (1, date, ParameterDefault::RequiresCast),
                 (2, integer, second_default),
-            ].map(|(slot, ty, default_argument)| ProcedureSignature {
+            ].map(|(slot, logical_type, default_argument)| ProcedureSignature {
                 name: b"choose".to_vec(),
                 target: ProcedureTarget::PackageMember { slot },
                 parameters: vec![ProcedureParameter {
                     name: b"payload".to_vec(),
                     mode: ProcedureMode::In,
-                    ty: ProcedureParameterType::Scalar(ty),
+                    parameter_type: ProcedureParameterType::Scalar(logical_type),
                     default_argument,
                 }],
             }).into())
@@ -1090,13 +1103,13 @@ fn package_overload_uses_the_sql_type_of_session_arguments() {
     let date = LogicalType::DATE;
     let integer = LogicalType::UNSIGNED_BIGINT;
     let lookup = |_: &parser::Node| {
-        ProcedureLookup::Overloads([(1, date), (2, integer)].map(|(slot, ty)| ProcedureSignature {
+        ProcedureLookup::Overloads([(1, date), (2, integer)].map(|(slot, logical_type)| ProcedureSignature {
             name: b"choose".to_vec(),
             target: ProcedureTarget::PackageMember { slot },
             parameters: vec![ProcedureParameter {
                 name: b"payload".to_vec(),
                 mode: ProcedureMode::In,
-                ty: ProcedureParameterType::Scalar(ty),
+                parameter_type: ProcedureParameterType::Scalar(logical_type),
                 default_argument: ParameterDefault::None,
             }],
         }).into())
@@ -1133,7 +1146,7 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
         parameters: [
@@ -1141,11 +1154,11 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
             (b"answer", ProcedureMode::Out, ParameterDefault::None),
             (b"optional", ProcedureMode::In, ParameterDefault::Exact),
         ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
-            name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(ty), default_argument,
+            name: name.to_vec(), mode, parameter_type: ProcedureParameterType::Scalar(logical_type), default_argument,
         }).collect(),
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
-    let parameters = [Parameter { name: b"answer", ty, output: true }];
+    let parameters = [Parameter { name: b"answer", logical_type, output: true }];
     for (source, expected_scope, host_default) in [
         ("CALL fill(answer=>@answer,value_in=>@source)", Some(VariableArgumentScope::User), true),
         ("CALL fill(answer=>@answer,value_in=>@@session.sql_select_limit)", Some(VariableArgumentScope::SessionSystem), true),
@@ -1186,7 +1199,7 @@ fn enum_set_call_marks_only_omitted_arguments_for_defaults() {
         parameters: [b"category".as_slice(), b"members"].into_iter().map(|name| ProcedureParameter {
             name: name.to_vec(),
             mode: ProcedureMode::In,
-            ty: ProcedureParameterType::EnumSet,
+            parameter_type: ProcedureParameterType::EnumSet,
             default_argument: ParameterDefault::Exact,
         }).collect(),
     };
@@ -1223,7 +1236,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
         parameters: [
@@ -1231,7 +1244,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
             (b"answer", ProcedureMode::Out, ParameterDefault::None),
             (b"optional", ProcedureMode::In, ParameterDefault::Exact),
         ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
-            name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(ty), default_argument,
+            name: name.to_vec(), mode, parameter_type: ProcedureParameterType::Scalar(logical_type), default_argument,
         }).collect(),
     };
     let options = CompileOptions {
@@ -1248,14 +1261,14 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
                 matches!(sql, b"sql_adjust(?)" | b"`other_db`.`sql_adjust`(?)"
                     | b"sql_adjust(?)+other_db.sql_adjust(?)"
                     | b"other_db.other_pkg.sql_adjust(?)")
-                    .then_some(SqlArgumentType::Scalar(ty))
+                    .then_some(SqlArgumentType::Scalar(logical_type))
             }
         },
         ..COMPILE_OPTIONS
     };
     let parameters = [
-        Parameter { name: b"delta", ty, output: false },
-        Parameter { name: b"answer", ty, output: true },
+        Parameter { name: b"delta", logical_type, output: false },
+        Parameter { name: b"answer", logical_type, output: true },
     ];
     for (source, query, input_count) in [
         ("CALL fill(answer=>answer,value_in=>@value+delta)", false, 1),
@@ -1297,14 +1310,20 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
         text: TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit),
     });
     let lookup = |_: &parser::Node| {
-        ProcedureLookup::Overloads([(1, integer), (2, text)].map(|(slot, ty)| ProcedureSignature {
-            name: b"choose".to_vec(),
-            target: ProcedureTarget::PackageMember { slot },
-            parameters: vec![ProcedureParameter {
-                name: b"payload".to_vec(), mode: ProcedureMode::In, ty: ProcedureParameterType::Scalar(ty),
-                default_argument: ParameterDefault::None,
-            }],
-        }).into())
+        ProcedureLookup::Overloads(
+            [(1, integer), (2, text)]
+                .map(|(slot, logical_type)| ProcedureSignature {
+                    name: b"choose".to_vec(),
+                    target: ProcedureTarget::PackageMember { slot },
+                    parameters: vec![ProcedureParameter {
+                        name: b"payload".to_vec(),
+                        mode: ProcedureMode::In,
+                        parameter_type: ProcedureParameterType::Scalar(logical_type),
+                        default_argument: ParameterDefault::None,
+                    }],
+                })
+                .into(),
+        )
     };
     let options = CompileOptions {
         procedure_lookup: &lookup,
@@ -1325,7 +1344,7 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
         }),
         ..COMPILE_OPTIONS
     };
-    let parameters = [Parameter { name: b"delta", ty: integer, output: false }];
+    let parameters = [Parameter { name: b"delta", logical_type: integer, output: false }];
     for (source, expected) in [
         ("CALL choose(@value+delta)", Some(1)),
         ("CALL choose((SELECT delta))", Some(2)),
@@ -1360,14 +1379,20 @@ fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
     let decimal = DecimalType::new(14, 6).unwrap();
     let integer = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| {
-        ProcedureLookup::Overloads([(1, LogicalType::decimal(decimal)), (2, integer)].map(|(slot, ty)| ProcedureSignature {
-            name: b"choose".to_vec(),
-            target: ProcedureTarget::PackageMember { slot },
-            parameters: vec![ProcedureParameter {
-                name: b"payload".to_vec(), mode: ProcedureMode::In, ty: ProcedureParameterType::Scalar(ty),
-                default_argument: ParameterDefault::None,
-            }],
-        }).into())
+        ProcedureLookup::Overloads(
+            [(1, LogicalType::decimal(decimal)), (2, integer)]
+                .map(|(slot, logical_type)| ProcedureSignature {
+                    name: b"choose".to_vec(),
+                    target: ProcedureTarget::PackageMember { slot },
+                    parameters: vec![ProcedureParameter {
+                        name: b"payload".to_vec(),
+                        mode: ProcedureMode::In,
+                        parameter_type: ProcedureParameterType::Scalar(logical_type),
+                        default_argument: ParameterDefault::None,
+                    }],
+                })
+                .into(),
+        )
     };
     let targets = std::cell::RefCell::new(Vec::new());
     let can_cast = |source, target| {
@@ -1393,7 +1418,7 @@ fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
         }),
         ..COMPILE_OPTIONS
     };
-    let parameters = [Parameter { name: b"amount", ty: integer, output: false }];
+    let parameters = [Parameter { name: b"amount", logical_type: integer, output: false }];
     for (source, host_expression) in [
         ("CALL choose(payload=>CAST(amount/3 + amount AS DECIMAL(14,6)))", true),
         ("CALL choose(payload=>@amount)", false),
@@ -1430,13 +1455,22 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure,
-        parameters: [(b"amount".as_slice(), ProcedureMode::In), (b"result", ProcedureMode::Out)].into_iter()
-            .map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode,
-                ty: ProcedureParameterType::Scalar(integer), default_argument: ParameterDefault::None }).collect(),
+        parameters: [
+            (b"amount".as_slice(), ProcedureMode::In),
+            (b"result", ProcedureMode::Out),
+        ]
+        .into_iter()
+        .map(|(name, mode)| ProcedureParameter {
+            name: name.to_vec(),
+            mode,
+            parameter_type: ProcedureParameterType::Scalar(integer),
+            default_argument: ParameterDefault::None,
+        })
+        .collect(),
     };
     let params = [
-        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
-        Parameter { name: b"result", ty: integer, output: true },
+        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"result", logical_type: integer, output: true },
     ];
     let source = b"BEGIN CALL destination.save_value(result=>result,amount=>COALESCE(category+2,8)*3); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -1474,7 +1508,7 @@ fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
-    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
     let source = b"BEGIN CALL destination.save_value(result=>@destination,amount=>category+4); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1486,7 +1520,7 @@ fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
                 (b"result", mode, ParameterDefault::None),
                 (b"bump", ProcedureMode::In, ParameterDefault::Exact),
             ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
-                name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(integer), default_argument,
+                name: name.to_vec(), mode, parameter_type: ProcedureParameterType::Scalar(integer), default_argument,
             }).collect(),
         };
         let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
@@ -1525,12 +1559,12 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
             (b"amount".as_slice(), ProcedureParameterType::Scalar(integer), ParameterDefault::None),
             (b"label_value", ProcedureParameterType::EnumSet, ParameterDefault::Exact),
             (b"increment", ProcedureParameterType::Scalar(integer), ParameterDefault::Exact),
-        ].into_iter().map(|(name, ty, default_argument)| ProcedureParameter {
-            name: name.to_vec(), mode: ProcedureMode::In, ty, default_argument,
+        ].into_iter().map(|(name, parameter_type, default_argument)| ProcedureParameter {
+            name: name.to_vec(), mode: ProcedureMode::In, parameter_type, default_argument,
         }).collect(),
     };
     let source = b"BEGIN CALL put_value(category+4); CALL put_value(5); END";
-    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
@@ -1556,18 +1590,37 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let source = b"BEGIN CALL choose(amount=>category+4); END";
-    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (types, expected) in [([integer, double], Some(2)), ([double, double], None), ([integer, single], None)] {
-        let lookup = |_: &parser::Node| ProcedureLookup::Overloads(types.into_iter().enumerate().map(|(i, ty)| {
-            let parameters = [(b"amount".as_slice(), ty, ParameterDefault::None),
-                (b"increment", integer, ParameterDefault::Exact)].into_iter().map(|(name, ty, default_argument)| {
-                ProcedureParameter { name: name.to_vec(), mode: ProcedureMode::In,
-                    ty: ProcedureParameterType::Scalar(ty), default_argument }
-            }).collect();
-            ProcedureSignature { name: b"choose".to_vec(), target: ProcedureTarget::PackageMember { slot: i as u64 + 1 }, parameters }
-        }).collect());
+        let lookup = |_: &parser::Node| {
+            ProcedureLookup::Overloads(
+                types
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, amount_type)| {
+                        let parameters = [
+                            (b"amount".as_slice(), amount_type, ParameterDefault::None),
+                            (b"increment", integer, ParameterDefault::Exact),
+                        ]
+                        .into_iter()
+                        .map(|(name, logical_type, default_argument)| ProcedureParameter {
+                            name: name.to_vec(),
+                            mode: ProcedureMode::In,
+                            parameter_type: ProcedureParameterType::Scalar(logical_type),
+                            default_argument,
+                        })
+                        .collect();
+                        ProcedureSignature {
+                            name: b"choose".to_vec(),
+                            target: ProcedureTarget::PackageMember { slot: i as u64 + 1 },
+                            parameters,
+                        }
+                    })
+                    .collect(),
+            )
+        };
         let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
             signature_enum_sets: &domains, procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
@@ -1597,7 +1650,7 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
     let unsigned = IntegerType::Unsigned(IntegerWidth::Bits32);
     let unsigned_big = IntegerType::Unsigned(IntegerWidth::Bits64);
     let unsigned_tiny = IntegerType::Unsigned(IntegerWidth::Bits8);
-    let scalar = |ty| ProcedureParameterType::Scalar(LogicalType::integer(ty));
+    let scalar = |integer_type| ProcedureParameterType::Scalar(LogicalType::integer(integer_type));
     let source = b"BEGIN CALL write_value(output=>destination); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1615,10 +1668,10 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
             procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
             parameters: vec![ProcedureParameter {
                 name: b"output".to_vec(), mode: ProcedureMode::Out,
-                ty: formal, default_argument: ParameterDefault::None,
+                parameter_type: formal, default_argument: ParameterDefault::None,
             }],
         };
-        let parameters = [Parameter { name: b"destination", ty: LogicalType::integer(local), output: true }];
+        let parameters = [Parameter { name: b"destination", logical_type: LogicalType::integer(local), output: true }];
         let body = compile_routine(parsed.root(), source, &parameters, None,
             CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS }).unwrap().unwrap();
         assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
@@ -1636,7 +1689,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let procedure = ProcedureTarget::Standalone { id: 14, version: 51 };
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure,
@@ -1644,10 +1697,18 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
             (b"amount".as_slice(), ProcedureMode::In),
             (b"current", ProcedureMode::InOut),
             (b"next", ProcedureMode::Out),
-        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }).collect(),
+        ]
+        .into_iter()
+        .map(|(name, mode)| ProcedureParameter {
+            name: name.to_vec(),
+            mode,
+            parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+            default_argument: ParameterDefault::None,
+        })
+        .collect(),
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
-    let parameters = [Parameter { name: b"result", ty, output: true }];
+    let parameters = [Parameter { name: b"result", logical_type, output: true }];
     for arguments in [
         "3,result,result",
         "next=>result,amount=>3,CURRENT=>result",
@@ -1689,12 +1750,22 @@ fn procedure_call_binds_a_user_variable_to_the_host() {
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
+            ProcedureParameter {
+                name: b"input".to_vec(),
+                mode: ProcedureMode::In,
+                parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+                default_argument: ParameterDefault::None,
+            },
+            ProcedureParameter {
+                name: b"result".to_vec(),
+                mode: ProcedureMode::Out,
+                parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+                default_argument: ParameterDefault::None,
+            },
         ],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
@@ -1741,12 +1812,22 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
+            ProcedureParameter {
+                name: b"input".to_vec(),
+                mode: ProcedureMode::In,
+                parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+                default_argument: ParameterDefault::None,
+            },
+            ProcedureParameter {
+                name: b"result".to_vec(),
+                mode: ProcedureMode::Out,
+                parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+                default_argument: ParameterDefault::None,
+            },
         ],
     };
     let options = CompileOptions {
@@ -1790,17 +1871,22 @@ fn call_sql_expression_reads_the_current_local() {
     };
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
-        parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }],
+        parameters: vec![ProcedureParameter {
+            name: b"input".to_vec(),
+            mode: ProcedureMode::In,
+            parameter_type: crate::compiler::ProcedureParameterType::Scalar(logical_type),
+            default_argument: ParameterDefault::None,
+        }],
     };
     let options = CompileOptions {
         procedure_lookup: &lookup,
         sql_argument_type: &|sql, inputs, context| {
             assert_eq!(context, SqlOperandContext::ScalarFunction);
             assert!(sql.starts_with(b"CAST("));
-            assert_eq!(inputs, [ty, ty]);
+            assert_eq!(inputs, [logical_type, logical_type]);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS
@@ -1886,15 +1972,15 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
         SET amount=(SELECT amount + 1);
         RETURN (SELECT amount + 2);
     END";
-    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let logical_type = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
+    let compiled = compile_routine(parsed.root(), source, &[], Some(logical_type), COMPILE_OPTIONS)
         .unwrap().unwrap();
     assert_eq!(compiled.sql_commands.len(), 3);
     for command in &compiled.sql_commands {
         assert!(matches!(command.kind, CommandKind::SqlValue { is_query: true, .. }));
-        assert_eq!(command.outputs, [ty]);
+        assert_eq!(command.outputs, [logical_type]);
     }
     let decimal = |bytes: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(bytes).unwrap()));
     let mut runtime = Runtime::default();
@@ -1927,7 +2013,7 @@ fn typed_nested_user_projections_bind_the_declared_destination() {
     END";
     let argument = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let output = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
-    let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
+    let parameters = [Parameter { name: b"amount", logical_type: argument, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -1963,7 +2049,7 @@ fn complete_decimal_casts_bind_the_typed_destination() {
     END";
     let argument = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let output = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
-    let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
+    let parameters = [Parameter { name: b"amount", logical_type: argument, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -1995,10 +2081,10 @@ fn assigned_function_results_use_current_local_values() {
         SET amount=read_value(amount)+1;
         RETURN read_value(amount);
     END";
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let parameters = [Parameter { name: b"x", logical_type, output: false }];
     let contexts = std::cell::RefCell::new(Vec::new());
     let options = CompileOptions {
         package_scope: Some(PackageScope {
@@ -2015,11 +2101,11 @@ fn assigned_function_results_use_current_local_values() {
     let shadowed = b"RETURN LENGTH('abc')";
     let shadowed_syntax = parse(shadowed, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(ty), COMPILE_OPTIONS)
+    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(logical_type), COMPILE_OPTIONS)
         .unwrap().is_some());
-    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(ty), options)
+    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(logical_type), options)
         .unwrap().is_none());
-    let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), options).unwrap().unwrap();
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(logical_type), options).unwrap().unwrap();
     assert_eq!(*contexts.borrow(), [
         SqlOperandContext::ScalarFunction,
         SqlOperandContext::ScalarFunction,
@@ -2046,13 +2132,13 @@ fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host()
     use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::DOUBLE;
-    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let logical_type = LogicalType::DOUBLE;
+    let parameters = [Parameter { name: b"x", logical_type, output: false }];
     let options = CompileOptions {
         sql_argument_type: &|sql, inputs, operand| {
             assert_eq!(operand, SqlOperandContext::ScalarFunction);
             assert_eq!(sql, b"SIN(?)");
-            assert_eq!(inputs, [ty]);
+            assert_eq!(inputs, [logical_type]);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS
@@ -2099,8 +2185,8 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
         },
         ..COMPILE_OPTIONS
     };
-    let ty = LogicalType::DOUBLE;
-    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), options).unwrap().unwrap();
+    let logical_type = LogicalType::DOUBLE;
+    let compiled = compile_routine(parsed.root(), source, &[], Some(logical_type), options).unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
     let write = run_to_query(&mut runtime, frame);
@@ -2123,15 +2209,15 @@ fn setting_expressions_keep_sql_values_and_bindings_in_order() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = LogicalType::INTEGER;
-    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let logical_type = LogicalType::INTEGER;
+    let parameters = [Parameter { name: b"x", logical_type, output: false }];
     let source = b"BEGIN SET SESSION sql_select_limit=x+2, sql_select_limit=(SELECT x+x); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
         sql_argument_type: &|sql, inputs, context| {
             assert_eq!(sql, b"?+2");
-            assert_eq!(inputs, [ty]);
+            assert_eq!(inputs, [logical_type]);
             assert_eq!(context, SqlOperandContext::ScalarFunction);
             Some(SqlArgumentType::HostOnly)
         },
@@ -2158,8 +2244,8 @@ fn setting_publishes_a_native_decimal_computation() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
     let source = b"BEGIN SET @total=(amount+0.250)*1.00; END";
-    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
-    let parameters = [Parameter { name: b"amount", ty, output: false }];
+    let logical_type = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"amount", logical_type, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2188,8 +2274,8 @@ fn named_set_binds_complete_nested_sql_expressions() {
         SET @result=x/3+1.000, sql_select_limit=CAST(x/3 AS DECIMAL(8,4));
         SET @function=ABS(x/3-x), @choice=CASE WHEN x>0 THEN x/3 ELSE 0 END;
     END";
-    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
-    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let logical_type = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"x", logical_type, output: false }];
     let syntax = parse(body, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2209,7 +2295,7 @@ fn named_set_binds_complete_nested_sql_expressions() {
         assert!(matches!(&command.kind, CommandKind::SetVariableFromExpression {
             scope: actual, is_query: false, .. } if *actual == scope));
         assert_eq!(command.sql, expression);
-        assert_eq!(command.inputs, vec![ty; count]);
+        assert_eq!(command.inputs, vec![logical_type; count]);
     }
     assert_eq!(compiled.sql_commands.len(), 4);
 }
@@ -2224,8 +2310,8 @@ fn named_set_preserves_query_types_for_nested_user_variable_reads() {
         SET @seen=CASE WHEN @gate THEN amount/3 ELSE amount END;
         SET sql_select_limit=CAST(amount/3+@gate AS UNSIGNED);
     END";
-    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
-    let parameters = [Parameter { name: b"amount", ty, output: false }];
+    let logical_type = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"amount", logical_type, output: false }];
     let parsed = parse(body, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2239,8 +2325,8 @@ fn named_set_preserves_query_types_for_nested_user_variable_reads() {
         name, scope: SettingScope::Session, is_query: true, .. } if name == b"sql_select_limit"));
     assert_eq!(user.sql, b"SELECT CASE WHEN @gate THEN :0/3 ELSE :1 END AS 'subquery'");
     assert_eq!(system.sql, b"SELECT CAST(:0/3+@gate AS UNSIGNED) AS 'subquery'");
-    assert_eq!(user.inputs, [ty, ty]);
-    assert_eq!(system.inputs, [ty]);
+    assert_eq!(user.inputs, [logical_type, logical_type]);
+    assert_eq!(system.inputs, [logical_type]);
 }
 
 #[test]
@@ -2281,7 +2367,7 @@ fn stored_function_condition_evaluates_only_the_reached_branch() {
         IF choose_branch(7) THEN DO visit_branch(1); ELSE DO visit_branch(2); END IF;
         RETURN 9;
     END";
-    let ty = LogicalType::INTEGER;
+    let logical_type = LogicalType::INTEGER;
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2291,7 +2377,7 @@ fn stored_function_condition_evaluates_only_the_reached_branch() {
         },
         ..COMPILE_OPTIONS
     };
-    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), options).unwrap().unwrap();
+    let compiled = compile_routine(parsed.root(), source, &[], Some(logical_type), options).unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
     let predicate = run_to_query(&mut runtime, frame);
@@ -2364,7 +2450,7 @@ fn simple_case_preserves_decimal_cast_metadata_with_a_session_selector() {
         ELSE RETURN 0; END CASE";
     let decimal = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
     let result_type = LogicalType::INTEGER;
-    let parameters = [Parameter { name: b"wanted", ty: decimal, output: false }];
+    let parameters = [Parameter { name: b"wanted", logical_type: decimal, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2399,8 +2485,8 @@ fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
     END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let ty = LogicalType::INTEGER;
-    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
+    let logical_type = LogicalType::INTEGER;
+    let compiled = compile_routine(parsed.root(), source, &[], Some(logical_type), COMPILE_OPTIONS)
         .unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
@@ -2427,8 +2513,8 @@ fn compiled_predicate_warning_handler_observes_the_completed_branch() {
         IF (SELECT 0) THEN SET result=7; ELSE SET result=8; END IF;
         SET result=result+10;
     END";
-    let ty = LogicalType::INTEGER;
-    let parameters = [b"result".as_slice(), b"observed"].map(|name| Parameter { name, ty, output: true });
+    let logical_type = LogicalType::INTEGER;
+    let parameters = [b"result".as_slice(), b"observed"].map(|name| Parameter { name, logical_type, output: true });
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
@@ -2523,8 +2609,16 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
     ).unwrap();
     let text = TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit);
     let parameters = [
-        Parameter { name: b"requested", ty: LogicalType::varchar(CharacterType { max_chars: 32, text }), output: false },
-        Parameter { name: b"observed", ty: LogicalType::BIGINT, output: true },
+        Parameter {
+            name: b"requested",
+            logical_type: LogicalType::varchar(CharacterType { max_chars: 32, text }),
+            output: false,
+        },
+        Parameter {
+            name: b"observed",
+            logical_type: LogicalType::BIGINT,
+            output: true,
+        },
     ];
     let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap().expect("bare system targets should compile");
@@ -2572,8 +2666,8 @@ fn set_validates_the_system_target_before_its_value() {
     }
     assert!(matches!(bind(b"SET time_zone=missing", None, false),
         Err(CompileError::UnknownSource(name)) if name == b"missing"));
-    let ty = LogicalType::BIGINT;
-    assert!(matches!(bind(b"BEGIN SET autocommit=missing; RETURN 0; END", Some(ty), false),
+    let logical_type = LogicalType::BIGINT;
+    assert!(matches!(bind(b"BEGIN SET autocommit=missing; RETURN 0; END", Some(logical_type), false),
         Err(CompileError::RestrictedAutocommit)));
     assert!(matches!(bind(b"SET autocommit=OFF", None, true), Err(CompileError::RestrictedAutocommit)));
     assert!(bind(b"BEGIN DECLARE v BIGINT; SET v=DEFAULT; END", None, false).unwrap().is_none());
@@ -2634,10 +2728,10 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
       SET observed=1, @@session.time_zone='+05:30', observed=2, @seen=observed;
       SET SESSION time_zone=DEFAULT;
     END";
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"observed", ty, output: true },
-        Parameter { name: b"caught", ty, output: true },
+        Parameter { name: b"observed", logical_type, output: true },
+        Parameter { name: b"caught", logical_type, output: true },
     ];
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -2753,7 +2847,7 @@ fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
       SET observed = saved_errno;
     END";
     let runtime_type = LogicalType::BIGINT;
-    let parameters = [Parameter { name: b"observed", ty: runtime_type, output: true }];
+    let parameters = [Parameter { name: b"observed", logical_type: runtime_type, output: true }];
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|error| panic!("diagnostics routine failed to parse: {error:?}"));
@@ -2821,7 +2915,11 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
     }
 
     let precision = FractionalSecondsPrecision::new(6).unwrap();
-    let param = Parameter { name: b"span", ty: LogicalType::temporal(TemporalType::Time(precision)), output: false };
+    let param = Parameter {
+        name: b"span",
+        logical_type: LogicalType::temporal(TemporalType::Time(precision)),
+        output: false,
+    };
     let run = |source: &[u8], return_type, date_representation, zone: &Zone, duration| {
         let parsed = parse(
             source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -2879,11 +2977,11 @@ fn compiles_real_assignments_into_integer_and_decimal_slots() {
     let signed = LogicalType::BIGINT;
     let unsigned = LogicalType::UNSIGNED_BIGINT;
     let parameters = [
-        Parameter { name: b"amount", ty: LogicalType::DOUBLE, output: false },
-        Parameter { name: b"credit", ty: LogicalType::FLOAT, output: false },
-        Parameter { name: b"cents", ty: decimal, output: true },
-        Parameter { name: b"whole", ty: signed, output: true },
-        Parameter { name: b"count_out", ty: unsigned, output: true },
+        Parameter { name: b"amount", logical_type: LogicalType::DOUBLE, output: false },
+        Parameter { name: b"credit", logical_type: LogicalType::FLOAT, output: false },
+        Parameter { name: b"cents", logical_type: decimal, output: true },
+        Parameter { name: b"whole", logical_type: signed, output: true },
+        Parameter { name: b"count_out", logical_type: unsigned, output: true },
     ];
     let source = b"PROCEDURE p(IN amount DOUBLE, IN credit FLOAT,
         OUT cents DECIMAL(16,2), OUT whole BIGINT, OUT count_out BIGINT UNSIGNED)
@@ -2953,9 +3051,9 @@ fn compiles_bit_declarations_and_preserves_the_value_domain() {
     let flags = LogicalType::bit(BitType::declare(9).unwrap());
     let signed = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"input_bits", ty: flags, output: false },
-        Parameter { name: b"copied", ty: flags, output: true },
-        Parameter { name: b"matched", ty: signed, output: true },
+        Parameter { name: b"input_bits", logical_type: flags, output: false },
+        Parameter { name: b"copied", logical_type: flags, output: true },
+        Parameter { name: b"matched", logical_type: signed, output: true },
     ];
     let source = b"PROCEDURE p(IN input_bits BIT(9), OUT copied BIT(9), OUT matched BIGINT)
       BEGIN
@@ -3000,10 +3098,10 @@ fn bit_arithmetic_preserves_the_unsigned_operand_and_exact_decimal_result() {
     let decimal = LogicalType::decimal(DecimalType::new(22, 2).unwrap());
     let signed = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"flags_in", ty: bits, output: false },
-        Parameter { name: b"delta", ty: signed, output: false },
-        Parameter { name: b"flags_out", ty: bits, output: true },
-        Parameter { name: b"exact_out", ty: decimal, output: true },
+        Parameter { name: b"flags_in", logical_type: bits, output: false },
+        Parameter { name: b"delta", logical_type: signed, output: false },
+        Parameter { name: b"flags_out", logical_type: bits, output: true },
+        Parameter { name: b"exact_out", logical_type: decimal, output: true },
     ];
     let source = b"PROCEDURE p(IN flags_in BIT(64), IN delta BIGINT,
                                    OUT flags_out BIT(64), OUT exact_out DECIMAL(22,2))
@@ -3045,15 +3143,15 @@ fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
     let decimal = LogicalType::decimal(DecimalType::new(24, 2).unwrap());
     let signed = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"a", ty: bits, output: false },
-        Parameter { name: b"b", ty: signed, output: false },
-        Parameter { name: b"c", ty: decimal, output: false },
-        Parameter { name: b"d", ty: LogicalType::DOUBLE, output: false },
-        Parameter { name: b"outs", ty: signed, output: true },
-        Parameter { name: b"membership", ty: signed, output: true },
-        Parameter { name: b"branch", ty: signed, output: true },
-        Parameter { name: b"within_bounds", ty: signed, output: true },
-        Parameter { name: b"chosen", ty: bits, output: true },
+        Parameter { name: b"a", logical_type: bits, output: false },
+        Parameter { name: b"b", logical_type: signed, output: false },
+        Parameter { name: b"c", logical_type: decimal, output: false },
+        Parameter { name: b"d", logical_type: LogicalType::DOUBLE, output: false },
+        Parameter { name: b"outs", logical_type: signed, output: true },
+        Parameter { name: b"membership", logical_type: signed, output: true },
+        Parameter { name: b"branch", logical_type: signed, output: true },
+        Parameter { name: b"within_bounds", logical_type: signed, output: true },
+        Parameter { name: b"chosen", logical_type: bits, output: true },
     ];
     let source = b"PROCEDURE p(IN a BIT(64), IN b BIGINT, IN c DECIMAL(24,2), IN d DOUBLE,
                           OUT outs BIGINT, OUT membership BIGINT, OUT branch BIGINT,
@@ -3110,12 +3208,12 @@ fn mixed_bit_choices_follow_case_and_ifnull_result_types() {
     let signed = LogicalType::TINYINT;
     let decimal = LogicalType::decimal(DecimalType::new(24, 2).unwrap());
     let parameters = [
-        Parameter { name: b"bit_in", ty: bit, output: false },
-        Parameter { name: b"signed_in", ty: signed, output: false },
-        Parameter { name: b"case_out", ty: decimal, output: true },
-        Parameter { name: b"coalesce_out", ty: decimal, output: true },
-        Parameter { name: b"ifnull_out", ty: decimal, output: true },
-        Parameter { name: b"reverse_out", ty: decimal, output: true },
+        Parameter { name: b"bit_in", logical_type: bit, output: false },
+        Parameter { name: b"signed_in", logical_type: signed, output: false },
+        Parameter { name: b"case_out", logical_type: decimal, output: true },
+        Parameter { name: b"coalesce_out", logical_type: decimal, output: true },
+        Parameter { name: b"ifnull_out", logical_type: decimal, output: true },
+        Parameter { name: b"reverse_out", logical_type: decimal, output: true },
     ];
     let source = b"PROCEDURE p(IN bit_in BIT(64), IN signed_in TINYINT,
         OUT case_out DECIMAL(24,2), OUT coalesce_out DECIMAL(24,2),
@@ -3166,8 +3264,8 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
 
     let parameter_type = DecimalType::new(12, 4).unwrap();
     let parameters = [
-        Parameter { name: b"amount", ty: LogicalType::decimal(parameter_type), output: false },
-        Parameter { name: b"result", ty: LogicalType::decimal(parameter_type), output: true },
+        Parameter { name: b"amount", logical_type: LogicalType::decimal(parameter_type), output: false },
+        Parameter { name: b"result", logical_type: LogicalType::decimal(parameter_type), output: true },
     ];
     let stored_source = b"PROCEDURE p(IN amount DECIMAL(12,4), OUT result DECIMAL(12,4)) BEGIN
         DECLARE local_amount DECIMAL(5,2);
@@ -3209,7 +3307,7 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
     let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
     let result = Parameter {
         name: b"result",
-        ty: LogicalType::varchar(CharacterType { max_chars: 20, text }),
+        logical_type: LogicalType::varchar(CharacterType { max_chars: 20, text }),
         output: true,
     };
     let source = b"PROCEDURE p(OUT result VARCHAR(20)) BEGIN
@@ -3267,8 +3365,16 @@ fn signature_domains_must_match_the_declared_kind_and_index() {
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (kind, index) in [(EnumSetKind::Set, 0), (EnumSetKind::Enum, 1)] {
         let params = [
-            Parameter { name: b"category", ty: LogicalType::enum_set(EnumSetId { kind, index }), output: false },
-            Parameter { name: b"result", ty: LogicalType::INTEGER, output: true },
+            Parameter {
+                name: b"category",
+                logical_type: LogicalType::enum_set(EnumSetId { kind, index }),
+                output: false,
+            },
+            Parameter {
+                name: b"result",
+                logical_type: LogicalType::INTEGER,
+                output: true,
+            },
         ];
         let options = CompileOptions { signature_enum_sets: &domains, ..COMPILE_OPTIONS };
         assert!(matches!(compile_routine(parsed.root(), source, &params, None, options), Err(CompileError::InvalidProgram)));
@@ -3287,10 +3393,10 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
         EnumSetType::new(EnumSetKind::Set, (1..=64).map(|i: u8| Arc::from([i])).collect(), text).unwrap(),
     ];
     let params = [
-        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
-        Parameter { name: b"members", ty: domain_type(&domains, 1), output: false },
-        Parameter { name: b"ordinal", ty: LogicalType::INTEGER, output: true },
-        Parameter { name: b"mask_value", ty: LogicalType::UNSIGNED_BIGINT, output: true },
+        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"members", logical_type: domain_type(&domains, 1), output: false },
+        Parameter { name: b"ordinal", logical_type: LogicalType::INTEGER, output: true },
+        Parameter { name: b"mask_value", logical_type: LogicalType::UNSIGNED_BIGINT, output: true },
     ];
     let source = b"BEGIN SET ordinal=0+category; SET mask_value=members+0; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -3322,9 +3428,9 @@ fn nested_enum_set_assignment_uses_native_arithmetic_and_choice() {
     let domains = [EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(),
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let params = [
-        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
-        Parameter { name: b"amount", ty: integer, output: false },
-        Parameter { name: b"result", ty: integer, output: true },
+        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"amount", logical_type: integer, output: false },
+        Parameter { name: b"result", logical_type: integer, output: true },
     ];
     let source = b"BEGIN SET result=amount*100+COALESCE(category+2,8)-1; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -3354,9 +3460,9 @@ fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
         EnumSetType::new(kind, [b"z".as_slice(), b"a"].into_iter().map(Arc::from).collect(), collation).unwrap()
     });
     let params = [
-        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
-        Parameter { name: b"members", ty: domain_type(&domains, 1), output: false },
-        Parameter { name: b"result", ty: integer, output: true },
+        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"members", logical_type: domain_type(&domains, 1), output: false },
+        Parameter { name: b"result", logical_type: integer, output: true },
     ];
     let source = b"BEGIN SET result=COALESCE(category DIV 1,8)+members+0; SET result=result+1; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -3401,7 +3507,7 @@ fn compiled_enum_signature_converts_between_local_and_result_domains() {
             TextCollation::Utf8mb4GeneralCi).unwrap()
     };
     let domains = [definition([b"z", b"a"]), definition([b"a", b"z"])];
-    let parameter = Parameter { name: b"category", ty: domain_type(&domains, 0), output: false };
+    let parameter = Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false };
     let source = b"FUNCTION p(category ENUM('z','a')) RETURNS ENUM('a','z')
         BEGIN
             DECLARE local_value ENUM('z','a','m');
@@ -3434,10 +3540,10 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     use sql_decimal::{Decimal, DecimalType};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let ty = DecimalType::new(5, 2).unwrap();
+    let decimal_type = DecimalType::new(5, 2).unwrap();
     let parameters = [
-        Parameter { name: b"threshold", ty: LogicalType::decimal(ty), output: false },
-        Parameter { name: b"answer", ty: LogicalType::decimal(ty), output: true },
+        Parameter { name: b"threshold", logical_type: LogicalType::decimal(decimal_type), output: false },
+        Parameter { name: b"answer", logical_type: LogicalType::decimal(decimal_type), output: true },
     ];
     let source = b"PROCEDURE p(IN threshold DECIMAL(5,2), OUT answer DECIMAL(5,2)) BEGIN
         DECLARE amount DECIMAL(10,4);
@@ -3452,7 +3558,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
-    assert_eq!(compiled.sql_commands[0].inputs, [LogicalType::decimal(ty)]);
+    assert_eq!(compiled.sql_commands[0].inputs, [LogicalType::decimal(decimal_type)]);
     assert_eq!(compiled.sql_commands[0].outputs, [LogicalType::decimal(DecimalType::new(10, 4).unwrap())]);
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
@@ -3481,7 +3587,7 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
 
     let parameters = [Parameter {
         name: b"result",
-        ty: LogicalType::INTEGER,
+        logical_type: LogicalType::INTEGER,
         output: true,
     }];
     let source = b"PROCEDURE p(OUT result INT) BEGIN
@@ -3520,11 +3626,11 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"needle", ty, output: false },
-        Parameter { name: b"bound", ty, output: false },
-        Parameter { name: b"result", ty, output: true },
+        Parameter { name: b"needle", logical_type, output: false },
+        Parameter { name: b"bound", logical_type, output: false },
+        Parameter { name: b"result", logical_type, output: true },
     ];
     let source = b"PROCEDURE p(IN needle BIGINT, IN bound BIGINT, OUT result BIGINT) BEGIN
         DECLARE member BIGINT DEFAULT needle NOT IN (1, bound + 1, NULL);
@@ -3565,10 +3671,10 @@ fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let ty = LogicalType::BIGINT;
+    let logical_type = LogicalType::BIGINT;
     let parameters = [
-        Parameter { name: b"source", ty, output: false },
-        Parameter { name: b"result", ty, output: true },
+        Parameter { name: b"source", logical_type, output: false },
+        Parameter { name: b"result", logical_type, output: true },
     ];
     let source = b"PROCEDURE p(IN source BIGINT, OUT result BIGINT) BEGIN
         DECLARE bits BIGINT UNSIGNED DEFAULT CAST(source AS UNSIGNED);
@@ -3607,8 +3713,8 @@ fn oversized_membership_uses_the_legacy_compiler() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let ty = LogicalType::BIGINT;
-    let parameters = [Parameter { name: b"needle", ty, output: false }];
+    let logical_type = LogicalType::BIGINT;
+    let parameters = [Parameter { name: b"needle", logical_type, output: false }];
     let source = format!(
         "FUNCTION f(needle BIGINT) RETURNS BIGINT BEGIN RETURN needle IN ({}1); END",
         "1,".repeat(65_535)
@@ -3618,7 +3724,7 @@ fn oversized_membership_uses_the_legacy_compiler() {
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored function should parse"));
     assert!(
-        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(ty), COMPILE_OPTIONS)
+        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(logical_type), COMPILE_OPTIONS)
             .expect("the evaluator limit should not reject the function")
             .is_none()
     );

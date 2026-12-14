@@ -187,14 +187,14 @@ fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
 pub struct PackageVariable {
     pub index: usize,
     pub in_body: bool,
-    pub ty: LogicalType,
+    pub logical_type: LogicalType,
     pub writable: bool,
     pub decimal_int: bool,
 }
 
 pub struct Parameter<'a> {
     pub name: &'a [u8],
-    pub ty: LogicalType,
+    pub logical_type: LogicalType,
     pub output: bool,
 }
 
@@ -264,7 +264,7 @@ pub struct CompiledBody {
 pub struct TriggerField<'a> {
     pub row: TriggerRow,
     pub name: &'a [u8],
-    pub ty: LogicalType,
+    pub logical_type: LogicalType,
     pub writable: bool,
 }
 
@@ -332,7 +332,7 @@ pub enum ParameterDefault {
 pub struct ProcedureParameter {
     pub name: Vec<u8>,
     pub mode: ProcedureMode,
-    pub ty: ProcedureParameterType,
+    pub parameter_type: ProcedureParameterType,
     pub default_argument: ParameterDefault,
 }
 
@@ -400,9 +400,9 @@ enum OverloadOperand<'a> {
 }
 
 impl CallTypeClass {
-    fn of(ty: LogicalType, dates: DateRepresentation) -> Self {
+    fn of(logical_type: LogicalType, dates: DateRepresentation) -> Self {
         use scalar::LogicalTypeId::*;
-        match ty.id() {
+        match logical_type.id() {
             Null => Self::Null,
             Decimal => Self::Decimal,
             Float | UnsignedFloat => Self::Float,
@@ -544,17 +544,19 @@ impl ArithmeticType {
     fn value_type(self) -> Option<LogicalType> {
         match self {
             Self::Null => None,
-            Self::Integer(ty) => Some(LogicalType::integer(ty)),
-            Self::Decimal(ty) => Some(LogicalType::decimal(ty.calculation_type())),
-            Self::Floating(ty) => Some(LogicalType::floating(ty)),
+            Self::Integer(integer_type) => Some(LogicalType::integer(integer_type)),
+            Self::Decimal(decimal_arithmetic_type) => {
+                Some(LogicalType::decimal(decimal_arithmetic_type.calculation_type()))
+            }
+            Self::Floating(floating_type) => Some(LogicalType::floating(floating_type)),
         }
     }
 
     fn scale(self) -> Option<u8> {
         match self {
             Self::Null | Self::Integer(_) => Some(0),
-            Self::Decimal(ty) => Some(ty.sql_scale()),
-            Self::Floating(ty) => ty.scale(),
+            Self::Decimal(decimal_arithmetic_type) => Some(decimal_arithmetic_type.sql_scale()),
+            Self::Floating(floating_type) => floating_type.scale(),
         }
     }
 }
@@ -566,20 +568,20 @@ enum StringType {
 }
 
 impl StringType {
-    fn from_logical_type(ty: LogicalType) -> Option<Self> {
-        ty.as_character().map(Self::Text).or_else(|| ty.as_binary().map(Self::Binary))
+    fn from_logical_type(logical_type: LogicalType) -> Option<Self> {
+        logical_type.as_character().map(Self::Text).or_else(|| logical_type.as_binary().map(Self::Binary))
     }
 
     fn logical_type(self) -> LogicalType {
         match self {
-            Self::Text(ty) => LogicalType::varchar(ty),
-            Self::Binary(ty) => LogicalType::varbinary(ty),
+            Self::Text(character_type) => LogicalType::varchar(character_type),
+            Self::Binary(binary_string_type) => LogicalType::varbinary(binary_string_type),
         }
     }
 
     fn text_type(self) -> Option<TextType> {
         match self {
-            Self::Text(ty) => Some(ty.text),
+            Self::Text(character_type) => Some(character_type.text),
             Self::Binary(_) => None,
         }
     }
@@ -625,26 +627,26 @@ enum ChoiceType {
     Numeric(ArithmeticType),
     Bit(BitType),
     Temporal(TemporalType),
-    String { ty: StringType, fixed: bool },
+    String { string_type: StringType, fixed: bool },
 }
 
 impl ChoiceType {
     fn value_type(self) -> Option<LogicalType> {
         match self {
-            Self::Numeric(ty) => ty.value_type(),
-            Self::Bit(ty) => Some(LogicalType::bit(ty)),
-            Self::Temporal(ty) => Some(LogicalType::temporal(ty)),
-            Self::String { ty, fixed: false } => Some(ty.logical_type()),
-            Self::String { ty, fixed: true } => Some(match ty {
-                StringType::Text(ty) => LogicalType::char(ty),
-                StringType::Binary(ty) => LogicalType::binary(ty),
+            Self::Numeric(arithmetic_type) => arithmetic_type.value_type(),
+            Self::Bit(bit_type) => Some(LogicalType::bit(bit_type)),
+            Self::Temporal(temporal_type) => Some(LogicalType::temporal(temporal_type)),
+            Self::String { string_type, fixed: false } => Some(string_type.logical_type()),
+            Self::String { string_type, fixed: true } => Some(match string_type {
+                StringType::Text(character_type) => LogicalType::char(character_type),
+                StringType::Binary(binary_string_type) => LogicalType::binary(binary_string_type),
             }),
         }
     }
 
     fn text_type(self) -> Option<TextType> {
         match self {
-            Self::String { ty, .. } => ty.text_type(),
+            Self::String { string_type, .. } => string_type.text_type(),
             Self::Numeric(_) | Self::Bit(_) | Self::Temporal(_) => None,
         }
     }
@@ -658,10 +660,10 @@ enum NumericComparison {
 }
 
 impl NumericComparison {
-    fn for_type(ty: Option<LogicalType>) -> Self {
-        match ty {
-            Some(ty) if ty.id() == Id::Decimal => Self::Decimal,
-            Some(ty) if ty.is_floating() => Self::Double,
+    fn for_type(input_type: Option<LogicalType>) -> Self {
+        match input_type {
+            Some(logical_type) if logical_type.id() == Id::Decimal => Self::Decimal,
+            Some(logical_type) if logical_type.is_floating() => Self::Double,
             _ => Self::Integer,
         }
     }
@@ -830,7 +832,7 @@ enum Predicate<'a> {
 
 struct Declaration<'a> {
     names: Vec<&'a [u8]>,
-    ty: DeclaredType<'a>,
+    declared_type: DeclaredType<'a>,
     default: Option<RoutineValue<'a>>,
 }
 
@@ -844,7 +846,7 @@ enum DeclaredType<'a> {
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
     Floating(Result<FloatingDeclaration, IntegerDeclarationError<'a>>),
     String {
-        ty: StringDeclaration,
+        string_declaration: StringDeclaration,
         collation: Option<TextCollation>,
     },
     TextLob {
@@ -1129,14 +1131,14 @@ enum Assignment<'a> {
 
 enum RoutineValue<'a> {
     Scalar { input: Input<'a>, syntax: &'a Node },
-    Sql { expression: PlSqlExpression<'a>, ty: Option<LogicalType> },
+    Sql { expression: PlSqlExpression<'a>, logical_type: Option<LogicalType> },
 }
 
 impl<'a> RoutineValue<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
         Input::decode(node).map(|input| Self::Scalar { input, syntax: node })
             .or_else(|| PlSqlExpression::subquery(node)
-                .map(|expression| Self::Sql { expression, ty: None }))
+                .map(|expression| Self::Sql { expression, logical_type: None }))
     }
 
     fn decode_with_function(node: &'a Node) -> Option<Self> {
@@ -1146,14 +1148,14 @@ impl<'a> RoutineValue<'a> {
             } else {
                 PlSqlExpression::function(node)?
             };
-            Some(Self::Sql { expression, ty: None })
+            Some(Self::Sql { expression, logical_type: None })
         })
     }
 
     fn decode_case_operand(node: &'a Node) -> Option<Self> {
         if strip_parentheses(node).kind() == NodeKind::DateLiteral {
             let expression = PlSqlExpression::local_scalar(node)?;
-            Some(Self::Sql { expression, ty: Some(LogicalType::DATE) })
+            Some(Self::Sql { expression, logical_type: Some(LogicalType::DATE) })
         } else {
             Self::decode_typed_value(node)
         }
@@ -1161,7 +1163,7 @@ impl<'a> RoutineValue<'a> {
 
     fn decode_complete_scalar(node: &'a Node) -> Option<Self> {
         let expression = PlSqlExpression::complete_scalar(node)?;
-        Some(Self::Sql { expression, ty: None })
+        Some(Self::Sql { expression, logical_type: None })
     }
 
     fn decode_typed_value(node: &'a Node) -> Option<Self> {
@@ -1176,7 +1178,7 @@ impl<'a> RoutineValue<'a> {
         };
         value.or_else(|| {
             let expression = PlSqlExpression::new(node)?;
-            Some(Self::Sql { expression, ty: None })
+            Some(Self::Sql { expression, logical_type: None })
         })
     }
 }
@@ -1188,7 +1190,7 @@ impl<'a> Assignment<'a> {
         if let Some((row, name)) = trigger_field_reference(target) {
             let value = RoutineValue::decode(value).or_else(|| {
                 let expression = PlSqlExpression::trigger_function(value)?;
-                Some(RoutineValue::Sql { expression, ty: None })
+                Some(RoutineValue::Sql { expression, logical_type: None })
             })?;
             return Some(Self::TriggerField { row, name, value });
         }
@@ -1392,8 +1394,8 @@ impl<'a> Declaration<'a> {
         };
         let integer = syntax.integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose());
-        let ty = match integer {
-            Ok(Some(ty)) => DeclaredType::Integer(Ok(ty)),
+        let declared_type = match integer {
+            Ok(Some(integer_declaration)) => DeclaredType::Integer(Ok(integer_declaration)),
             Err(error) => DeclaredType::Integer(Err(error)),
             Ok(None) if syntax.name == TypeName::Bit && syntax.argument_count <= 1 => {
                 DeclaredType::Bit(syntax.bit_width().and_then(|width| {
@@ -1452,14 +1454,14 @@ impl<'a> Declaration<'a> {
                 DeclaredType::EnumSet(node_type)
             }
             Ok(None) => match syntax.string_declaration().map(|input| input.bind()) {
-                Some(ty) => {
-                    if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
+                Some(string_declaration) => {
+                    if syntax.argument_count > 1 || (!string_declaration.fixed && syntax.argument_count != 1) {
                         return None;
                     }
-                    let collation = if ty.binary {
+                    let collation = if string_declaration.binary {
                         None
                     } else {
-                        if (!ty.fixed && ty.width > 65_535)
+                        if (!string_declaration.fixed && string_declaration.width > 65_535)
                             || syntax.binary
                             || (syntax.has_charset && sql_types::CharacterSet::from_sql_name(syntax.charset) != Some(sql_types::CharacterSet::Utf8mb4))
                         {
@@ -1473,7 +1475,7 @@ impl<'a> Declaration<'a> {
                             None
                         }
                     };
-                    DeclaredType::String { ty, collation }
+                    DeclaredType::String { string_declaration, collation }
                 }
                 None => {
                     let temporal = parser::temporal_declaration(&syntax)
@@ -1495,12 +1497,12 @@ impl<'a> Declaration<'a> {
                 let expression = PlSqlExpression::new(default).filter(|expression| !expression.is_query())
                     .or_else(|| PlSqlExpression::complete_scalar(default))
                     .or_else(|| PlSqlExpression::function(default))?;
-                Some(RoutineValue::Sql { expression, ty: None })
+                Some(RoutineValue::Sql { expression, logical_type: None })
             })?)
         } else {
             None
         };
-        Some(Self { names, ty, default })
+        Some(Self { names, declared_type, default })
     }
 }
 
@@ -1757,7 +1759,7 @@ impl<'a> Predicate<'a> {
 #[derive(Clone, Copy)]
 struct Binding {
     slot: Slot,
-    ty: LogicalType,
+    logical_type: LogicalType,
 }
 
 enum BoundAssignment {
@@ -1791,7 +1793,7 @@ impl TriggerBindings {
                 let &(field, declaration) = available.get(entry.key())?;
                 let field_index = bindings.fields.len();
                 entry.insert(TriggerBinding {
-                    local: Binding { slot: row_start + field_index, ty: declaration.ty },
+                    local: Binding { slot: row_start + field_index, logical_type: declaration.logical_type },
                     writable: declaration.writable,
                     field_index,
                 });
@@ -1831,7 +1833,7 @@ struct BoundSqlValue {
 #[derive(Clone)]
 struct CaseOperand {
     value: Arc<PhysicalExpr>,
-    ty: Option<LogicalType>,
+    logical_type: Option<LogicalType>,
     host_result: Option<crate::SqlId>,
 }
 
@@ -1918,7 +1920,7 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn declare(&mut self, name: &[u8], ty: LogicalType) -> Result<Binding, CompileError> {
+    fn declare(&mut self, name: &[u8], logical_type: LogicalType) -> Result<Binding, CompileError> {
         let scope = &mut self
             .scopes
             .last_mut()
@@ -1930,7 +1932,7 @@ impl<'a> Binder<'a> {
         }
         let binding = Binding {
             slot: self.slots,
-            ty,
+            logical_type,
         };
         scope.insert(key, binding);
         self.slots += 1;
@@ -1957,10 +1959,10 @@ impl<'a> Binder<'a> {
             Input::DateLiteral => Ok(Some(LogicalType::DATE)),
             Input::Positional(index) => self.positional_types.get(*index).copied()
                 .map(Some).ok_or(CompileError::Unsupported),
-            Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.ty)),
+            Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.logical_type)),
             Input::Variable(name) => self
                 .lookup_input(name)
-                .map(|binding| Some(binding.ty))
+                .map(|binding| Some(binding.logical_type))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
             Input::Literal(Value::Binary(bytes)) => {
                 Ok(Some(LogicalType::varbinary(BinaryStringType {
@@ -1974,12 +1976,12 @@ impl<'a> Binder<'a> {
             }))),
             Input::Collate(operand, collation) => {
                 let source = self.input_type(operand)?.ok_or(CompileError::Unsupported)?;
-                let mut ty = source.as_character().ok_or(CompileError::Unsupported)?;
-                ty.text = TextType::utf8mb4(*collation, CollationCoercibility::Explicit);
+                let mut character_type = source.as_character().ok_or(CompileError::Unsupported)?;
+                character_type.text = TextType::utf8mb4(*collation, CollationCoercibility::Explicit);
                 Ok(Some(if source.id() == Id::Char {
-                    LogicalType::char(ty)
+                    LogicalType::char(character_type)
                 } else {
-                    LogicalType::varchar(ty)
+                    LogicalType::varchar(character_type)
                 }))
             }
             Input::Arithmetic(operation, operands) => Ok(self
@@ -1992,16 +1994,16 @@ impl<'a> Binder<'a> {
             Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(LogicalType::UNSIGNED_BIGINT)),
             Input::Predicate(_) => Ok(Some(LogicalType::BIGINT)),
             Input::Negate(operand) => {
-                let ty = self.input_type(operand)?;
-                Ok(Some(match ty.and_then(LogicalType::as_floating) {
-                    Some(ty) => LogicalType::floating(FloatingType::computed(
-                        FloatingWidth::Double, ty.scale(),
+                let input_type = self.input_type(operand)?;
+                Ok(Some(match input_type.and_then(LogicalType::as_floating) {
+                    Some(floating_type) => LogicalType::floating(FloatingType::computed(
+                        FloatingWidth::Double, floating_type.scale(),
                     )),
                     _ => LogicalType::BIGINT,
                 }))
             }
-            Input::IntegerCast(ty, _) => Ok(Some(LogicalType::integer(*ty))),
-            Input::TemporalCast(ty, _) => Ok(Some(LogicalType::temporal(*ty))),
+            Input::IntegerCast(integer_type, _) => Ok(Some(LogicalType::integer(*integer_type))),
+            Input::TemporalCast(temporal_type, _) => Ok(Some(LogicalType::temporal(*temporal_type))),
             Input::StatementTimestamp { precision, .. } => Ok(Some(LogicalType::temporal(TemporalType::DateTime(*precision)))),
             _ => Ok(None),
         }
@@ -2018,11 +2020,11 @@ impl<'a> Binder<'a> {
     }
 
     fn string_argument_type(&self, input: &Input<'_>) -> Result<Option<StringType>, CompileError> {
-        let ty = match self.choice_operand_type(input)? {
-            ChoiceType::String { ty, .. } => ty,
+        let string_type = match self.choice_operand_type(input)? {
+            ChoiceType::String { string_type, .. } => string_type,
             ChoiceType::Numeric(ArithmeticType::Null) => return Ok(None),
-            ChoiceType::Numeric(ArithmeticType::Integer(ty)) => {
-                let max_chars = match ty {
+            ChoiceType::Numeric(ArithmeticType::Integer(integer_type)) => {
+                let max_chars = match integer_type {
                     IntegerType::Signed(width) => (width.unsigned_max() >> 1).ilog10() + 2,
                     IntegerType::Unsigned(width) => width.unsigned_max().ilog10() + 1,
                 };
@@ -2037,7 +2039,7 @@ impl<'a> Binder<'a> {
                 return Err(CompileError::Unsupported)
             }
         };
-        Ok(Some(ty))
+        Ok(Some(string_type))
     }
 
     fn text_builtin_type(&self, builtin: &TextBuiltin<'_>) -> Result<LogicalType, CompileError> {
@@ -2047,10 +2049,10 @@ impl<'a> Binder<'a> {
             TextBuiltin::Concat(inputs) => {
                 let mut result: Option<StringType> = None;
                 for input in inputs {
-                    if let Some(ty) = self.string_argument_type(input)? {
+                    if let Some(argument_type) = self.string_argument_type(input)? {
                         result = Some(match result {
-                            None => ty,
-                            Some(previous) => previous.merge(ty, |left, right| {
+                            None => argument_type,
+                            Some(previous) => previous.merge(argument_type, |left, right| {
                                 left.saturating_add(right)
                                     .min(CharacterType::MAX_BYTES as u32)
                             })?,
@@ -2061,16 +2063,16 @@ impl<'a> Binder<'a> {
             }
         };
         // String functions with only untyped NULL operands have binary metadata.
-        let mut ty = result.unwrap_or(StringType::Binary(BinaryStringType {
+        let mut string_type = result.unwrap_or(StringType::Binary(BinaryStringType {
             max_bytes: 0,
             coercibility: CollationCoercibility::Ignorable,
         }));
-        if let StringType::Text(text) = &mut ty {
+        if let StringType::Text(text) = &mut string_type {
             if text.text.coercibility == CollationCoercibility::Numeric {
                 text.text.coercibility = CollationCoercibility::Coercible;
             }
         }
-        Ok(ty.logical_type())
+        Ok(string_type.logical_type())
     }
 
     fn bind_string_argument(
@@ -2078,24 +2080,24 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         binary: bool,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if let Some(ty) = self.input_type(input)?.filter(|ty| ty.is_lob()) {
-            let value = self.bind_input(input, Some(ty))?;
-            return if binary && ty.as_text_lob().is_some() {
+        if let Some(lob_type) = self.input_type(input)?.filter(|logical_type| logical_type.is_lob()) {
+            let value = self.bind_input(input, Some(lob_type))?;
+            return if binary && lob_type.as_text_lob().is_some() {
                 physical_expr(Expr::ToBinary(value))
             } else {
                 Ok(value)
             };
         }
-        let ty = self.choice_operand_type(input)?.value_type();
-        let convert = match ty {
-            Some(ty) if ty.is_floating() || matches!(ty.id(), Id::Decimal | Id::Bit) => {
+        let operand_type = self.choice_operand_type(input)?.value_type();
+        let convert = match operand_type {
+            Some(logical_type) if logical_type.is_floating() || matches!(logical_type.id(), Id::Decimal | Id::Bit) => {
                 return Err(CompileError::Unsupported);
             }
-            Some(ty) if ty.is_integer() => true,
-            Some(ty) if ty.as_character().is_some() => binary,
+            Some(logical_type) if logical_type.is_integer() => true,
+            Some(logical_type) if logical_type.as_character().is_some() => binary,
             _ => false,
         };
-        let input = self.bind_input(input, ty)?;
+        let input = self.bind_input(input, operand_type)?;
         if !convert {
             return Ok(input);
         }
@@ -2111,7 +2113,7 @@ impl<'a> Binder<'a> {
     fn bind_text_builtin(
         &mut self,
         builtin: &TextBuiltin<'_>,
-        ty: LogicalType,
+        result_type: LogicalType,
     ) -> Result<Expr, CompileError> {
         if let TextBuiltin::Length { input, characters } = builtin {
             let input = self.bind_string_argument(input, false)?;
@@ -2121,9 +2123,9 @@ impl<'a> Binder<'a> {
                 Expr::ByteLength(input)
             });
         }
-        let ty = StringType::from_logical_type(ty).ok_or(CompileError::InvalidProgram)?;
-        let binary = matches!(ty, StringType::Binary(_));
-        let text_type = ty.text_type();
+        let string_type = StringType::from_logical_type(result_type).ok_or(CompileError::InvalidProgram)?;
+        let binary = matches!(string_type, StringType::Binary(_));
+        let text_type = string_type.text_type();
         Ok(match builtin {
             TextBuiltin::Substring {
                 input,
@@ -2177,13 +2179,14 @@ impl<'a> Binder<'a> {
                 IntegerOperation::Mul => (DecimalOp::Mul, left.multiply(right)),
                 _ => return Err(CompileError::Unsupported),
             };
-            let ty = result.map_err(|_| CompileError::Unsupported)?;
+            let decimal_arithmetic_type = result.map_err(|_| CompileError::Unsupported)?;
             return Ok((
-                BinaryOp::Decimal(operation, ty.calculation_type()),
-                ArithmeticType::Decimal(ty),
+                BinaryOp::Decimal(operation, decimal_arithmetic_type.calculation_type()),
+                ArithmeticType::Decimal(decimal_arithmetic_type),
             ));
         }
-        let is_unsigned = |ty| matches!(ty, ArithmeticType::Integer(IntegerType::Unsigned(_)));
+        let is_unsigned =
+            |arithmetic_type| matches!(arithmetic_type, ArithmeticType::Integer(IntegerType::Unsigned(_)));
         let unsigned = match operation {
             IntegerOperation::Mod => is_unsigned(left),
             IntegerOperation::Sub if self.options.no_unsigned_subtraction => false,
@@ -2252,16 +2255,19 @@ impl<'a> Binder<'a> {
             .options
             .div_precision_increment
             .ok_or(CompileError::Unsupported)?;
-        let ty = left.divide(right, increment).map_err(|_| CompileError::Unsupported)?;
+        let decimal_arithmetic_type = left.divide(right, increment).map_err(|_| CompileError::Unsupported)?;
         Ok((
-            BinaryOp::Decimal(DecimalOp::DivTruncate(self.options.division_by_zero), ty.calculation_type()),
-            ArithmeticType::Decimal(ty),
+            BinaryOp::Decimal(
+                DecimalOp::DivTruncate(self.options.division_by_zero),
+                decimal_arithmetic_type.calculation_type(),
+            ),
+            ArithmeticType::Decimal(decimal_arithmetic_type),
         ))
     }
 
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
         match self.choice_operand_type(input)? {
-            ChoiceType::Numeric(ty) => Ok(ty),
+            ChoiceType::Numeric(arithmetic_type) => Ok(arithmetic_type),
             ChoiceType::Bit(_) => Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))),
             ChoiceType::String { .. } | ChoiceType::Temporal(_) => Err(CompileError::Unsupported),
         }
@@ -2269,16 +2275,16 @@ impl<'a> Binder<'a> {
 
     fn bit_operand_type(&self, input: &Input<'_>) -> Result<Option<BitType>, CompileError> {
         if matches!(input, Input::Variable(_) | Input::Choice(_)) {
-            if let Some(ty) = self.input_type(input)?.and_then(LogicalType::as_bit) {
-                return Ok(Some(ty));
+            if let Some(bit_type) = self.input_type(input)?.and_then(LogicalType::as_bit) {
+                return Ok(Some(bit_type));
             }
         }
         Ok(None)
     }
 
-    fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
-        let digits = match (input, ty) {
-            (_, ArithmeticType::Decimal(ty)) => return ty,
+    fn decimal_arithmetic_type(input: &Input<'_>, arithmetic_type: ArithmeticType) -> DecimalArithmeticType {
+        let digits = match (input, arithmetic_type) {
+            (_, ArithmeticType::Decimal(decimal_arithmetic_type)) => return decimal_arithmetic_type,
             (Input::Integer(value), _) => value.unsigned_abs().checked_ilog10().unwrap_or(0) + 1,
             (_, ArithmeticType::Integer(IntegerType::Signed(width))) => {
                 (width.unsigned_max() >> 1).ilog10() + 1
@@ -2300,13 +2306,13 @@ impl<'a> Binder<'a> {
                 arms, otherwise, ..
             } => self.merge_choice_types(arms.iter().map(|arm| &arm[1]).chain(otherwise.as_ref()), false),
             Choice::FirstNonNull { values, is_ifnull } => {
-                let ty = self.merge_choice_types(values.iter(), *is_ifnull)?;
+                let choice_type = self.merge_choice_types(values.iter(), *is_ifnull)?;
                 // IFNULL promotes the string type class to VARCHAR, while COALESCE merges types.
-                Ok(match ty {
-                    ChoiceType::String { ty, .. } if *is_ifnull => {
-                        ChoiceType::String { ty, fixed: false }
+                Ok(match choice_type {
+                    ChoiceType::String { string_type, .. } if *is_ifnull => {
+                        ChoiceType::String { string_type, fixed: false }
                     }
-                    _ => ty,
+                    _ => choice_type,
                 })
             }
         }
@@ -2323,28 +2329,36 @@ impl<'a> Binder<'a> {
             Input::Quotient(operands) => self.quotient_operation(operands)?.1,
             Input::Choice(choice) => return self.choice_type(choice),
             _ => {
-                let ty = match self.input_type(input)? {
-                    Some(ty) => Some(ty),
+                let operand_type = match self.input_type(input)? {
+                    Some(logical_type) => Some(logical_type),
                     None => self.integer_operand_type(input)?,
                 };
-                match ty {
-                    Some(actual) if let Some(ty) = actual.as_character() => {
+                match operand_type {
+                    Some(actual) if let Some(character_type) = actual.as_character() => {
                         return Ok(ChoiceType::String {
-                            ty: StringType::Text(ty),
+                            string_type: StringType::Text(character_type),
                             fixed: actual.id() == Id::Char,
                         })
                     }
-                    Some(actual) if let Some(ty) = actual.as_binary() => {
+                    Some(actual) if let Some(binary_string_type) = actual.as_binary() => {
                         return Ok(ChoiceType::String {
-                            ty: StringType::Binary(ty),
+                            string_type: StringType::Binary(binary_string_type),
                             fixed: actual.id() == Id::Binary,
                         })
                     }
-                    Some(actual) if let Some(ty) = actual.as_decimal() => ArithmeticType::Decimal(ty.into()),
-                    Some(actual) if let Some(ty) = actual.as_integer() => ArithmeticType::Integer(ty),
-                    Some(actual) if let Some(ty) = actual.as_floating() => ArithmeticType::Floating(ty),
-                    Some(actual) if let Some(ty) = actual.as_bit() => return Ok(ChoiceType::Bit(ty)),
-                    Some(actual) if let Some(ty) = actual.as_temporal() => return Ok(ChoiceType::Temporal(ty)),
+                    Some(actual) if let Some(decimal_type) = actual.as_decimal() => {
+                        ArithmeticType::Decimal(decimal_type.into())
+                    }
+                    Some(actual) if let Some(integer_type) = actual.as_integer() => {
+                        ArithmeticType::Integer(integer_type)
+                    }
+                    Some(actual) if let Some(floating_type) = actual.as_floating() => {
+                        ArithmeticType::Floating(floating_type)
+                    }
+                    Some(actual) if let Some(bit_type) = actual.as_bit() => return Ok(ChoiceType::Bit(bit_type)),
+                    Some(actual) if let Some(temporal_type) = actual.as_temporal() => {
+                        return Ok(ChoiceType::Temporal(temporal_type))
+                    }
                     Some(LogicalType::NULL) | None => ArithmeticType::Null,
                     _ => return Err(CompileError::Unsupported),
                 }
@@ -2367,73 +2381,73 @@ impl<'a> Binder<'a> {
         let mut floating = None;
         let mut result_scale = Some(0);
         for value in values {
-            let ty = match self.choice_operand_type(value)? {
-                ChoiceType::String { ty, fixed } => {
+            let operand_type = match self.choice_operand_type(value)? {
+                ChoiceType::String { string_type, fixed } => {
                     all_strings_fixed &= fixed;
                     string = Some(match string {
-                        Some(previous) => previous.merge(ty, u32::max)?,
-                        None => ty,
+                        Some(previous) => previous.merge(string_type, u32::max)?,
+                        None => string_type,
                     });
                     continue;
                 }
-                ChoiceType::Numeric(ty) => ty,
-                ChoiceType::Bit(ty) => {
-                    if bit.is_none_or(|previous| previous.width() < ty.width()) {
-                        bit = Some(ty);
+                ChoiceType::Numeric(arithmetic_type) => arithmetic_type,
+                ChoiceType::Bit(bit_type) => {
+                    if bit.is_none_or(|previous| previous.width() < bit_type.width()) {
+                        bit = Some(bit_type);
                     }
                     continue;
                 }
-                ChoiceType::Temporal(ty) => {
+                ChoiceType::Temporal(temporal_type) => {
                     temporal = Some(match temporal {
                         Some(previous) => previous
-                            .common_choice_type(ty)
+                            .common_choice_type(temporal_type)
                             .ok_or(CompileError::Unsupported)?,
-                        None => ty,
+                        None => temporal_type,
                     });
                     continue;
                 }
             };
-            result_scale = result_scale.zip(ty.scale()).map(|(previous, next)| previous.max(next));
-            match ty {
+            result_scale = result_scale.zip(operand_type.scale()).map(|(previous, next)| previous.max(next));
+            match operand_type {
                 ArithmeticType::Null => continue,
-                ArithmeticType::Floating(ty) => {
-                    if floating.is_none() || ty.width == FloatingWidth::Double {
-                        floating = Some(ty.width);
+                ArithmeticType::Floating(floating_type) => {
+                    if floating.is_none() || floating_type.width == FloatingWidth::Double {
+                        floating = Some(floating_type.width);
                     }
                     continue;
                 }
                 _ => {}
             }
-            let bound = Self::decimal_arithmetic_type(value, ty);
-            result = Self::merge_exact_choice(result, ty, &mut decimal, bound)?;
+            let bound = Self::decimal_arithmetic_type(value, operand_type);
+            result = Self::merge_exact_choice(result, operand_type, &mut decimal, bound)?;
         }
-        if let Some(ty) = temporal {
+        if let Some(temporal_type) = temporal {
             return if string.is_none()
                 && bit.is_none()
                 && floating.is_none()
                 && matches!(result, ArithmeticType::Null)
             {
-                Ok(ChoiceType::Temporal(ty))
+                Ok(ChoiceType::Temporal(temporal_type))
             } else {
                 Err(CompileError::Unsupported)
             };
         }
-        if let Some(ty) = bit {
+        if let Some(bit_type) = bit {
             if string.is_some() {
                 return Err(CompileError::Unsupported);
             }
             if floating.is_none() && matches!(result, ArithmeticType::Null) {
-                return Ok(ChoiceType::Bit(ty));
+                return Ok(ChoiceType::Bit(bit_type));
             }
             if is_ifnull && matches!(result, ArithmeticType::Integer(IntegerType::Signed(_))) {
                 // IFNULL uses BIGINT for BIT paired with any signed integer.
                 result = ArithmeticType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
             } else {
                 let width = IntegerWidth::Bits64;
-                let ty = ArithmeticType::Integer(IntegerType::Unsigned(width));
+                let arithmetic_type = ArithmeticType::Integer(IntegerType::Unsigned(width));
                 let digits = width.unsigned_max().ilog10() + 1;
                 let bound = DecimalType::new(digits as u8, 0).expect("BIGINT fits DECIMAL").into();
-                result = Self::merge_exact_choice(result, ty, &mut decimal, bound)?;
+                result = Self::merge_exact_choice(result, arithmetic_type, &mut decimal, bound)?;
             }
         }
         if let Some(width) = floating {
@@ -2453,21 +2467,21 @@ impl<'a> Binder<'a> {
             ))));
         }
         match (string, result) {
-            (Some(ty), ArithmeticType::Null) => Ok(ChoiceType::String {
-                ty,
+            (Some(string_type), ArithmeticType::Null) => Ok(ChoiceType::String {
+                string_type,
                 fixed: all_strings_fixed,
             }),
             (Some(_), _) => Err(CompileError::Unsupported),
             (None, ArithmeticType::Decimal(_)) => Ok(ChoiceType::Numeric(ArithmeticType::Decimal(
                 decimal.ok_or(CompileError::InvalidProgram)?,
             ))),
-            (None, ty) => Ok(ChoiceType::Numeric(ty)),
+            (None, arithmetic_type) => Ok(ChoiceType::Numeric(arithmetic_type)),
         }
     }
 
     fn merge_exact_choice(
         result: ArithmeticType,
-        ty: ArithmeticType,
+        arithmetic_type: ArithmeticType,
         decimal: &mut Option<DecimalArithmeticType>,
         bound: DecimalArithmeticType,
     ) -> Result<ArithmeticType, CompileError> {
@@ -2477,8 +2491,8 @@ impl<'a> Binder<'a> {
                 .map_err(|_| CompileError::Unsupported)?,
             None => bound,
         });
-        Ok(match (result, ty) {
-            (ArithmeticType::Null, ty) => ty,
+        Ok(match (result, arithmetic_type) {
+            (ArithmeticType::Null, arithmetic_type) => arithmetic_type,
             (ArithmeticType::Integer(left), ArithmeticType::Integer(right)) => {
                 use IntegerType::{Signed, Unsigned};
                 match (left, right) {
@@ -2515,7 +2529,7 @@ impl<'a> Binder<'a> {
         let source = self.choice_operand_type(input)?;
         let id = self.bind_input(input, source.value_type())?;
         let (source_type, bit) = match source {
-            ChoiceType::Numeric(ty) => (Some(ty), false),
+            ChoiceType::Numeric(arithmetic_type) => (Some(arithmetic_type), false),
             ChoiceType::Bit(_) => (Some(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))), true),
             ChoiceType::String { .. } | ChoiceType::Temporal(_) => (None, false),
         };
@@ -2545,12 +2559,12 @@ impl<'a> Binder<'a> {
     fn bind_case_operand(
         &mut self,
         input: &Input<'_>,
-        ty: ChoiceType,
+        choice_type: ChoiceType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        match ty {
+        match choice_type {
             ChoiceType::Temporal(_) => self.bind_input(input, self.input_type(input)?),
             ChoiceType::Numeric(ArithmeticType::Floating(_)) => self.bind_numeric_value(input).map(|(id, _)| id),
-            _ => self.bind_choice_value(input, ty),
+            _ => self.bind_choice_value(input, choice_type),
         }
     }
 
@@ -2567,27 +2581,29 @@ impl<'a> Binder<'a> {
     }
 
     fn numeric_comparison_type(&self, input: &Input<'_>) -> Result<Option<LogicalType>, CompileError> {
-        let ty = self.choice_operand_type(input)?;
-        match ty {
-            ChoiceType::Numeric(_) | ChoiceType::Bit(_) => Ok(ty.value_type()),
+        let choice_type = self.choice_operand_type(input)?;
+        match choice_type {
+            ChoiceType::Numeric(_) | ChoiceType::Bit(_) => Ok(choice_type.value_type()),
             ChoiceType::String { .. } | ChoiceType::Temporal(_) => Err(CompileError::Unsupported),
         }
     }
 
     fn bind_numeric_comparison_value(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let ty = self.numeric_comparison_type(input)?;
-        self.bind_input(input, ty)
+        let logical_type = self.numeric_comparison_type(input)?;
+        self.bind_input(input, logical_type)
     }
 
     fn coerce_numeric_comparison(
         &mut self,
         id: Arc<PhysicalExpr>,
-        ty: Option<LogicalType>,
+        input_type: Option<LogicalType>,
         domain: NumericComparison,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match domain {
-            NumericComparison::Double => self.widen_to_double(id, ty),
-            NumericComparison::Decimal if ty.is_some_and(|ty| ty.is_integer() || ty.id() == Id::Bit) => {
+            NumericComparison::Double => self.widen_to_double(id, input_type),
+            NumericComparison::Decimal
+                if input_type.is_some_and(|logical_type| logical_type.is_integer() || logical_type.id() == Id::Bit) =>
+            {
                 physical_expr(Expr::IntegerToDecimal(id))
             }
             _ => Ok(id),
@@ -2610,7 +2626,7 @@ impl<'a> Binder<'a> {
         Ok((operator, left, right))
     }
 
-    fn bind_choice(&mut self, choice: &Choice<'_>, ty: ChoiceType) -> Result<Expr, CompileError> {
+    fn bind_choice(&mut self, choice: &Choice<'_>, choice_type: ChoiceType) -> Result<Expr, CompileError> {
         match choice {
             Choice::Case {
                 selector,
@@ -2625,19 +2641,19 @@ impl<'a> Binder<'a> {
                 };
                 let (selector, selector_type) = if let Some(input) = selector {
                     let comparisons = std::iter::once(input).chain(arms.iter().map(|arm| &arm[0]));
-                    let (id, ty) = if self.has_bit_operand(comparisons.clone())? {
+                    let (id, comparison_type) = if self.has_bit_operand(comparisons.clone())? {
                         // Each WHEN chooses its comparison domain against the original selector.
                         (self.bind_numeric_comparison_value(input)?, None)
                     } else {
-                        let ty = self.merge_choice_types(comparisons, false)?;
-                        (self.bind_case_operand(input, ty)?, Some(ty))
+                        let choice_type = self.merge_choice_types(comparisons, false)?;
+                        (self.bind_case_operand(input, choice_type)?, Some(choice_type))
                     };
                     (
                         Some(CaseSelector {
                             input: id,
-                            collation: ty.and_then(ChoiceType::text_type).map(|text| text.collation),
+                            collation: comparison_type.and_then(ChoiceType::text_type).map(|text| text.collation),
                         }),
-                        ty,
+                        comparison_type,
                     )
                 } else {
                     (None, None)
@@ -2653,28 +2669,28 @@ impl<'a> Binder<'a> {
                             } else {
                                 self.bind_condition(condition)?
                             },
-                            self.bind_choice_value(value, ty)?,
+                            self.bind_choice_value(value, choice_type)?,
                         ))
                     })
                     .collect::<Result<Vec<_>, CompileError>>()?;
                 let otherwise = otherwise
                     .as_ref()
-                    .map(|value| self.bind_choice_value(value, ty))
+                    .map(|value| self.bind_choice_value(value, choice_type))
                     .transpose()?;
                 Ok(Expr::Case {
                     selector,
                     arms,
                     otherwise,
-                    text_type: ty.text_type(),
+                    text_type: choice_type.text_type(),
                     fixed_scales,
                 })
             }
             Choice::FirstNonNull { values, .. } => Ok(Expr::FirstNonNull {
                 inputs: values
                     .iter()
-                    .map(|value| self.bind_choice_value(value, ty))
+                    .map(|value| self.bind_choice_value(value, choice_type))
                     .collect::<Result<_, _>>()?,
-                text_type: ty.text_type(),
+                text_type: choice_type.text_type(),
             }),
         }
     }
@@ -2705,15 +2721,17 @@ impl<'a> Binder<'a> {
             Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(LogicalType::UNSIGNED_BIGINT)),
             Input::Literal(Value::Null) => Ok(None),
             _ => match self.input_type(input)? {
-                Some(ty) if ty.is_integer() || ty.id() == Id::Bit => Ok(Some(ty)),
+                Some(logical_type) if logical_type.is_integer() || logical_type.id() == Id::Bit => {
+                    Ok(Some(logical_type))
+                }
                 _ => Err(CompileError::Unsupported),
             },
         }
     }
 
     fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let ty = self.integer_operand_type(input)?;
-        self.bind_input(input, ty)
+        let logical_type = self.integer_operand_type(input)?;
+        self.bind_input(input, logical_type)
     }
 
     fn bind_as_double(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
@@ -2733,13 +2751,13 @@ impl<'a> Binder<'a> {
     fn bind_arithmetic_input(
         &mut self,
         input: &Input<'_>,
-        ty: Option<LogicalType>,
+        input_type: Option<LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if let Some(ty) = self.bit_operand_type(input)? {
-            let input = self.bind_input(input, Some(LogicalType::bit(ty)))?;
+        if let Some(bit_type) = self.bit_operand_type(input)? {
+            let input = self.bind_input(input, Some(LogicalType::bit(bit_type)))?;
             return physical_expr(Expr::ReinterpretInteger { input, signed: false });
         }
-        self.bind_input(input, ty)
+        self.bind_input(input, input_type)
     }
 
     fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<LogicalType>) -> Result<Arc<PhysicalExpr>, CompileError> {
@@ -2783,25 +2801,25 @@ impl<'a> Binder<'a> {
                 let binding = self
                     .lookup_input(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
-                Self::check_input_type(target, binding.ty)?;
+                Self::check_input_type(target, binding.logical_type)?;
                 Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::Positional(index) => {
-                let ty = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
-                Self::check_input_type(target, ty)?;
+                let parameter_type = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
+                Self::check_input_type(target, parameter_type)?;
                 Expr::Input(scalar::InputSlot(*index))
             }
             Input::TriggerField(row, name) => {
                 let binding = self.trigger.lookup(*row, name)?.local;
-                Self::check_input_type(target, binding.ty)?;
+                Self::check_input_type(target, binding.logical_type)?;
                 Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::DateLiteral => return Err(CompileError::Unsupported),
             Input::Literal(value) => {
-                if let Some(ty) = self.input_type(input)? {
-                    Self::check_input_type(target, ty)?;
+                if let Some(input_type) = self.input_type(input)? {
+                    Self::check_input_type(target, input_type)?;
                 } else if !value.is_null()
-                    && (target.is_some_and(|ty| ty.is_integer() || ty.id() == Id::Bit)
+                    && (target.is_some_and(|target_type| target_type.is_integer() || target_type.id() == Id::Bit)
                         || target.and_then(StringType::from_logical_type).is_some())
                 {
                     return Err(CompileError::Unsupported);
@@ -2809,48 +2827,48 @@ impl<'a> Binder<'a> {
                 Expr::Constant(value.clone())
             }
             Input::String(bytes, _) => {
-                let ty = self.input_type(input)?.filter(|ty| ty.id() == Id::Varchar)
+                let input_type = self.input_type(input)?.filter(|logical_type| logical_type.id() == Id::Varchar)
                     .ok_or(CompileError::InvalidProgram)?;
-                let source = ty.as_character().ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, ty)?;
+                let source = input_type.as_character().ok_or(CompileError::InvalidProgram)?;
+                Self::check_input_type(target, input_type)?;
                 Expr::Constant(Value::Text(Arc::from(*bytes), source.text))
             }
             Input::Collate(operand, _) => {
-                let ty = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
-                let source = ty.as_character().ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, ty)?;
+                let input_type = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
+                let source = input_type.as_character().ok_or(CompileError::InvalidProgram)?;
+                Self::check_input_type(target, input_type)?;
                 Expr::ToUtf8Text {
-                    input: self.bind_input(operand, Some(ty))?,
+                    input: self.bind_input(operand, Some(input_type))?,
                     target: source.text,
                 }
             }
             Input::TextBuiltin(builtin) => {
-                let ty = self.text_builtin_type(builtin)?;
-                Self::check_input_type(target, ty)?;
-                self.bind_text_builtin(builtin, ty)?
+                let result_type = self.text_builtin_type(builtin)?;
+                Self::check_input_type(target, result_type)?;
+                self.bind_text_builtin(builtin, result_type)?
             }
             Input::Predicate(predicate) => {
                 Self::check_input_type(target, LogicalType::BIGINT)?;
                 self.bind_predicate(predicate)?
             }
             Input::Choice(choice) => {
-                let ty = self.choice_type(choice)?;
-                if let Some(ty) = ty.value_type() {
-                    Self::check_input_type(target, ty)?;
+                let choice_type = self.choice_type(choice)?;
+                if let Some(result_type) = choice_type.value_type() {
+                    Self::check_input_type(target, result_type)?;
                 }
-                self.bind_choice(choice, ty)?
+                self.bind_choice(choice, choice_type)?
             }
             Input::Arithmetic(operation, operands) => {
-                let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
+                let (operation, arithmetic_type) = self.arithmetic_operation(*operation, operands)?;
                 Self::check_input_type(
                     target,
-                    ty.value_type().ok_or(CompileError::InvalidProgram)?,
+                    arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?,
                 )?;
                 self.bind_arithmetic_values(operation, operands)?
             }
             Input::Quotient(operands) => {
-                let (operation, ty) = self.quotient_operation(operands)?;
-                Self::check_input_type(target, ty.value_type().ok_or(CompileError::InvalidProgram)?)?;
+                let (operation, arithmetic_type) = self.quotient_operation(operands)?;
+                Self::check_input_type(target, arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?)?;
                 self.bind_arithmetic_values(operation, operands)?
             }
             Input::Bitwise(operation, operands) => {
@@ -2865,9 +2883,9 @@ impl<'a> Binder<'a> {
                 Expr::InvertBits(self.bind_integer_operand(input)?)
             }
             Input::Negate(operand) => {
-                let ty = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, ty)?;
-                if ty.is_floating() {
+                let input_type = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
+                Self::check_input_type(target, input_type)?;
+                if input_type.is_floating() {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
                 } else if self.bit_operand_type(operand)?.is_some() {
                     Expr::NegateInteger(self.bind_input(operand, None)?)
@@ -2875,18 +2893,18 @@ impl<'a> Binder<'a> {
                     Expr::NegateInteger(self.bind_input(operand, Some(LogicalType::BIGINT))?)
                 }
             }
-            Input::IntegerCast(ty, input) => {
-                Self::check_input_type(target, LogicalType::integer(*ty))?;
+            Input::IntegerCast(integer_type, input) => {
+                Self::check_input_type(target, LogicalType::integer(*integer_type))?;
                 Expr::ReinterpretInteger {
                     input: self.bind_integer_operand(input)?,
-                    signed: matches!(ty, IntegerType::Signed(_)),
+                    signed: matches!(integer_type, IntegerType::Signed(_)),
                 }
             }
-            Input::TemporalCast(ty, input) => {
-                Self::check_input_type(target, LogicalType::temporal(*ty))?;
+            Input::TemporalCast(temporal_type, input) => {
+                Self::check_input_type(target, LogicalType::temporal(*temporal_type))?;
                 Expr::AssignTemporal {
-                    input: self.bind_temporal_input(input, *ty)?,
-                    target: *ty,
+                    input: self.bind_temporal_input(input, *temporal_type)?,
+                    target: *temporal_type,
                     mode: FractionalSecondsMode::Round,
                     dates: self.options.date_representation,
                     overflow: self.options.overflow,
@@ -2897,12 +2915,19 @@ impl<'a> Binder<'a> {
                 Expr::StatementTimestamp { utc: *utc, precision: *precision, dates: self.options.date_representation }
             }
             Input::Integer(value) => Expr::Constant(match target {
-                Some(ty) if ty.is_temporal() || matches!(ty.id(), Id::Varchar | Id::Varbinary
-                    | Id::Char | Id::Binary | Id::Bit) => return Err(CompileError::Unsupported),
-                Some(ty) if let Some(IntegerType::Signed(_)) = ty.as_integer() => {
+                Some(logical_type)
+                    if logical_type.is_temporal()
+                        || matches!(
+                            logical_type.id(),
+                            Id::Varchar | Id::Varbinary | Id::Char | Id::Binary | Id::Bit
+                        ) =>
+                {
+                    return Err(CompileError::Unsupported)
+                }
+                Some(logical_type) if let Some(IntegerType::Signed(_)) = logical_type.as_integer() => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
-                Some(ty) if let Some(IntegerType::Unsigned(_)) = ty.as_integer() => {
+                Some(logical_type) if let Some(IntegerType::Unsigned(_)) = logical_type.as_integer() => {
                     Value::Unsigned((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
                 _ => Value::Decimal(Arc::new(Decimal::from_integer(*value))),
@@ -2937,7 +2962,7 @@ impl<'a> Binder<'a> {
             _ if target.is_integer() || matches!(target.id(), Id::Decimal | Id::Bit) => {
                 self.bind_numeric_assignment_input(input, target)?.0
             }
-            _ if let Some(ty) = target.as_temporal() => self.bind_temporal_input(input, ty)?,
+            _ if let Some(temporal_type) = target.as_temporal() => self.bind_temporal_input(input, temporal_type)?,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
@@ -3018,22 +3043,22 @@ impl<'a> Binder<'a> {
     ) -> Result<(Arc<PhysicalExpr>, Option<LogicalType>), CompileError> {
         let source = self.input_type(input)?;
         match source {
-            Some(ty) if ty.id() == Id::Bit => Ok((self.bind_input(input, source)?, source)),
-            Some(ty) if target.id() == Id::Bit
-                && ty.as_binary().is_some_and(|binary| binary.max_bytes <= 8)
+            Some(source_type) if source_type.id() == Id::Bit => Ok((self.bind_input(input, source)?, source)),
+            Some(source_type) if target.id() == Id::Bit
+                && source_type.as_binary().is_some_and(|binary| binary.max_bytes <= 8)
                 && !matches!(input, Input::Literal(Value::Binary(bytes)) if bytes.is_empty()) =>
             {
                 Ok((self.bind_input(input, source)?, source))
             }
-            Some(ty) if target.id() == Id::Bit && ty.is_floating() => Err(CompileError::Unsupported),
+            Some(source_type) if target.id() == Id::Bit && source_type.is_floating() => Err(CompileError::Unsupported),
             _ => self.bind_numeric_value(input),
         }
     }
 
     fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
         let before = self.instructions.len();
-        let ty = match declaration.ty {
-            DeclaredType::Bit(Ok(ty)) => LogicalType::bit(ty),
+        let logical_type = match declaration.declared_type {
+            DeclaredType::Bit(Ok(bit_type)) => LogicalType::bit(bit_type),
             DeclaredType::Bit(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -3045,7 +3070,7 @@ impl<'a> Binder<'a> {
             | DeclaredType::Floating(Err(IntegerDeclarationError::InvalidParameter(text))) => {
                 return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
             }
-            DeclaredType::Temporal(Ok(ty)) => LogicalType::temporal(ty),
+            DeclaredType::Temporal(Ok(temporal_type)) => LogicalType::temporal(temporal_type),
             DeclaredType::Temporal(Err(TemporalDeclarationError::FractionalPrecisionTooLarge(precision))) => {
                 return Err(CompileError::TemporalPrecisionTooLarge {
                     name: declaration.names[0].to_vec(), precision,
@@ -3094,13 +3119,13 @@ impl<'a> Binder<'a> {
                     }
                 })?)
             }
-            DeclaredType::String { ty, collation } => {
-                let collation = if ty.binary {
+            DeclaredType::String { string_declaration, collation } => {
+                let collation = if string_declaration.binary {
                     None
                 } else {
                     Some(collation.or(self.options.connection_collation).ok_or(CompileError::Unsupported)?)
                 };
-                if let Some(limit) = ty.exceeded_limit() {
+                if let Some(limit) = string_declaration.exceeded_limit() {
                     return Err(CompileError::StringWidthTooLarge {
                         name: declaration.names[0].to_vec(),
                         limit,
@@ -3109,17 +3134,25 @@ impl<'a> Binder<'a> {
                 match collation {
                     Some(collation) => {
                         let character = CharacterType {
-                            max_chars: ty.width,
+                            max_chars: string_declaration.width,
                             text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
                         };
-                        if ty.fixed { LogicalType::char(character) } else { LogicalType::varchar(character) }
+                        if string_declaration.fixed {
+                            LogicalType::char(character)
+                        } else {
+                            LogicalType::varchar(character)
+                        }
                     }
                     None => {
                         let binary = BinaryStringType {
-                            max_bytes: ty.width,
+                            max_bytes: string_declaration.width,
                             coercibility: CollationCoercibility::Implicit,
                         };
-                        if ty.fixed { LogicalType::binary(binary) } else { LogicalType::varbinary(binary) }
+                        if string_declaration.fixed {
+                            LogicalType::binary(binary)
+                        } else {
+                            LogicalType::varbinary(binary)
+                        }
                     }
                 }
             }
@@ -3158,11 +3191,11 @@ impl<'a> Binder<'a> {
             }
         };
         let assignment = match &declaration.default {
-            Some(value) => self.bind_assignment_value(value, ty, false)?,
+            Some(value) => self.bind_assignment_value(value, logical_type, false)?,
             None => BoundAssignment::Scalar(PhysicalExpr::constant(Value::Null)),
         };
         for name in declaration.names {
-            let binding = self.declare(name, ty)?;
+            let binding = self.declare(name, logical_type)?;
             self.emit_assignment(&assignment, binding.slot);
         }
         let after = self.instructions.len();
@@ -3454,8 +3487,8 @@ impl<'a> Binder<'a> {
         if matches!(&input, Input::Variable(name) if self.lookup(name).is_none()) {
             return Ok(None);
         }
-        if let Some(ty) = self.input_type(&input)? {
-            if !matches!(ty.as_integer(), Some(IntegerType::Signed(width)) if width != IntegerWidth::Bits64) {
+        if let Some(input_type) = self.input_type(&input)? {
+            if !matches!(input_type.as_integer(), Some(IntegerType::Signed(width)) if width != IntegerWidth::Bits64) {
                 return Ok(None);
             }
         }
@@ -3480,7 +3513,7 @@ impl<'a> Binder<'a> {
                 .or_else(|| self.options.in_trigger.then(|| PlSqlExpression::trigger_field(node)).flatten())
                 .ok_or(CompileError::Unsupported)?;
             let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
-            (sql, values, locals.into_iter().map(|binding| binding.ty).collect(), false)
+            (sql, values, locals.into_iter().map(|binding| binding.logical_type).collect(), false)
         };
         let output = match kind {
             SignalValueKind::ErrorNumber => LogicalType::INTEGER,
@@ -3552,9 +3585,10 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let ty = self.input_type(input)?;
-        if ty.is_some_and(|ty| ty.is_temporal() || matches!(ty.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set))
-            || ty.and_then(StringType::from_logical_type).is_some()
+        let input_type = self.input_type(input)?;
+        if input_type.is_some_and(|logical_type| {
+            logical_type.is_temporal() || matches!(logical_type.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set)
+        }) || input_type.and_then(StringType::from_logical_type).is_some()
         {
             return Err(CompileError::Unsupported);
         }
@@ -3564,24 +3598,30 @@ impl<'a> Binder<'a> {
     fn bind_control_predicate(
         &mut self, input: &RoutineValue<'a>, warnings: &mut Vec<Address>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let ty = LogicalType::TINYINT;
+        let predicate_type = LogicalType::TINYINT;
         match input {
             RoutineValue::Scalar { input, syntax } => {
                 if self.contains_temporal_text_cast(input)? {
                     let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
-                    self.eval_sql_value(&expression, ty, QueryMode::Predicate, warnings)
+                    self.eval_sql_value(&expression, predicate_type, QueryMode::Predicate, warnings)
                 } else {
                     self.bind_condition(input)
                 }
             }
-            RoutineValue::Sql { expression: query, .. } => self.eval_sql_value(query, ty, QueryMode::Predicate, warnings),
+            RoutineValue::Sql { expression: query, .. } => {
+                self.eval_sql_value(query, predicate_type, QueryMode::Predicate, warnings)
+            }
         }
     }
 
     fn eval_sql_value(
-        &mut self, expression: &PlSqlExpression<'a>, ty: LogicalType, mode: QueryMode, warnings: &mut Vec<Address>,
+        &mut self,
+        expression: &PlSqlExpression<'a>,
+        result_type: LogicalType,
+        mode: QueryMode,
+        warnings: &mut Vec<Address>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let BoundSqlValue { command, bindings, .. } = self.bind_sql_value(expression, Some(ty), mode)?;
+        let BoundSqlValue { command, bindings, .. } = self.bind_sql_value(expression, Some(result_type), mode)?;
         Ok(self.emit_sql_value(command, bindings, warnings))
     }
 
@@ -3623,7 +3663,7 @@ impl<'a> Binder<'a> {
         if let (Some(left), Some(right)) = (left, right) {
             if let (Some(left), Some(right)) = (left.as_temporal(), right.as_temporal()) {
                 return left.common_choice_type(right)
-                    .map(|ty| Some(LogicalType::temporal(ty)))
+                    .map(|temporal_type| Some(LogicalType::temporal(temporal_type)))
                     .ok_or(CompileError::Unsupported);
             }
             match (
@@ -3638,7 +3678,7 @@ impl<'a> Binder<'a> {
             }
         }
         Self::check_comparable(left, right)?;
-        if [left, right].into_iter().any(|ty| ty.is_some_and(LogicalType::is_floating)) {
+        if [left, right].into_iter().any(|logical_type| logical_type.is_some_and(LogicalType::is_floating)) {
             return Ok(Some(LogicalType::DOUBLE));
         }
         Ok(left.or(right))
@@ -3682,15 +3722,15 @@ impl<'a> Binder<'a> {
         self.bind_input(input, target)
     }
 
-    fn comparison_collation(ty: Option<LogicalType>) -> Result<Option<TextCollation>, CompileError> {
-        Ok(ty.and_then(LogicalType::as_character).map(|ty| ty.text.collation))
+    fn comparison_collation(logical_type: Option<LogicalType>) -> Result<Option<TextCollation>, CompileError> {
+        Ok(logical_type.and_then(LogicalType::as_character).map(|character_type| character_type.text.collation))
     }
 
     fn fixed_double_scale(&self, left: &Input<'_>, right: &Input<'_>) -> Result<Option<u8>, CompileError> {
         let left_type = self.input_type(left)?;
         let right_type = self.input_type(right)?;
         if ![left_type, right_type].into_iter().any(
-            |ty| ty.and_then(LogicalType::as_floating).and_then(FloatingType::scale).is_some(),
+            |logical_type| logical_type.and_then(LogicalType::as_floating).and_then(FloatingType::scale).is_some(),
         ) {
             return Ok(None);
         }
@@ -3752,7 +3792,7 @@ impl<'a> Binder<'a> {
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
-                if [left_type, right_type].into_iter().flatten().any(|ty| ty.id() == Id::Bit) {
+                if [left_type, right_type].into_iter().flatten().any(|logical_type| logical_type.id() == Id::Bit) {
                     let scale = self.fixed_double_scale(left, right)?;
                     let left_type = self.numeric_comparison_type(left)?;
                     let right_type = self.numeric_comparison_type(right)?;
@@ -3810,12 +3850,12 @@ impl<'a> Binder<'a> {
                         negated: *negated,
                     });
                 }
-                let ty = self.compound_comparison_type(operands.iter())?;
+                let comparison_type = self.compound_comparison_type(operands.iter())?;
                 Expr::Between {
-                    input: self.bind_comparison_input(value, ty)?,
-                    lower: self.bind_comparison_input(lower, ty)?,
-                    upper: self.bind_comparison_input(upper, ty)?,
-                    collations: [Self::comparison_collation(ty)?; 2],
+                    input: self.bind_comparison_input(value, comparison_type)?,
+                    lower: self.bind_comparison_input(lower, comparison_type)?,
+                    upper: self.bind_comparison_input(upper, comparison_type)?,
+                    collations: [Self::comparison_collation(comparison_type)?; 2],
                     fixed_scales: [
                         self.fixed_double_scale(value, lower)?,
                         self.fixed_double_scale(value, upper)?,
@@ -3830,8 +3870,8 @@ impl<'a> Binder<'a> {
             } => {
                 let comparisons = std::iter::once(subject).chain(members);
                 let bit_comparison = self.has_bit_operand(comparisons.clone())?;
-                let ty = if bit_comparison { None } else { self.compound_comparison_type(comparisons)? };
-                let fixed_scales = if bit_comparison || ty == Some(LogicalType::DOUBLE) {
+                let comparison_type = if bit_comparison { None } else { self.compound_comparison_type(comparisons)? };
+                let fixed_scales = if bit_comparison || comparison_type == Some(LogicalType::DOUBLE) {
                     members.iter().map(|member| self.fixed_double_scale(subject, member))
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
@@ -3840,12 +3880,12 @@ impl<'a> Binder<'a> {
                 let mut bind_member = |input| {
                     if bit_comparison {
                         self.bind_numeric_comparison_value(input)
-                    } else if ty == Some(LogicalType::DOUBLE) {
+                    } else if comparison_type == Some(LogicalType::DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
-                    } else if ty.is_some_and(LogicalType::is_temporal) {
-                        self.bind_input(input, self.input_type(input)?.or(ty))
+                    } else if comparison_type.is_some_and(LogicalType::is_temporal) {
+                        self.bind_input(input, self.input_type(input)?.or(comparison_type))
                     } else {
-                        self.bind_comparison_input(input, ty)
+                        self.bind_comparison_input(input, comparison_type)
                     }
                 };
                 let input = bind_member(subject)?;
@@ -3856,7 +3896,7 @@ impl<'a> Binder<'a> {
                 Expr::In {
                     input,
                     members,
-                    collation: Self::comparison_collation(ty)?,
+                    collation: Self::comparison_collation(comparison_type)?,
                     fixed_scales,
                     negated: *negated,
                 }
@@ -3879,7 +3919,11 @@ impl<'a> Binder<'a> {
     }
 
     fn check_comparable(left: Option<LogicalType>, right: Option<LogicalType>) -> Result<(), CompileError> {
-        if [left, right].into_iter().flatten().any(|ty| matches!(ty.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set)) {
+        if [left, right]
+            .into_iter()
+            .flatten()
+            .any(|logical_type| matches!(logical_type.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set))
+        {
             return Err(CompileError::Unsupported);
         }
         let (Some(left), Some(right)) = (left, right) else { return Ok(()) };
@@ -3935,25 +3979,25 @@ impl<'a> Binder<'a> {
             checks.push(start..self.instructions.len());
             Some((selector, false))
         } else if let Some(input) = scalar_selector {
-            let mut ty = if bit_comparison {
+            let mut comparison_type = if bit_comparison {
                 self.numeric_comparison_type(input)?
             } else {
                 self.input_type(input)?
             };
-            if !bit_comparison && ty.is_none() && matches!(input, Input::Integer(_)) {
+            if !bit_comparison && comparison_type.is_none() && matches!(input, Input::Integer(_)) {
                 for (test, _) in &statement.arms {
                     if let CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) = test {
-                        ty = self.input_type(value)?;
-                        if ty.is_some_and(LogicalType::is_floating) {
-                            ty = self.integer_operand_type(input)?;
+                        comparison_type = self.input_type(value)?;
+                        if comparison_type.is_some_and(LogicalType::is_floating) {
+                            comparison_type = self.integer_operand_type(input)?;
                         }
-                        if ty.is_some() {
+                        if comparison_type.is_some() {
                             break;
                         }
                     }
                 }
             }
-            let expression = self.bind_input(input, ty)?;
+            let expression = self.bind_input(input, comparison_type)?;
             let slot = self.slots;
             self.slots += 1;
             checks.push(self.instructions.len()..self.instructions.len() + 1);
@@ -3961,7 +4005,7 @@ impl<'a> Binder<'a> {
                 .push(Instruction::Assign { slot, expression });
             let is_null = matches!(input, Input::Literal(Value::Null));
             Some((CaseOperand {
-                value: PhysicalExpr::input(scalar::InputSlot(slot)), ty, host_result: None,
+                value: PhysicalExpr::input(scalar::InputSlot(slot)), logical_type: comparison_type, host_result: None,
             }, is_null))
         } else {
             None
@@ -3978,7 +4022,7 @@ impl<'a> Binder<'a> {
                     self.bind_sql_case_comparison(selector.clone(), candidate, &mut warnings)?
                 }
                 CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => {
-                    let (CaseOperand { value: selector, ty, .. }, is_null) =
+                    let (CaseOperand { value: selector, logical_type: selector_type, .. }, is_null) =
                         selector.as_ref().ok_or(CompileError::InvalidProgram)?;
                     if bit_comparison {
                         let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
@@ -3986,19 +4030,22 @@ impl<'a> Binder<'a> {
                         let value_type = self.numeric_comparison_type(&value)?;
                         let candidate = self.bind_input(&value, value_type)?;
                         let (operator, selector, candidate) = self.numeric_comparison_pair(
-                            Comparison::Eq, (selector.clone(), *ty), (candidate, value_type), scale,
+                            Comparison::Eq, (selector.clone(), *selector_type), (candidate, value_type), scale,
                         )?;
                         physical_expr(Expr::CaseWhenEqual { selector, candidate, operator })?
                     } else {
                         let value_type = self.input_type(&value)?;
-                        if ty.is_none()
-                            && value_type.is_some_and(|ty| ty.is_integer() || ty.is_temporal()
-                                    || StringType::from_logical_type(ty).is_some())
-                                && !is_null
+                        if selector_type.is_none()
+                            && value_type.is_some_and(|logical_type| {
+                                logical_type.is_integer()
+                                    || logical_type.is_temporal()
+                                    || StringType::from_logical_type(logical_type).is_some()
+                            })
+                            && !is_null
                         {
                             return Err(CompileError::Unsupported);
                         }
-                        let comparison_type = Self::comparison_type(*ty, value_type)?;
+                        let comparison_type = Self::comparison_type(*selector_type, value_type)?;
                         let operator = if comparison_type == Some(LogicalType::DOUBLE) {
                             let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
                             self.floating_comparison(Comparison::Eq, input, &value)?
@@ -4010,11 +4057,11 @@ impl<'a> Binder<'a> {
                         };
                         // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
                         let (selector, candidate) = if comparison_type == Some(LogicalType::DOUBLE) {
-                            (self.widen_to_double(selector.clone(), *ty)?, self.bind_as_double(&value)?)
+                            (self.widen_to_double(selector.clone(), *selector_type)?, self.bind_as_double(&value)?)
                         } else {
-                            let candidate = self.bind_input(&value, value_type.or(*ty))?;
+                            let candidate = self.bind_input(&value, value_type.or(*selector_type))?;
                             (
-                                self.coerce_compatible_value(selector.clone(), *ty, comparison_type)?,
+                                self.coerce_compatible_value(selector.clone(), *selector_type, comparison_type)?,
                                 self.coerce_compatible_value(candidate, value_type, comparison_type)?,
                             )
                         };
@@ -4065,20 +4112,20 @@ impl<'a> Binder<'a> {
     ) -> Result<CaseOperand, CompileError> {
         match value {
             RoutineValue::Scalar { input, syntax } => {
-                let ty = self.scalar_argument_type(input)?;
+                let logical_type = self.scalar_argument_type(input)?;
                 let value = if self.contains_temporal_text_cast(input)? {
                     let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
-                    self.eval_sql_value(&expression, ty, mode, warnings)?
+                    self.eval_sql_value(&expression, logical_type, mode, warnings)?
                 } else {
-                    self.bind_input(input, Some(ty))?
+                    self.bind_input(input, Some(logical_type))?
                 };
-                Ok(CaseOperand { value, ty: Some(ty), host_result: None })
+                Ok(CaseOperand { value, logical_type: Some(logical_type), host_result: None })
             }
-            RoutineValue::Sql { expression, ty } => {
+            RoutineValue::Sql { expression, logical_type } => {
                 let host_type = expression.requires_validation()
                     || expression.expression().kind() == NodeKind::SystemVariable;
-                let output = match ty {
-                    Some(ty) => Some(*ty),
+                let output = match logical_type {
+                    Some(logical_type) => Some(*logical_type),
                     None if host_type => None,
                     None => {
                         let text = self.connection_text(CollationCoercibility::Implicit)?;
@@ -4088,7 +4135,7 @@ impl<'a> Binder<'a> {
                 let BoundSqlValue { command, bindings, output } = self.bind_sql_value(expression, output, mode)?;
                 Ok(CaseOperand {
                     value: self.emit_sql_value(command, bindings, warnings),
-                    ty: output,
+                    logical_type: output,
                     host_result: host_type.then_some(command),
                 })
             }
@@ -4098,8 +4145,8 @@ impl<'a> Binder<'a> {
     fn bind_sql_case_comparison(
         &mut self, selector: CaseOperand, candidate: CaseOperand, warnings: &mut Vec<Address>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let selector_type = selector.ty.ok_or(CompileError::InvalidProgram)?;
-        let candidate_type = candidate.ty.ok_or(CompileError::InvalidProgram)?;
+        let selector_type = selector.logical_type.ok_or(CompileError::InvalidProgram)?;
+        let candidate_type = candidate.logical_type.ok_or(CompileError::InvalidProgram)?;
         if selector.host_result.is_some() || candidate.host_result.is_some() {
             if let (Some(left), Some(right)) = (
                 StringType::from_logical_type(selector_type).and_then(StringType::text_type),
@@ -4354,14 +4401,18 @@ impl<'a> Binder<'a> {
                                         }
                                         let value = value.and_then(|syntax| RoutineValue::decode_setting(syntax, false))
                                             .ok_or(CompileError::Unsupported)?;
-                                        let assignment = self.bind_assignment_with_package_reads(&value, variable.ty, false)?;
+                                        let assignment = self.bind_assignment_with_package_reads(
+                                            &value,
+                                            variable.logical_type,
+                                            false,
+                                        )?;
                                         // Publish conversion warnings after writing the package slot.
                                         defer_warnings |= matches!(assignment, BoundAssignment::Host(..));
                                         let expression = self.assignment_expression(assignment);
                                         let command = self.add_sql(BoundSql {
                                             kind: CommandKind::WritePackageVariable(variable),
                                             route_position: None, route_sql: Vec::new(), sql: Vec::new(),
-                                            inputs: vec![variable.ty], outputs: Vec::new(),
+                                            inputs: vec![variable.logical_type], outputs: Vec::new(),
                                         })?;
                                         self.instructions.push(Instruction::Sql {
                                             command, bindings: Box::new([expression]), outputs: Box::new([]),
@@ -4472,10 +4523,10 @@ impl<'a> Binder<'a> {
             .map(|reference| {
                 let mut binding = self.sql_input_binding(reference.node)?;
                 let input = PhysicalExpr::input(scalar::InputSlot(binding.slot));
-                let input = if let Some(id) = binding.ty.as_enum_set() {
+                let input = if let Some(id) = binding.logical_type.as_enum_set() {
                     let source = self.enum_set(id)?;
                     let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
-                    binding.ty = LogicalType::enum_set_inner(source.kind(), text);
+                    binding.logical_type = LogicalType::enum_set_inner(source.kind(), text);
                     physical_expr(Expr::EnumSetToInner { input, source })?
                 } else {
                     input
@@ -4489,8 +4540,8 @@ impl<'a> Binder<'a> {
     fn sql_input_binding(&self, node: &Node) -> Result<Binding, CompileError> {
         if node.kind() == NodeKind::Parameter {
             let slot = placeholder_index(node);
-            let ty = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
-            Ok(Binding { slot, ty })
+            let parameter_type = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
+            Ok(Binding { slot, logical_type: parameter_type })
         } else if let Some((row, name)) = trigger_field_reference(node) {
             Ok(self.trigger.lookup(row, name)?.local)
         } else {
@@ -4579,7 +4630,7 @@ impl<'a> Binder<'a> {
         }
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let offset = syntax.span().start;
-        let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
+        let inputs = locals.into_iter().map(|binding| binding.logical_type).collect::<Vec<_>>();
         let requires_function = expression.requires_function();
         let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
         let output = if expression.requires_validation() || (case_operand && syntax.kind() == NodeKind::SystemVariable) {
@@ -4591,8 +4642,8 @@ impl<'a> Binder<'a> {
             };
             let resolved = self.probe_sql_value(expression, &sql, &inputs, context)?;
             if case_operand {
-                let SqlArgumentType::Scalar(ty) = resolved else { return Err(CompileError::Unsupported) };
-                Some(ty)
+                let SqlArgumentType::Scalar(argument_type) = resolved else { return Err(CompileError::Unsupported) };
+                Some(argument_type)
             } else {
                 output
             }
@@ -4639,9 +4690,13 @@ impl<'a> Binder<'a> {
         Some(match input {
             Input::Variable(name) => {
                 let binding = self.lookup(name)?;
-                match binding.ty {
-                    ty if ty.as_enum_set().is_some() => (Input::EnumSetAsDouble(binding.slot), 64, true),
-                    ty if let Some(IntegerType::Signed(width)) = ty.as_integer() => (Input::Variable(name), width as u32 - 1, false),
+                match binding.logical_type {
+                    variable_type if variable_type.as_enum_set().is_some() => {
+                        (Input::EnumSetAsDouble(binding.slot), 64, true)
+                    }
+                    variable_type if let Some(IntegerType::Signed(width)) = variable_type.as_integer() => {
+                        (Input::Variable(name), width as u32 - 1, false)
+                    }
                     _ => return None,
                 }
             }
@@ -4682,7 +4737,7 @@ impl<'a> Binder<'a> {
             && matches!(self.input_type(input), Err(CompileError::Unsupported))
             && parser::uses_arithmetic_operands(syntax, |node| {
                 identifier(node).and_then(|name| self.lookup(name))
-                    .is_some_and(|binding| binding.ty.as_enum_set().is_some())
+                    .is_some_and(|binding| binding.logical_type.as_enum_set().is_some())
             })
     }
 
@@ -4725,13 +4780,13 @@ impl<'a> Binder<'a> {
                 route_position: None,
                 route_sql: Vec::new(),
                 sql,
-                inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+                inputs: locals.into_iter().map(|binding| binding.logical_type).collect(),
                 outputs: vec![target],
             })?;
             return Ok(BoundAssignment::Host(command, values));
         }
         let conversion = match target {
-            ty if ty.is_temporal() => match self.input_type(input)? {
+            target_type if target_type.is_temporal() => match self.input_type(input)? {
                 Some(source) if source.as_character().is_some() =>
                     Some((self.bind_input(input, Some(source))?, source)),
                 _ => None,
@@ -4813,7 +4868,7 @@ impl<'a> Binder<'a> {
     }
 
     fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>, trigger_field: bool) -> Result<(), CompileError> {
-        let assignment = self.bind_assignment_with_package_reads(value, target.ty, trigger_field)?;
+        let assignment = self.bind_assignment_with_package_reads(value, target.logical_type, trigger_field)?;
         self.emit_assignment(&assignment, target.slot);
         Ok(())
     }
@@ -4848,14 +4903,20 @@ impl<'a> Binder<'a> {
                     let command = self.add_sql(BoundSql {
                         kind: CommandKind::ReadPackageVariable(variable),
                         route_position: None, route_sql: Vec::new(), sql: Vec::new(),
-                        inputs: Vec::new(), outputs: vec![variable.ty],
+                        inputs: Vec::new(), outputs: vec![variable.logical_type],
                     })?;
                     let slot = self.slots;
                     self.slots += 1;
                     self.instructions.push(Instruction::Sql {
                         command, bindings: Box::new([]), outputs: Box::new([slot]),
                     });
-                    self.package_reads.insert(name.to_ascii_lowercase(), Binding { slot, ty: variable.ty });
+                    self.package_reads.insert(
+                        name.to_ascii_lowercase(),
+                        Binding {
+                            slot,
+                            logical_type: variable.logical_type,
+                        },
+                    );
                 }
             }
             Input::Arithmetic(_, operands) | Input::Quotient(operands) | Input::Bitwise(_, operands) => {
@@ -4879,11 +4940,11 @@ impl<'a> Binder<'a> {
     }
 
     fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
-        if sql.inputs.iter().any(|ty| ty.as_enum_set().is_some()) {
+        if sql.inputs.iter().any(|logical_type| logical_type.as_enum_set().is_some()) {
             return Err(CompileError::Unsupported);
         }
-        for ty in &sql.outputs {
-            if let Some(id) = ty.as_enum_set() {
+        for output_type in &sql.outputs {
+            if let Some(id) = output_type.as_enum_set() {
                 if !matches!(&sql.kind, CommandKind::Sql { .. } | CommandKind::Call(_)
                     | CommandKind::Cursor(CursorAction::Fetch, _)
                     | CommandKind::PackageCursor(CursorAction::Fetch, _))
@@ -4927,7 +4988,7 @@ impl<'a> Binder<'a> {
     ) -> Result<SqlArgumentType, CompileError> {
         let rewritten = self.rewrite_sql_expression(expression)?;
         let inputs = rewritten.bindings.iter().map(|reference| {
-            self.sql_input_binding(reference.node).map(|binding| binding.ty)
+            self.sql_input_binding(reference.node).map(|binding| binding.logical_type)
         }).collect::<Result<Vec<_>, _>>()?;
         let context = if expression.is_query() { SqlOperandContext::Query } else { scalar_context };
         (self.options.sql_argument_type)(&rewritten.sql, &inputs, context)
@@ -4943,14 +5004,14 @@ impl<'a> Binder<'a> {
         actual_types: impl Fn(usize) -> (Option<LogicalType>, bool),
         can_cast: &dyn Fn(SqlArgumentType, LogicalType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
-        let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
-        let typed_operand = |ty| {
-            let class = match ty {
-                SqlArgumentType::Scalar(ty) => classify(ty),
+        let classify = |logical_type| CallTypeClass::of(logical_type, self.options.date_representation);
+        let typed_operand = |argument_type| {
+            let class = match argument_type {
+                SqlArgumentType::Scalar(logical_type) => classify(logical_type),
                 SqlArgumentType::DecimalInt => CallTypeClass::DecimalInt,
                 SqlArgumentType::HostOnly => return Err(CompileError::Unsupported),
             };
-            Ok(OverloadOperand::Scalar(ty, class))
+            Ok(OverloadOperand::Scalar(argument_type, class))
         };
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             match records[index] {
@@ -4959,42 +5020,46 @@ impl<'a> Binder<'a> {
                 None => {}
             }
             if let CallOperand::Variable { name, scope } = argument.operand {
-                let ty = (self.options.session_argument_type)(name, scope).ok_or(CompileError::Unsupported)?;
-                return typed_operand(ty);
+                let argument_type = (self.options.session_argument_type)(name, scope).ok_or(CompileError::Unsupported)?;
+                return typed_operand(argument_type);
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
                 return typed_operand(
                     self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)?,
                 );
             }
-            let (ty, computed) = actual_types(index);
-            let ty = ty.ok_or(CompileError::Unsupported)?;
+            let (argument_type, computed) = actual_types(index);
+            let actual_type = argument_type.ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
                 return Err(CompileError::Unsupported);
             };
-            match (input, ty.id()) {
+            match (input, actual_type.id()) {
                 (Input::Variable(_) | Input::Integer(_) | Input::String(..), _)
                 | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), Id::Decimal) => {}
-                _ if computed && ty.is_floating() => {}
+                _ if computed && actual_type.is_floating() => {}
                 (Input::TextBuiltin(builtin), Id::Varchar | Id::Varbinary)
                     if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
                 (Input::TemporalCast(..) | Input::Choice(_), _)
-                    if ty.is_temporal() && self.contains_temporal_text_cast(input)? => {}
+                    if actual_type.is_temporal() && self.contains_temporal_text_cast(input)? => {}
                 _ => return Err(CompileError::Unsupported),
             }
-            typed_operand(SqlArgumentType::Scalar(ty))
+            typed_operand(SqlArgumentType::Scalar(actual_type))
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
-            if candidate.parameters.iter().any(|formal| matches!(formal.ty, ProcedureParameterType::EnumSet)) {
+            if candidate
+                .parameters
+                .iter()
+                .any(|formal| matches!(formal.parameter_type, ProcedureParameterType::EnumSet))
+            {
                 // Domain-aware overload comparison still uses the catalog resolver.
                 return Err(CompileError::Unsupported);
             }
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let classes = candidate.parameters.iter().map(|formal| match formal.ty {
-                ProcedureParameterType::Scalar(ty) => classify(ty),
+            let classes = candidate.parameters.iter().map(|formal| match formal.parameter_type {
+                ProcedureParameterType::Scalar(logical_type) => classify(logical_type),
                 ProcedureParameterType::EnumSet => CallTypeClass::EnumSet,
                 ProcedureParameterType::Record { .. } => CallTypeClass::Record,
             }).collect::<Vec<_>>();
@@ -5008,7 +5073,7 @@ impl<'a> Binder<'a> {
                             rank
                         });
                     };
-                    match (&actual_classes[index], formal.ty) {
+                    match (&actual_classes[index], formal.parameter_type) {
                         (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
                             let quality = source_class.match_quality(*target_class);
                             (quality == OverloadMatch::SameClasses || can_cast(*source, target))
@@ -5110,11 +5175,12 @@ impl<'a> Binder<'a> {
                 if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
                     if self.lookup(name).is_none() {
                         if let Some(variable) = (scope.variable)(name) {
-                            return Ok((Some(variable.ty), Some(variable)));
+                            return Ok((Some(variable.logical_type), Some(variable)));
                         }
                     }
                 }
-                self.scalar_argument_type(computed.as_ref().unwrap_or(input)).map(|ty| (Some(ty), None))
+                self.scalar_argument_type(computed.as_ref().unwrap_or(input))
+                    .map(|logical_type| (Some(logical_type), None))
             }
             CallOperand::SqlExpression(_) => Ok((None, None)),
             CallOperand::Variable { name, scope } => {
@@ -5138,10 +5204,14 @@ impl<'a> Binder<'a> {
             ProcedureLookup::Overloads(candidates) => {
                 let scope = package_scope.ok_or(CompileError::Unsupported)?;
                 let actual_type = |index: usize| {
-                    let (ty, package_variable) = actuals[index];
+                    let (argument_type_hint, package_variable) = actuals[index];
                     // DECIMAL stored as DecimalInt has a different host overload class.
-                    let ty = if package_variable.is_some_and(|variable| variable.decimal_int) { None } else { ty };
-                    (ty, computed[index].is_some())
+                    let effective_type = if package_variable.is_some_and(|variable| variable.decimal_int) {
+                        None
+                    } else {
+                        argument_type_hint
+                    };
+                    (effective_type, computed[index].is_some())
                 };
                 let selected = self.select_package_overload(
                     statement.span().start, candidates, arguments, &record_operands, actual_type, scope.can_cast,
@@ -5209,7 +5279,7 @@ impl<'a> Binder<'a> {
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
                             let AssociatedArgument::Supplied(actual) = actual else {
-                                let enum_default = matches!(formal.ty, ProcedureParameterType::EnumSet);
+                                let enum_default = matches!(formal.parameter_type, ProcedureParameterType::EnumSet);
                                 if host_evaluates_defaults || enum_default {
                                     host_defaults.push(index);
                                 }
@@ -5221,9 +5291,9 @@ impl<'a> Binder<'a> {
                             };
                             let (actual_type, package_variable) = actuals[actual];
                             let operand = &arguments[actual].operand;
-                            let enum_formal = matches!(formal.ty, ProcedureParameterType::EnumSet);
-                            let formal_type = match (formal.ty, record_operands[actual]) {
-                                (ProcedureParameterType::Scalar(ty), None) => ty,
+                            let enum_formal = matches!(formal.parameter_type, ProcedureParameterType::EnumSet);
+                            let formal_type = match (formal.parameter_type, record_operands[actual]) {
+                                (ProcedureParameterType::Scalar(parameter_type), None) => parameter_type,
                                 (ProcedureParameterType::EnumSet, None) => LogicalType::BIGINT,
                                 (record_type, operand) => {
                                     let parameter = match (record_type, operand) {
@@ -5255,9 +5325,9 @@ impl<'a> Binder<'a> {
                                     return Err(CompileError::Unsupported);
                                 }
                             } else if package_call && !enum_formal && !selected_overload && !operand.uses_host_value(formal.mode) {
-                                let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
+                                let Some(resolved_type) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
-                                    Self::check_input_type(Some(formal_type), ty)?;
+                                    Self::check_input_type(Some(formal_type), resolved_type)?;
                                 }
                             }
                             if let Some(variable) = package_variable {
@@ -5302,7 +5372,7 @@ impl<'a> Binder<'a> {
                                     offset: arguments[actual].offset,
                                 });
                                 expression_bindings.extend(values);
-                                expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
+                                expression_inputs.extend(locals.into_iter().map(|binding| binding.logical_type));
                                 inputs.push(formal_type);
                                 bindings.push(PhysicalExpr::constant(Value::Null));
                                 clear_diagnostics = true;
@@ -5336,11 +5406,13 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                let source = match formal.ty {
-                                    ProcedureParameterType::Scalar(ty) if trigger_field.is_none() => ty.as_integer(),
+                                let source = match formal.parameter_type {
+                                    ProcedureParameterType::Scalar(logical_type) if trigger_field.is_none() => {
+                                        logical_type.as_integer()
+                                    }
                                     _ => None,
                                 };
-                                let integer_writeback = match (source, target.ty.as_integer()) {
+                                let integer_writeback = match (source, target.logical_type.as_integer()) {
                                     (Some(source), Some(target)) => {
                                         let checked_width = match (source, target) {
                                             (IntegerType::Signed(from), IntegerType::Signed(to))
@@ -5354,16 +5426,16 @@ impl<'a> Binder<'a> {
                                 };
                                 output_arguments.push(OutputArgument { index, trigger_field, integer_writeback });
                                 destinations.push(target.slot);
-                                outputs.push(target.ty);
+                                outputs.push(target.logical_type);
                             }
                             if formal.mode == ProcedureMode::Out {
                                 inputs.push(formal_type);
                                 bindings.push(PhysicalExpr::constant(Value::Null));
                             } else {
-                                let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
+                                let resolved_type = actual_type.ok_or(CompileError::InvalidProgram)?;
                                 clear_diagnostics |= !matches!(argument,
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
-                                if let Some(domain) = ty.as_enum_set() {
+                                if let Some(domain) = resolved_type.as_enum_set() {
                                     if !enum_formal {
                                         return Err(CompileError::Unsupported);
                                     }
@@ -5372,8 +5444,8 @@ impl<'a> Binder<'a> {
                                     inputs.push(LogicalType::varchar(CharacterType { max_chars: 0, text }));
                                     bindings.push(self.bind_enum_set_text(argument, domain)?);
                                 } else {
-                                    inputs.push(ty);
-                                    bindings.push(self.bind_input(argument, Some(ty))?);
+                                    inputs.push(resolved_type);
+                                    bindings.push(self.bind_input(argument, Some(resolved_type))?);
                                 }
                             }
                         }
@@ -5444,18 +5516,18 @@ impl<'a> Binder<'a> {
         let (bindings, inputs) = match value {
             None => (Box::default(), Vec::new()),
             Some(Input::Literal(Value::Decimal(value))) => {
-                let ty = value.exact_type();
-                let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(ty.scale()));
+                let decimal_type = value.exact_type();
+                let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(decimal_type.scale()));
                 let input = PhysicalExpr::constant(Value::Decimal(Arc::new(value)));
-                (Box::from([input]), vec![LogicalType::decimal(ty)])
+                (Box::from([input]), vec![LogicalType::decimal(decimal_type)])
             }
             Some(value) => {
-                let ty = self.scalar_argument_type(value)?;
-                if ty.id() == Id::Decimal && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
+                let argument_type = self.scalar_argument_type(value)?;
+                if argument_type.id() == Id::Decimal && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
                     return Err(CompileError::Unsupported);
                 }
-                let input = self.bind_input(value, Some(ty))?;
-                (Box::from([input]), vec![ty])
+                let input = self.bind_input(value, Some(argument_type))?;
+                (Box::from([input]), vec![argument_type])
             }
         };
         let command = self.add_sql(BoundSql {
@@ -5477,7 +5549,7 @@ impl<'a> Binder<'a> {
             }
             Input::Literal(Value::Decimal(value)) => value.exact_type().scale() <= sql_decimal::MAX_SCALE,
             Input::Variable(_) | Input::Positional(_) | Input::TriggerField(..) => {
-                matches!(self.input_type(input), Ok(Some(ty)) if ty.id() == Id::Decimal)
+                matches!(self.input_type(input), Ok(Some(logical_type)) if logical_type.id() == Id::Decimal)
             }
             _ => false,
         }
@@ -5490,7 +5562,7 @@ impl<'a> Binder<'a> {
             route_position: None,
             route_sql: Vec::new(),
             sql,
-            inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+            inputs: locals.into_iter().map(|binding| binding.logical_type).collect(),
             outputs: Vec::new(),
         })?;
         self.instructions.push(Instruction::Sql { command, bindings: values, outputs: Box::default() });
@@ -5501,7 +5573,7 @@ impl<'a> Binder<'a> {
         &mut self, name: &[u8], scope: SettingScope, expression: &PlSqlExpression<'a>,
     ) -> Result<(), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
-        let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
+        let inputs: Vec<_> = locals.into_iter().map(|binding| binding.logical_type).collect();
         if !expression.is_query() {
             self.probe_sql_value(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
         }
@@ -5543,7 +5615,7 @@ impl<'a> Binder<'a> {
                     match target {
                         SqlTarget::Local(name) => {
                             let binding = self.lookup(name).ok_or(CompileError::Unsupported)?;
-                            outputs.push(binding.ty);
+                            outputs.push(binding.logical_type);
                             destinations.push(binding.slot);
                         }
                         SqlTarget::UserVariable(name) => {
@@ -5563,7 +5635,7 @@ impl<'a> Binder<'a> {
             route_position,
             route_sql: rewritten.route_sql,
             sql: rewritten.sql,
-            inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
+            inputs: inputs.into_iter().map(|binding| binding.logical_type).collect(),
             outputs,
         })?;
         self.instructions.push(Instruction::Sql { command, bindings, outputs: destinations });
@@ -5588,7 +5660,7 @@ impl<'a> Binder<'a> {
             route_position: None,
             route_sql: rewritten.route_sql,
             sql: rewritten.sql,
-            inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
+            inputs: inputs.into_iter().map(|binding| binding.logical_type).collect(),
             outputs: Vec::new(),
         })?;
         let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
@@ -5629,7 +5701,7 @@ impl<'a> Binder<'a> {
                 route_sql: Vec::new(),
                 sql: Vec::new(),
                 inputs: Vec::new(),
-                outputs: destinations.iter().map(|binding| binding.ty).collect(),
+                outputs: destinations.iter().map(|binding| binding.logical_type).collect(),
             })?;
             self.instructions.push(Instruction::Sql {
                 command,
@@ -5655,7 +5727,7 @@ impl<'a> Binder<'a> {
                 route_sql: Vec::new(),
                 sql: Vec::new(),
                 inputs: Vec::new(),
-                outputs: destinations.iter().map(|binding| binding.ty).collect(),
+                outputs: destinations.iter().map(|binding| binding.logical_type).collect(),
             })?;
             (command, Box::default())
         };
@@ -5793,8 +5865,8 @@ pub(crate) fn compile_constant_parameter_default(
             Some(Value::Temporal(Temporal::Year(year as u16)))
         }
         (Input::String(bytes, chars), Id::Varchar | Id::Char) if source_is_utf8 => {
-            let ty = target.as_character()?;
-            (chars <= ty.max_chars).then(|| Value::Text(Arc::from(bytes), ty.text))
+            let character_type = target.as_character()?;
+            (chars <= character_type.max_chars).then(|| Value::Text(Arc::from(bytes), character_type.text))
         }
         (Input::String(bytes, _), Id::Varbinary | Id::Binary) if source_is_utf8 => {
             (bytes.len() <= target.as_binary()?.max_bytes as usize).then(|| Value::Binary(Arc::from(bytes)))
@@ -5976,7 +6048,7 @@ fn compile_body(
         unbound_package_functions,
     };
     // Resolve signature domains before local declarations can extend the table.
-    for id in parameters.iter().map(|p| p.ty)
+    for id in parameters.iter().map(|p| p.logical_type)
         .chain(positional_types.iter().copied())
         .chain(return_type)
         .filter_map(LogicalType::as_enum_set)
@@ -5992,7 +6064,7 @@ fn compile_body(
         if parameter.name.is_empty() || !parameter.name.is_ascii() {
             return Ok(None);
         }
-        let binding = binder.declare(parameter.name, parameter.ty)?;
+        let binding = binder.declare(parameter.name, parameter.logical_type)?;
         if parameter.output {
             outputs.push(binding.slot);
         }

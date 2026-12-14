@@ -297,8 +297,8 @@ pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
         | Error::SignedSubtractOverflow { .. }
         | Error::MixedIntegerOverflow { .. }
         | Error::FloatingOverflow { .. } => {
-            let (ty, expression) = scalar::overflow_details(error)?;
-            let message = format!("{ty} value is out of range in '{expression}'");
+            let (type_name, expression) = scalar::overflow_details(error)?;
+            let message = format!("{type_name} value is out of range in '{expression}'");
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
