@@ -78,6 +78,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("error", 0, Foundation, Shared),
     ("file_io", 0, Foundation, Shared),
     ("json", 0, Foundation, Shared),
+    ("logger", 0, Foundation, Shared),
     ("math", 0, Foundation, Shared),
     ("number_parser", 0, Foundation, Shared),
     ("path_utils", 0, Foundation, Shared),
