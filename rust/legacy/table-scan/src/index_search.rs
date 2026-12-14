@@ -14,7 +14,7 @@
 
 use std::{cmp::Ordering, ops::Range};
 
-use sql_types::{collation, TextCollation};
+use sql_types::TextCollation;
 
 use super::Cell;
 
@@ -53,7 +53,7 @@ pub fn compare_datum(order: ColumnOrder, left: Datum<'_>, right: Datum<'_>) -> O
         (Value(Cell::Bytes(left)), Value(Cell::Bytes(right)))
             if order == ColumnOrder::Utf8mb4GeneralCi =>
         {
-            collation::compare(TextCollation::Utf8mb4GeneralCi, left, right)
+            TextCollation::Utf8mb4GeneralCi.compare(left, right)
         }
         _ => return None,
     })

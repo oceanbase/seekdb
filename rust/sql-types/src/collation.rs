@@ -23,6 +23,7 @@ use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
 use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
 impl TextCollation {
+    /// Compare SQL text with PAD SPACE semantics.
     pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
         match self {
             Utf8mb4Bin => {
@@ -36,6 +37,7 @@ impl TextCollation {
         }
     }
 
+    /// Compare without padding the shorter input with spaces.
     pub fn compare_no_pad(self, left: &[u8], right: &[u8]) -> Ordering {
         match self {
             Utf8mb4Bin => left.cmp(right),
@@ -43,16 +45,6 @@ impl TextCollation {
             Utf8mb4UnicodeCi => unicode::compare(left, right, false),
         }
     }
-
-}
-
-/// Compare SQL text with PAD SPACE semantics.
-pub fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
-    collation.compare(left, right)
-}
-
-pub fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
-    collation.compare_no_pad(left, right)
 }
 
 /// A validated UTF-8 key for operators that use SQL text equality.

@@ -23,8 +23,6 @@ mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
 use row_data::TemporalInputs;
-#[cfg(test)]
-use sql_types::collation;
 
 mod enumset;
 mod control;

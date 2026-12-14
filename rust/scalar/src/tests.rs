@@ -122,9 +122,9 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
         ("😀", "🚀", Ordering::Equal),
         ("", "\0", Ordering::Equal),
     ] {
-        assert_eq!(crate::collation::compare(collation, left.as_bytes(), right.as_bytes()), expected);
+        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
     }
-    assert_eq!(crate::collation::compare_no_pad(collation, b"a ", b"a"), Ordering::Greater);
+    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
 }
 
 #[test]
@@ -585,12 +585,13 @@ fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces(
     use crate::TextCollation::Utf8mb4Bin;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc ", b"abc"), Equal);
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc\0", b"abc"), Less);
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc", b"abc \0"), Greater);
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"A", b"a"), Less);
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, "é".as_bytes(), "海".as_bytes()), Less);
-    assert_eq!(crate::collation::compare(Utf8mb4Bin, "海x".as_bytes(), "海".as_bytes()), Greater);
+    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
+    assert_eq!(Utf8mb4Bin.compare_no_pad(b"abc ", b"abc"), Greater);
+    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
+    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
+    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
+    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
+    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
 }
 
 #[test]
@@ -598,12 +599,13 @@ fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
     use crate::TextCollation::Utf8mb4GeneralCi;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "café ".as_bytes(), b"CAFE"), Equal);
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "Å".as_bytes(), b"a"), Equal);
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "海".as_bytes(), "你".as_bytes()), Greater);
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "😀".as_bytes(), "𠮷".as_bytes()), Equal);
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\0", b"a"), Less);
-    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\xff", b"a\xfe"), Greater);
+    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare_no_pad("café ".as_bytes(), b"CAFE"), Greater);
+    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
+    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
 }
 
 #[test]
