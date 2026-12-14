@@ -125,6 +125,11 @@ impl Session {
                         .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog)),
                 ) {
                     Ok(()) => Ok(()),
+                    Err(QueryError::Transaction(engine::TransactionError::DuplicateKey { .. }))
+                        if index.unique =>
+                    {
+                        Err(QueryError::duplicate_index(&table, index.name))
+                    }
                     Err(QueryError::Catalog(error))
                         if matches!(*error, native_catalog::Error::IndexExists)
                             && index.if_not_exists =>

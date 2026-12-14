@@ -189,3 +189,93 @@ fn evaluation(error: Eval) -> Diagnostic {
     };
     Diagnostic::error(state, message)
 }
+
+impl QueryError {
+    pub(crate) fn write_failure(
+        error: crate::RowStoreError,
+        table: &crate::Table,
+        row: &[row_data::Value],
+    ) -> Self {
+        use crate::RowStoreError;
+        let mut diagnostic = match error {
+            RowStoreError::NotNull { slot } => {
+                let column = String::from_utf8_lossy(&table.columns()[slot].name);
+                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION,
+                    format!("null value in column \"{column}\" of relation \"{}\" violates not-null constraint", table.name));
+                report.column = Some(column.into_owned());
+                report
+            }
+            RowStoreError::DuplicateKey { tablet } => {
+                let (slot, constraint) = if tablet == table.identity().0 {
+                    // The catalog stores the primary key position, without a separate index name.
+                    (0, format!("{}_pkey", table.name))
+                } else {
+                    let Some(index) = table.indexes().iter().find(|index| index.tablet == tablet)
+                    else {
+                        return error.into();
+                    };
+                    let Some(slot) = table
+                        .columns()
+                        .iter()
+                        .position(|column| column.id == index.column)
+                    else {
+                        return error.into();
+                    };
+                    (slot, String::from_utf8_lossy(&index.name).into_owned())
+                };
+                let mut report = Diagnostic::error(
+                    SqlState::UNIQUE_VIOLATION,
+                    format!("duplicate key value violates unique constraint \"{constraint}\""),
+                );
+                report.constraint = Some(constraint);
+                if let Some(row_data::Value::Signed(value)) = row.get(slot) {
+                    let column = String::from_utf8_lossy(&table.columns()[slot].name);
+                    report.detail = Some(format!("Key ({column})=({value}) already exists."));
+                }
+                report
+            }
+            other => return other.into(),
+        };
+        diagnostic.table = Some(table.name.to_string());
+        Self::Diagnostic(Box::new(diagnostic))
+    }
+
+    pub(crate) fn duplicate_index(table: &crate::Table, name: &[u8]) -> Self {
+        let constraint = String::from_utf8_lossy(name);
+        let mut diagnostic = Diagnostic::error(
+            SqlState::UNIQUE_VIOLATION,
+            format!("could not create unique index \"{constraint}\""),
+        );
+        diagnostic.table = Some(table.name.to_string());
+        diagnostic.constraint = Some(constraint.into_owned());
+        Self::Diagnostic(Box::new(diagnostic))
+    }
+
+    pub(crate) fn with_assignment_target(self, table: &crate::Table) -> Self {
+        use sql_types::column::ScalarType;
+        let Self::Evaluation(Eval::Assignment(assignment)) = self else {
+            return self;
+        };
+        let Some(column) = table
+            .columns()
+            .iter()
+            .find(|c| c.id == assignment.site.column)
+        else {
+            return self;
+        };
+        let mut diagnostic = evaluation(Eval::Assignment(assignment));
+        diagnostic.table = Some(table.name.to_string());
+        diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
+        if assignment.issue == AssignmentIssue::TooLong && column.ty.length_in_characters {
+            let ty = match column.ty.scalar {
+                ScalarType::Varchar => Some("character varying"),
+                ScalarType::Character => Some("character"),
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                diagnostic.message = format!("value too long for type {ty}({})", column.ty.length);
+            }
+        }
+        Self::Diagnostic(Box::new(diagnostic))
+    }
+}

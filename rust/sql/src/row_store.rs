@@ -34,6 +34,8 @@ pub enum Error {
     Unsupported,
     InvalidRow,
     RowTooLarge,
+    NotNull { slot: usize },
+    DuplicateKey { tablet: TabletId },
     Tablet(engine::TabletError),
     Transaction(engine::TransactionError),
     RowConflict(Option<engine::LockRelease>),

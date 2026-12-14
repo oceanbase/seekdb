@@ -37,6 +37,12 @@ impl From<crate::RowStoreError> for QueryError {
         match error {
             crate::RowStoreError::Unsupported => Self::Unsupported,
             crate::RowStoreError::InvalidRow => Self::InvalidRow,
+            crate::RowStoreError::NotNull { .. } => {
+                Self::diagnosed(sql_error::SqlState::NOT_NULL_VIOLATION, "null value in non-nullable column")
+            }
+            crate::RowStoreError::DuplicateKey { .. } => {
+                Self::diagnosed(sql_error::SqlState::UNIQUE_VIOLATION, "duplicate key")
+            }
             crate::RowStoreError::RowTooLarge => Self::RowTooLarge,
             crate::RowStoreError::Tablet(error) => Self::tablet(error),
             crate::RowStoreError::Transaction(error) => Self::Transaction(error),
@@ -117,7 +123,7 @@ impl Access<'_> {
                 dependencies.push(dependency);
             }
         }
-        Ok(Table::new(table)?)
+        Ok(Table::new(name.table, table)?)
     }
 
     pub(crate) fn write_table(
@@ -381,9 +387,9 @@ impl StatementWriter for Writer<'_> {
     }
 
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        Ok(self
-            .instance
-            .insert(self.tx, self.statement, storage.table(), row)?)
+        self.instance
+            .insert(self.tx, self.statement, storage.table(), row)
+            .map_err(|error| QueryError::write_failure(error, storage.table(), row))
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
@@ -399,8 +405,8 @@ impl StatementWriter for Writer<'_> {
         after: &[Value],
         assigned: &[u64],
     ) -> Result<(), QueryError> {
-        Ok(self
-            .instance
-            .update(self.tx, self.statement, storage.table(), before, after, assigned)?)
+        self.instance
+            .update(self.tx, self.statement, storage.table(), before, after, assigned)
+            .map_err(|error| QueryError::write_failure(error, storage.table(), after))
     }
 }

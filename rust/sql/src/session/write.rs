@@ -76,8 +76,9 @@ impl Session {
             }
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
-            let (_, changed) =
-                plan.execute(writer, &storage, parameters, Default::default(), control)?;
+            let (_, changed) = plan
+                .execute(writer, &storage, parameters, Default::default(), control)
+                .map_err(|error| error.with_assignment_target(&plan.table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
                 crate::WriteKind::Update => "UPDATE",
