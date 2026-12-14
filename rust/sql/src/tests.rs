@@ -255,6 +255,24 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
 }
 
 #[test]
+fn reject_unsupported_results_before_running_native_expressions() {
+    for source in [
+        b"SELECT ABS('123')".as_slice(),
+        b"SELECT ROUND(X'FF', 1)",
+        b"SELECT X'FF'",
+        b"SELECT X'01' UNION ALL SELECT NULL",
+        b"SELECT CASE WHEN id = 1 THEN X'FF' ELSE NULL END FROM sample WHERE id=1",
+    ] {
+        let parsed = parse_statement(source, StackBounds { low: 0, high: usize::MAX }, Default::default())
+            .unwrap_or_else(|_| panic!("invalid test SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
+        assert!(matches!(prepare_select(b"test", query, false, || Ok(LocalCatalog)),
+            Err(StatementError::Unsupported)), "{}", String::from_utf8_lossy(source));
+    }
+}
+
+#[test]
 fn native_signed_arithmetic_preserves_smallint_boundary() {
     let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
     let statement = parse_statement(source, StackBounds {

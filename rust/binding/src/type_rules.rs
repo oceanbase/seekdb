@@ -45,7 +45,7 @@ pub(crate) fn explicit_collation<'a, E>(
             continue;
         }
         let Some(collation) = value.expression_type()
-            .and_then(|column_type| sql_types::TextCollation::from_catalog_id(column_type.collation()))
+            .and_then(|column_type| column_type.text_collation())
         else {
             continue;
         };

@@ -145,7 +145,7 @@ impl WeightString {
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
-        Some(ExpressionType::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION, true)?)
+        ExpressionType::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION, true)
     }
 }
 

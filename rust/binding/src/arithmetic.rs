@@ -183,7 +183,7 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = operand_type.id().integer().map(|integer_type| matches!(integer_type, Signed(_)));
+        let integer = operand_type.logical_type.as_integer().map(|integer_type| matches!(integer_type, Signed(_)));
         let exact = integer
             .or(match operand_type.id() {
                 LogicalTypeId::Decimal => Some(true),

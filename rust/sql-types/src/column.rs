@@ -17,9 +17,10 @@
 pub use crate::LogicalTypeId;
 use crate::{
     BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingType, FloatingWidth,
-    FractionalSecondsPrecision, IntegerType::{self, Signed, Unsigned},
-    IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}, LobKind, LogicalType,
-    TemporalType, TextCollation, TextLobType, TextType,
+    FractionalSecondsPrecision,
+    IntegerType::{self, Signed, Unsigned},
+    IntegerWidth::{Bits16, Bits24, Bits32, Bits64, Bits8},
+    LobKind, LogicalType, TemporalType, TextCollation, TextLobType, TextType,
 };
 
 /// Catalog marker for opaque bytes and values without a text collation.
@@ -41,14 +42,19 @@ pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {
 pub struct ExpressionType {
     pub logical_type: LogicalType,
     pub nullable: bool,
-    pub display_length: i32,
+    display_length: i32,
     pub display_precision: i16,
 }
 
 impl ExpressionType {
     pub fn new(logical_type: LogicalType, nullable: bool) -> Self {
         let display_precision = logical_type.as_integer().map_or(-1, integer_display_precision);
-        Self { logical_type, nullable, display_length: i32::from(display_precision), display_precision }
+        Self {
+            logical_type,
+            nullable,
+            display_length: i32::from(display_precision),
+            display_precision,
+        }
     }
 
     pub fn with_display(mut self, precision: i16, length: i32) -> Self {
@@ -57,11 +63,14 @@ impl ExpressionType {
         self
     }
 
-    /// Widen a compatible pair without changing the SQL type family.
+    /// Preserve the widest display and the longest compatible string bound.
     pub fn widen_display(&mut self, other: &Self) {
         self.display_precision = self.display_precision.max(other.display_precision);
         self.display_length = self.display_length.max(other.display_length);
-        if other.length() > self.length() && self.id() == other.id() && self.collation() == other.collation() {
+        if other.length() > self.length()
+            && self.id() == other.id()
+            && self.text_collation() == other.text_collation()
+        {
             self.logical_type = other.logical_type.clone();
         }
     }
@@ -71,7 +80,9 @@ impl ExpressionType {
     }
 
     pub fn precision(&self) -> i16 {
-        self.logical_type.as_decimal().map_or(self.display_precision, |decimal| i16::from(decimal.precision()))
+        self.logical_type
+            .as_decimal()
+            .map_or(self.display_precision, |decimal| i16::from(decimal.precision()))
     }
 
     pub fn scale(&self) -> i16 {
@@ -91,25 +102,35 @@ impl ExpressionType {
     }
 
     pub fn length(&self) -> i32 {
-        let bound = self.logical_type.as_character().map(|c| c.max_chars)
+        let bound = self
+            .logical_type
+            .as_character()
+            .map(|c| c.max_chars)
             .or_else(|| self.logical_type.as_binary().map(|b| b.max_bytes));
-        bound.map_or(self.display_length, |limit| i32::try_from(limit).unwrap_or(i32::MAX))
+        bound.map_or(self.display_length, |limit| {
+            i32::try_from(limit).unwrap_or(i32::MAX)
+        })
     }
 
     pub fn length_in_characters(&self) -> bool {
         self.logical_type.as_character().is_some()
     }
 
-    pub fn collation(&self) -> u16 {
+    pub fn text_collation(&self) -> Option<TextCollation> {
         if let Some(text) = self.logical_type.text_type() {
-            text.collation.catalog_id()
+            Some(text.collation)
         } else if let Some(domain) = self.logical_type.as_enum_set() {
-            domain.collation().catalog_id()
+            Some(domain.collation())
         } else if self.id() == LogicalTypeId::Json {
-            TextCollation::Utf8mb4Bin.catalog_id()
+            Some(TextCollation::Utf8mb4Bin)
         } else {
-            BINARY_COLLATION
+            None
         }
+    }
+
+    pub fn collation(&self) -> u16 {
+        self.text_collation()
+            .map_or(BINARY_COLLATION, TextCollation::catalog_id)
     }
 
     pub fn integer(integer: IntegerType, precision: i16, nullable: bool) -> Self {
@@ -121,10 +142,16 @@ impl ExpressionType {
         let logical_type = match id {
             Decimal => {
                 let decimal = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
-                return Some(Self::new(LogicalType::decimal(decimal), nullable));
+                return Some(
+                    Self::new(LogicalType::decimal(decimal), nullable).with_display(-1, i32::from(precision)),
+                );
             }
             Float | UnsignedFloat | Double | UnsignedDouble => {
-                let width = if matches!(id, Float | UnsignedFloat) { FloatingWidth::Single } else { FloatingWidth::Double };
+                let width = if matches!(id, Float | UnsignedFloat) {
+                    FloatingWidth::Single
+                } else {
+                    FloatingWidth::Double
+                };
                 let mut floating = FloatingType::computed(width, scale.try_into().ok());
                 floating.unsigned = matches!(id, UnsignedFloat | UnsignedDouble);
                 LogicalType::floating(floating)
@@ -152,16 +179,36 @@ impl ExpressionType {
         use LogicalTypeId::*;
         let coercibility = CollationCoercibility::Implicit;
         let binary = collation == BINARY_COLLATION;
-        let text = || Some(TextType::utf8mb4(TextCollation::from_catalog_id(collation)?, coercibility));
+        let text = || {
+            Some(TextType::utf8mb4(
+                TextCollation::from_catalog_id(collation)?,
+                coercibility,
+            ))
+        };
         let logical_type = match id {
             Char | Varchar | Binary | Varbinary if binary => {
-                let binary_type = BinaryStringType { max_bytes: length.try_into().ok()?, coercibility };
-                if matches!(id, Char | Binary) { LogicalType::binary(binary_type) } else { LogicalType::varbinary(binary_type) }
+                let binary_type = BinaryStringType {
+                    max_bytes: length.try_into().ok()?,
+                    coercibility,
+                };
+                if matches!(id, Char | Binary) {
+                    LogicalType::binary(binary_type)
+                } else {
+                    LogicalType::varbinary(binary_type)
+                }
             }
             Char | Varchar => {
-                let character = CharacterType { max_chars: length.try_into().ok()?, text: text()? };
-                if id == Char { LogicalType::char(character) } else { LogicalType::varchar(character) }
+                let character = CharacterType {
+                    max_chars: length.try_into().ok()?,
+                    text: text()?,
+                };
+                if id == Char {
+                    LogicalType::char(character)
+                } else {
+                    LogicalType::varchar(character)
+                }
             }
+            TinyBlob | Blob | MediumBlob | LongBlob if !binary => return None,
             _ => {
                 let kind = match id {
                     TinyText | TinyBlob => LobKind::Tiny,
@@ -182,16 +229,23 @@ impl ExpressionType {
     }
 
     pub fn enum_set_labels(self) -> Self {
-        let Some(domain) = self.logical_type.as_enum_set() else { return self };
+        let Some(domain) = self.logical_type.as_enum_set() else {
+            return self;
+        };
         let width = |label: &std::sync::Arc<[u8]>| {
             std::str::from_utf8(label).map_or(label.len(), |text| text.chars().count())
         };
         let max_chars = match domain.kind() {
             crate::EnumSetKind::Enum => domain.labels().iter().map(width).max().unwrap_or(0),
-            crate::EnumSetKind::Set => domain.labels().iter().map(width).sum::<usize>() + domain.labels().len() - 1,
+            crate::EnumSetKind::Set => {
+                domain.labels().iter().map(width).sum::<usize>() + domain.labels().len() - 1
+            }
         };
         let text = TextType::utf8mb4(domain.collation(), CollationCoercibility::Implicit);
-        let character = CharacterType { max_chars: max_chars.try_into().unwrap_or(u32::MAX), text };
+        let character = CharacterType {
+            max_chars: max_chars.try_into().unwrap_or(u32::MAX),
+            text,
+        };
         Self::new(LogicalType::varchar(character), self.nullable)
     }
 }

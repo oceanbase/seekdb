@@ -14,7 +14,6 @@
 
 use parser::Node;
 
-
 pub enum ParameterLookup {
     Prepare,
     Value(sql_types::LogicalType),

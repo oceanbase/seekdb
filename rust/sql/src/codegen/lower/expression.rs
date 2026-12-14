@@ -20,13 +20,12 @@ use std::sync::Arc;
 use scalar::{
     BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, Value,
 };
-use sql_types::{CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextCollation, TextType};
+use sql_types::{CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextType};
 
 use binding::bound::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
     BoundPredicate, RelationId, BoundColumnRef,
 };
-use sql_types::column::{BINARY_COLLATION};
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
@@ -142,7 +141,7 @@ impl<'a> Lowering<'a> {
             }
             BoundExpr::Arithmetic(operation)
                 if operation.result_column_type.as_ref().is_some_and(|column_type| {
-                    matches!(column_type.id().integer(), Some(IntegerType::Signed(_)))
+                    matches!(column_type.logical_type.as_integer(), Some(IntegerType::Signed(_)))
                 }) =>
             {
                 let operator = match operation.operator {
@@ -190,18 +189,12 @@ impl<'a> Lowering<'a> {
                 function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
             } => {
                 let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let id = arg.expression_type().map_or(BINARY_COLLATION, |column_type| column_type.collation());
-                let name = match (id, *function) {
-                    (BINARY_COLLATION, StringEditFunction::Charset) => None,
-                    (BINARY_COLLATION, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
-                    (_, StringEditFunction::Charset) => {
-                        let charset = sql_types::CharacterSet::from_collation_id(id).ok_or(LoweringError::Unsupported)?;
-                        Some(charset.sql_name())
-                    }
-                    _ => {
-                        let collation = TextCollation::from_catalog_id(id).ok_or(LoweringError::Unsupported)?;
-                        Some(collation.sql_name())
-                    }
+                let collation = arg.expression_type().and_then(|input| input.text_collation());
+                let name = match (collation, *function) {
+                    (None, StringEditFunction::Charset) => None,
+                    (None, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
+                    (Some(rule), StringEditFunction::Charset) => Some(rule.charset().sql_name()),
+                    (Some(rule), _) => Some(rule.sql_name()),
                 };
                 let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
                 let label = name.map_or(Value::Null, |name| Value::Text(Arc::from(name.as_bytes()), text_type));

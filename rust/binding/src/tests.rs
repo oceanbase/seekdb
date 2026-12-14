@@ -191,6 +191,68 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 }
 
 #[test]
+fn resolved_columns_keep_their_declared_type_when_null_extended() {
+    use sql_types::{CollationCoercibility, DecimalType, LobKind, LogicalType, TextCollation};
+    let text = TextCollation::Utf8mb4UnicodeCi;
+    let varchar = ExpressionType::string(LogicalTypeId::Varchar, 20, text.catalog_id(), false).unwrap();
+    let binary = ExpressionType::string(LogicalTypeId::Varbinary, 20, types::BINARY_COLLATION, false).unwrap();
+    assert_eq!(varchar.logical_type.as_character().unwrap().max_chars, 20);
+    assert_eq!(varchar.logical_type.text_type().unwrap().collation, text);
+    assert_eq!(binary.logical_type.as_binary().unwrap().max_bytes, 20);
+    assert!(binary.logical_type.text_type().is_none());
+    let decimal = LogicalType::decimal(DecimalType::new(14, 3).unwrap());
+    let mut columns = vec![LogicalType::BIGINT, decimal, LogicalType::blob(LobKind::Regular)];
+    columns.extend([varchar.logical_type, binary.logical_type]);
+    for logical_type in columns {
+        let mut column = BoundColumnRef::Column(ColumnRef {
+            relation: RelationId(0),
+            identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
+            column_type: ExpressionType::new(logical_type.clone(), false),
+            generated: false,
+        });
+        column.extend_null();
+        let expression = BoundExpr::Column(column);
+        assert_eq!(expression.collation_coercibility(), CollationCoercibility::Implicit);
+        assert_eq!(expression.result_type(), bound::BoundExprType::Resolved { logical_type, nullable: true });
+    }
+}
+
+#[test]
+fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
+    use sql_types::{EnumSetKind, EnumSetType, LogicalType, TextCollation};
+    let bind = |parameter_type| BoundExpr::Parameter(BoundParameter::Value { index: 0, parameter_type });
+    let labels = |first: &[u8], second: &[u8]| vec![first.into(), second.into()];
+    for kind in [EnumSetKind::Enum, EnumSetKind::Set] {
+        let domain = |labels| LogicalType::enum_set(EnumSetType::new(
+            kind, labels, TextCollation::Utf8mb4UnicodeCi,
+        ).unwrap());
+        let first = bind(domain(labels("大".as_bytes(), b"ok"))).expression_type().unwrap();
+        let other = bind(domain(labels(b"ok", "大".as_bytes()))).expression_type().unwrap();
+        assert!(!bound::same_comparison_type(&first, &other));
+        assert!(bound::same_comparison_type(&first, &first.clone()));
+        let strings = first.enum_set_labels();
+        assert_eq!(strings.id(), LogicalTypeId::Varchar);
+        assert_eq!(strings.length(), if kind == EnumSetKind::Enum { 2 } else { 4 });
+        assert_eq!(strings.logical_type.text_type().unwrap().collation, TextCollation::Utf8mb4UnicodeCi);
+    }
+    assert_eq!(bind(LogicalType::NULL).result_type(), bound::BoundExprType::Resolved {
+        logical_type: LogicalType::NULL, nullable: true,
+    });
+    let unbound = BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected: None });
+    assert_eq!(unbound.result_type(), bound::BoundExprType::Parameter { expected: None });
+}
+
+#[test]
+fn decimal_and_utf8_widths_survive_union_binding() {
+    let sql = "SELECT 123.45 AS n, '大' AS s UNION ALL SELECT 0.1234, '汉字'".as_bytes();
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
+    let result = |index: usize| query.projection[index].expression.expression_type().unwrap().logical_type;
+    assert_eq!(result(0).as_decimal(), Some(sql_types::DecimalType::new(7, 4).unwrap()));
+    assert_eq!(result(1).as_character().unwrap().max_chars, 2);
+}
+
+#[test]
 fn unsupported_collection_expressions_do_not_produce_bound_columns() {
     for sql in [
         b"SELECT [1,2,3]".as_slice(),
@@ -198,6 +260,7 @@ fn unsupported_collection_expressions_do_not_produce_bound_columns() {
         b"SELECT VECTOR_DISTANCE([1,2],[2,3],MANHATTAN)",
         b"SELECT * FROM UNNEST([1,2])",
         b"SELECT ARRAY_AGG(1)",
+        b"SELECT id FROM db.tab ORDER BY id APPROX LIMIT 1",
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
@@ -1148,7 +1211,7 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
         let column_type = field.expression.expression_type().unwrap();
-        assert_eq!(column_type.id().integer(), Some(integer));
+        assert_eq!(column_type.logical_type.as_integer(), Some(integer));
         assert_eq!((column_type.precision(), column_type.scale(), column_type.nullable), (precision, 0, nullable));
     }
 }

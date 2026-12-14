@@ -29,7 +29,7 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.column_type.id().integer(), Some(IntegerType::Signed(_))) {
+        || !matches!(output.column_type.logical_type.as_integer(), Some(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;

@@ -93,6 +93,14 @@ impl LogicalTypeId {
             || matches!(self, Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble | Id::Decimal)
     }
 
+    pub const fn is_signed_integer(self) -> bool {
+        matches!(self.integer(), Some(IntegerType::Signed(_)))
+    }
+
+    pub const fn is_unsigned_integer(self) -> bool {
+        matches!(self.integer(), Some(IntegerType::Unsigned(_)))
+    }
+
     pub const fn integer(self) -> Option<IntegerType> {
         use IntegerType::{Signed, Unsigned};
         use IntegerWidth::*;
