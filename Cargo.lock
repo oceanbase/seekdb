@@ -52,7 +52,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "half",
- "hashbrown 0.17.1",
+ "hashbrown",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -1824,6 +1824,7 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "sql-decimal",
+ "sql-types",
 ]
 
 [[package]]

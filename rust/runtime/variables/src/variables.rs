@@ -20,11 +20,16 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 pub use sql_decimal::Decimal;
+use sql_types::{CharacterSet, TextCollation};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Key(&'static str);
 
 impl Key {
+    pub const CHARACTER_SET_CLIENT: Self = Self("character_set_client");
+    pub const CHARACTER_SET_CONNECTION: Self = Self("character_set_connection");
+    pub const CHARACTER_SET_RESULTS: Self = Self("character_set_results");
+    pub const COLLATION_CONNECTION: Self = Self("collation_connection");
     pub const PG_PORT: Self = Self("pg_port");
     pub const VERSION: Self = Self("version");
     pub const VERSION_COMMENT: Self = Self("version_comment");
@@ -221,6 +226,10 @@ fn parse_quantity(text: &str, units: &[(&str, u64)], min: u64, max: u64) -> Opti
 #[derive(Clone, Copy)]
 enum Kind {
     Bool,
+    Charset {
+        allow_zero: bool,
+    },
+    Collation,
     Signed {
         min: i64,
         max: i64,
@@ -257,6 +266,17 @@ impl Kind {
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
+            Self::Charset { allow_zero: true } if text == "0" => Value::Signed(0),
+            Self::Charset { .. } => {
+                let charset = CharacterSet::from_sql_name(text.as_bytes())
+                    .or_else(|| CharacterSet::from_collation_id(text.parse().ok()?))?;
+                Value::Signed(i64::from(charset.default_collation().catalog_id()))
+            }
+            Self::Collation => {
+                let rule = TextCollation::from_sql_name(text.as_bytes())
+                    .or_else(|| TextCollation::from_catalog_id(text.parse().ok()?))?;
+                Value::Signed(i64::from(rule.catalog_id()))
+            }
             Self::Signed { min, max } => Value::Signed(
                 text.parse()
                     .ok()
@@ -441,8 +461,34 @@ impl SessionSettings {
         *value
     }
 
+    pub fn connection_collation(&self) -> TextCollation {
+        let Some(Value::Signed(id)) = self.get(Key::COLLATION_CONNECTION) else {
+            unreachable!("collation_connection requires a catalog ID")
+        };
+        TextCollation::from_catalog_id(*id as u16).expect("validated connection collation")
+    }
+
+    pub fn set_names(&mut self, rule: TextCollation) {
+        let charset = i64::from(rule.charset().default_collation().catalog_id());
+        for key in [
+            Key::CHARACTER_SET_CLIENT,
+            Key::CHARACTER_SET_CONNECTION,
+            Key::CHARACTER_SET_RESULTS,
+        ] {
+            self.overrides.set(key, Value::Signed(charset));
+        }
+        self.overrides.set(
+            Key::COLLATION_CONNECTION,
+            Value::Signed(i64::from(rule.catalog_id())),
+        );
+    }
+
     pub fn set(&mut self, key: Key, value: Value) {
         assert!(key.session(), "{} has no session value", key.name());
+        if key == Key::CHARACTER_SET_CONNECTION {
+            // Assigning the connection character set restores its default rule.
+            self.overrides.set(Key::COLLATION_CONNECTION, value.clone());
+        }
         self.overrides.set(key, value);
     }
 }
@@ -450,6 +496,36 @@ impl SessionSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charset_settings_validate_both_names_and_catalog_ids() {
+        for key in Key::all() {
+            if !matches!(
+                key.definition().kind,
+                Kind::Charset { .. } | Kind::Collation
+            ) {
+                continue;
+            }
+            let default = key.default_value();
+            assert_eq!(key.parse(&default.to_string()).unwrap(), *default);
+            for input in ["binary", "63", "latin1", "8"] {
+                assert!(key.parse(input).is_err(), "{} accepted {input}", key.name());
+            }
+        }
+        for name in ["utf8", "utf8mb3", "UTF8MB4", "45"] {
+            assert_eq!(
+                Key::CHARACTER_SET_CLIENT.parse(name).unwrap(),
+                Value::Signed(45)
+            );
+        }
+        for name in ["utf8mb4_unicode_ci", "utf8_unicode_ci", "224"] {
+            assert_eq!(
+                Key::COLLATION_CONNECTION.parse(name).unwrap(),
+                Value::Signed(224)
+            );
+        }
+        assert_eq!(Key::CHARACTER_SET_RESULTS.null().unwrap(), Value::Null);
+    }
 
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {

@@ -192,7 +192,6 @@ pub(crate) struct Session {
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
-    connection_collation: sql_types::TextCollation,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,7 +214,6 @@ impl Session {
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
-            connection_collation: sql_types::TextCollation::DEFAULT,
         }
     }
 
@@ -247,7 +245,7 @@ impl Session {
     }
 
     fn compile_settings(&self) -> sql_engine::CompileSettings {
-        sql_engine::CompileSettings { connection_collation: self.connection_collation, ..Default::default() }
+        sql_engine::CompileSettings { connection_collation: self.settings.connection_collation(), ..Default::default() }
     }
 
     pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
@@ -361,9 +359,10 @@ impl Session {
                 self.select_database(database).map(|()| Reply::Command("USE", None))
             }
             Statement::Session(SessionCommand::SetNames { charset, collation }) => {
-                self.connection_collation = sql_types::TextCollation::resolve(
+                let rule = sql_types::TextCollation::resolve(
                     Some(charset), collation, sql_types::TextCollation::DEFAULT,
                 ).ok_or(QueryError::Unsupported)?;
+                self.settings.set_names(rule);
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::SetVariable(Some(variable))) => {

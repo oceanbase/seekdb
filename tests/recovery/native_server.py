@@ -521,10 +521,29 @@ def run_utf8_collations(binary, work):
     log = work / "collations.log"
     with server(binary, directory, password, log) as (_, port):
         with closing(connect(port, password)) as first, closing(connect(port, password)) as second:
+            settings = ("SELECT @@character_set_client, @@character_set_connection, "
+                        "@@character_set_results, @@character_set_filesystem, @@collation_connection")
+            assert first.execute(settings).fetchone() == (45, 45, 45, 45, 45)
+            first.execute("SET character_set_results = NULL")
             first.execute("SET NAMES utf8mb4 COLLATE utf8mb4_bin")
+            assert first.execute(settings).fetchone() == (45, 45, 45, 45, 46)
             assert first.execute("SELECT 'a' = 'A'").fetchone() == (0,)
             assert second.execute("SELECT 'a' = 'A'").fetchone() == (1,)
+            first.execute("SET character_set_connection = 'utf8'")
+            assert first.execute("SELECT 'a' = 'A'").fetchone() == (1,)
+            first.execute("SET collation_connection = 'utf8_bin'")
+            assert first.execute("SELECT 'a' = 'A'").fetchone() == (0,)
             first.execute("SET NAMES utf8 COLLATE utf8_unicode_ci")
+            for statement in [
+                "SET character_set_client = 63",
+                "SET character_set_connection = 'binary'",
+                "SET character_set_results = 63",
+                "SET character_set_filesystem = 63",
+                "SET collation_connection = 63",
+                "SET GLOBAL character_set_server = 63",
+            ]:
+                expect_error(first, statement, "22023")
+            assert first.execute(settings).fetchone() == (45, 45, 45, 45, 224)
             for statement in [
                 "SET NAMES utf8 COLLATE binary",
                 "SET NAMES binary",

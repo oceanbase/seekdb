@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 sql-decimal = { workspace = true }
+sql-types = { workspace = true }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -26,6 +26,8 @@ use sql_decimal::Decimal;
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Boolean,
+    Charset,
+    Collation,
     Signed,
     Unsigned,
     Capacity,
@@ -117,6 +119,16 @@ impl Entry {
                 "Kind::Bool".to_owned(),
                 format!("Value::Bool({})", read::<bool>(default, "default")?),
             ),
+            Kind::Charset | Kind::Collation => {
+                let value = read::<u16>(default, "default")?;
+                let kind = if matches!(self.kind, Kind::Charset) {
+                    // The national character set uses zero to denote no override.
+                    format!("Kind::Charset {{ allow_zero: {} }}", value == 0)
+                } else {
+                    "Kind::Collation".to_owned()
+                };
+                (kind, format!("Value::Signed({value})"))
+            }
             Kind::Signed => {
                 let (min, max) = self.bounds(i64::MIN, i64::MAX)?;
                 let value = read::<i64>(default, "default")?;

@@ -76,7 +76,7 @@ fulltext-query:
 fulltext-analysis:
 
 # Runtime (rust/runtime)
-variables: build/sql-decimal sql-decimal
+variables: build/sql-decimal sql-decimal sql-types
 id-allocator:
 local: kv
 path-utils:
