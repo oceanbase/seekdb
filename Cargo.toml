@@ -8,6 +8,7 @@ members = [
     "rust/codegen",
     "rust/compression",
     "rust/engine",
+    "rust/error",
     "rust/executor",
     "rust/file-io",
     "rust/fulltext",
@@ -51,6 +52,7 @@ checksum = { path = "rust/checksum" }
 codegen = { path = "rust/codegen" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
+error = { path = "rust/error" }
 executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
 fulltext = { path = "rust/fulltext" }

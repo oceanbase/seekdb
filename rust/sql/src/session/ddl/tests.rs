@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use super::{Catalog, Ddl, QueryError};
 use crate::session::tests::Instance;
 use engine::StorageEngine;
@@ -337,7 +338,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
         assert!(matches!(
             Ddl::new(&instance).truncate_table("events"),
             Err(QueryError::Transaction(
-                engine::TransactionError::Conflict
+                engine::TransactionError::Outcome(TxFailure::Conflict)
             ))
         ));
         engine.abort(&writer).unwrap();
@@ -371,7 +372,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
                 previous.write_target(),
                 &[Mutation::put(b"key", &image(b"stale"))],
             ),
-            Err(engine::TransactionError::StaleWrite)
+            Err(engine::TransactionError::Outcome(TxFailure::StaleWrite))
         );
         engine.end_statement(&writer, &statement, true).unwrap();
         engine.abort(&writer).unwrap();
@@ -578,7 +579,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
                 &[Mutation::put(b"stale", &image(b"should not publish"))],
             )
             .unwrap_err();
-        assert_eq!(error, TxError::StaleSchema);
+        assert_eq!(error, TxError::Outcome(TxFailure::StaleSchema));
         engine.end_statement(&tx, &statement, true).unwrap();
         engine.abort(&tx).unwrap();
     };
@@ -602,7 +603,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
             Ddl::new(&instance).revise_table("events", &old, &schema(b"new metadata"), None),
-            Err(QueryError::Transaction(TxError::Conflict))
+            Err(QueryError::Transaction(TxError::Outcome(TxFailure::Conflict)))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
@@ -614,7 +615,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
             Ddl::new(&instance).revise_table("events", &old, &schema(b"lost update"), None),
-            Err(QueryError::Transaction(TxError::StaleSchema))
+            Err(QueryError::Transaction(TxError::Outcome(TxFailure::StaleSchema)))
         ));
         verify_stale(&instance, previous.write_target());
         old.write_target()
@@ -793,7 +794,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         assert!(matches!(
             Ddl::new(&instance).drop_index("events", b"by_value"),
             Err(QueryError::Transaction(
-                engine::TransactionError::Conflict
+                engine::TransactionError::Outcome(TxFailure::Conflict)
             ))
         ));
         engine.abort(&writer).unwrap();
@@ -810,7 +811,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
                 table.write_target(),
                 &[Mutation::put(b"stale", &image(b"stale"))],
             ),
-            Err(engine::TransactionError::StaleSchema)
+            Err(engine::TransactionError::Outcome(TxFailure::StaleSchema))
         );
         engine.end_statement(&writer, &statement, true).unwrap();
         engine.abort(&writer).unwrap();
@@ -967,7 +968,7 @@ fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
     let expected = (original.id, original.revision);
     assert!(matches!(
         Ddl::new(&storage).create_index("events", expected, b"idx", 2, false, |_, _| Ok(None)),
-        Err(QueryError::Transaction(engine::TransactionError::StaleSchema))
+        Err(QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleSchema)))
     ));
 }
 

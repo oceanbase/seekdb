@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     ops::Bound::{Excluded, Included},
@@ -73,7 +74,7 @@ impl TableEdit {
 
     pub fn require_identity(&self, expected: (RelationId, NonZeroU64)) -> Result<(), Error> {
         if (self.table.id, self.table.revision) != expected {
-            return Err(Error::Transaction(engine::TransactionError::StaleSchema));
+            return Err(Error::Transaction(engine::TransactionError::Outcome(TxFailure::StaleSchema)));
         }
         Ok(())
     }

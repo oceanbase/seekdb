@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -829,13 +830,13 @@ impl LockedChains<'_> {
             if latest_writer(chain).is_some_and(|(owner, outcome)| {
                 owner != visibility.id() && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
             }) {
-                return Err(Error::Conflict);
+                return Err(TxFailure::Conflict.into());
             }
             if let Some(read_version) = read_version.filter(|v| *v < view.version) {
                 let committed = ReadView { version: view.version, transaction: None };
                 if matches!(visible_row(chain.iter().rev(), committed),
                     Some((_, VisibleVersion::Committed { version })) if version > read_version) {
-                    return Err(Error::StaleWrite);
+                    return Err(TxFailure::StaleWrite.into());
                 }
             }
         }
@@ -855,7 +856,7 @@ impl LockedChains<'_> {
                     _ => base.rows[index] == crate::BaseRow::Present,
                 };
                 if exists || (mutations.len() > 1 && pending.insert(row.key, true).is_some()) {
-                    return Err(Error::DuplicateKey { row: index });
+                    return Err(TxFailure::DuplicateKey { row: index }.into());
                 }
             } else if count_affected {
                 let before = pending.insert(row.key, row.data.is_present())
@@ -905,7 +906,7 @@ impl Rows {
                 match latest_writer(&versions.lock().unwrap()) {
                     Some((other, Outcome::Active)) if other != tx => return Ok(Some(other)),
                     Some((other, Outcome::Committed { version })) if other != tx && version > snapshot => {
-                        return Err(Error::StaleWrite);
+                        return Err(TxFailure::StaleWrite.into());
                     }
                     _ => {}
                 }

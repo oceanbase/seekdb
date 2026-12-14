@@ -75,6 +75,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("vector_kernels", 0, Retrieval, Shared),
     ("checksum", 0, Foundation, Shared),
     ("compression", 0, Foundation, Shared),
+    ("error", 0, Foundation, Shared),
     ("file_io", 0, Foundation, Shared),
     ("json", 0, Foundation, Shared),
     ("math", 0, Foundation, Shared),

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use engine::{Mutation, Statement, TabletId, Transaction, WriteTarget};
 
 use super::table::row_key;
@@ -99,7 +100,7 @@ impl RowStore {
         self.0.write_or_watch(tx, statement, target, mutation)
             .map_err(|error| match error {
                 engine::WriteError::Tablet(engine::TabletError::Transaction(
-                    engine::TransactionError::DuplicateKey { .. },
+                    engine::TransactionError::Outcome(TxFailure::DuplicateKey { .. }),
                 )) => Error::DuplicateKey { tablet: target.tablet },
                 engine::WriteError::Tablet(error) => error.into(),
                 engine::WriteError::Conflict(release) => Error::RowConflict(release),

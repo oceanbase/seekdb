@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use super::{QueryError, RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
@@ -121,7 +122,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         assert!(matches!(
             read("UPDATE events SET amount=100 WHERE id=1"),
             Err(QueryError::Transaction(
-                engine::TransactionError::StaleWrite
+                engine::TransactionError::Outcome(TxFailure::StaleWrite)
             ))
         ));
         read("ROLLBACK").unwrap();
@@ -143,7 +144,7 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     use sql_error::SqlState;
     use std::io;
 
-    let wal_full = Error::Transaction(TransactionError::Wal(WalError::NoSpace));
+    let wal_full = Error::Transaction(TransactionError::Wal(WalError::NoSpace(error::resource::DiskFull)));
     let error = QueryError::storage(wal_full).into_diagnostic().unwrap();
     assert_eq!(error.state, SqlState::DISK_FULL);
 

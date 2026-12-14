@@ -14,6 +14,7 @@
 
 //! Row access shared by SQL and KV. A statement can span several tablets.
 
+use error::transaction::Failure as TxFailure;
 use crate::{
     Isolation, LockRelease, Mutation, Snapshot, Statement, StorageEngine, TabletError, TabletId,
     TabletRead, Transaction, TransactionError, WriteTarget,
@@ -167,7 +168,7 @@ impl StorageEngine {
         mutation: Mutation<'_>,
     ) -> Result<(), WriteError> {
         match self.write_in_statement(tx, statement, target, mutation) {
-            Err(TabletError::Transaction(TransactionError::Conflict)) => {
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
                 let release = self
                     .engine
                     .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])

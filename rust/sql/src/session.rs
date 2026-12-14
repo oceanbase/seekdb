@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
@@ -719,12 +720,12 @@ impl Session {
             SavepointCommand::Rollback(name) => self
                 .active
                 .as_ref()
-                .ok_or(engine::TransactionError::InvalidSavepoint)
+                .ok_or(engine::TransactionError::Outcome(TxFailure::InvalidSavepoint))
                 .and_then(|tx| engine.rollback_to_named(tx, name)),
             SavepointCommand::Release(name) => self
                 .active
                 .as_ref()
-                .ok_or(engine::TransactionError::InvalidSavepoint)
+                .ok_or(engine::TransactionError::Outcome(TxFailure::InvalidSavepoint))
                 .and_then(|tx| engine.release_savepoint_named(tx, name)),
         };
         result.map_err(QueryError::Transaction)

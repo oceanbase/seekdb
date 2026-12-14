@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::num::NonZeroU64;
 use std::ops::Bound::Unbounded;
 use std::time::{Duration, Instant};
@@ -98,7 +99,7 @@ impl Ddl<'_> {
                 .storage
                 .stage_tablet_write_revision(tx, table, revision)
             {
-                Err(engine::Error::Transaction(engine::TransactionError::Conflict))
+                Err(engine::Error::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
                     if Instant::now() < deadline =>
                 {
                     std::thread::sleep(Duration::from_millis(2));
