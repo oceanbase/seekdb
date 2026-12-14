@@ -1,0 +1,5 @@
+package experiment:hnsw;
+world plugin {
+  export load: func(index: list<u8>);
+  export search: func(query: list<f32>) -> list<u32>;
+}
