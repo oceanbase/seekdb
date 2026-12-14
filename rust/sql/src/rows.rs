@@ -167,7 +167,6 @@ impl ReadCatalog for Access<'_> {
             columns: table.metadata(),
             slots: table.columns().iter().map(|c| c.id).collect(),
             primary_key: Some(table.columns()[0].id),
-            ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
             handle: table,

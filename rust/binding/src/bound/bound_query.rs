@@ -18,7 +18,7 @@ use catalog_metadata::Column;
 use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
 use sql_types::column::ColumnType;
 
-use super::{AnnOrder, BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, BoundColumnRef};
+use super::{BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, BoundColumnRef};
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
@@ -35,8 +35,6 @@ pub struct BoundQuery<'sql> {
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
-    pub approximate: Option<BoundApproximate>,
-    pub ann: Option<AnnOrder>,
     pub subqueries: Vec<BoundQuery<'sql>>,
     pub common_tables: Vec<BoundCommonTable<'sql>>,
     pub set: Option<Box<BoundSet<'sql>>>,
@@ -51,7 +49,6 @@ pub struct BoundValuesColumn {
 pub enum BoundRelation<'sql> {
     Values { column_types: Vec<BoundValuesColumn>, cells: Vec<BoundExpr>, generated: Option<(i64, Vec<u8>)> },
     Generator { argument: BoundExpr, alias: Cow<'sql, [u8]>, name: &'sql [u8], generated_id: Option<i64> },
-    Unnest { name: &'sql [u8], columns: Vec<(&'sql [u8], BoundExpr)> },
     JsonTable(BoundJsonTable<'sql>),
     Table(BoundTable<'sql>),
     View {
@@ -130,45 +127,6 @@ pub enum SetInput<'sql> {
 pub struct SetBranch<'sql> {
     pub query: BoundQuery<'sql>,
     pub pull_up: bool,
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct VectorQueryOptions {
-    pub ef_search: Option<i32>,
-    pub refine_k: Option<f32>,
-    pub drop_ratio_search: Option<f32>,
-    pub similarity: Option<f32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorQueryOptionError {
-    InvalidArgument,
-    Duplicate,
-    InvalidNumber,
-    RefineKOutOfRange,
-    DropRatioOutOfRange,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApproximateSortStatus {
-    Bound,
-    MultipleOrderItems,
-    UnsupportedFunction,
-    UnsupportedOperand,
-    MissingOperand,
-    MissingConstant,
-}
-
-pub struct ApproximateSort {
-    pub status: ApproximateSortStatus,
-    // Check the catalog for columns before reporting the first invalid operand.
-    pub operand_prefix: usize,
-    pub can_use_index: bool,
-}
-
-pub struct BoundApproximate {
-    pub sort: Option<ApproximateSort>,
-    pub options: Result<VectorQueryOptions, VectorQueryOptionError>,
 }
 
 pub struct Sampling {
@@ -376,7 +334,7 @@ impl BoundRelation<'_> {
     pub fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.database,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::Unnest { .. } | Self::JsonTable(_) => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::JsonTable(_) => &[],
             Self::WorkingTable { database, .. } => database,
         }
     }
@@ -386,7 +344,6 @@ impl BoundRelation<'_> {
             Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias,
             Self::Generator { alias, .. } => alias,
-            Self::Unnest { name, .. } => name,
             Self::JsonTable(source) => source.name,
             Self::Values { generated, .. } => generated.as_ref().map_or(&[], |(_, name)| name.as_slice()),
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),

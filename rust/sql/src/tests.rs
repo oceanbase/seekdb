@@ -85,7 +85,6 @@ impl ReadCatalog for LocalCatalog {
             },
             slots: vec![16],
             primary_key: Some(16),
-            ann_indexes: vec![],
             ordinary_columns: true,
             fulltext_columns: false,
         })

@@ -297,7 +297,6 @@ impl ReadCatalog for View {
             },
             slots: (0..fields.len() as u64).collect(),
             primary_key: None,
-            ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
         })

@@ -14,12 +14,10 @@
 
 //! Choose storage access for bound predicates and join keys.
 
-mod ann;
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
-pub(super) use ann::ann_search;
 use crate::logical_plan::Unsupported;
-use catalog_metadata::{column_history::ColumnKind, AnnIndex, FulltextIndex};
+use catalog_metadata::{column_history::ColumnKind, FulltextIndex};
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use binding::bound::{
@@ -33,7 +31,6 @@ pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
     Index { storage: I, value: Value },
     ParallelScan,
-    Ann { index: AnnIndex, order: binding::bound::AnnOrder, output: u64 },
     Fulltext { index: FulltextIndex, matched: binding::bound::FulltextMatch, output: u64 },
 }
 

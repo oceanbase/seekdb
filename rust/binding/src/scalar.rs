@@ -15,9 +15,6 @@
 use crate::arithmetic::NumericSigns;
 use crate::arithmetic::BindArithmeticOperator;
 use crate::arithmetic::BindArithmetic;
-use crate::array::BindArray;
-use crate::map::BindMap;
-use crate::vector::BindVector;
 use std::borrow::Cow;
 
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
@@ -171,10 +168,6 @@ pub(crate) enum OperandInput<'sql> {
     ElasticMatch { columns: &'sql [Node], search: Box<Self>, options: Box<Self> },
     MatchScore,
     NumericSigns(Box<Self>, usize),
-    ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
-    MapCall(crate::MapFunction, Box<[Self]>),
-    ArrayCall(crate::ArrayFunction, Box<[Self]>),
-    VectorCall(crate::VectorFunction, parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Collate { value: Box<Self>, name: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
@@ -364,12 +357,12 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::MatchScore);
         }
         if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
-            let value = Self::read_array_operand(value, context, depth + 1)?;
+            let value = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::WeightString(Box::new(value), options));
         }
         if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
             let values = values.iter()
-                .map(|value| Self::read_array_operand(value, context, depth + 1))
+                .map(|value| Self::read_operand(value, context, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::CharsetFunction { function, values, charset });
         }
@@ -395,7 +388,7 @@ impl<'sql> OperandInput<'sql> {
         if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
                 .map(|arg| match function {
-                    ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
+                    ScalarFunction::Round => Self::read_operand(arg, context, depth + 1),
                     ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
                         | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::Substring
                         | StringEditFunction::SubstringIndex
@@ -409,7 +402,7 @@ impl<'sql> OperandInput<'sql> {
                             operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
                         }) =>
                     {
-                        Self::read_array_operand(arg, context, depth + 1)
+                        Self::read_operand(arg, context, depth + 1)
                     }
                     _ => Self::read_nested(arg, context, false, depth + 1),
                 })
@@ -434,27 +427,6 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Coalesce => Self::Coalesce(operands),
                 ScalarFunction::NullIf => Self::NullIf(name, operands),
             });
-        }
-        if let Some(lambda) = crate::lambda::LambdaInput::read(node, context, depth) {
-            return Some(Self::ArrayLambda(Box::new(lambda)));
-        }
-        if let Some((function, arguments)) = crate::MapFunction::read(node) {
-            let operands = arguments.iter()
-                .map(|argument| Self::read_array_operand(argument, context, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::MapCall(function, operands));
-        }
-        if let Some((function, arguments)) = crate::ArrayFunction::read(node) {
-            let operands = arguments.iter()
-                .map(|argument| Self::read_array_operand(argument, context, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::ArrayCall(function, operands));
-        }
-        if let Some((function, arguments, metric)) = crate::VectorFunction::read(node) {
-            let operands = arguments.iter()
-                .map(|argument| Self::read_nested(argument, context, false, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::VectorCall(function, metric, operands));
         }
         if let Some((value, name)) = node.explicit_collation() {
             let value = Self::read_nested(value, context, false, depth + 1)?;
@@ -498,7 +470,7 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
-    pub(crate) fn read_array_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         Self::read_nested(node, context, false, depth)
     }
 
@@ -522,10 +494,9 @@ impl<'sql> OperandInput<'sql> {
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
-            | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
-            | Self::VectorCall(_, _, operands) | Self::CharsetFunction { values: operands, .. } =>
+            | Self::NullIf(_, operands)
+            | Self::CharsetFunction { values: operands, .. } =>
                 operands.iter().any(Self::references_column),
-            Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } | Self::Collate { value, .. } | Self::FromUnixTime(value) =>
                 value.references_column(),
             Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
@@ -553,11 +524,6 @@ impl<'sql> OperandInput<'sql> {
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
-        if let (Self::Column([name]), Some(lambda)) = (self, scope.lambda) {
-            if let Some(index) = lambda.lambda_parameter(name.as_text()) {
-                return Ok(Some(BoundExpr::LambdaParameter(index)));
-            }
-        }
         let value = match self {
             Self::DefaultColumn(path) => {
                 if matches!(context.default_column_scope, DefaultColumnScope::Disabled)
@@ -751,7 +717,7 @@ impl<'sql> OperandInput<'sql> {
                     let Some(column) = bind_match_column(node, scope, context, location, parameters)? else {
                         return Ok(None);
                     };
-                    let Some(boost) = Self::read_array_operand(boost, context, 0).filter(Self::is_constant) else {
+                    let Some(boost) = Self::read_operand(boost, context, 0).filter(Self::is_constant) else {
                         return Ok(None);
                     };
                     let Some(boost) = boost.bind(scope, context, location, parameters)? else {
@@ -841,12 +807,6 @@ impl<'sql> OperandInput<'sql> {
                 let Some(right) = right.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                if scope.lambda.is_some() && left.value_width() == 1 && right.value_width() == 1 {
-                    // The host assigns local variable types when it materializes the array inputs.
-                    return Ok(Some(BoundExpr::Arithmetic(Box::new(Arithmetic {
-                        operator: *operator, left, right, result_column_type: None,
-                    }))));
-                }
                 return Ok(Arithmetic::bind(*operator, left, right, context));
             }
             Self::Bitwise(operator, operands) => {
@@ -1131,39 +1091,6 @@ impl<'sql> OperandInput<'sql> {
                     _ => unreachable!(),
                 }
             }
-            Self::ArrayLambda(lambda) => return lambda.bind(scope, context, location, parameters),
-            Self::ArrayCall(_, operands) | Self::MapCall(_, operands) => {
-                let mut values = Vec::with_capacity(operands.len());
-                for operand in operands {
-                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
-                        return Ok(None);
-                    };
-                    if value.value_width() != 1 {
-                        return Ok(None);
-                    }
-                    values.push(value);
-                }
-                match self {
-                    Self::ArrayCall(function, _) => crate::array::bind_array_call(*function, values),
-                    Self::MapCall(function, _) => {
-                        if *function == crate::MapFunction::Construct && values.len() % 2 != 0 {
-                            return Err(BindError::MapArgumentCount);
-                        }
-                        crate::map::bind_map_call(*function, values)
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Self::VectorCall(function, metric, operands) => {
-                let mut values = Vec::with_capacity(operands.len());
-                for operand in operands {
-                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
-                        return Ok(None);
-                    };
-                    values.push(value);
-                }
-                return Ok(crate::vector::bind_vector_call(*function, *metric, values));
-            }
             Self::NumericSigns(value, negations) => {
                 return value.bind(scope, context, location, parameters)
                     .map(|value| value.map(|value| value.with_numeric_signs(*negations)));
@@ -1348,9 +1275,7 @@ impl ExpressionScope for BoundExpr {
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.uses_query_scope(scope),
@@ -1375,9 +1300,7 @@ impl ExpressionScope for BoundExpr {
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.has_aggregate(scope),
@@ -1398,9 +1321,7 @@ impl ExpressionScope for BoundExpr {
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.has_window(scope),
@@ -1948,19 +1869,6 @@ fn string_edit_type(
         | StringEditFunction::ToBase64 | StringEditFunction::FromBase64)
     {
         return base_conversion_type(function, operands, context);
-    }
-    if function == StringEditFunction::Reverse {
-        if let Some(source_type) = source.scalar_type() {
-            match source_type.scalar {
-                ScalarType::Array { element, depth } => {
-                    return Some(crate::array::collection_type(element, depth, source_type.nullable));
-                }
-                ScalarType::DenseVector(dimensions) => {
-                    return Some(crate::array::dense_vector_type(dimensions, source_type.nullable));
-                }
-                _ => {}
-            }
-        }
     }
     let connection_collation = context.connection_collation;
     let output = string_result_type(source, connection_collation)?;
@@ -2624,7 +2532,7 @@ pub(crate) fn conditional_label_type<'a>(
 
 fn coalesce_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Option<ColumnType>> {
     use crate::set::is_null_output;
-    use ScalarType::{Array, DenseVector, Float32, Float64, Map, SparseVector};
+    use ScalarType::{Float32, Float64};
     if let [operand] = operands {
         if let Some(operand_type) = operand.scalar_type().filter(|column_type| column_type.scalar.is_enum_or_set()) {
             // A single ENUM or SET argument uses the connection collation and an unknown width.
@@ -2642,35 +2550,24 @@ fn coalesce_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Op
     } else {
         let types = operands.iter().filter(|operand| !is_null_output(operand))
             .map(BoundExpr::scalar_type);
-        let first = types.clone().next()??;
-        if matches!(first.scalar, Array { .. } | DenseVector(_) | Map { .. } | SparseVector) {
-            if !types
-                .clone()
-                .all(|optional_type| optional_type.is_some_and(|column_type| column_type.scalar == first.scalar))
+        let mut has_real = false;
+        let mut unknown_scale = operands.iter().any(is_null_output);
+        for optional_type in types {
+            let candidate_column_type = optional_type?;
+            if !candidate_column_type.scalar.is_numeric()
+                || matches!(candidate_column_type.scalar, ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64)
             {
                 return None;
             }
-            first
-        } else {
-            let mut has_real = false;
-            let mut unknown_scale = operands.iter().any(is_null_output);
-            for optional_type in types {
-                let candidate_column_type = optional_type?;
-                if !candidate_column_type.scalar.is_numeric()
-                    || matches!(candidate_column_type.scalar, ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64)
-                {
-                    return None;
-                }
-                has_real |= matches!(candidate_column_type.scalar, Float32 | Float64);
-                unknown_scale |= candidate_column_type.scale == -1;
-            }
-            if !has_real || !unknown_scale {
-                return None;
-            }
-            ColumnType {
-                scalar: Float64, precision: -1, scale: -1, length: -1,
-                length_in_characters: false, nullable: true, collation: BINARY_COLLATION,
-            }
+            has_real |= matches!(candidate_column_type.scalar, Float32 | Float64);
+            unknown_scale |= candidate_column_type.scale == -1;
+        }
+        if !has_real || !unknown_scale {
+            return None;
+        }
+        ColumnType {
+            scalar: Float64, precision: -1, scale: -1, length: -1,
+            length_in_characters: false, nullable: true, collation: BINARY_COLLATION,
         }
     };
     result_column_type.nullable = operands
@@ -2701,7 +2598,7 @@ fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Opti
                 UnsignedFloat64 => Float64,
                 TinyText | Text | MediumText | LongText => LongText,
                 Character => Varchar,
-                Untyped | HexString | Enum | Set | Json | Array { .. } | Map { .. } | DenseVector(_) | SparseVector => return None,
+                Untyped | HexString | Enum | Set | Json => return None,
                 scalar => scalar,
             };
             return Some(Some(result_column_type));
@@ -2711,7 +2608,6 @@ fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Opti
     let decimal = |scalar| matches!(scalar, Decimal | UnsignedDecimal | CompactDecimal);
     let text = |scalar| matches!(scalar, TinyText | Text | MediumText | LongText);
     let scalar = match (left.scalar, right.scalar) {
-        (l, r) if matches!(l, Array { .. } | Map { .. } | DenseVector(_) | SparseVector) && l == r => l,
         (l, r) if text(l) && text(r) && left.collation == right.collation => LongText,
         (Varchar, Varchar) if left.collation == right.collation
             && left.length_in_characters == right.length_in_characters => Varchar,
@@ -2792,8 +2688,7 @@ fn sign_type(mut input: &BoundExpr) -> Option<ColumnType> {
         true
     } else {
         let input_type = input.scalar_type()?;
-        if matches!(input_type.scalar, ScalarType::Untyped | ScalarType::Array { .. } | ScalarType::Map { .. }
-            | ScalarType::DenseVector(_) | ScalarType::SparseVector)
+        if input_type.scalar == ScalarType::Untyped
         {
             return None;
         }
@@ -2848,7 +2743,7 @@ fn truncate_type(operands: &[BoundExpr]) -> Option<Option<ColumnType>> {
         return Some(None);
     }
     let source = input.scalar_type()?;
-    if matches!(source.scalar, Untyped | Array { .. } | Map { .. } | DenseVector(_) | SparseVector) {
+    if matches!(source.scalar, Untyped) {
         return None;
     }
     let places_type = places.scalar_type();
@@ -2909,7 +2804,6 @@ fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
             ScalarType::Integer(Unsigned(Bits64))
         }
         Some(scalar @ (ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal)) => scalar,
-        Some(ScalarType::Array { .. } | ScalarType::Map { .. } | ScalarType::DenseVector(_) | ScalarType::SparseVector) => return None,
         Some(_) => ScalarType::Float64,
         None if matches!(input, BoundExpr::Null) => ScalarType::Float64,
         None => return None,
@@ -3107,7 +3001,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((column_type.length, column_type.length_in_characters));
         }
-        Untyped | Enum | Set | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
+        Untyped | Enum | Set => return None,
     };
     Some((length, false))
 }

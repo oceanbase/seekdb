@@ -132,7 +132,7 @@ impl<'sql> CaseInput<'sql> {
         crate::type_rules::explicit_collation(values.clone())?;
         if let Some(result_column_type) = result_type(values, context.connection_collation) {
             bound.result_column_type = result_column_type;
-        } else if scope.lambda.is_none() {
+        } else {
             return Ok(None);
         }
         Ok(Some(BoundExpr::Case(Box::new(bound))))

@@ -28,7 +28,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
         || query
             .grouping
             .as_ref()
-            .is_some_and(|group| group.rollup || query.approximate.is_some())
+            .is_some_and(|group| group.rollup)
     {
         return Err(Unsupported);
     }
@@ -62,7 +62,6 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
             || !query.order.is_empty()
             || query.grouping.is_some()
             || distinct
-            || query.approximate.is_some()
         {
             return Err(Unsupported);
         }
@@ -106,11 +105,10 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
             input: Box::new(root),
         };
     }
-    if !query.order.is_empty() || query.ann.is_some() {
+    if !query.order.is_empty() {
         root = LogicalPlan::Order {
             input: Box::new(root),
             keys: query.order,
-            approximate: query.ann,
         };
     }
     if let Some(limit) = query.limit {
@@ -131,7 +129,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
 }
 
 fn singleton(query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    if !query.sources.roots.is_empty() || query.ann.is_some() {
+    if !query.sources.roots.is_empty() {
         return Err(Unsupported);
     }
     optimize(query)

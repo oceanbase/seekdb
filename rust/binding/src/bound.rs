@@ -164,13 +164,6 @@ pub use bound_query::*;
 mod expression;
 pub use expression::*;
 
-/// An ascending approximate L2 ordering over a bound vector column.
-pub struct AnnOrder {
-    pub column: ColumnRef,
-    pub vector: Box<[f32]>,
-    pub ef_search: Option<u32>,
-}
-
 pub use sql_types::query::FulltextMode;
 
 /// One fulltext predicate satisfied by a chosen index.

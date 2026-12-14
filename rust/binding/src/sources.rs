@@ -23,7 +23,7 @@ use crate::{Source, SourceId, Sources};
 use crate::bound::{CoalescedColumn, JoinKey};
 
 use parser::{
-    query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
+    query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable},
     JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
 };
 
@@ -69,8 +69,6 @@ impl GeneratedSourceKind {
         }
     }
 }
-
-pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
 pub use crate::bound::{JsonTableName, JsonTableColumn, BoundJsonTable};
 
@@ -129,23 +127,6 @@ pub(crate) fn bind_json_table_columns(
     layout
 }
 
-impl<'sql> BoundUnnest<'sql> {
-    pub fn bind(table: UnnestTable<'sql>) -> Option<Self> {
-        (table.columns.is_empty() || table.columns.len() == table.arguments.len()).then_some(Self(table))
-    }
-
-    pub fn name(&self) -> &'sql [u8] {
-        self.0.alias.map_or(b"unnest", Node::as_text)
-    }
-
-    pub fn columns(&self) -> impl ExactSizeIterator<Item = (&'sql Node, &'sql [u8])> + '_ {
-        self.0.arguments.iter().enumerate().map(|(i, argument)| {
-            let name = self.0.columns.get(i).map_or(b"unnest".as_slice(), Node::as_text);
-            (argument, name)
-        })
-    }
-}
-
 fn coalesced_column_type(left: BoundColumnRef, right: BoundColumnRef, collation: u16) -> Option<ColumnType> {
     let mut merged_type = left.column_type();
     let other = right.column_type();
@@ -179,7 +160,6 @@ enum SourceInputNode<'sql> {
     HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
-    Unnest(UnnestTable<'sql>),
     JsonTable(JsonTable<'sql>),
     Join(JoinInput<'sql>),
 }
@@ -381,10 +361,6 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::HybridSearch(table)));
-                        } else if let Some(table) = node.as_unnest_table() {
-                            completed.push(Subtree { id, first_table: input.leaves });
-                            input.leaves += 1;
-                            input.nodes.push((id, SourceInputNode::Unnest(table)));
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
@@ -626,17 +602,6 @@ impl<'sql> SourceInput<'sql> {
                 }
                 SourceInputNode::JsonTable(table) => {
                     let Some(relation) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
-                        return Ok(None);
-                    };
-                    let relation_id = relation.id;
-                    if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&relation));
-                    }
-                    scope.push(relation);
-                    Source::Table(relation_id)
-                }
-                SourceInputNode::Unnest(table) => {
-                    let Some(relation) = bind_unnest_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
                     let relation_id = relation.id;
@@ -943,9 +908,9 @@ fn generator_argument<'sql>(
     match signs.operand {
         UnaryOperand::Resolve(operand) if operand.literal().is_some_and(|literal| {
             matches!(literal.kind, LiteralKind::Integer | LiteralKind::Decimal)
-        }) => OperandInput::read_array_operand(syntax, context, 0),
+        }) => OperandInput::read_operand(syntax, context, 0),
         UnaryOperand::MinimumInteger(_) if signs.negations == 0 => {
-            OperandInput::read_array_operand(syntax, context, 0)
+            OperandInput::read_operand(syntax, context, 0)
         }
         _ => None,
     }
@@ -1032,59 +997,6 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
     column_type.scale = 0;
     column_type.length = i32::from(column_type.precision);
     column_type
-}
-
-fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
-    table: UnnestTable<'sql>,
-    scope: &Scope<'sql>,
-    frame: QueryScope<'_, 'sql>,
-    context: BindingContext<'_>,
-    catalog: &C,
-) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
-    let source = BoundUnnest::bind(table).ok_or(BindError::UnnestColumnCount)?;
-    let table_name = source.name();
-    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
-    let mut columns = Vec::new();
-    let mut arguments = Vec::new();
-    for (index, (syntax, name)) in source.columns().enumerate() {
-        let Some(operand) = crate::OperandInput::read(syntax, context) else { return Ok(None) };
-        let argument = match operand.bind(&namespace, context, ColumnScope::From, catalog) {
-            Ok(Some(argument)) if argument.value_width() == 1 => argument,
-            Ok(_) | Err(BindError::UnknownColumn(..)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if index == 0 {
-            check_table_alias(scope, &[], table_name, context)?;
-        }
-        let element_type = crate::array::array_child_type(&argument).unwrap_or(ColumnType {
-            scalar: ScalarType::Untyped,
-            nullable: true,
-            precision: -1,
-            scale: -1,
-            length: -1,
-            collation: crate::types::BINARY_COLLATION,
-            length_in_characters: false,
-        });
-        columns.push(Column {
-            id: index as u64 + 1,
-            name: name.to_vec(),
-            visibility: ColumnVisibility::Visible,
-            not_null_for_read: false,
-            auto_increment: false,
-            generated: false,
-            column_type: element_type,
-        });
-        arguments.push((name, argument));
-    }
-    // Lowering still checks the physical collection shape before projection diagnostics.
-    frame.deferred_child_checks.set(true);
-    Ok(Some(ScopedTable {
-        id: RelationId(scope.len()),
-        relation: BoundRelation::Unnest { name: table_name, columns: arguments },
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    }))
 }
 
 pub(crate) enum OutputNames<'a> {
@@ -1285,7 +1197,6 @@ impl<'sql> JoinInput<'sql> {
                     set_output: false,
                     duplicate_key: None,
                     query: Some(frame),
-                    lambda: None,
                 };
                 return conditions
                     .bind(&namespace, context, ColumnScope::On, parameters)

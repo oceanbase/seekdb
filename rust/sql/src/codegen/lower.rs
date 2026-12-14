@@ -20,7 +20,7 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use executor::plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
+    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
     PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -46,7 +46,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub distinct: bool,
 }
 
-pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAccess<I> {
+pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
@@ -57,15 +57,6 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAcces
             output_column: output,
             index_name: index.name,
             search: matched.search,
-        }),
-        AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
-            index_id: index.id,
-            index_version: index.version,
-            output_column: output,
-            index_name: index.name,
-            vector: order.vector,
-            ef_search: order.ef_search,
-            count,
         }),
     }
 }
@@ -179,8 +170,7 @@ pub(super) fn project_query<'sql, T, I>(
         return Err(LoweringError::Unsupported);
     }
     let mut has_hidden_columns = false;
-    let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
-    if !ordered_ann && (!query.order.is_empty() || query.distinct) {
+    if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
@@ -214,7 +204,7 @@ pub(super) fn project_query<'sql, T, I>(
         ordering = Some(keys);
     }
     let window_plan = if let Some((output, spec)) = window {
-        if ordered_ann || !group_keys.is_empty() {
+        if !group_keys.is_empty() {
             return Err(LoweringError::Unsupported);
         }
         let columns_before = slots.len();

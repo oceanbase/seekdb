@@ -15,7 +15,6 @@
 mod aggregate;
 mod statement;
 mod arithmetic;
-mod array;
 mod case;
 mod constraint;
 pub mod bound;
@@ -27,10 +26,8 @@ mod delete;
 mod grouping;
 pub mod index_expression;
 mod insert;
-mod lambda;
 mod load;
 mod load_source;
-mod map;
 mod lock;
 mod namespace;
 mod options;
@@ -50,7 +47,6 @@ mod type_rules;
 pub use sql_types::column as types;
 mod update;
 mod values;
-mod vector;
 mod view;
 mod weight_string;
 mod window;
@@ -88,9 +84,6 @@ pub use lock::QueryLock;
 pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
-pub use vector::{
-    VectorQueryOptionError, VectorQueryOptions, approximate_query_has_valid_shape, bind_vector_query_options,
-};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -109,10 +102,6 @@ pub(crate) use statement::{
 pub(crate) use crate::bound::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, BoundColumnRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
-pub use array::ArrayFunction;
-pub use lambda::LambdaFunction;
-pub use map::MapFunction;
-pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
@@ -266,7 +255,6 @@ impl QueryUse {
 
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
-    InvalidAnnArgument,
     CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
     InvalidView { database: Vec<u8>, name: Vec<u8> },
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
@@ -313,10 +301,6 @@ pub enum BindError<CatalogError> {
     UnsupportedNaturalJoinSource,
     InvalidAggregate,
     DistinctNotAllowed,
-    DuplicateLambdaParameter,
-    LambdaArgumentCount,
-    MapArgumentCount,
-    UnnestColumnCount,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
     SelectOptions(SelectOptionError),
@@ -357,15 +341,15 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             return None;
         }
     }
-    let limit = match query.limit() {
-        None => None,
-        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
-            .integer),
-        _ => return None,
-    };
-    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+    if query.is_approximate() {
         return None;
+    }
+    if let Some(limit) = query.limit() {
+        if limit.offset.is_some() {
+            return None;
+        }
+        limit.count.literal()
+            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
     }
     Some((parallel, timeout))
 }
@@ -386,13 +370,6 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     for column in &mut bound.projection {
         type_rules::bind_projection_parameter(&mut column.expression);
-    }
-    if bound.approximate.is_some() {
-        bound.ann = match vector::bind_native_ann(&bound) {
-            Ok(order) => Some(order),
-            Err(vector::AnnBindingError::Unsupported) => return Ok(None),
-            Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::InvalidAnnArgument),
-        };
     }
     Ok(Some(bound))
 }
@@ -487,7 +464,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
         Some(error)
     };
-    if !vector::approximate_query_has_valid_shape(query) {
+    if query.is_approximate() {
         return Ok(None);
     }
     let subqueries = RefCell::new(Vec::new());
@@ -629,7 +606,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         set_output: false,
         duplicate_key: None,
         query: Some(query_scope),
-        lambda: None,
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
@@ -835,10 +811,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
-    let approximate = query.is_approximate().then(|| vector::BoundApproximate {
-        sort: vector::classify_bound_approximate_sort(&order, &projection),
-        options: vector::bind_vector_query_options(query),
-    });
     Ok(Some(BoundQuery {
         options,
         hints,
@@ -854,8 +826,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         warnings: warnings.into_inner(),
         order,
         limit,
-        approximate,
-        ann: None,
         subqueries: subqueries.into_inner(),
         common_tables,
         set: None,

@@ -38,7 +38,7 @@ impl BindAggregate for AggregateFunction {
     }
 
     fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
-        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+        if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(BindError::DistinctNotAllowed)
         } else {
             Ok(())
@@ -66,7 +66,6 @@ impl<'sql> AggregateInput<'sql> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
-            NodeKind::ArrayAgg => AggregateFunction::ArrayAgg,
             NodeKind::Sum => AggregateFunction::Sum,
             NodeKind::Avg => AggregateFunction::Avg,
             NodeKind::Min => AggregateFunction::Min,
@@ -203,9 +202,6 @@ pub(crate) fn result_type(
         });
     }
     let argument = argument?;
-    if function == AggregateFunction::ArrayAgg {
-        return crate::array::aggregate_type(argument);
-    }
     if function.is_statistical() {
         let scalar = match argument.scalar_type().map(|argument_type| argument_type.scalar) {
             Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,

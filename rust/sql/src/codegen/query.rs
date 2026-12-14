@@ -14,8 +14,8 @@
 
 //! Lower a logical query block against the statement's authorized storage handles.
 
-use binding::bound::{AnnOrder, BoundTable, FulltextMatch, RelationId};
-use catalog_metadata::{AnnIndex, FulltextIndex, name_matches};
+use binding::bound::{BoundTable, FulltextMatch, RelationId};
+use catalog_metadata::{FulltextIndex, name_matches};
 use crate::logical_plan::{LogicalPlan, Unsupported};
 use executor::plan::{
     IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
@@ -51,7 +51,6 @@ pub struct ScanTable<T> {
     pub handle: T,
     pub slots: Vec<u64>,
     pub origin: ColumnOrigin,
-    pub ann_indexes: Vec<AnnIndex>,
     pub ordinary: bool,
     pub fulltext: bool,
 }
@@ -83,7 +82,6 @@ pub fn generate<'sql, C: PlanCatalog>(
 ) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
     let mut spec = ProjectionSpec::default();
     let mut count = u64::MAX;
-    let mut ann = None;
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
     if let LogicalPlan::Limit {
         input,
@@ -96,11 +94,9 @@ pub fn generate<'sql, C: PlanCatalog>(
     if let LogicalPlan::Order {
         input,
         keys,
-        approximate,
     } = node
     {
         spec.order = keys;
-        ann = approximate;
         node = *input;
     }
     if let LogicalPlan::Distinct { input } = node {
@@ -127,18 +123,18 @@ pub fn generate<'sql, C: PlanCatalog>(
         spec.filter = predicates;
         node = *input;
     }
-    if (parallel || ann.is_some()) && !matches!(node, LogicalPlan::Scan { .. }) {
+    if parallel && !matches!(node, LogicalPlan::Scan { .. }) {
         return Err(Unsupported.into());
     }
     match node {
         LogicalPlan::Scan { relation, table } => {
             let mut input = catalog.take_table(&table)?;
             let access = scan(
-                &mut spec, ann, relation, &table, &mut input, catalog, parallel,
+                &mut spec, relation, &table, &mut input, catalog, parallel,
             )?;
             let lookup_column;
             let ids = match &access {
-                AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } => {
+                AccessStrategy::Fulltext { output, .. } => {
                     lookup_column = [*output];
                     &lookup_column[..]
                 }
@@ -147,7 +143,7 @@ pub fn generate<'sql, C: PlanCatalog>(
             let lowering = Lowering::new(ids);
             let root = PhysicalNode::Scan {
                 table: input.handle,
-                access: lower::scan_access(access, count),
+                access: lower::scan_access(access),
             };
             Ok((
                 lower::project_query(spec, lowering, root, count)?,
@@ -258,7 +254,6 @@ pub fn generate<'sql, C: PlanCatalog>(
 
 fn scan<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
-    ann: Option<AnnOrder>,
     relation: RelationId,
     source: &BoundTable<'_>,
     input: &mut ScanTable<C::Table>,
@@ -270,19 +265,8 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     let matched = access::match_predicate(&spec.filter);
-    if (ann.is_some() || matched.is_some()) && (hint.is_some() || parallel || spec.distinct) {
+    if matched.is_some() && (hint.is_some() || parallel || spec.distinct) {
         return Err(Unsupported.into());
-    }
-    if let Some(order) = ann {
-        if !spec.filter.is_empty() {
-            return Err(Unsupported.into());
-        }
-        return Ok(access::ann_search(
-            order,
-            &spec.projection,
-            relation,
-            std::mem::take(&mut input.ann_indexes),
-        )?);
     }
     if let Some((column, search)) = matched {
         if !input.fulltext {

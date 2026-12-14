@@ -79,12 +79,6 @@ pub enum BoundExpr {
     },
     Arithmetic(Box<Arithmetic>),
     Negate(Box<BoundExpr>),
-    LambdaParameter(usize),
-    ArrayLambda {
-        function: LambdaFunction,
-        operands: Box<[BoundExpr]>,
-        result_column_type: Option<ColumnType>,
-    },
     Numeric {
         function: NumericFunction,
         name: Box<[u8]>,
@@ -177,21 +171,6 @@ pub enum BoundExpr {
         options: Box<BoundExpr>,
     },
     MatchScore,
-    MapCall {
-        function: MapFunction,
-        operands: Box<[BoundExpr]>,
-        result_column_type: Option<ColumnType>,
-    },
-    ArrayCall {
-        function: ArrayFunction,
-        operands: Box<[BoundExpr]>,
-        result_column_type: Option<ColumnType>,
-    },
-    VectorCall {
-        function: VectorFunction,
-        operands: Box<[BoundExpr]>,
-        result_column_type: Option<ColumnType>,
-    },
     Bitwise {
         operator: BitwiseOperator,
         operands: Box<[BoundExpr]>,
@@ -257,7 +236,6 @@ impl OutputColumn<'_> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AggregateFunction {
     Count,
-    ArrayAgg,
     Sum,
     Avg,
     Min,
@@ -301,75 +279,12 @@ pub struct Arithmetic {
     pub result_column_type: Option<ColumnType>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrayFunction {
-    Construct,
-    Length,
-    Cardinality,
-    Sum,
-    Average,
-    Min,
-    Max,
-    Contains,
-    Membership,
-    ElementAt,
-    Position,
-    ToString,
-    Concat,
-    Distinct,
-    Compact,
-    Sort,
-    Slice,
-    Append,
-    Prepend,
-    Remove,
-    Overlaps,
-    ContainsAll,
-    Difference,
-    Range,
-    Union,
-    Intersect,
-    Except,
-}
-
 #[derive(Clone, PartialEq)]
 pub struct BoundCase {
     pub operand: Option<BoundExpr>,
     pub arms: Vec<[BoundExpr; 2]>,
     pub otherwise: BoundExpr,
     pub result_column_type: Option<ColumnType>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LambdaFunction {
-    Map,
-    Filter,
-    First,
-    SortBy,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapFunction {
-    Construct,
-    Keys,
-    Values,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorFunction {
-    L1Distance,
-    L2Distance,
-    L2Squared,
-    CosineDistance,
-    InnerProduct,
-    NegativeInnerProduct,
-    L2Similarity,
-    CosineSimilarity,
-    InnerProductSimilarity,
-    Distance,
-    Similarity,
-    Dimensions,
-    Norm,
 }
 
 /// Result information available on the bound tree before physical lowering.
@@ -742,11 +657,7 @@ impl BoundExpr {
             | Self::StringEdit { operands, .. }
             | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. }
-            | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. }
-            | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. }
-            | Self::VectorCall { operands, .. } => operands.iter().any(Self::uses_parameter),
+            | Self::NullIf { operands, .. } => operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => {
                 value.uses_parameter()
@@ -858,10 +769,6 @@ impl BoundExpr {
                     collation: BINARY_COLLATION,
                 })
             }
-            Self::MapCall { result_column_type, .. }
-            | Self::ArrayCall { result_column_type, .. }
-            | Self::ArrayLambda { result_column_type, .. }
-            | Self::VectorCall { result_column_type, .. } => return *result_column_type,
             Self::Bitwise { result_column_type, .. } => return *result_column_type,
             Self::Case(case) => return case.result_column_type,
             Self::Literal(literal) => return Some(literal.column_type),
@@ -908,8 +815,7 @@ impl BoundExpr {
             | Self::UserVariable(_)
             | Self::Parameter(_)
             | Self::Row(_)
-            | Self::Quantified { .. }
-            | Self::LambdaParameter(_) => return None,
+            | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
             scalar,

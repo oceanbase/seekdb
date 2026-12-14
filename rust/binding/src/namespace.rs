@@ -119,7 +119,6 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) set_output: bool,
     pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
-    pub(crate) lambda: Option<&'sql Node>,
 }
 
 impl<'scope, 'sql> Namespace<'scope, 'sql> {
@@ -137,7 +136,6 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             set_output: false,
             duplicate_key: None,
             query: None,
-            lambda: None,
         }
     }
 
@@ -178,14 +176,6 @@ pub(crate) fn bind_subquery<'sql, E>(
     let Some(frame) = scope.query else {
         return Ok(None);
     };
-    if scope.lambda.is_some_and(|lambda| {
-        parser::embedded_sql_symbols(syntax, frame.original_sql).iter().any(|symbol| {
-            symbol.node.kind() == parser::NodeKind::Column
-                && lambda.lambda_parameter(&symbol.name).is_some()
-        })
-    }) {
-        return Ok(None);
-    }
     let Some(query) = bind_query_block(
         syntax,
         frame.original_sql,
@@ -369,14 +359,9 @@ fn bind_column_matching<E>(
             }))
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
-                let limit = if matches!(table.relation, crate::BoundRelation::Unnest { .. }) {
-                    usize::MAX
-                } else {
-                    1
-                };
                 table.columns.iter()
                     .filter(move |column| names_equal(&column.name, name))
-                    .take(limit)
+                    .take(1)
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
                         if matches!(table.relation, crate::BoundRelation::Generator { .. }) {

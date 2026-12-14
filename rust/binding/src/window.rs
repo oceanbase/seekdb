@@ -171,9 +171,6 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::Lag => WindowFunction::Lag,
             _ => {
                 let aggregate = AggregateInput::read(call, context, depth)?;
-                if aggregate.function == AggregateFunction::ArrayAgg {
-                    return None;
-                }
                 return Some(Self {
                     function: WindowFunction::Aggregate(aggregate.function),
                     name: call.call_name().as_bytes(),
@@ -613,11 +610,7 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColu
                 collect(&arithmetic.right, columns);
             }
             BoundExpr::Bitwise { operands, .. } | BoundExpr::Round { operands, .. } | BoundExpr::IfNull { operands, .. } | BoundExpr::Coalesce { operands, .. } | BoundExpr::NullIf { operands, .. }
-            | BoundExpr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
-            | BoundExpr::ArrayCall { operands, .. }
-            | BoundExpr::MapCall { operands, .. }
-            | BoundExpr::ArrayLambda { operands, .. }
-            | BoundExpr::VectorCall { operands, .. } => {
+            | BoundExpr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. } => {
                 for operand in operands {
                     collect(operand, columns);
                 }

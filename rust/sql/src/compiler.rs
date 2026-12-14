@@ -77,7 +77,6 @@ impl<E> StatementError<E> {
         catalog: impl FnOnce(C) -> Self,
     ) -> Self {
         match error {
-            binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
             binding::BindError::CollationConflict(left, right) => {
                 Self::CollationConflict(left, right)
             }

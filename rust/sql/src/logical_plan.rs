@@ -15,7 +15,7 @@
 //! Relational operations over bound expressions and logical column identities.
 
 use binding::bound::{
-    AnnOrder, BoundExpr, BoundOrder, BoundPredicate, BoundTable, OutputColumn, RelationId,
+    BoundExpr, BoundOrder, BoundPredicate, BoundTable, OutputColumn, RelationId,
 };
 
 pub enum LogicalPlan<'sql> {
@@ -63,7 +63,6 @@ pub enum LogicalPlan<'sql> {
     Order {
         input: Box<Self>,
         keys: Vec<BoundOrder>,
-        approximate: Option<AnnOrder>,
     },
     Limit {
         input: Box<Self>,

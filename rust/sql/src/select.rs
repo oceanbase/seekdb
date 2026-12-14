@@ -16,7 +16,7 @@ use catalog_metadata::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
-use catalog_metadata::{AnnIndex, FulltextIndex};
+use catalog_metadata::{FulltextIndex};
 use crate::codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
@@ -52,17 +52,16 @@ pub struct ReadTable<T> {
     pub columns: Table,
     pub slots: Vec<u64>,
     pub primary_key: Option<u64>,
-    pub ann_indexes: Vec<AnnIndex>,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
 }
 
 impl<M> ReadTable<M> {
     fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> Result<ReadTable<C::Table>, C::Error> {
-        let Self { handle, database, name, columns, slots, primary_key, ann_indexes, ordinary_columns, fulltext_columns } = self;
+        let Self { handle, database, name, columns, slots, primary_key, ordinary_columns, fulltext_columns } = self;
         Ok(ReadTable {
             handle: catalog.authorize_select(handle)?, database, name, columns, slots, primary_key,
-            ann_indexes, ordinary_columns, fulltext_columns,
+            ordinary_columns, fulltext_columns,
         })
     }
 }
@@ -259,7 +258,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         let table = self.tables.remove(index);
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
-            fulltext: table.fulltext_columns, ann_indexes: table.ann_indexes,
+            fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 database: table.database, table: table.name, primary_key: table.primary_key,
                 alias: source.alias.unwrap_or(&source.name).to_vec(),

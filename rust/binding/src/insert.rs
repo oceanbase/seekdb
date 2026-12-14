@@ -565,13 +565,9 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
-        | OperandInput::CharsetFunction { values: operands, .. }
-        | OperandInput::MapCall(_, operands)
-        | OperandInput::ArrayCall(_, operands)
-        | OperandInput::VectorCall(_, _, operands) => operands
+        | OperandInput::CharsetFunction { values: operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::ArrayLambda(lambda) => lambda.operands().all(|operand| is_insert_scalar(operand, true)),
         OperandInput::Cast { value, .. } | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::NumericSigns(value, _) | OperandInput::WeightString(value, _) =>
             is_insert_scalar(value, allow_predicate),
