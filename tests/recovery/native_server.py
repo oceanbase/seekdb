@@ -87,7 +87,7 @@ def run_cli(binary, work):
         r"source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
         + re.escape(binary.name) + r" \(OceanBase seekdb \1\)\n\n"
         r"REVISION: \2\nBUILD_BRANCH: [^\n]+\nBUILD_TIME: [^\n]+\n"
-        r"BUILD_FLAGS: [^\n]+\nBUILD_INFO: [^\n]*\n\n"
+        r"BUILD_FLAGS: (?:Debug|Release|RelWithDebInfo|unknown)\nBUILD_INFO: [^\n]+\n\n"
         r"Copyright \(c\) 2011-present OceanBase Inc\.\n\n", version
     ), version
     help_text = invoke("--help")

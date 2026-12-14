@@ -14,11 +14,8 @@
 
 mod architecture;
 
-use std::env;
-use std::path::Path;
-
 fn main() {
-    let root = Path::new("../..");
+    let root = std::path::Path::new("../..");
     let workspace = refpact::Workspace::options(root)
         .reading_dependencies()
         .load()
@@ -31,18 +28,4 @@ fn main() {
         println!("cargo::rerun-if-changed=../../{}/src", member.dir);
     }
     architecture::check(&workspace);
-
-    let flags = match (
-        env::var("OPT_LEVEL").as_deref(),
-        env::var("DEBUG").as_deref(),
-    ) {
-        (Ok("0"), _) => "Debug",
-        (_, Ok("true")) => "RelWithDebInfo",
-        _ => "Release",
-    };
-    println!("cargo::rustc-env=BUILD_FLAGS={flags}");
-    println!(
-        "cargo::rustc-env=BUILD_INFO={}",
-        env::var("TARGET").unwrap()
-    );
 }

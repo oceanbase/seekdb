@@ -21,15 +21,18 @@ Build the standalone Rust server on Linux or macOS with the pinned Rust toolchai
 ```
 
 `./build.py build` runs `cargo build --locked -p server --bin seekdb` and
-forwards additional Cargo options. It records the Git commit, branch and UTC
-build time. Set `SOURCE_DATE_EPOCH` to supply a fixed Unix timestamp.
+forwards additional Cargo options. It records the Git commit, branch, UTC
+build time, build mode and target. Set `SOURCE_DATE_EPOCH` to supply a fixed
+Unix timestamp. The build mode follows the workspace profile defaults and
+`CARGO_PROFILE_<NAME>_OPT_LEVEL` and `CARGO_PROFILE_<NAME>_DEBUG` overrides.
+The target comes from `--target`, then `CARGO_BUILD_TARGET`, then the Rust host.
 The default product version comes from the repository's `VERSION` file.
 When packaging a release with a custom version, set `PACKAGE_VERSION`
 for the build and pass the same value to the packager's `--version` option.
 
 Direct `cargo build --locked --release -p server` also works. The binary uses
-the source version and reports unknown revision, branch and time when the
-build environment omits those values.
+the source version and reports `unknown` for build metadata omitted by the
+build environment.
 
 Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
 or use `--target-dir` to select a different output directory. After populating

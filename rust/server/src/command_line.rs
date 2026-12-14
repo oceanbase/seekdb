@@ -98,8 +98,14 @@ fn print_version(name: &str, version: &str) {
         "BUILD_TIME: {}",
         option_env!("BUILD_TIME").unwrap_or("unknown")
     );
-    eprintln!("BUILD_FLAGS: {}", env!("BUILD_FLAGS"));
-    eprintln!("BUILD_INFO: {}\n", env!("BUILD_INFO"));
+    eprintln!(
+        "BUILD_FLAGS: {}",
+        option_env!("BUILD_FLAGS").unwrap_or("unknown")
+    );
+    eprintln!(
+        "BUILD_INFO: {}\n",
+        option_env!("BUILD_INFO").unwrap_or("unknown")
+    );
     eprintln!("{COPYRIGHT}\n");
 }
 

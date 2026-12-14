@@ -23,7 +23,31 @@ def git(*args):
         return None
 
 
-def build_metadata():
+def build_flags(profile):
+    # The workspace enables debug info in release and its inherited ci profile.
+    prefix = "CARGO_PROFILE_" + profile.upper().replace("-", "_") + "_"
+    opt_level = os.environ.get(prefix + "OPT_LEVEL")
+    if opt_level == "0" or (opt_level is None and profile in ("dev", "test")):
+        return "Debug"
+    debug = os.environ.get(prefix + "DEBUG", "true")
+    return "Release" if debug in ("0", "false", "none") else "RelWithDebInfo"
+
+
+def build_target(target):
+    target = target or os.environ.get("CARGO_BUILD_TARGET")
+    if target and target != "host-tuple":
+        return target
+    rustc = os.environ.get("RUSTC") or "rustc"
+    return subprocess.check_output([rustc, "--print", "host-tuple"], cwd=ROOT, text=True).strip()
+
+
+def build_metadata(arguments):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("-r", "--release", dest="profile", action="store_const", const="release")
+    parser.add_argument("--profile")
+    parser.add_argument("--target")
+    options, _ = parser.parse_known_args(arguments)
+
     version = os.environ.get("PACKAGE_VERSION") or (ROOT / "VERSION").read_text().strip()
     if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
         raise ValueError("invalid release version")
@@ -42,6 +66,8 @@ def build_metadata():
         "BUILD_REVISION": "1-" + revision,
         "BUILD_BRANCH": branch or ("HEAD" if revision != "unknown" else "unknown"),
         "BUILD_TIME": f"{now:%b} {now.day:2d} {now:%Y %H:%M:%S}",
+        "BUILD_FLAGS": build_flags(options.profile or "dev"),
+        "BUILD_INFO": build_target(options.target),
     }
 
 
@@ -69,7 +95,7 @@ def main(arguments):
     if command == "init":
         args = [sys.executable, str(ROOT / "deps/init/prepare.py")]
     else:
-        os.environ.update(build_metadata())
+        os.environ.update(build_metadata(arguments[1:]))
         args = ["cargo", "build", "--locked", "-p", "server", "--bin", "seekdb"]
     return subprocess.run([*args, *arguments[1:]], cwd=ROOT).returncode
 
@@ -77,5 +103,5 @@ def main(arguments):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
