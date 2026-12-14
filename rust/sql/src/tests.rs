@@ -495,12 +495,20 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let timestamp = 1_700_000_000_987_654;
-    let value = |timestamp| ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, timestamp).unwrap());
-    let context = EvalContext { time_zone: Some(&Zone), statement_unix_micros: Some(timestamp), ..scalar::EvalContext::default() };
+    let value = |timestamp| {
+        ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, timestamp).unwrap())
+    };
+    let context = EvalContext {
+        time_zone: Some(&Zone),
+        statement_unix_micros: Some(timestamp),
+        ..scalar::EvalContext::default()
+    };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let local = timestamp + 19_800_000_000;
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
-            value(local), value(local), value(timestamp), value((local / 1_000_000 + 1) * 1_000_000).with_type(&plan.columns()[3].descriptor.logical_type).unwrap(),
+            value(local), value(local), value(timestamp),
+            value((local / 1_000_000 + 1) * 1_000_000)
+                .with_type(&plan.columns()[3].descriptor.logical_type).unwrap(),
         ]]);
         Ok(())
     }).unwrap();
@@ -532,7 +540,9 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
         .unwrap_or_else(|_| panic!("expected an executable time conversion"));
     let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
-        let repeated = ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, 10_800_125_000).unwrap()).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
+        let repeated = ScalarValue::temporal(
+            Temporal::from_unix_micros(types::LogicalTypeId::DateTime, 10_800_125_000).unwrap(),
+        ).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             repeated.clone(), repeated, ScalarValue::null(plan.columns()[2].descriptor.logical_type.clone()), ScalarValue::null(plan.columns()[3].descriptor.logical_type.clone()),
         ]]));
@@ -678,7 +688,11 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     let plan = compile(b"SELECT CONCAT('abcdefgh', 'i'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'i') END, NOW(6), NOW(6)")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let zone = Zone::default();
-    let context = EvalContext { time_zone: Some(&zone), statement_unix_micros: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
+    let context = EvalContext {
+        time_zone: Some(&zone),
+        statement_unix_micros: Some(1_700_000_000_100_000),
+        ..scalar::EvalContext::default()
+    };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [left, right, first_time, second_time] = batch[0].as_slice() else {
@@ -1016,7 +1030,11 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         (0, 172_800_000_000, 176_400_000_000),
     ] {
         let zone = FixedOffset(offset);
-        let eval = EvalContext { time_zone: Some(&zone), statement_unix_micros: Some(timestamp), ..scalar::EvalContext::default() };
+        let eval = EvalContext {
+            time_zone: Some(&zone),
+            statement_unix_micros: Some(timestamp),
+            ..scalar::EvalContext::default()
+        };
         executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::Timestamp, expected).unwrap())]]));

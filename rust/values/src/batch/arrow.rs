@@ -15,14 +15,20 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{ByteKind, ColumnData, ColumnarBatch, ColumnarBatchWriter, NumberArray, Vector};
-use crate::{ScalarValue, ScalarValueView};
-use arrow_array::{
-    Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
-    Int8Array, NullArray, RecordBatch, RecordBatchOptions, StringArray, UInt16Array, UInt32Array,
-    UInt64Array, UInt8Array,
+use super::{ColumnarBatch, ColumnarBatchWriter, Vector, VectorRepr};
+use crate::{ScalarValue, Temporal, UNIX_TO_PG_DAYS};
+use arrow_array::builder::BinaryBuilder;
+use arrow_array::types::{
+    Date32Type, Int16Type, Int32Type, Int64Type, Int8Type, Time64MicrosecondType,
+    TimestampMicrosecondType, UInt16Type, UInt32Type, UInt64Type, UInt8Type,
 };
-use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
+use arrow_array::{
+    new_null_array, Array, ArrayRef, BinaryArray, Date32Array, Decimal128Array, Decimal256Array,
+    Decimal32Array, Decimal64Array, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+    Int8Array, NullArray, RecordBatch, RecordBatchOptions, StringArray, Time64MicrosecondArray,
+    TimestampMicrosecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+};
+use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef, TimeUnit};
 use charset::{CharacterSet, TextCollation};
 use std::sync::Arc;
 use types::RowLayout;
@@ -32,15 +38,25 @@ fn invalid(message: &str) -> ArrowError {
     ArrowError::InvalidArgumentError(message.into())
 }
 
-fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), ArrowError> {
-    let mut offset = 0i32;
-    for bytes in lengths {
-        offset = i32::try_from(bytes.len())
-            .ok()
-            .and_then(|n| offset.checked_add(n))
-            .ok_or_else(|| invalid("variable-width column exceeds 32-bit Arrow offsets"))?;
+const FRACTIONAL_SECONDS: &str = "seekdb.sql.fractional_seconds";
+
+fn concrete<A: Array + 'static>(array: &ArrayRef) -> Result<&A, ArrowError> {
+    array
+        .as_any()
+        .downcast_ref()
+        .ok_or_else(|| invalid("unexpected Arrow array implementation"))
+}
+
+fn decimal_type(declaration: &LogicalType) -> DataType {
+    use types::PhysicalType;
+    let (precision, scale) = declaration.decimal_parts().expect("decimal declaration");
+    match declaration.physical_type() {
+        PhysicalType::I32 => DataType::Decimal32(precision, scale as i8),
+        PhysicalType::I64 => DataType::Decimal64(precision, scale as i8),
+        PhysicalType::I128 => DataType::Decimal128(precision, scale as i8),
+        PhysicalType::I256 => DataType::Decimal256(precision, scale as i8),
+        _ => unreachable!("decimal coefficient width"),
     }
-    Ok(())
 }
 
 fn check_text_width(
@@ -66,7 +82,11 @@ fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), Ar
         ));
     }
     let Some(kind) = metadata.get("seekdb.sql.type") else {
-        return Ok(());
+        return if metadata.contains_key("seekdb.sql.max_bytes") {
+            Err(invalid("binary width requires a SQL binary declaration"))
+        } else {
+            Ok(())
+        };
     };
     let fixed = match kind.as_str() {
         "BINARY" => true,
@@ -156,6 +176,17 @@ fn make_arrow_schema(
             }
             let arrow_type = match desc.logical_type.id() {
                 Null => DataType::Null,
+                Decimal => decimal_type(&desc.logical_type),
+                Date => DataType::Date32,
+                DateTime | Timestamp | Time => {
+                    let precision = desc.logical_type.fractional_seconds_precision().unwrap();
+                    metadata.insert(FRACTIONAL_SECONDS.into(), precision.to_string());
+                    match desc.logical_type.id() {
+                        DateTime => DataType::Timestamp(TimeUnit::Microsecond, None),
+                        Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                        _ => DataType::Time64(TimeUnit::Microsecond),
+                    }
+                }
                 I8 => DataType::Int8,
                 I16 => DataType::Int16,
                 I24 | I32 => DataType::Int32,
@@ -285,216 +316,324 @@ impl ColumnarBatch {
     }
 }
 
-impl Vector {
-    fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
-        let arrow_type = field.data_type();
-        if self.indices.is_none() {
-            let direct: Option<ArrayRef> = match (arrow_type, self.data.as_ref()) {
-                (DataType::Int64, ColumnData::Numeric(NumberArray::Signed(a))) => {
-                    Some(Arc::new(a.slice(self.start, self.len)))
-                }
-                (DataType::UInt64, ColumnData::Numeric(NumberArray::Unsigned(a))) => {
-                    Some(Arc::new(a.slice(self.start, self.len)))
-                }
-                (DataType::Float32, ColumnData::Numeric(NumberArray::Float32(a))) => {
-                    Some(Arc::new(a.slice(self.start, self.len)))
-                }
-                (DataType::Float64, ColumnData::Numeric(NumberArray::Float64(a))) => {
-                    Some(Arc::new(a.slice(self.start, self.len)))
-                }
-                _ => None,
-            };
-            if let Some(array) = direct {
-                return Ok(array);
+// Inference is confined to the Arrow boundary. Never infer SQL semantics
+// from an internal primitive array or the field name.
+fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
+    let precision = || {
+        field.metadata().get(FRACTIONAL_SECONDS).map_or(Ok(6), |s| {
+            s.parse::<u64>()
+                .map_err(|_| invalid("invalid temporal precision"))
+        })
+    };
+    if field.metadata().contains_key(FRACTIONAL_SECONDS)
+        && !matches!(
+            field.data_type(),
+            DataType::Timestamp(..) | DataType::Time64(_)
+        )
+    {
+        return Err(invalid("unexpected temporal precision"));
+    }
+    let medium = field.metadata().contains_key("seekdb.sql.integer_bits");
+    let declaration = match field.data_type() {
+        DataType::Null => LogicalType::NULL,
+        DataType::Date32 => LogicalType::DATE,
+        DataType::Time64(TimeUnit::Microsecond) => {
+            LogicalType::time(precision()?).ok_or_else(|| invalid("invalid TIME precision"))?
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, zone) => match zone.as_deref() {
+            None => LogicalType::datetime(precision()?),
+            Some("UTC") => LogicalType::timestamp(precision()?),
+            Some(_) => return Err(invalid("SQL instants require the Arrow UTC time zone")),
+        }
+        .ok_or_else(|| invalid("invalid timestamp precision"))?,
+        DataType::Decimal32(p, s)
+        | DataType::Decimal64(p, s)
+        | DataType::Decimal128(p, s)
+        | DataType::Decimal256(p, s) => {
+            let declared = LogicalType::decimal(
+                *p,
+                u8::try_from(*s).map_err(|_| invalid("negative decimal scale"))?,
+            )
+            .map_err(|_| invalid("invalid SQL decimal declaration"))?;
+            if &decimal_type(&declared) != field.data_type() {
+                return Err(invalid("noncanonical SQL decimal coefficient width"));
             }
+            declared
         }
-        if let (DataType::Binary, ColumnData::Bytes(ByteKind::Binary, array), None) =
-            (arrow_type, self.data.as_ref(), &self.indices)
-        {
-            return Ok(Arc::new(array.slice(self.start, self.len)));
-        }
-        macro_rules! narrow {
-            ($array:ty, $variant:ident, $native:ty) => {{
-                let values = (0..self.len)
-                    .map(|i| match self.get(i) {
-                        Ok(ScalarValueView::$variant { value: x, .. }) => Ok(Some(
-                            <$native>::try_from(x)
-                                .map_err(|_| invalid("integer exceeds Arrow width"))?,
-                        )),
-                        Ok(ScalarValueView::Null(_)) => Ok(None),
-                        _ => Err(invalid("SQL integer payload mismatch")),
-                    })
-                    .collect::<Result<Vec<_>, ArrowError>>()?;
-                Arc::new(<$array>::from(values)) as ArrayRef
-            }};
-        }
-        macro_rules! array {
-            ($array:ty, $variant:ident) => {{
-                let values = (0..self.len)
-                    .map(|row| match self.get(row) {
-                        Ok(ScalarValueView::$variant { value: x, .. }) => Ok(Some(x)),
-                        Ok(ScalarValueView::Null(_)) => Ok(None),
-                        _ => Err(invalid("SQL payload does not match Arrow field type")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Arc::new(values.into_iter().collect::<$array>()) as ArrayRef
-            }};
-        }
-        Ok(match arrow_type {
-            DataType::Int64 => array!(Int64Array, Signed),
-            DataType::Int8 => narrow!(Int8Array, Signed, i8),
-            DataType::Int16 => narrow!(Int16Array, Signed, i16),
-            DataType::Int32 => narrow!(Int32Array, Signed, i32),
-            DataType::UInt8 => narrow!(UInt8Array, Unsigned, u8),
-            DataType::UInt16 => narrow!(UInt16Array, Unsigned, u16),
-            DataType::UInt32 => narrow!(UInt32Array, Unsigned, u32),
-            DataType::UInt64 => array!(UInt64Array, Unsigned),
-            DataType::Float32 => array!(Float32Array, Float32),
-            DataType::Float64 => array!(Float64Array, Float64),
-            DataType::Binary => {
-                let values = (0..self.len)
-                    .map(|i| match self.get(i) {
-                        Ok(ScalarValueView::Binary { bytes: b, .. }) => Ok(Some(b)),
-                        Ok(ScalarValueView::Null(_)) => Ok(None),
-                        _ => Err(invalid("invalid SQL binary payload")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                check_offsets(values.iter().flatten().copied())?;
-                Arc::new(BinaryArray::from(values))
-            }
-            DataType::Utf8 => {
-                let c = character(field)?;
-                if let (ColumnData::Bytes(ByteKind::Text(text), array), None) =
-                    (self.data.as_ref(), &self.indices)
-                {
-                    if *text != c.1 {
-                        return Err(invalid("SQL text metadata mismatch"));
-                    }
-                    let strings = StringArray::try_from_binary(array.slice(self.start, self.len))?;
-                    check_text_width(&strings, c)?;
-                    return Ok(Arc::new(strings));
-                }
-                let values = (0..self.len)
-                    .map(|i| match self.get(i) {
-                        Ok(ScalarValueView::Text {
-                            bytes,
-                            collation: t,
-                            ..
-                        }) if t == c.1 => {
-                            let s = std::str::from_utf8(bytes)
-                                .map_err(|_| invalid("invalid UTF8 in SQL text"))?;
-                            if s.chars().count() > c.0 as usize {
-                                return Err(invalid("text exceeds SQL character length"));
-                            }
-                            Ok(Some(s))
-                        }
-                        Ok(ScalarValueView::Null(_)) => Ok(None),
-                        _ => Err(invalid("SQL text metadata mismatch")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                check_offsets(values.iter().flatten().map(|s| s.as_bytes()))?;
-                Arc::new(StringArray::from(values))
-            }
-            DataType::Null
-                if (0..self.len).all(|i| matches!(self.get(i), Ok(ScalarValueView::Null(_)))) =>
+        DataType::Int8 => LogicalType::I8,
+        DataType::Int16 => LogicalType::I16,
+        DataType::Int32 if medium => LogicalType::I24,
+        DataType::Int32 => LogicalType::I32,
+        DataType::Int64 => LogicalType::I64,
+        DataType::UInt8 => LogicalType::U8,
+        DataType::UInt16 => LogicalType::U16,
+        DataType::UInt32 if medium => LogicalType::U24,
+        DataType::UInt32 => LogicalType::U32,
+        DataType::UInt64 => LogicalType::U64,
+        DataType::Float32 => LogicalType::F32,
+        DataType::Float64 => LogicalType::F64,
+        DataType::Binary => {
+            let metadata = field.metadata();
+            let max_bytes = metadata
+                .get("seekdb.sql.max_bytes")
+                .map_or(Ok(u32::MAX), |s| {
+                    s.parse().map_err(|_| invalid("invalid SQL binary length"))
+                })?;
+            field_coercibility(field)?;
+            if metadata
+                .get("seekdb.sql.type")
+                .is_some_and(|kind| kind == "BINARY")
             {
-                Arc::new(NullArray::new(self.len))
+                LogicalType::binary(max_bytes)
+            } else {
+                LogicalType::varbinary(max_bytes)
             }
+        }
+        DataType::Utf8 => {
+            let c = character(field)?;
+            if field.metadata()["seekdb.sql.type"] == "CHAR" {
+                LogicalType::char(c.0, c.1)
+            } else {
+                LogicalType::varchar(c.0, c.1)
+            }
+        }
+        _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
+    };
+    Ok(declaration)
+}
+
+impl Vector {
+    /// A non-contiguous selection or broadcast must become a physical array
+    /// for RecordBatch. Gather visible rows before any fallible conversion.
+    fn visible_array(&self) -> Result<ArrayRef, ArrowError> {
+        let value = match &self.repr {
+            VectorRepr::Flat(array) => return Ok(array.clone()),
+            VectorRepr::Selected { array, .. } => {
+                let indices = self.selection().expect("selected indices");
+                return self.gather(array, indices);
+            }
+            VectorRepr::Constant(value) => value.view(),
+        };
+        let mut batch = ColumnarBatchWriter::with_types(
+            self.row_count,
+            std::iter::once(Some(&self.logical_type)),
+        );
+        let writer = batch
+            .column(0)
+            .map_err(|_| invalid("missing output column"))?;
+        for row_index in 0..self.row_count {
+            writer
+                .set_view(row_index, value)
+                .map_err(|_| invalid("cannot materialize SQL constant"))?;
+        }
+        let batch = batch
+            .finish()
+            .map_err(|_| invalid("incomplete SQL column"))?;
+        batch.columns[0]
+            .array()
+            .cloned()
+            .ok_or_else(|| invalid("missing constant values"))
+    }
+
+    fn gather(&self, array: &ArrayRef, indices: &[usize]) -> Result<ArrayRef, ArrowError> {
+        use types::PhysicalType::*;
+        // Downcast once per selection. Never touch a NULL's payload. A
+        // primitive collect needs the original decimal precision and scale.
+        macro_rules! take {
+            ($source:ty) => {{
+                let source = concrete::<$source>(array)?;
+                let output = indices
+                    .iter()
+                    .map(|&i| source.is_valid(i).then(|| source.value(i)))
+                    .collect::<$source>()
+                    .with_data_type(source.data_type().clone());
+                Arc::new(output)
+            }};
+        }
+        let decimal = self.type_id() == LogicalTypeId::Decimal;
+        Ok(match self.physical_type() {
+            I32 if decimal => take!(Decimal32Array),
+            I64 if decimal => take!(Decimal64Array),
+            I128 => take!(Decimal128Array),
+            I256 => take!(Decimal256Array),
+            I32 => take!(Int32Array),
+            I64 => take!(Int64Array),
+            U64 => take!(UInt64Array),
+            U16 => take!(UInt16Array),
+            F32 => take!(Float32Array),
+            F64 => take!(Float64Array),
+            Bytes => {
+                let source = concrete::<BinaryArray>(array)?;
+                let mut output = BinaryBuilder::with_capacity(indices.len(), 0);
+                for &i in indices {
+                    if source.is_null(i) {
+                        output.append_null();
+                    } else {
+                        let bytes = source.value(i);
+                        if bytes.len() > i32::MAX as usize - output.values_slice().len() {
+                            return Err(invalid("binary selection exceeds i32 offsets"));
+                        }
+                        output.append_value(bytes);
+                    }
+                }
+                Arc::new(output.finish())
+            }
+            Null => return Err(invalid("unexpected untyped selection")),
+        })
+    }
+
+    fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
+        let expected = declaration(field)?;
+        if expected != self.logical_type
+            && !(expected.id().is_signed_integer() && self.type_id().is_signed_integer())
+            && !(expected.id().is_unsigned_integer() && self.type_id().is_unsigned_integer())
+        {
+            return Err(invalid("Arrow field does not match SQL declaration"));
+        }
+        if self.is_empty() || matches!(&self.repr, VectorRepr::Constant(v) if v.view().is_null()) {
+            return Ok(new_null_array(field.data_type(), self.row_count));
+        }
+        let array = self.visible_array()?;
+        macro_rules! narrow {
+            ($source:ty, $target:ty) => {
+                Arc::new(
+                    concrete::<$source>(&array)?.try_unary::<_, $target, _>(|n| {
+                        n.try_into()
+                            .map_err(|_| invalid("integer exceeds Arrow width"))
+                    })?,
+                )
+            };
+        }
+        Ok(match field.data_type() {
+            DataType::Int8 => narrow!(Int64Array, Int8Type),
+            DataType::Int16 => narrow!(Int64Array, Int16Type),
+            DataType::Int32 => narrow!(Int64Array, Int32Type),
+            DataType::UInt8 => narrow!(UInt64Array, UInt8Type),
+            DataType::UInt16 => narrow!(UInt64Array, UInt16Type),
+            DataType::UInt32 => narrow!(UInt64Array, UInt32Type),
+            DataType::Utf8 => {
+                let strings =
+                    StringArray::try_from_binary(concrete::<BinaryArray>(&array)?.clone())?;
+                check_text_width(&strings, character(field)?)?;
+                Arc::new(strings)
+            }
+            DataType::Date32 => Arc::new(
+                concrete::<Int32Array>(&array)?.try_unary::<_, Date32Type, _>(|days| {
+                    if days == i32::MIN || days == i32::MAX {
+                        return Err(invalid("Arrow Date32 cannot represent infinite dates"));
+                    }
+                    days.checked_add(UNIX_TO_PG_DAYS)
+                        .ok_or_else(|| invalid("Arrow date overflow"))
+                })?,
+            ),
+            DataType::Timestamp(_, zone) => {
+                let times = concrete::<Int64Array>(&array)?
+                    .try_unary::<_, TimestampMicrosecondType, _>(|value| {
+                        let temporal = Temporal::validated(self.type_id(), value);
+                        if temporal.is_infinite() {
+                            return Err(invalid("Arrow timestamps cannot represent infinity"));
+                        }
+                        temporal
+                            .unix_micros()
+                            .map_err(|_| invalid("Arrow Unix microseconds overflow"))
+                    })?;
+                Arc::new(times.with_timezone_opt(zone.clone()))
+            }
+            DataType::Time64(_) => {
+                let times = concrete::<Int64Array>(&array)?;
+                if times.iter().flatten().any(|v| v == 86_400_000_000) {
+                    return Err(invalid("Arrow Time64 cannot represent 24:00:00"));
+                }
+                Arc::new(times.reinterpret_cast::<Time64MicrosecondType>())
+            }
+            _ if array.data_type() == field.data_type() => array,
             _ => return Err(invalid("unsupported SQL to Arrow payload mapping")),
         })
     }
 
     fn from_arrow(array: &ArrayRef, field: &Field) -> Result<Self, ArrowError> {
-        let len = array.len();
-        macro_rules! downcast {
-            ($array_type:ty) => {
-                array
-                    .as_any()
-                    .downcast_ref::<$array_type>()
-                    .ok_or_else(|| invalid("unexpected Arrow array implementation"))?
-            };
+        let declaration = declaration(field)?;
+        if array.data_type() != field.data_type()
+            || (!field.is_nullable() && array.null_count() > 0)
+        {
+            return Err(invalid("invalid Arrow field type or nullability"));
         }
         macro_rules! widen {
-            ($array:ty, $wide:ty, $variant:ident) => {
-                ColumnData::Numeric(NumberArray::$variant(
-                    downcast!($array)
-                        .iter()
-                        .map(|v| v.map(Into::into))
-                        .collect::<$wide>(),
-                ))
+            ($source:ty, $target:ty) => {
+                Arc::new(
+                    concrete::<$source>(array)?
+                        .try_unary::<_, $target, ArrowError>(|v| Ok(v.into()))?,
+                )
             };
         }
-        let data = match array.data_type() {
-            DataType::Int64 => {
-                ColumnData::Numeric(NumberArray::Signed(downcast!(Int64Array).clone()))
-            }
-            DataType::Null => ColumnData::Constant(ScalarValue::NULL),
-            DataType::Int8 => widen!(Int8Array, Int64Array, Signed),
-            DataType::Int16 => widen!(Int16Array, Int64Array, Signed),
-            DataType::Int32 => widen!(Int32Array, Int64Array, Signed),
-            DataType::UInt8 => widen!(UInt8Array, UInt64Array, Unsigned),
-            DataType::UInt16 => widen!(UInt16Array, UInt64Array, Unsigned),
-            DataType::UInt32 => widen!(UInt32Array, UInt64Array, Unsigned),
-            DataType::UInt64 => {
-                ColumnData::Numeric(NumberArray::Unsigned(downcast!(UInt64Array).clone()))
-            }
-            DataType::Float32 => {
-                ColumnData::Numeric(NumberArray::Float32(downcast!(Float32Array).clone()))
-            }
-            DataType::Float64 => {
-                ColumnData::Numeric(NumberArray::Float64(downcast!(Float64Array).clone()))
-            }
-            DataType::Binary => ColumnData::Bytes(ByteKind::Binary, downcast!(BinaryArray).clone()),
-            DataType::Utf8 => {
-                let c = character(field)?;
-                let strings = downcast!(StringArray);
-                check_text_width(strings, c)?;
-                ColumnData::Bytes(ByteKind::Text(c.1), strings.clone().into())
-            }
-            _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
+        let precision = declaration.fractional_seconds_precision().unwrap_or(0);
+        let check_precision = |time: Temporal| {
+            time.check_precision(precision)
+                .map_err(|_| invalid("time exceeds SQL fractional precision"))
         };
-        let medium = field.metadata().contains_key("seekdb.sql.integer_bits");
-        let declaration = match array.data_type() {
-            DataType::Null => LogicalType::NULL,
-            DataType::Int8 => LogicalType::I8,
-            DataType::Int16 => LogicalType::I16,
-            DataType::Int32 if medium => LogicalType::I24,
-            DataType::Int32 => LogicalType::I32,
-            DataType::Int64 => LogicalType::I64,
-            DataType::UInt8 => LogicalType::U8,
-            DataType::UInt16 => LogicalType::U16,
-            DataType::UInt32 if medium => LogicalType::U24,
-            DataType::UInt32 => LogicalType::U32,
-            DataType::UInt64 => LogicalType::U64,
-            DataType::Float32 => LogicalType::F32,
-            DataType::Float64 => LogicalType::F64,
-            DataType::Binary => {
-                let metadata = field.metadata();
-                let max_bytes = metadata
-                    .get("seekdb.sql.max_bytes")
-                    .map_or(Ok(u32::MAX), |s| {
-                        s.parse().map_err(|_| invalid("invalid SQL binary length"))
-                    })?;
-                field_coercibility(field)?;
-                if metadata
-                    .get("seekdb.sql.type")
-                    .is_some_and(|kind| kind == "BINARY")
-                {
-                    LogicalType::binary(max_bytes)
-                } else {
-                    LogicalType::varbinary(max_bytes)
-                }
+        macro_rules! decimal {
+            ($source:ty, $precision:expr) => {{
+                concrete::<$source>(array)?.validate_decimal_precision(*$precision)?;
+                array.clone()
+            }};
+        }
+        let data: ArrayRef = match field.data_type() {
+            DataType::Null => {
+                concrete::<NullArray>(array)?;
+                return Ok(Self::constant(ScalarValue::NULL, array.len()));
             }
+            DataType::Int8 => widen!(Int8Array, Int64Type),
+            DataType::Int16 => widen!(Int16Array, Int64Type),
+            DataType::Int32 => widen!(Int32Array, Int64Type),
+            DataType::UInt8 => widen!(UInt8Array, UInt64Type),
+            DataType::UInt16 => widen!(UInt16Array, UInt64Type),
+            DataType::UInt32 => widen!(UInt32Array, UInt64Type),
             DataType::Utf8 => {
-                let c = character(field)?;
-                if field.metadata()["seekdb.sql.type"] == "CHAR" {
-                    LogicalType::char(c.0, c.1)
-                } else {
-                    LogicalType::varchar(c.0, c.1)
-                }
+                let strings = concrete::<StringArray>(array)?;
+                check_text_width(strings, character(field)?)?;
+                Arc::new(BinaryArray::from(strings.clone()))
             }
-            _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
+            DataType::Date32 => Arc::new(
+                concrete::<Date32Array>(array)?.try_unary::<_, Int32Type, _>(|days| {
+                    let days = days
+                        .checked_sub(UNIX_TO_PG_DAYS)
+                        .ok_or_else(|| invalid("date offset overflow"))?;
+                    Temporal::date(days).map_err(|_| invalid("date outside SQL range"))?;
+                    Ok::<_, ArrowError>(days)
+                })?,
+            ),
+            DataType::Timestamp(..) => Arc::new(
+                concrete::<TimestampMicrosecondArray>(array)?.try_unary::<_, Int64Type, _>(
+                    |value| {
+                        let time = Temporal::from_unix_micros(declaration.id(), value)
+                            .map_err(|_| invalid("timestamp outside SQL range"))?;
+                        check_precision(time)?;
+                        Ok::<_, ArrowError>(time.encoded())
+                    },
+                )?,
+            ),
+            DataType::Time64(_) => {
+                let times = concrete::<Time64MicrosecondArray>(array)?;
+                for value in times.iter().flatten() {
+                    if value == 86_400_000_000 {
+                        return Err(invalid("Arrow Time64 outside one day"));
+                    }
+                    check_precision(
+                        Temporal::time(value).map_err(|_| invalid("invalid time of day"))?,
+                    )?;
+                }
+                Arc::new(times.reinterpret_cast::<Int64Type>())
+            }
+            DataType::Decimal32(p, _) => decimal!(Decimal32Array, p),
+            DataType::Decimal64(p, _) => decimal!(Decimal64Array, p),
+            DataType::Decimal128(p, _) => decimal!(Decimal128Array, p),
+            DataType::Decimal256(p, _) => decimal!(Decimal256Array, p),
+            _ => array.clone(),
         };
-        Ok(Self::new(data, len, declaration))
+        Self::flat(declaration, data, array.len())
+            .map_err(|_| invalid("incompatible Arrow array implementation"))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -403,7 +403,15 @@ fn typed_temporal_columns_keep_infinity_epoch_and_null_distinct_after_selection(
     for slot in 0..types.len() {
         let column = batch.column(slot).unwrap();
         assert!(column.i64_view().is_none());
-        assert!(matches!(column.data.as_ref(), ColumnData::Numeric(_)));
+        assert!(matches!(column.repr, VectorRepr::Flat(_)));
+        assert_eq!(
+            column.array().unwrap().data_type(),
+            &match column.type_id() {
+                LogicalTypeId::Year => DataType::UInt16,
+                LogicalTypeId::Date => DataType::Int32,
+                _ => DataType::Int64,
+            }
+        );
     }
     let selected = batch.select(vec![3, 0, 1, 2, 1]).unwrap();
     for (index, src) in [3, 0, 1, 2, 1].into_iter().enumerate() {
@@ -435,16 +443,33 @@ fn invalid_last_datetime_is_rejected_without_rebuilding_the_prefix() {
     let mut batch = ColumnarBatchWriter::with_types(1024, [Some(&t)].into_iter());
     let out = batch.column(0).unwrap();
     for i in 0..1023 {
-        if i == 1 { out.set_null(i).unwrap(); }
-        else { out.set(i, ScalarValue::temporal_at(Temporal::datetime(i as i64*1000).unwrap(), 3).unwrap()).unwrap(); }
+        if i == 1 {
+            out.set_null(i).unwrap();
+        } else {
+            out.set(
+                i,
+                ScalarValue::temporal_at(Temporal::datetime(i as i64 * 1000).unwrap(), 3).unwrap(),
+            )
+            .unwrap();
+        }
     }
-    assert!(out.set(1023, ScalarValue::temporal(Temporal::datetime(1).unwrap())).is_err());
+    assert!(out
+        .set(1023, ScalarValue::temporal(Temporal::datetime(1).unwrap()))
+        .is_err());
     let prefix = batch.finish_rows(1023).unwrap();
     let v = prefix.column(0).unwrap();
     assert_eq!(v.row_count(), 1023);
     assert!(v.is_null(1).unwrap());
-    for i in [0,1022] {
-        assert_eq!(v.get_value(i).unwrap().as_temporal().unwrap().unwrap().encoded(), i as i64 * 1000);
+    for i in [0, 1022] {
+        assert_eq!(
+            v.get_value(i)
+                .unwrap()
+                .as_temporal()
+                .unwrap()
+                .unwrap()
+                .encoded(),
+            i as i64 * 1000
+        );
     }
 }
 
@@ -642,8 +667,13 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
         assert_eq!(writer.set(1023, invalid), Err(Error::TypeMismatch));
         let prefix = batch.finish_rows(1023).unwrap();
         let column = prefix.column(0).unwrap();
-        let Some(DecimalView::I32(NumericView::Dense { values, validity: Some(mask) }, 2)) =
-            column.decimal_view()
+        let Some(DecimalView::I32(
+            NumericView::Dense {
+                values,
+                validity: Some(mask),
+            },
+            2,
+        )) = column.decimal_view()
         else {
             panic!("expected a fixed-width decimal prefix")
         };
@@ -666,12 +696,19 @@ fn extreme_decimal_coefficients_use_the_declared_scale() {
                 }
             }
             let zero = magnitude.replace('9', "0");
-            let values = [decimal_value(&format!("-{magnitude}")), decimal_value(&zero), decimal_value(&magnitude)];
+            let values = [
+                decimal_value(&format!("-{magnitude}")),
+                decimal_value(&zero),
+                decimal_value(&magnitude),
+            ];
             let batch = decimal_column(precision, scale, &values);
             let column = batch.column(0).unwrap();
             assert!(column.decimal_view().is_some());
             for (row_index, value) in values.into_iter().enumerate() {
-                assert_eq!(column.get_value(row_index).unwrap(), value.with_type(column.logical_type()).unwrap());
+                assert_eq!(
+                    column.get_value(row_index).unwrap(),
+                    value.with_type(column.logical_type()).unwrap()
+                );
             }
         }
     }
@@ -716,7 +753,11 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
         );
     }
     for (slot, len) in [4, 2, 4, 2, 1, 1].into_iter().enumerate() {
-        let ColumnData::Bytes(_, data) = batch.column(slot).unwrap().data.as_ref() else {
+        let Some(data) = batch
+            .column(slot)
+            .unwrap()
+            .typed_array::<arrow_array::BinaryArray>()
+        else {
             panic!()
         };
         assert_eq!(data.value_offsets(), &[0, 0, len, 2 * len, 2 * len]);
@@ -743,7 +784,11 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
     let restored = ColumnarBatch::from_arrow(&exported).unwrap();
     for slot in 0..2 {
         let column = |batch: &ColumnarBatch| {
-            let ColumnData::Bytes(_, a) = batch.column(slot).unwrap().data.as_ref() else {
+            let Some(a) = batch
+                .column(slot)
+                .unwrap()
+                .typed_array::<arrow_array::BinaryArray>()
+            else {
                 panic!()
             };
             a.value_data().as_ptr()
@@ -1187,6 +1232,106 @@ fn c_keys_and_nulls_survive_arrow_and_selection() {
             .is_eq());
         if index > 0 {
             assert!(current.compare(reader.get(index).unwrap()).unwrap().is_lt());
+        }
+    }
+}
+
+#[test]
+fn forward_and_finish_rows_slice_without_expanding_constants() {
+    let input = ColumnarBatch::from_rows((0..1024).map(|n| vec![ScalarValue::bigint(n)]).collect())
+        .unwrap();
+    let mut out = ColumnarBatchWriter::new(1024, 3);
+    out.forward(0, &input, 0).unwrap();
+    out.attach(1, Vector::constant(ScalarValue::bigint(9), 1024))
+        .unwrap();
+    out.column(2).unwrap().i64_output().unwrap().values.fill(7);
+    let batch = out.finish_rows(3).unwrap();
+    let NumericView::Dense { values, .. } = batch.column(0).unwrap().i64_view().unwrap() else {
+        panic!()
+    };
+    let NumericView::Dense { values: source, .. } = input.column(0).unwrap().i64_view().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(values.as_ptr(), source.as_ptr());
+    let selected = batch
+        .select(vec![2, 2, 0])
+        .unwrap()
+        .select(vec![1, 2])
+        .unwrap();
+    assert!(matches!(
+        selected.column(1).unwrap().repr,
+        VectorRepr::Constant(_)
+    ));
+    assert_eq!(
+        selected.column(0).unwrap().selection(),
+        Some([2, 0].as_slice())
+    );
+    assert_eq!(selected.column(2).unwrap().read_i64(1), Ok(Some(7)));
+    assert_eq!(selected.column(1).unwrap().get(2), Err(Error::InvalidRow));
+    let huge = Vector::constant(ScalarValue::bigint(42), usize::MAX);
+    assert_eq!(huge.read_i64(usize::MAX - 1), Ok(Some(42)));
+    assert!(matches!(huge.repr, VectorRepr::Constant(_)));
+}
+
+#[test]
+fn a_flat_array_must_match_the_declared_physical_payload() {
+    let data = Arc::new(Int64Array::from(vec![1, 2]));
+    assert!(Vector::flat(LogicalType::I64, data.clone(), 1).is_err());
+    assert!(Vector::flat(LogicalType::decimal(18, 2).unwrap(), data.clone(), 2).is_err());
+    assert!(Vector::flat(LogicalType::DATE, data, 2).is_err());
+}
+
+#[test]
+fn invalid_calendar_input_does_not_mutate_a_date_prefix() {
+    use crate::Temporal;
+    let declaration = LogicalType::DATE;
+    let mut out = ColumnarBatchWriter::with_types(1024, std::iter::once(Some(&declaration)));
+    let writer = out.column(0).unwrap();
+    let mut append = |row_index, text: &[u8]| {
+        let date = Temporal::parse_canonical_literal(text, LogicalTypeId::Date, 0)?;
+        writer.set(row_index, ScalarValue::temporal(date))
+    };
+    for row_index in 0..1023 {
+        append(
+            row_index,
+            if row_index == 0 {
+                b"1970-01-01"
+            } else {
+                b"2000-01-01"
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(append(1023, b"2026-02-30"), Err(Error::TemporalOutOfRange));
+    let batch = out.finish_rows(1023).unwrap();
+    let array = batch
+        .column(0)
+        .unwrap()
+        .typed_array::<arrow_array::Int32Array>()
+        .unwrap();
+    assert_eq!((array.len(), array.null_count()), (1023, 0));
+    assert_eq!((array.value(0), array.value(1022)), (-10_957, 0));
+}
+
+#[test]
+fn decimal_repacking_checks_scale_and_precision_across_widths() {
+    for source in [9, 18, 38, 65] {
+        let input = decimal_column(source, 2, &[decimal_value("3.50"), decimal_value("-1.23")]);
+        for target in [9, 18, 38, 65] {
+            let t = LogicalType::decimal(target, 2).unwrap();
+            let mut batch = ColumnarBatchWriter::with_types(2, std::iter::once(Some(&t)));
+            for i in 0..2 {
+                batch
+                    .column(0)
+                    .unwrap()
+                    .set_view(i, input.column(0).unwrap().get(i).unwrap())
+                    .unwrap();
+            }
+            let batch = batch.finish().unwrap();
+            let value = batch.column(0).unwrap().get_value(0).unwrap();
+            assert_eq!(value.to_logical_type(), t);
+            assert_eq!(value.as_decimal().unwrap().unwrap().to_sql_text(), "3.50");
         }
     }
 }

@@ -15,10 +15,12 @@
 //! Fixed-width decimal coefficients share the column's scale. A borrowed
 //! read does not need to allocate a BigInt, even for a 65-digit coefficient.
 
-use super::{ColumnData, Vector, NumberArray, NumericView};
-use arrow_buffer::i256;
+use super::{NumericView, Vector};
 use crate::decimal::Decimal;
+use arrow_array::{Decimal128Array, Decimal256Array, Decimal32Array, Decimal64Array};
+use arrow_buffer::i256;
 use std::{borrow::Cow, cmp::Ordering};
+use types::PhysicalType;
 
 /// The integer alone has no SQL meaning without its base-ten scale.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,27 @@ impl<'a> DecimalRef<'a> {
             Self::I128(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
             Self::I256(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
         })
+    }
+
+    // A different precision may change the coefficient width. Repacking
+    // never changes the scale and never needs a temporary BigInt.
+    pub(super) fn coefficient_128(self, scale: u8) -> Option<i128> {
+        match self {
+            Self::Scalar(d) if d.scale() == scale => i128::try_from(d.coefficient()).ok(),
+            Self::I32(n, s) if s == scale => Some((*n).into()),
+            Self::I64(n, s) if s == scale => Some((*n).into()),
+            Self::I128(n, s) if s == scale => Some(*n),
+            Self::I256(n, s) if s == scale => n.to_i128(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn coefficient_256(self, scale: u8) -> Option<i256> {
+        match self {
+            Self::Scalar(d) if d.scale() == scale => coefficient_256(d),
+            Self::I256(n, s) if s == scale => Some(*n),
+            _ => self.coefficient_128(scale).map(i256::from_i128),
+        }
     }
 
     pub fn is_zero(self) -> bool {
@@ -80,14 +103,24 @@ pub enum DecimalView<'a> {
 
 impl Vector {
     pub fn decimal_view(&self) -> Option<DecimalView<'_>> {
-        let ColumnData::Numeric(array) = self.data.as_ref() else {
-            return None;
-        };
-        Some(match array {
-            NumberArray::I32(a) => DecimalView::I32(self.numeric_view(a), a.scale() as u8),
-            NumberArray::I64(a) => DecimalView::I64(self.numeric_view(a), a.scale() as u8),
-            NumberArray::I128(a) => DecimalView::I128(self.numeric_view(a), a.scale() as u8),
-            NumberArray::I256(a) => DecimalView::I256(self.numeric_view(a), a.scale() as u8),
+        let scale = self.logical_type.decimal_scale()?;
+        Some(match self.physical_type() {
+            PhysicalType::I32 => DecimalView::I32(
+                self.numeric_view(self.typed_array::<Decimal32Array>()?),
+                scale,
+            ),
+            PhysicalType::I64 => DecimalView::I64(
+                self.numeric_view(self.typed_array::<Decimal64Array>()?),
+                scale,
+            ),
+            PhysicalType::I128 => DecimalView::I128(
+                self.numeric_view(self.typed_array::<Decimal128Array>()?),
+                scale,
+            ),
+            PhysicalType::I256 => DecimalView::I256(
+                self.numeric_view(self.typed_array::<Decimal256Array>()?),
+                scale,
+            ),
             _ => return None,
         })
     }
@@ -95,7 +128,7 @@ impl Vector {
 
 // Read magnitude limbs without allocating a temporary byte vector. All SQL
 // coefficients fit in 255 magnitude bits. Reject wider unchecked intermediates.
-pub(super) fn coefficient_256(value: &Decimal) -> Option<i256> {
+fn coefficient_256(value: &Decimal) -> Option<i256> {
     if value.coefficient().bits() > 255 {
         return None;
     }

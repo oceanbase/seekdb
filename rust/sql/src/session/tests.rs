@@ -261,28 +261,78 @@ fn datetime_query(sql: &str) -> error::Result<Vec<ScalarValue>> {
 #[test]
 fn datetime_cast_and_literal_share_the_pg_epoch() {
     let values = datetime_query("SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME)").unwrap();
-    for (value, expected) in values.iter().zip([850_139_151_124_000, 850_139_151_123_000, 850_089_600_000_000]) {
+    for (value, expected) in values.iter().zip([
+        850_139_151_124_000,
+        850_139_151_123_000,
+        850_089_600_000_000,
+    ]) {
         assert_eq!(value.as_temporal().unwrap().unwrap().encoded(), expected);
     }
     assert_eq!(values.len(), 3);
-    assert_eq!(values[0].to_logical_type(), types::LogicalType::datetime(3).unwrap());
+    assert_eq!(
+        values[0].to_logical_type(),
+        types::LogicalType::datetime(3).unwrap()
+    );
 }
 
 #[test]
 fn datetime_null_keeps_its_declared_precision() {
     let values = datetime_query("SELECT CAST(NULL AS DATETIME(3))").unwrap();
-    assert_eq!(values, [ScalarValue::null(types::LogicalType::datetime(3).unwrap())]);
+    assert_eq!(
+        values,
+        [ScalarValue::null(types::LogicalType::datetime(3).unwrap())]
+    );
 }
 
 #[test]
 fn invalid_datetime_input_fails_in_binding_or_evaluation() {
     for (sql, state) in [
-        ("SELECT CAST('0000-00-00' AS DATETIME)", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
-        ("SELECT CAST('2026-02-30' AS DATETIME)", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
-        ("SELECT TIMESTAMP '2026-02-30 00:00:00'", sql_error::SqlState::DATETIME_FIELD_OVERFLOW),
-        ("SELECT CAST('oops' AS DATETIME)", sql_error::SqlState::INVALID_DATETIME_FORMAT),
+        (
+            "SELECT CAST('0000-00-00' AS DATETIME)",
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+        ),
+        (
+            "SELECT CAST('2026-02-30' AS DATETIME)",
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+        ),
+        (
+            "SELECT TIMESTAMP '2026-02-30 00:00:00'",
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+        ),
+        (
+            "SELECT CAST('oops' AS DATETIME)",
+            sql_error::SqlState::INVALID_DATETIME_FORMAT,
+        ),
     ] {
         let error = datetime_query(sql).unwrap_err();
         assert_eq!(crate::into_diagnostic(error).unwrap().state, state, "{sql}");
     }
+}
+
+#[test]
+fn temporal_conversion_observes_selection_short_circuit_and_first_error_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE TABLE dates(id BIGINT PRIMARY KEY, d VARCHAR(20))").unwrap();
+    run("INSERT INTO dates VALUES (1, '2000-01-01'), (2, '2026-02-30')").unwrap();
+    let rows = run("SELECT CAST(d AS DATETIME) FROM dates WHERE id = 1").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].as_temporal().unwrap().unwrap().encoded(), 0);
+    for sql in [
+        "SELECT CASE WHEN id = 2 THEN 0 ELSE CAST(d AS DATETIME) IS NULL END FROM dates",
+        "SELECT id = 1 AND CAST(d AS DATETIME) IS NULL FROM dates",
+        "SELECT id = 2 OR CAST(d AS DATETIME) IS NULL FROM dates",
+    ] {
+        assert_eq!(run(sql).unwrap().len(), 2, "{sql}");
+    }
+    // Row one fails in the second expression. Evaluating entire columns
+    // independently would incorrectly report row two's range error first.
+    let error = run("SELECT CAST(d AS DATETIME), CAST('oops' AS DATETIME) FROM dates").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::INVALID_DATETIME_FORMAT
+    );
 }
