@@ -1028,6 +1028,11 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
 
+    fn explicit_collation(&self, name:&[u8], source:u16) -> Option<u16> {
+        sql_types::TextCollation::from_catalog_id(source)?;
+        sql_types::TextCollation::from_sql_name(name).map(sql_types::TextCollation::catalog_id)
+    }
+
     fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
         match (id, name) {
             (910, b"parent") => Some(vec![81, 82]),
@@ -2860,4 +2865,23 @@ fn bound_cast_keeps_only_irrecoverable_syntax() {
     assert!(matches!(target(2), CastTarget::String {length:CastLength::Omitted, ..}));
     assert!(matches!(target(3), CastTarget::String {length:CastLength::Explicit, ..}));
     assert!(matches!(target(4), CastTarget::String {kind:StringCastKind::BinaryOperator, ..}));
+}
+
+#[test]
+fn explicit_collation_changes_priority_without_changing_the_declaration() {
+    use sql_types::{CollationCoercibility,TextCollation};
+    let sql=b"SELECT 'a', 'a' COLLATE utf8mb4_general_ci, CONCAT('b', 'x' COLLATE utf8mb4_bin)";
+    let context=BindingContext {connection_collation:TextCollation::DEFAULT.catalog_id(), ..BindingContext::default()};
+    let parsed=parse_query(sql);
+    let query=bind_query(parsed.root(),sql,context,&TestCatalog).unwrap().unwrap();
+    let at=|index:usize| &query.projection[index].expression;
+    assert_eq!(at(0).return_type(),at(1).return_type());
+    assert_eq!(at(0).collation_coercibility(),CollationCoercibility::Coercible);
+    assert_eq!(at(1).collation_coercibility(),CollationCoercibility::Explicit);
+    assert_eq!(at(2).return_type().collation(), Some(TextCollation::Utf8mb4Bin));
+    assert_eq!(at(2).collation_coercibility(),CollationCoercibility::Explicit);
+    let sql=b"SELECT CONCAT('a' COLLATE utf8mb4_general_ci, 'b' COLLATE utf8mb4_unicode_ci)";
+    let parsed=parse_query(sql);
+    assert!(matches!(bind_query(parsed.root(),sql,context,&TestCatalog),
+        Err(BindError::CollationConflict(TextCollation::Utf8mb4GeneralCi, TextCollation::Utf8mb4UnicodeCi))));
 }

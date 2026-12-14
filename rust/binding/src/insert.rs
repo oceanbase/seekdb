@@ -131,7 +131,7 @@ impl DuplicateKeyScope<'_, '_> {
         Ok(Some(BoundExpr::InsertSelectColumn {
             index,
             nullable: inserted_value || source.column_type.nullable,
-            width_info: sql_types::ColumnWidth::Default,
+            display_width: sql_types::ColumnWidth::Default,
             return_type: (!inserted_value).then(|| source.column_type.logical_type.clone()),
             inserted_value,
         }))

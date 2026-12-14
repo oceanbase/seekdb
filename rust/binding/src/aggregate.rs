@@ -175,7 +175,7 @@ impl<'sql> AggregateInput<'sql> {
             distinct: self.distinct,
             arguments,
             order,
-            nullable: true, width_info: width.unwrap_or_default(), return_type,
+            nullable: true, display_width: width.unwrap_or_default(), return_type,
         }))))
     }
 }

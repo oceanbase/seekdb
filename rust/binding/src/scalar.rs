@@ -860,6 +860,7 @@ impl<'sql> OperandInput<'sql> {
                 match self {
                     Self::Numeric(function, name, _) => {
                         let candidate_type = match function {
+                            NumericFunction::Abs if matches!(values.first(), Some(BoundExpr::Null)) => Some((LogicalType::NULL,-1,true)),
                             NumericFunction::Abs => {
                                 crate::type_rules::bind_integer_parameter(&mut values[0]);
                                 abs_type(&values[0])
@@ -931,21 +932,21 @@ BoundExpr::Power {
                         let Some(result) = ifnull_type(&values, context.connection_collation) else {
                             return Ok(None);
                         };
-                        let (return_type, width_info, nullable) = result.map_or((None,ColumnWidth::Default,true), |(declaration, width, nullable)| (Some(declaration), width, nullable));
+                        let (return_type, display_width, nullable) = result.map_or((None,ColumnWidth::Default,true), |(declaration, width, nullable)| (Some(declaration), width, nullable));
 BoundExpr::IfNull {
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            nullable, width_info, return_type,
+                            nullable, display_width, return_type,
                         }
                     }
                     Self::Coalesce(_) => {
                         let Some(result) = coalesce_type(&values, context.connection_collation) else {
                             return Ok(None);
                         };
-                        let (return_type, width_info, nullable) = result.map_or((None,ColumnWidth::Default,true), |(declaration, width, nullable)| (Some(declaration), width, nullable));
+                        let (return_type, display_width, nullable) = result.map_or((None,ColumnWidth::Default,true), |(declaration, width, nullable)| (Some(declaration), width, nullable));
 BoundExpr::Coalesce {
                             operands: values.into_boxed_slice(),
-                            nullable, width_info, return_type,
+                            nullable, display_width, return_type,
                         }
                     }
                     Self::StringEdit(function, name, _) => {
@@ -1052,13 +1053,13 @@ BoundExpr::Concat {
                         }
                     }
                     Self::NullIf(name, _) => {
-                        let Some((return_type,width_info)) = nullif_type(&values) else {
+                        let Some((return_type,display_width)) = nullif_type(&values) else {
                             return Ok(None);
                         };
 BoundExpr::NullIf {
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            nullable: true, width_info, return_type: Some(return_type),
+                            nullable: true, display_width, return_type: Some(return_type),
                         }
                     }
                     _ => unreachable!(),
@@ -1101,7 +1102,7 @@ BoundExpr::NullIf {
                 let Some(return_type) = types::string(LogicalTypeId::Varchar, length, collation) else {
                     return Ok(None);
                 };
-                BoundExpr::Collate { value: Box::new(value), collation, nullable: true, length, return_type: Some(return_type) }
+                BoundExpr::Collate { value: Box::new(value), target: crate::bound::CollationTarget::Known(return_type) }
             }
             Self::Cast { value, target, charset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
@@ -1306,7 +1307,7 @@ fn string_length_type(kind: StringLengthKind, input: &BoundExpr) -> Option<Optio
     let characters = kind == StringLengthKind::Characters;
     let nullable = if crate::set::is_null_output(input) {
         if characters {
-            return Some(None);
+            return Some(input.try_return_type().filter(|declaration|declaration.id()==LogicalTypeId::Null).map(|_|(LogicalType::NULL,-1,true)));
         }
         true
     } else if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare { .. })) {
@@ -1491,7 +1492,7 @@ pub(crate) fn json_returning(
             function, name: name.as_bytes().into(), operands, output: CastOutput::Deferred { syntax:target, collation:returning_collation },
         });
     }
-    let (return_type, width_info) = match target {
+    let (return_type, display_width) = match target {
         CastSyntax::Json => (LogicalType::JSON,ColumnWidth::Length(MAX_LONG_TEXT_LENGTH)),
         CastSyntax::Integer(integer) => {
             let document = operands.first()?;
@@ -1536,7 +1537,7 @@ pub(crate) fn json_returning(
         function,
         name: name.as_bytes().into(),
         operands,
-        output:CastOutput::Known { target:target.target(), return_type, width:width_info,nullable:true },
+        output:CastOutput::Known { target:target.target(), return_type, width:display_width,nullable:true },
     })
 }
 
@@ -2207,25 +2208,22 @@ impl StringWidthClass {
 }
 
 fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
-    const EXPLICIT: u8 = 0;
-    const IMPLICIT: u8 = 2;
-    const COERCIBLE: u8 = 4;
-    const NUMERIC: u8 = 5;
+    use sql_types::CollationCoercibility::{Explicit,Implicit,Coercible,Numeric};
     if operand.collation_coercibility() == sql_types::CollationCoercibility::Explicit {
-        return Some(EXPLICIT);
+        return Some(Explicit as u8);
     }
     if matches!(operand, BoundExpr::Parameter(BoundParameter::Prepare { .. })) {
-        return Some(COERCIBLE);
+        return Some(Coercible as u8);
     }
     if exact_numeric_input_type(operand)?.id().is_numeric()
     {
-        return Some(NUMERIC);
+        return Some(Numeric as u8);
     }
     match operand {
-        BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } => Some(IMPLICIT),
-        BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, .. } => Some(IMPLICIT),
+        BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } => Some(Implicit as u8),
+        BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, .. } => Some(Implicit as u8),
         BoundExpr::Literal(_)
-        | BoundExpr::StringEdit { function: StringEditFunction::CharacterCodes, .. } => Some(COERCIBLE),
+        | BoundExpr::StringEdit { function: StringEditFunction::CharacterCodes, .. } => Some(Coercible as u8),
         BoundExpr::Concat { .. } | BoundExpr::Case(_) => Some(operand.collation_coercibility() as u8),
         _ => None,
     }
@@ -2682,6 +2680,7 @@ fn round_type(operands: &[BoundExpr]) -> Option<(LogicalType,i16,bool)> {
             (precision, scale)
         }
     };
+    if matches!(input, BoundExpr::Null) {return Some((LogicalType::NULL,-1,true));}
     numeric_result(scalar, precision, scale,
         operands.iter().any(|operand| operand.operand_type().is_none() || operand.nullable()))
 }

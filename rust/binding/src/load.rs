@@ -196,16 +196,16 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::IfNull => BoundExpr::IfNull {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default,
+                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
             },
             ScalarFunction::Coalesce => BoundExpr::Coalesce {
                 operands,
-                return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default,
+                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
             },
             ScalarFunction::NullIf => BoundExpr::NullIf {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default,
+                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
             },
         }));
     }
@@ -283,7 +283,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(name) = name_case_collation(name, Some(context.case_sensitive_table_names), false)
             .catalog_name(name) else { return Ok(None) };
         let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
-        return Ok(Some(BoundExpr::Collate { value: Box::new(value), collation, return_type: None, nullable: true, length: -1 }));
+        return Ok(Some(BoundExpr::Collate { value: Box::new(value), target: crate::bound::CollationTarget::Deferred(collation) }));
     }
     if let Some((operand, target, charset)) = crate::scalar::scalar_cast(input) {
         let Some(value) = bind_set_value(operand, context, catalog, depth + 1)? else {

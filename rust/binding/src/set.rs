@@ -236,9 +236,10 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     }))
 }
 
-// An absent type represents SQL NULL. An absent result requests the compatibility path.
+// Only these specific empty results contribute a NULL input to set inference.
+// A missing parameter constraint alone must never be treated as NULL.
 pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
-    expression.is_null_literal() || matches!(expression, BoundExpr::JsonDocument { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null)) || matches!(
+    expression.is_null_literal() || matches!(expression, BoundExpr::JsonDocument { .. } | BoundExpr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null)) || matches!(
         expression,
         BoundExpr::IfNull {
                 return_type: None,
@@ -266,11 +267,11 @@ fn set_nullable(expression: &BoundExpr, pull_up: bool) -> bool {
 }
 
 fn set_output(index: usize, output: Option<(LogicalType, ColumnWidth)>, nullable: bool) -> BoundExpr {
-    let (return_type, width_info) = output.unzip();
+    let (return_type, display_width) = output.unzip();
     BoundExpr::OutputColumn {
         index: crate::OutputOrdinal(index),
         return_type,
-        width_info: width_info.unwrap_or_default(),
+        display_width: display_width.unwrap_or_default(),
         nullable,
     }
 }

@@ -63,7 +63,7 @@ impl BindCase for BoundCase {
         } else {
             BoundExpr::Null
         };
-        Ok(Some(Self { operand, arms: bound_arms, otherwise, return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default }))
+        Ok(Some(Self { operand, arms: bound_arms, otherwise, return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default }))
     }
 }
 
@@ -133,8 +133,11 @@ impl<'sql> CaseInput<'sql> {
         let Some(result) = result_type(values, context.connection_collation) else { return Ok(None); };
         if let Some((declaration, width, nullable)) = result {
             bound.nullable = nullable;
-            bound.width_info = width;
+            bound.display_width = width;
             bound.return_type = Some(declaration);
+        } else if matches!(bound.otherwise, BoundExpr::Null)
+            && bound.arms.iter().all(|[_, value]| matches!(value, BoundExpr::Null)) {
+            bound.return_type = Some(LogicalType::NULL);
         }
         Ok(Some(BoundExpr::Case(Box::new(bound))))
     }

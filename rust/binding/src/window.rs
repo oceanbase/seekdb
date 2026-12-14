@@ -321,7 +321,7 @@ impl<'sql> WindowInput<'sql> {
             function: self.function,
             arguments,
             distinct,
-            nullable, width_info: width.unwrap_or_default(), return_type,
+            nullable, display_width: width.unwrap_or_default(), return_type,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,

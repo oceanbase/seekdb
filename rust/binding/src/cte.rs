@@ -414,7 +414,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             expression: BoundExpr::OutputColumn {
                 index: crate::OutputOrdinal(index),
                 nullable: column.column_type.nullable,
-                width_info: column.width,
+                display_width: column.width,
                 return_type: Some(column.column_type.logical_type),
             },
             source_name: output.source_name.clone(),

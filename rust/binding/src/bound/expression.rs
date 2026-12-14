@@ -45,7 +45,7 @@ pub enum BoundExpr {
         index: usize,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
         inserted_value: bool,
     },
     OuterColumn {
@@ -57,14 +57,14 @@ pub enum BoundExpr {
         index: super::OutputOrdinal,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
     },
     Subquery {
         index: usize,
         width: usize,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
         set: bool,
     },
     Quantified {
@@ -176,20 +176,20 @@ pub enum BoundExpr {
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
     },
     Coalesce {
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
     },
     MatchAgainst {
         mode: FulltextMode,
@@ -214,10 +214,7 @@ pub enum BoundExpr {
     },
     Collate {
         value: Box<BoundExpr>,
-        collation: u16,
-        return_type: Option<LogicalType>,
-        nullable: bool,
-        length: i32,
+        target: CollationTarget,
     },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
@@ -228,7 +225,7 @@ pub enum BoundExpr {
         index: super::OutputOrdinal,
         return_type: Option<LogicalType>,
         nullable: bool,
-        width_info: sql_types::ColumnWidth,
+        display_width: sql_types::ColumnWidth,
     },
 }
 
@@ -265,7 +262,7 @@ impl OutputColumn<'_> {
             index,
             return_type: self.expression.operand_type().cloned(),
             nullable: self.expression.nullable(),
-            width_info: self.expression.width(),
+            display_width: self.expression.width(),
         }
     }
 
@@ -303,7 +300,7 @@ pub struct Aggregate {
     pub order: Vec<BoundOrder>,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub width_info: sql_types::ColumnWidth,
+    pub display_width: sql_types::ColumnWidth,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -334,7 +331,7 @@ pub struct BoundCase {
     pub otherwise: BoundExpr,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub width_info: sql_types::ColumnWidth,
+    pub display_width: sql_types::ColumnWidth,
 }
 
 #[derive(Clone, PartialEq)]
@@ -430,6 +427,13 @@ pub enum BoundPredicate {
 }
 
 #[derive(Clone, PartialEq)]
+pub enum CollationTarget {
+    Known(LogicalType),
+    /// File variables do not have an input declaration until import.
+    Deferred(u16),
+}
+
+#[derive(Clone, PartialEq)]
 pub enum CastOutput {
     Known { target: CastTarget, return_type: LogicalType, nullable: bool, width: sql_types::ColumnWidth },
     Deferred { syntax: CastSyntax, collation: u16 },
@@ -496,7 +500,7 @@ pub struct Window {
     pub distinct: bool,
     pub return_type: Option<LogicalType>,
     pub nullable: bool,
-    pub width_info: sql_types::ColumnWidth,
+    pub display_width: sql_types::ColumnWidth,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
@@ -694,6 +698,8 @@ impl BoundExpr {
         self.try_return_type().expect("resolved scalar")
     }
 
+    /// SQL NULL has a declaration. Only an unresolved result, an unbound
+    /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&LogicalType> {
         static NULL: LogicalType = LogicalType::NULL;
         static I8: LogicalType = LogicalType::I8;
@@ -716,12 +722,8 @@ impl BoundExpr {
                 Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => &literal.return_type,
                 _ => &I64,
             },
-            Self::Numeric { function: NumericFunction::Abs, operands, .. }
-            | Self::Round { operands, .. } if matches!(operands.first(), Some(Self::Null)) => &NULL,
-            Self::StringLength { kind: StringLengthKind::Characters, operands, return_type: None, .. }
-                if matches!(operands.as_ref(), [input] if input.try_return_type() == Some(&NULL)) => &NULL,
-            Self::Case(case) if case.return_type.is_none() && matches!(case.otherwise, Self::Null)
-                && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) => &NULL,
+            Self::Collate { target: CollationTarget::Known(declaration), .. } => declaration,
+            Self::Collate { target: CollationTarget::Deferred(_), .. } => return None,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => &F64,
             Self::Predicate(predicate) => if matches!(**predicate, BoundPredicate::Like(_)) { &I64 } else { &I32 },
             Self::Cast { output: CastOutput::Known { return_type, .. }, .. } | Self::JsonDocument { output: CastOutput::Known { return_type, .. }, .. } => return_type,
@@ -748,7 +750,6 @@ impl BoundExpr {
             | Self::Coalesce { return_type, .. }
             | Self::NullIf { return_type, .. }
             | Self::Bitwise { return_type, .. }
-            | Self::Collate { return_type, .. }
             | Self::OutputColumn { return_type, .. } => return_type.as_ref()?,
             Self::Arithmetic(arithmetic) => arithmetic.return_type.as_ref()?,
             Self::Case(case) => case.return_type.as_ref()?,
@@ -786,7 +787,6 @@ impl BoundExpr {
             | Self::Coalesce { nullable, .. }
             | Self::NullIf { nullable, .. }
             | Self::Bitwise { nullable, .. }
-            | Self::Collate { nullable, .. }
             | Self::OutputColumn { nullable, .. } => *nullable,
             Self::Arithmetic(arithmetic) => arithmetic.nullable,
             Self::Case(case) => case.nullable,
@@ -809,9 +809,9 @@ impl BoundExpr {
             Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
             Self::UnixTimestamp { local, return_type } if return_type.is_integer() =>
                 ColumnWidth::declared(if local.is_some() {12} else {20}, -1),
-            Self::Case(case) => case.width_info,
-            Self::Window(window) => window.width_info,
-            Self::Aggregate(aggregate) => aggregate.width_info,
+            Self::Case(case) => case.display_width,
+            Self::Window(window) => window.display_width,
+            Self::Aggregate(aggregate) => aggregate.display_width,
             Self::Arithmetic(arithmetic) => ColumnWidth::declared(arithmetic.precision, arithmetic.precision.into()),
             Self::Numeric { precision, .. }
             | Self::Round { precision, .. }
@@ -823,15 +823,14 @@ impl BoundExpr {
             Self::StringEdit { length, .. }
             | Self::Trim { length, .. }
             | Self::CaseConversion { length, .. }
-            | Self::Concat { length, .. }
-            | Self::Collate { length, .. } => ColumnWidth::Length(*length),
-            Self::InsertSelectColumn { width_info, .. }
-            | Self::OuterOutput { width_info, .. }
-            | Self::Subquery { width_info, .. }
-            | Self::IfNull { width_info, .. }
-            | Self::Coalesce { width_info, .. }
-            | Self::NullIf { width_info, .. }
-            | Self::OutputColumn { width_info, .. } => *width_info,
+            | Self::Concat { length, .. } => ColumnWidth::Length(*length),
+            Self::InsertSelectColumn { display_width, .. }
+            | Self::OuterOutput { display_width, .. }
+            | Self::Subquery { display_width, .. }
+            | Self::IfNull { display_width, .. }
+            | Self::Coalesce { display_width, .. }
+            | Self::NullIf { display_width, .. }
+            | Self::OutputColumn { display_width, .. } => *display_width,
             _ => ColumnWidth::Default,
         }
     }
