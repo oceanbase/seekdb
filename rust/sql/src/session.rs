@@ -63,9 +63,8 @@ pub enum QueryError {
     StatementTimeout,
     TransactionTimeout,
     Cancelled,
-    DivisionByZero,
-    NumericOverflow,
-    Evaluation(String),
+    Diagnostic(Box<sql_error::Diagnostic>),
+    Evaluation(scalar::Error),
     Transaction(engine::TransactionError),
     RowConflict(Option<engine::LockRelease>),
 }
@@ -77,15 +76,7 @@ impl From<scalar::Error> for QueryError {
             Eval::Interrupted(ExecutionInterruption::TransactionTimedOut) => Self::TransactionTimeout,
             Eval::Interrupted(ExecutionInterruption::TimedOut) => Self::StatementTimeout,
             Eval::Interrupted(_) => Self::Cancelled,
-            Eval::DivisionByZero => Self::DivisionByZero,
-            Eval::Overflow { .. }
-            | Eval::UnsignedOverflow { .. }
-            | Eval::NegationOverflow
-            | Eval::NumericFunctionOverflow
-            | Eval::FloatingOverflow { .. }
-            | Eval::SignedSubtractOverflow { .. }
-            | Eval::MixedIntegerOverflow { .. } => Self::NumericOverflow,
-            other => Self::Evaluation(format!("{other:?}")),
+            other => Self::Evaluation(other),
         }
     }
 }
@@ -98,7 +89,7 @@ impl From<executor::ReadInterruption> for QueryError {
 
 impl From<executor::MemoryLimit> for QueryError {
     fn from(_: executor::MemoryLimit) -> Self {
-        Self::RowTooLarge
+        Self::diagnosed(sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded")
     }
 }
 
@@ -144,7 +135,19 @@ impl QueryError {
             crate::StatementError::Evaluation(error) => error.into(),
             crate::StatementError::Syntax => Self::Syntax,
             crate::StatementError::UnknownColumn => Self::UnknownColumn,
-            _ => Self::Unsupported,
+            crate::StatementError::Unsupported => Self::Unsupported,
+            crate::StatementError::InvalidArgument => {
+                Self::diagnosed(sql_error::SqlState::INVALID_PARAMETER_VALUE, "invalid argument")
+            }
+            crate::StatementError::CollationConflict(..) => {
+                Self::diagnosed(sql_error::SqlState::COLLATION_MISMATCH, "collation mismatch")
+            }
+            crate::StatementError::NoDatabase => {
+                Self::diagnosed(sql_error::SqlState::INVALID_CATALOG_NAME, "no database selected")
+            }
+            crate::StatementError::DuplicateIndex => {
+                Self::diagnosed(sql_error::SqlState::DUPLICATE_TABLE, "index already exists")
+            }
         }
     }
 

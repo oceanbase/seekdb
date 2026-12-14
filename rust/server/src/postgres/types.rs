@@ -18,6 +18,7 @@ use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
 use row_data::Value;
 use sql::SelectColumn;
+use sql_error::SqlState;
 use sql_types::{
     CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth, SqlType, TextCollation,
     TextType,
@@ -145,7 +146,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
         || matches!(&portal.parameter_format, Format::Individual(codes) if codes.len() != expected.len() || codes.iter().any(|c| !matches!(c, 0 | 1)))
     {
         return Err(error(
-            "08P01",
+            SqlState::PROTOCOL_VIOLATION,
             "wrong number of PostgreSQL parameter values or formats",
         ));
     }
@@ -198,7 +199,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     let text;
                     let bytes = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         text = Numeric::decode(bytes)
-                            .ok_or_else(|| error("22P03", "invalid binary numeric parameter"))?;
+                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary numeric parameter"))?;
                         text.as_bytes()
                     } else {
                         bytes.as_ref()
@@ -208,20 +209,20 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                             .ok()
                             .and_then(|s| s.parse::<u64>().ok())
                             .ok_or_else(|| {
-                                error("22003", "unsigned integer parameter is out of range")
+                                error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "unsigned integer parameter is out of range")
                             })?;
                         Some(Value::Unsigned(value))
                     } else {
                         Some(Value::Decimal(
                             sql_decimal::Decimal::from_sql_text(bytes)
-                                .map_err(|_| error("22P02", "invalid numeric parameter"))?
+                                .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid numeric parameter"))?
                                 .into(),
                         ))
                     }
                 }
                 _ => {
                     return Err(error(
-                        "0A000",
+                        SqlState::FEATURE_NOT_SUPPORTED,
                         format!("unsupported PostgreSQL parameter type {pg_type}"),
                     ))
                 }

@@ -24,6 +24,7 @@ tokio = { version = "1", features = ["net", "rt", "time"] }
 sql = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
+sql-error = { workspace = true }
 sql-types = { workspace = true }
 
 [dev-dependencies]

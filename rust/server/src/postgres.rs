@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use sql::RowStore;
+use sql_error::SqlState;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
@@ -111,13 +112,12 @@ fn validate_account(
     }
     let database = database.unwrap_or(native_catalog::DEFAULT_DATABASE);
     if !instance.database_exists(database).map_err(errors::query_error)? {
-        return Err(PgWireError::UserError(Box::new(
-            pgwire::error::ErrorInfo::new(
-                "FATAL".into(),
-                "3D000".into(),
-                format!("database {database:?} does not exist"),
-            ),
-        )));
+        let mut diagnostic = sql_error::Diagnostic::error(
+            SqlState::INVALID_CATALOG_NAME,
+            format!("database {database:?} does not exist"),
+        );
+        diagnostic.severity = sql_error::Severity::Fatal;
+        return Err(errors::diagnostic(diagnostic));
     }
     Ok(())
 }
@@ -407,7 +407,7 @@ impl ExtendedQueryHandler for QueryHandler {
     {
         if max_rows != 0 {
             return Err(errors::error(
-                "0A000",
+                SqlState::FEATURE_NOT_SUPPORTED,
                 "suspended PostgreSQL portals are not supported",
             ));
         }
