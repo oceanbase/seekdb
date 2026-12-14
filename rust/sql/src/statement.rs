@@ -21,7 +21,10 @@ pub struct StackBounds {
     pub high: usize,
 }
 
-pub struct SyntaxError;
+pub struct SyntaxError {
+    pub kind: parser::ParseErrorKind,
+    pub position: Option<usize>,
+}
 
 #[derive(Clone, Copy)]
 pub enum TransactionCommand {
@@ -76,7 +79,24 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
-            let parsed = parse(source, bounds, settings.sql_mode.parser_mode())?;
+            let parsed = parser::parse(
+                source,
+                settings.sql_mode.parser_mode(),
+                ParseMode::Sql,
+                parser::StackBounds { low: bounds.low, high: bounds.high },
+            ).map_err(|failure| {
+                // Parser offsets are bytes in the trimmed input. PostgreSQL
+                // reports a one-based character position in the original SQL.
+                let position = if failure.expanded_sql.is_empty() {
+                    let leading = sql.len() - sql.trim_ascii_start().len();
+                    source.get(..failure.diagnostic.span.start)
+                        .and_then(|prefix| std::str::from_utf8(prefix).ok())
+                        .map(|prefix| leading + prefix.chars().count() + 1)
+                } else {
+                    None
+                };
+                SyntaxError { kind: failure.kind, position }
+            })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
                 None => ParsedSyntax::Sql(parsed),
@@ -134,20 +154,13 @@ impl ParsedStatement<'_> {
     }
 }
 
-fn parse(source: &[u8], bounds: StackBounds, mode: parser::SqlMode) -> Result<Parsed, SyntaxError> {
-    parser::parse(source, mode, ParseMode::Sql, parser::StackBounds {
-        low: bounds.low,
-        high: bounds.high,
-    }).map_err(|_| SyntaxError)
-}
-
 pub(crate) enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,
     CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
     NoDatabase,
-    UnknownColumn,
+    UnknownColumn(Option<Vec<u8>>),
     DuplicateIndex,
     Catalog(E),
     Evaluation(scalar::Error),
@@ -185,7 +198,7 @@ impl<E> StatementError<E> {
                 Self::CollationConflict(left, right)
             }
             binding::BindError::NoDatabase => Self::NoDatabase,
-            binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
+            binding::BindError::UnknownColumn(name, _) => Self::UnknownColumn(Some(name)),
             binding::BindError::Catalog(error) => catalog(error),
             _ => Self::Unsupported,
         }

@@ -153,7 +153,7 @@ impl CreateTable<'_> {
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
         let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
-            binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
+            binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn(None),
         })?;
         let indexes = bind_inline_indexes(&indexes, &columns)?;
         Ok(CreateTableElements { columns, indexes })
@@ -183,7 +183,7 @@ fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> R
         }
         let column = key.plain_name.ok_or(StatementError::Unsupported)?;
         let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
-            .ok_or(StatementError::UnknownColumn)?;
+            .ok_or_else(|| StatementError::UnknownColumn(Some(column.to_vec())))?;
         if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
             return Err(StatementError::Unsupported);
         }

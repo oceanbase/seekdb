@@ -181,7 +181,12 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            query = "   SELECT '测试', )"
+            diag = expect_error(cursor, query, "42601")
+            assert diag.statement_position == str(query.index(")") + 1)
+            expect_error(cursor, "SELECT * FROM items", "42P01", 'relation "items" does not exist')
             cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
+            expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
             assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
@@ -194,7 +199,7 @@ def run_error_fields(binary, work):
             assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
             assert diag.message_detail == "Key (amount)=(10) already exists."
             diag = expect_error(cursor, "INSERT INTO items VALUES (3,NULL)", "23502")
-            assert (diag.table_name, diag.column_name) == ("items", "amount")
+            assert (diag.schema_name, diag.table_name, diag.column_name) == ("public", "items", "amount")
             assert diag.severity_nonlocalized == "ERROR"
 
 
