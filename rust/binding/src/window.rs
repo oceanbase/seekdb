@@ -315,18 +315,19 @@ impl<'sql> WindowInput<'sql> {
         } else {
             self.function.result_type(&arguments, context)
         };
-        Ok(Some(BoundExpr::Window(Box::new(Window {
+        Ok(Some(BoundExpr::Window(Box::new({ let inferred = result_column_type;
+Window {
             function: self.function,
             arguments,
             distinct,
-            result_column_type,
+            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
             frame_written: self.specification.frame.is_some(),
             from_first: self.from_first,
             ignore_nulls: self.ignore_nulls,
-        }))))
+        } }))))
     }
 }
 

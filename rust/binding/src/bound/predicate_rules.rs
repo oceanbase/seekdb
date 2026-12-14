@@ -104,7 +104,7 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
             BoundExpr::Parameter(BoundParameter::Value { parameter_type: right, .. }),
         ) if *left == sql_types::LogicalType::NULL && *right == sql_types::LogicalType::NULL => true,
         (BoundExpr::Literal(left), BoundExpr::Literal(right)) => {
-            same_decimal_bound_type(&left.column_type, &right.column_type)
+            same_decimal_bound_type(&left.return_type, &right.return_type)
                 || (left.form == super::LiteralForm::Double
                     && right.form == super::LiteralForm::Double)
         }
@@ -121,13 +121,13 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
             .expression_type()
             .zip(right.expression_type())
             .is_some_and(|(left, right)| {
-                same_comparison_type(&left, &right) || same_decimal_bound_type(&left, &right)
+                same_comparison_type(&left, &right) || same_decimal_bound_type(&left.logical_type, &right.logical_type)
             }),
         _ => false,
     }
 }
 
-fn same_decimal_bound_type(left: &ExpressionType, right: &ExpressionType) -> bool {
+fn same_decimal_bound_type(left: &sql_types::LogicalType, right: &sql_types::LogicalType) -> bool {
     // Decimal comparisons do not depend on the scale of either constant.
     left.id() == LogicalTypeId::Decimal && right.id() == LogicalTypeId::Decimal
 }

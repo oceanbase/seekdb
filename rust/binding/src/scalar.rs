@@ -274,7 +274,7 @@ impl<'sql> OperandInput<'sql> {
                 let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(BoundExpr::Literal(Box::new(crate::BoundLiteral {
                     form: LiteralForm::Hex,
-                    column_type: ExpressionType::new(LogicalType::varbinary(bytes.len().try_into().ok()?), false),
+                    return_type: LogicalType::varbinary(bytes.len().try_into().ok()?),
                     bytes: bytes.into_boxed_slice(),
                 }))));
             }
@@ -729,35 +729,33 @@ impl<'sql> OperandInput<'sql> {
                 }
                 BoundExpr::MatchScore
             }
-            Self::StatementTimestamp { utc, precision } => BoundExpr::StatementTimestamp { utc: *utc, precision: *precision },
+            Self::StatementTimestamp { utc, precision } => BoundExpr::StatementTimestamp { utc: *utc, return_type: LogicalType::datetime((*precision).into()).unwrap() },
             Self::FromUnixTime(seconds) => {
                 let Some(seconds) = seconds.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                use crate::bound::BoundExprType::Resolved;
                 use sql_types::LogicalType;
-                let digits = match seconds.result_type() {
-                    Resolved { logical_type, .. } if logical_type.is_integer() || logical_type == LogicalType::NULL => {
+                let digits = match seconds.try_return_type() {
+                    Some(logical_type) if logical_type.is_integer() || logical_type == &LogicalType::NULL => {
                         0
                     }
-                    Resolved { logical_type, .. } if let Some(decimal) = logical_type.decimal_parts() => {
+                    Some(logical_type) if let Some(decimal) = logical_type.decimal_parts() => {
                         decimal.1.min(sql_types::LogicalType::MAX_FRACTIONAL_SECONDS)
                     }
                     _ => return Ok(None),
                 };
                 let precision = sql_types::LogicalType::check_fractional_seconds(u64::from(digits)).unwrap();
-                BoundExpr::FromUnixTime { seconds: Box::new(seconds), precision }
+                BoundExpr::FromUnixTime { seconds: Box::new(seconds), return_type: LogicalType::datetime(precision.into()).unwrap() }
             }
-            Self::UnixTimestamp(None) => BoundExpr::UnixTimestamp { local: None, decimal: None },
+            Self::UnixTimestamp(None) => BoundExpr::UnixTimestamp { local: None, return_type: LogicalType::I64 },
             Self::UnixTimestamp(Some(local)) => {
                 let Some(local) = local.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                use crate::bound::BoundExprType::Resolved;
                 use sql_types::{LogicalType, };
-                let digits = match local.result_type() {
-                    Resolved { logical_type, .. } if logical_type == LogicalType::NULL => 0,
-                    Resolved { logical_type, .. }
+                let digits = match local.try_return_type() {
+                    Some(logical_type) if logical_type == &LogicalType::NULL => 0,
+                    Some(logical_type)
                         if matches!(logical_type.id(), LogicalTypeId::DateTime | LogicalTypeId::Timestamp)
                             && let Some(precision) = logical_type.fractional_seconds_precision() =>
                     {
@@ -766,7 +764,7 @@ impl<'sql> OperandInput<'sql> {
                     _ => return Ok(None),
                 };
                 let decimal = (digits != 0).then(|| LogicalType::decimal(12 + digits, digits).unwrap());
-                BoundExpr::UnixTimestamp { local: Some(Box::new(local)), decimal }
+                BoundExpr::UnixTimestamp { local: Some(Box::new(local)), return_type: decimal.unwrap_or(LogicalType::I64) }
             }
             Self::TemporalLiteral(kind, text) => {
                 let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
@@ -777,7 +775,12 @@ impl<'sql> OperandInput<'sql> {
                     TemporalValue::Valid { value, scale } => (crate::TemporalLiteralValue::Encoded(value), scale),
                     TemporalValue::Invalid => (crate::TemporalLiteralValue::Invalid((*text).into()), 0),
                 };
-                BoundExpr::TemporalLiteral(BoundTemporalLiteral { kind: *kind, value, scale })
+                let return_type = match kind {
+                    TemporalKind::Date => LogicalType::DATE,
+                    TemporalKind::Time => LogicalType::time(scale as u64).expect("validated TIME"),
+                    TemporalKind::DateTime => LogicalType::datetime(scale as u64).expect("validated DATETIME"),
+                };
+                BoundExpr::TemporalLiteral(BoundTemporalLiteral { kind: *kind, value, return_type })
             }
             Self::Parameter(index) => {
                 let index = *index;
@@ -817,11 +820,12 @@ impl<'sql> OperandInput<'sql> {
                 let nullable = values
                     .iter()
                     .any(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
-                BoundExpr::Bitwise {
+                { let inferred = ExpressionType::integer(integer, precision, nullable);
+BoundExpr::Bitwise {
                     operator: *operator,
                     operands: values.into_boxed_slice(),
-                    result_column_type: Some(ExpressionType::integer(integer, precision, nullable)),
-                }
+                    nullable: inferred.nullable, return_type: Some(inferred.logical_type),
+                } }
             }
             Self::CharsetFunction { function, values, charset } => {
                 let mut operands = Vec::with_capacity(values.len() + 1);
@@ -887,10 +891,11 @@ impl<'sql> OperandInput<'sql> {
                             }
                         };
                         let Some(result_column_type) = candidate_type else { return Ok(None) };
-                        BoundExpr::Numeric {
+                        { let inferred = result_column_type;
+BoundExpr::Numeric {
                             function: *function, name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(), result_column_type: Some(result_column_type),
-                        }
+                            operands: values.into_boxed_slice(), nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::Round(name, _) => {
                         for value in &mut values {
@@ -899,15 +904,17 @@ impl<'sql> OperandInput<'sql> {
                         let Some(result_column_type) = round_type(&values) else {
                             return Ok(None);
                         };
-                        BoundExpr::Round {
+                        { let inferred = result_column_type;
+BoundExpr::Round {
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type: Some(result_column_type),
-                        }
+                            nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::Truncate(_) => {
                         let Some(result_column_type) = truncate_type(&values) else { return Ok(None) };
-                        BoundExpr::Truncate { operands: values.into_boxed_slice(), result_column_type }
+                        { let inferred = result_column_type;
+BoundExpr::Truncate { operands: values.into_boxed_slice(), nullable: inferred.as_ref().is_none_or(|v| v.nullable), precision: inferred.as_ref().map_or(-1, |v| v.precision()), return_type: inferred.map(|v| v.logical_type) } }
                     }
                     Self::Power(name, _) | Self::Logarithm(name, _) => {
                         if values.iter().any(|value| value.value_width() != 1) {
@@ -920,31 +927,34 @@ impl<'sql> OperandInput<'sql> {
                         if matches!(self, Self::Logarithm(_, _)) {
                             logarithm(name, values, Some(result_column_type))
                         } else {
-                            BoundExpr::Power {
+                            { let inferred = result_column_type;
+BoundExpr::Power {
                                 name: name.as_bytes().into(),
                                 operands: values.into_boxed_slice(),
-                                result_column_type: Some(result_column_type),
-                            }
+                                nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
+                            } }
                         }
                     }
                     Self::IfNull(name, _) => {
                         let Some(result_column_type) = ifnull_type(&values, context.connection_collation) else {
                             return Ok(None);
                         };
-                        BoundExpr::IfNull {
+                        { let inferred = result_column_type;
+BoundExpr::IfNull {
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type,
-                        }
+                            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+                        } }
                     }
                     Self::Coalesce(_) => {
                         let Some(result_column_type) = coalesce_type(&values, context.connection_collation) else {
                             return Ok(None);
                         };
-                        BoundExpr::Coalesce {
+                        { let inferred = result_column_type;
+BoundExpr::Coalesce {
                             operands: values.into_boxed_slice(),
-                            result_column_type,
-                        }
+                            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+                        } }
                     }
                     Self::StringEdit(function, name, _) => {
                         if *function == StringEditFunction::Substring {
@@ -957,12 +967,13 @@ impl<'sql> OperandInput<'sql> {
                         let Some(result_column_type) = string_edit_type(*function, &values, context) else {
                             return Ok(None);
                         };
-                        BoundExpr::StringEdit {
+                        { let inferred = result_column_type;
+BoundExpr::StringEdit {
                             function: *function,
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type: Some(result_column_type),
-                        }
+                            nullable: inferred.nullable, length: inferred.length(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::Trim(function, name, _) => {
                         if values.iter().any(|value| value.value_width() != 1) {
@@ -974,23 +985,25 @@ impl<'sql> OperandInput<'sql> {
                         else {
                             return Ok(None);
                         };
-                        BoundExpr::Trim {
+                        { let inferred = result_column_type;
+BoundExpr::Trim {
                             function: *function,
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type: Some(result_column_type),
-                        }
+                            nullable: inferred.nullable, length: inferred.length(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::StringLength(kind, name, _) => {
                         let [value] = values.as_mut_slice() else { return Ok(None) };
                         let Some(result_column_type) = string_length_type(*kind, value) else { return Ok(None) };
                         crate::type_rules::bind_string_parameter(value, context.connection_collation);
-                        BoundExpr::StringLength {
+                        { let inferred = result_column_type;
+BoundExpr::StringLength {
                             kind: *kind,
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type,
-                        }
+                            nullable: inferred.as_ref().is_none_or(|v| v.nullable), precision: inferred.as_ref().map_or(-1, |v| v.precision()), return_type: inferred.map(|v| v.logical_type),
+                        } }
                     }
                     Self::StringInteger(function, name, _) => {
                         let Some(result_column_type) =
@@ -998,12 +1011,13 @@ impl<'sql> OperandInput<'sql> {
                         else {
                             return Ok(None);
                         };
-                        BoundExpr::StringInteger {
+                        { let inferred = result_column_type;
+BoundExpr::StringInteger {
                             function: *function,
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type: Some(result_column_type),
-                        }
+                            nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::JsonDocument(function, name, ..) => {
                         let operands = values.into_boxed_slice();
@@ -1022,10 +1036,11 @@ impl<'sql> OperandInput<'sql> {
                         else {
                             return Ok(None);
                         };
-                        BoundExpr::CaseConversion {
+                        { let inferred = result_column_type;
+BoundExpr::CaseConversion {
                             uppercase: *uppercase, name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(), result_column_type: Some(result_column_type),
-                        }
+                            operands: values.into_boxed_slice(), nullable: inferred.nullable, length: inferred.length(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::Concat(syntax, _) => {
                         crate::type_rules::explicit_collation(&values)?;
@@ -1038,20 +1053,22 @@ impl<'sql> OperandInput<'sql> {
                                 crate::type_rules::bind_string_parameter(value, result_column_type.collation());
                             }
                         }
-                        BoundExpr::Concat {
+                        { let inferred = result_column_type;
+BoundExpr::Concat {
                             syntax: syntax.own_names(),
-                            operands: values.into_boxed_slice(), result_column_type: Some(result_column_type),
-                        }
+                            operands: values.into_boxed_slice(), nullable: inferred.nullable, length: inferred.length(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     Self::NullIf(name, _) => {
                         let Some(result_column_type) = nullif_type(&values) else {
                             return Ok(None);
                         };
-                        BoundExpr::NullIf {
+                        { let inferred = result_column_type;
+BoundExpr::NullIf {
                             name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(),
-                            result_column_type: Some(result_column_type),
-                        }
+                            nullable: inferred.nullable, width_info: inferred.width(), return_type: Some(inferred.logical_type),
+                        } }
                     }
                     _ => unreachable!(),
                 }
@@ -1093,7 +1110,8 @@ impl<'sql> OperandInput<'sql> {
                 let Some(result_column_type) = ExpressionType::string(LogicalTypeId::Varchar, length, collation, true) else {
                     return Ok(None);
                 };
-                BoundExpr::Collate { value: Box::new(value), collation, result_column_type: Some(result_column_type) }
+                { let inferred = result_column_type;
+BoundExpr::Collate { value: Box::new(value), collation, nullable: inferred.nullable, length: inferred.length(), return_type: Some(inferred.logical_type) } }
             }
             Self::Cast { value, target, charset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
@@ -1148,7 +1166,7 @@ impl<'sql> OperandInput<'sql> {
                         output
                     }
                 };
-                BoundExpr::Cast { value: Box::new(value), target: *target, output: CastOutput::Known(output) }
+                BoundExpr::Cast { value: Box::new(value), target: *target, output: CastOutput::Known { width: output.width(), nullable: output.nullable, return_type: output.logical_type } }
             }
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
@@ -1488,7 +1506,7 @@ pub(crate) fn json_returning(
         && matches!(operands.first(), Some(BoundExpr::Parameter(_) | BoundExpr::UserVariable(_)));
     if runtime_width {
         return Some(BoundExpr::JsonDocument {
-            function, name: name.as_bytes().into(), operands, result_column_type: None, returning_collation,
+            function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default, returning_collation,
         });
     }
     let result_column_type = match target {
@@ -1532,13 +1550,14 @@ pub(crate) fn json_returning(
         CastTarget::Float { .. } | CastTarget::Double => double_result_type(true),
         CastTarget::Temporal { kind, scale } => temporal_cast_type(kind, scale, true)?,
     };
-    Some(BoundExpr::JsonDocument {
+    Some({ let inferred = result_column_type;
+BoundExpr::JsonDocument {
         function,
         name: name.as_bytes().into(),
         operands,
-        result_column_type: Some(result_column_type),
+        nullable: inferred.nullable, width_info: inferred.width(), return_type: Some(inferred.logical_type),
         returning_collation,
-    })
+    } })
 }
 
 pub(crate) fn json_document(
@@ -1566,13 +1585,14 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ExpressionType::new(LogicalType::JSON, true).with_display(-1, MAX_LONG_TEXT_LENGTH)),
         JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) => return None,
     };
-    Some(BoundExpr::JsonDocument {
+    Some({ let inferred = result_column_type;
+BoundExpr::JsonDocument {
         function,
         name: name.as_bytes().into(),
         operands,
-        result_column_type,
+        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
         returning_collation: 0,
-    })
+    } })
 }
 
 fn string_integer_type(
@@ -1688,12 +1708,13 @@ pub(crate) fn bind_charset_function(
             Cow::Borrowed(charset), TextCollation::DEFAULT.catalog_id(), LiteralForm::Text,
         )?);
     }
-    Some(BoundExpr::StringEdit {
+    Some({ let inferred = result_column_type;
+BoundExpr::StringEdit {
         function,
         name: name.into(),
         operands: operands.into_boxed_slice(),
-        result_column_type,
-    })
+        nullable: inferred.as_ref().is_none_or(|v| v.nullable), length: inferred.as_ref().map_or(-1, |v| v.length()), return_type: inferred.map(|v| v.logical_type),
+    } })
 }
 
 fn string_edit_type(
@@ -2454,11 +2475,12 @@ pub(crate) fn logarithm(name: &str, mut operands: Vec<BoundExpr>, result_column_
         operands.insert(0, BoundExpr::Literal(Box::new(crate::BoundLiteral {
             bytes: b"2.718281828459045e0".as_slice().into(),
             form: LiteralForm::Double,
-            column_type: double_result_type(false),
+            return_type: LogicalType::F64,
         })));
     }
     let name = if name.eq_ignore_ascii_case("ln") { "log" } else { name };
-    BoundExpr::Logarithm { name: name.as_bytes().into(), operands: operands.into_boxed_slice(), result_column_type }
+    { let inferred = result_column_type;
+BoundExpr::Logarithm { name: name.as_bytes().into(), operands: operands.into_boxed_slice(), nullable: inferred.as_ref().is_none_or(|v| v.nullable), precision: inferred.as_ref().map_or(-1, |v| v.precision()), return_type: inferred.map(|v| v.logical_type) } }
 }
 
 fn abs_type(input: &BoundExpr) -> Option<ExpressionType> {
@@ -2830,7 +2852,7 @@ pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, form: LiteralFor
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into_owned().into_boxed_slice(),
         form,
-        column_type: ExpressionType::string(LogicalTypeId::Varchar, i32::try_from(length).ok()?, collation, false)?,
+        return_type: ExpressionType::string(LogicalTypeId::Varchar, i32::try_from(length).ok()?, collation, false)?.logical_type,
     })))
 }
 
@@ -2855,9 +2877,9 @@ fn decimal_literal(text: &[u8]) -> Option<BoundExpr> {
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into(),
         form: LiteralForm::Decimal,
-        column_type: ExpressionType::new(LogicalType::decimal(
+        return_type: LogicalType::decimal(
             precision.max(1) as u8, fraction.len() as u8,
-        ).ok()?, false).with_display(-1, i32::try_from(text.len()).ok()?),
+        ).ok()?,
     })))
 }
 
@@ -2876,7 +2898,7 @@ pub(crate) fn numeric_literal(
         return Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
             form: LiteralForm::Double,
             bytes: text.into(),
-            column_type: ExpressionType::new(LogicalType::F64, false).with_display(-1, i32::from(length)),
+            return_type: LogicalType::F64,
         })));
     }
     let precision = integral_literal_precision(

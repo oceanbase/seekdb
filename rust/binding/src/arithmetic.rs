@@ -98,12 +98,13 @@ impl BindArithmetic for Arithmetic {
             _ => (LogicalTypeId::F64, -1, -1),
         };
         let result_column_type = ExpressionType::number(scalar, precision, scale, nullable)?;
-        Some(BoundExpr::Arithmetic(Box::new(Self {
+        Some(BoundExpr::Arithmetic(Box::new({ let inferred = result_column_type;
+Self {
             operator,
             left,
             right,
-            result_column_type: Some(result_column_type),
-        })))
+            nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
+        } })))
     }
 }
 

@@ -26,7 +26,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
     pub bytes: Box<[u8]>,
-    pub column_type: ExpressionType,
+    pub return_type: sql_types::LogicalType,
     pub form: LiteralForm,
 }
 
@@ -73,15 +73,30 @@ pub enum BoundColumnRef {
     Column(ColumnRef),
     Coalesced {
         index: usize,
-        column_type: ExpressionType,
+        column_type: sql_types::ColumnDesc,
+        width: sql_types::ColumnWidth,
     },
 }
 
 impl BoundColumnRef {
+    pub fn descriptor(&self) -> &sql_types::ColumnDesc {
+        match self {
+            Self::Column(column) => &column.column_type,
+            Self::Coalesced { column_type, .. } => column_type,
+        }
+    }
+
+    fn width(&self) -> sql_types::ColumnWidth {
+        match self {
+            Self::Column(column) => column.width,
+            Self::Coalesced { width, .. } => *width,
+        }
+    }
+
     pub fn column_type(&self) -> ExpressionType {
         match self {
             Self::Column(column) => ExpressionType::from_column(&column.column_type, column.width),
-            Self::Coalesced { column_type, .. } => column_type.clone(),
+            Self::Coalesced { column_type, width, .. } => ExpressionType::from_column(column_type,*width),
         }
     }
 
@@ -154,7 +169,8 @@ impl CoalescedColumn {
     pub fn value(&self) -> BoundColumnRef {
         BoundColumnRef::Coalesced {
             index: self.index,
-            column_type: self.column_type.clone(),
+            column_type: self.column_type.clone().into_column(),
+            width: self.column_type.width(),
         }
     }
 }

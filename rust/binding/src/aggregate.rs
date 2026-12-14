@@ -169,13 +169,14 @@ impl<'sql> AggregateInput<'sql> {
             return Err(BindError::InvalidAggregate);
         }
         let result_column_type = result_type(self.function, arguments.first(), context);
-        Ok(Some(BoundExpr::Aggregate(Box::new(Aggregate {
+        Ok(Some(BoundExpr::Aggregate(Box::new({ let inferred = result_column_type;
+Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
             order,
-            result_column_type,
-        }))))
+            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+        } }))))
     }
 }
 

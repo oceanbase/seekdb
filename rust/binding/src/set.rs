@@ -112,10 +112,11 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 projection.push(OutputColumn {
-                    expression: BoundExpr::OutputColumn {
+                    expression: { let inferred = input_type;
+BoundExpr::OutputColumn {
                         index: crate::OutputOrdinal(index),
-                        result_column_type: input_type,
-                    },
+                        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+                    } },
                     source_name: column.source_name.clone(),
                     original_name: None,
                     display_name: column.display_name.clone(),
@@ -135,10 +136,11 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
-                column.expression = BoundExpr::OutputColumn {
+                column.expression = { let inferred = input_type;
+BoundExpr::OutputColumn {
                     index: crate::OutputOrdinal(index),
-                    result_column_type: input_type,
-                };
+                    nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+                } };
             }
         }
 
@@ -247,27 +249,27 @@ pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
     expression.is_null_literal() || matches!(
         expression,
         BoundExpr::IfNull {
-                result_column_type: None,
+                return_type: None,
                 ..
             }
             | BoundExpr::JsonDocument {
-                result_column_type: None,
+                return_type: None,
                 ..
             }
             | BoundExpr::Coalesce {
-                result_column_type: None,
+                return_type: None,
                 ..
             }
             | BoundExpr::Truncate {
-                result_column_type: None,
+                return_type: None,
                 ..
             }
             | BoundExpr::StringLength {
                 kind: parser::expression::StringLengthKind::Characters,
-                result_column_type: None,
+                return_type: None,
                 ..
             }
-            | BoundExpr::OutputColumn { result_column_type: None, .. }
+            | BoundExpr::OutputColumn { return_type: None, .. }
     )
 }
 

@@ -127,11 +127,12 @@ impl DuplicateKeyScope<'_, '_> {
             columns.push(column);
             index
         });
-        Ok(Some(BoundExpr::InsertSelectColumn {
+        Ok(Some({ let inferred = (!inserted_value).then(|| ExpressionType::from_column(&columns[index].column_type, sql_types::ColumnWidth::Default));
+BoundExpr::InsertSelectColumn {
             index,
-            result_column_type: (!inserted_value).then(|| ExpressionType::from_column(&columns[index].column_type, sql_types::ColumnWidth::Default)),
+            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
             inserted_value,
-        }))
+        } }))
     }
 
     pub(crate) fn bind_target_column<E>(

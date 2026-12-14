@@ -123,12 +123,13 @@ impl WeightString {
             let value = i64::try_from(value).ok()?;
             values.push(BoundExpr::SignedInteger { value, length: 0, precision: 0 });
         }
-        Some(BoundExpr::StringEdit {
+        Some({ let inferred = result_column_type;
+BoundExpr::StringEdit {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
-            result_column_type,
-        })
+            nullable: inferred.as_ref().is_none_or(|v| v.nullable), length: inferred.as_ref().map_or(-1, |v| v.length()), return_type: inferred.map(|v| v.logical_type),
+        } })
     }
 
     fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<ExpressionType> {

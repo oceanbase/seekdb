@@ -15,7 +15,7 @@
 //! Comparison admissibility and prepared parameter types.
 
 use crate::bound::{
-    Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundExprType,
+    Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr,
     BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
@@ -105,10 +105,7 @@ fn constrain_parameter(expression: &mut BoundExpr, expected_type: Option<Logical
 }
 
 fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
-    match expression.result_type() {
-        BoundExprType::Resolved { logical_type, .. } if logical_type != LogicalType::NULL => Some(logical_type),
-        _ => None,
-    }
+    expression.try_return_type().filter(|t| t.id() != LogicalTypeId::Null).cloned()
 }
 
 pub(crate) fn bind_assignment(
@@ -172,10 +169,9 @@ pub(crate) fn merge_string_collation(
 }
 
 fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
-    let operand_type = match operand.result_type() {
-        BoundExprType::Resolved { logical_type, .. }
-        | BoundExprType::Parameter { expected: Some(logical_type) } => logical_type,
-        _ => return None,
+    let operand_type = match operand {
+        BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
+        _ => operand.try_return_type()?,
     };
     operand_type.max_chars()?;
     Some((operand_type.text_collation()?.catalog_id(), Some(operand.collation_coercibility() as u8)))

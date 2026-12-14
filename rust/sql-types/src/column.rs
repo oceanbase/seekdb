@@ -79,7 +79,10 @@ pub struct ExpressionType {
 
 impl ExpressionType {
     pub fn from_column(column: &ColumnDesc, width: ColumnWidth) -> Self {
-        let value = Self::new(column.logical_type.clone(), column.nullable);
+        Self::from_parts(column.logical_type.clone(), column.nullable, width)
+    }
+    pub fn from_parts(logical_type: LogicalType, nullable: bool, width: ColumnWidth) -> Self {
+        let value = Self::new(logical_type, nullable);
         match width {
             ColumnWidth::Default => value,
             ColumnWidth::Numeric { precision, length } => value.with_display(precision, length),

@@ -211,12 +211,13 @@ pub(crate) fn bind_subquery<'sql, E>(
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);
-    Ok(Some(BoundExpr::Subquery {
+    Ok(Some({ let inferred = result_column_type;
+BoundExpr::Subquery {
         index,
         width,
-        result_column_type,
+        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
         set: usage != QueryUse::Scalar,
-    }))
+    } }))
 }
 
 pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<bool>) {
@@ -268,13 +269,13 @@ pub(crate) fn bind_outer_column<E>(
         }
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(BoundExpr::OutputColumn { index, result_column_type }) => {
+                OutputReference::Found(BoundExpr::OutputColumn { index, return_type, nullable, width_info }) => {
                     let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
                         || expression.has_window(current.namespace) {
                         return Ok(None);
                     }
-                    return Ok(Some(BoundExpr::OuterOutput { levels, index, result_column_type }));
+                    return Ok(Some(BoundExpr::OuterOutput { levels, index, return_type, nullable, width_info }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),

@@ -32,11 +32,11 @@ fn round_binds_scientific_literals_and_floating_division() {
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
-        let BoundExpr::Round { result_column_type: Some(column_type), .. } = &query.projection[0].expression else {
+        let BoundExpr::Round { return_type: Some(column_type), precision, .. } = &query.projection[0].expression else {
             panic!("expected ROUND expression");
         };
         assert!(column_type.id() == LogicalTypeId::F64);
-        assert_eq!((column_type.precision(), column_type.scale()), (25, 8));
+        assert_eq!((*precision, column_type.floating_scale()), (25, Some(8)));
     }
 }
 
@@ -211,7 +211,8 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
         column.extend_null();
         let expression = BoundExpr::Column(column);
         assert_eq!(expression.collation_coercibility(), CollationCoercibility::Implicit);
-        assert_eq!(expression.result_type(), bound::BoundExprType::Resolved { logical_type, nullable: true });
+        assert_eq!(expression.return_type(), &logical_type);
+        assert!(expression.nullable());
     }
 }
 
@@ -232,11 +233,11 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         assert_eq!(strings.length(), if kind == sql_types::LogicalTypeId::Enum { 2 } else { 4 });
         assert_eq!(strings.logical_type.text_collation().unwrap(), TextCollation::Utf8mb4UnicodeCi);
     }
-    assert_eq!(bind(LogicalType::NULL).result_type(), bound::BoundExprType::Resolved {
-        logical_type: LogicalType::NULL, nullable: true,
-    });
+    let null = bind(LogicalType::NULL);
+    assert_eq!(null.return_type(), &LogicalType::NULL);
+    assert!(null.nullable());
     let unbound = BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected: None });
-    assert_eq!(unbound.result_type(), bound::BoundExprType::Parameter { expected: None });
+    assert!(unbound.try_return_type().is_none());
 }
 
 #[test]
@@ -340,7 +341,7 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
         panic!("expected file variable arithmetic");
     };
     assert!(matches!(product.operator, ArithmeticOperator::Multiply));
-    assert!(product.result_column_type.is_none());
+    assert!(product.return_type.is_none());
     let BoundExpr::Arithmetic(sum) = product.left else {
         panic!("expected nested sum");
     };
@@ -464,12 +465,12 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, result_column_type: None }) =
+    let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, return_type: None, .. }) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a deferred shift");
     };
-    let [BoundExpr::Bitwise { operator: BitwiseOperator::Not, operands: negated, result_column_type: None },
+    let [BoundExpr::Bitwise { operator: BitwiseOperator::Not, operands: negated, return_type: None, .. },
          BoundExpr::SignedInteger { value: 1, .. }] = operands.as_ref()
     else {
         panic!("expected complement and shift count");
@@ -488,7 +489,7 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
     else {
         panic!("expected a searched CASE");
     };
-    assert!(case.operand.is_none() && case.result_column_type.is_none());
+    assert!(case.operand.is_none() && case.return_type.is_none());
     assert!(matches!(case.otherwise, BoundExpr::Null));
     let [
         [BoundExpr::Predicate(null_test), BoundExpr::SignedInteger { value: 3, .. }],
@@ -1253,8 +1254,8 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
         }]
     ));
     assert!(matches!(
-        window.result_column_type(),
-        Some(result) if result.id() == LogicalTypeId::U64 && !result.nullable
+        window.return_type.as_ref(),
+        Some(result) if result.id() == LogicalTypeId::U64 && !window.nullable
     ));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
@@ -1800,12 +1801,12 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
         panic!("expected arithmetic");
     };
     assert!(matches!(arithmetic.left, BoundExpr::InsertSelectColumn {
-        index: 0, result_column_type: Some(_), inserted_value: false,
+        index: 0, return_type: Some(_), inserted_value: false, ..
     }));
     assert!(matches!(&arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column))
         if column.identity == first.target.identity));
     assert!(matches!(second.value, AssignmentValue::Scalar(BoundExpr::InsertSelectColumn {
-        index: 0, result_column_type: None, inserted_value: true,
+        index: 0, return_type: None, inserted_value: true, ..
     })));
 }
 
@@ -2141,10 +2142,10 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, BoundExpr::Arithmetic(_)));
-    let column_type = outer.result_column_type.as_ref().expect("query arithmetic has an inferred type");
+    let column_type = outer.return_type.as_ref().expect("query arithmetic has an inferred type");
     assert!(matches!(column_type.id(), LogicalTypeId::I64));
-    assert!(column_type.nullable);
-    assert_eq!(column_type.precision(), 13);
+    assert!(outer.nullable);
+    assert_eq!(outer.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
         [BoundPredicate::Compare {
@@ -2404,10 +2405,10 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
     assert!(matches!(
         &query.having[0],
         BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), result_column_type: Some(column_type) },
+            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
             operator: Comparison::Greater,
             ..
-        } if column_type.id() == LogicalTypeId::Decimal && column_type.precision() == 42 && column_type.nullable
+        } if column_type.id() == LogicalTypeId::Decimal && column_type.decimal_precision() == Some(42)
     ));
 }
 
@@ -2601,8 +2602,8 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
     assert!(matches!(
         &bound.order[0].expression,
-        BoundExpr::OutputColumn { index: OutputOrdinal(0), result_column_type: Some(column_type) }
-            if column_type.id() == LogicalTypeId::I32 && column_type.nullable
+        BoundExpr::OutputColumn { index: OutputOrdinal(0), return_type: Some(column_type), nullable: true, .. }
+            if column_type.id() == LogicalTypeId::I32
     ));
     assert!(bound.order[0].descending);
     assert!(bound.limit.is_some());
@@ -2695,12 +2696,12 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
         panic!("expected VALUES rows");
     };
     assert!(matches!(&rows[0], BoundExpr::Literal(value)
-        if value.bytes.as_ref() == b"0.08" && value.column_type.precision() == 2 && value.column_type.scale() == 2));
+        if value.bytes.as_ref() == b"0.08" && value.return_type.decimal_parts() == Some((2, 2))));
     assert!(matches!(&rows[1], BoundExpr::Literal(value)
         if value.bytes.as_ref() == "ø".as_bytes()
-            && value.column_type.length() == 1
-            && value.column_type.collation() == 45));
-    assert!(matches!(&rows[2], BoundExpr::Literal(value) if value.column_type.precision() == 4));
+            && value.return_type.max_chars() == Some(1)
+            && value.return_type.collation() == Some(sql_types::TextCollation::Utf8mb4GeneralCi)));
+    assert!(matches!(&rows[2], BoundExpr::Literal(value) if value.return_type.decimal_precision() == Some(4)));
 }
 
 #[test]

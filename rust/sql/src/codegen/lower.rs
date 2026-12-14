@@ -24,7 +24,7 @@ use executor::plan::{
     PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use binding::bound::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
+use binding::bound::{AggregateFunction, BoundExpr, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
@@ -278,7 +278,7 @@ pub(super) fn project_query<'sql, T, I>(
 // Hex literals are supported as binary operands, but not as standalone result columns.
 fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
     if matches!(expression, BoundExpr::Literal(literal)
-        if literal.form == binding::bound::LiteralForm::Hex && literal.column_type.logical_type.is_binary_string())
+        if literal.form == binding::bound::LiteralForm::Hex && literal.return_type.is_binary_string())
     {
         return Err(LoweringError::Unsupported);
     }
@@ -287,16 +287,11 @@ fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
 
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     check_projection(expression)?;
-    match expression.result_type() {
-        BoundExprType::Resolved { logical_type, nullable } => Ok(ColumnDesc { logical_type, nullable }),
-        BoundExprType::Parameter {
-            expected: Some(expected_type),
-        } => Ok(ColumnDesc {
-            logical_type: expected_type,
-            nullable: true,
-        }),
-        _ => Err(LoweringError::Unsupported),
-    }
+    let logical_type = match expression {
+        BoundExpr::Parameter(binding::bound::BoundParameter::Prepare { expected, .. }) => expected.as_ref(),
+        _ => expression.try_return_type(),
+    }.ok_or(LoweringError::Unsupported)?;
+    Ok(ColumnDesc::new(logical_type.clone(), expression.nullable()))
 }
 
 mod write;

@@ -826,7 +826,7 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
                     operator,
                     left,
                     right,
-                    result_column_type: None,
+                    return_type: None, nullable: true, precision: -1,
                 }))));
             }
         }

@@ -153,10 +153,11 @@ impl<'sql> TailInput<'sql> {
                             ColumnScope::Order,
                         ));
                     };
-                    BoundExpr::OutputColumn {
+                    { let inferred = column.expression.expression_type();
+BoundExpr::OutputColumn {
                         index: crate::OutputOrdinal(index),
-                        result_column_type: column.expression.expression_type(),
-                    }
+                        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+                    } }
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
@@ -289,10 +290,11 @@ fn find_output_column<E>(
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found(BoundExpr::OutputColumn {
+        Some((index, column)) => OutputReference::Found({ let inferred = column.expression.expression_type();
+BoundExpr::OutputColumn {
             index: crate::OutputOrdinal(index),
-            result_column_type: column.expression.expression_type(),
-        }),
+            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+        } }),
         None => OutputReference::Missing,
     })
 }

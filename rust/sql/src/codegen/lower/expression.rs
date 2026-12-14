@@ -23,7 +23,7 @@ use scalar::{
 use sql_types::{TextCollation, LogicalType, LogicalTypeId, };
 
 use binding::bound::{
-    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
+    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, LiteralForm, LogicalOperator,
     BoundPredicate, RelationId, BoundColumnRef,
 };
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
@@ -79,15 +79,15 @@ impl<'a> Lowering<'a> {
     pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
             BoundExpr::Null => PhysicalExprKind::Constant(TypedValue::NULL),
-            BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
-                utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
+            BoundExpr::StatementTimestamp { utc, return_type } => PhysicalExprKind::StatementTimestamp {
+                utc: *utc, precision: return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?, dates: scalar::DateRepresentation::Epoch,
             },
-            BoundExpr::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
-                seconds: self.expression(seconds)?, precision: *precision,
+            BoundExpr::FromUnixTime { seconds, return_type } => PhysicalExprKind::FromUnixTime {
+                seconds: self.expression(seconds)?, precision: return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?,
             },
-            BoundExpr::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
+            BoundExpr::UnixTimestamp { local, return_type } => PhysicalExprKind::UnixTimestamp {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
-                decimal: decimal.clone(),
+                decimal: (return_type.id() == LogicalTypeId::Decimal).then(||return_type.clone()),
             },
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, binding::bound::TemporalKind::DateTime) => {
                 let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
@@ -110,9 +110,7 @@ impl<'a> Lowering<'a> {
             BoundExpr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
-                let declaration=literal.column_type.logical_type.clone()
-                    ;
-                let value=TypedValue::from_bytes(&declaration,literal.bytes.as_ref()).map_err(scalar::Error::from)?;
+                let value=TypedValue::from_bytes(&literal.return_type,literal.bytes.as_ref()).map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -135,9 +133,7 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             BoundExpr::Arithmetic(operation)
-                if operation.result_column_type.as_ref().is_some_and(|column_type| {
-                    matches!(column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
-                }) =>
+                if expression.return_type().id().is_signed_integer() =>
             {
                 let operator = match operation.operator {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
@@ -184,7 +180,7 @@ impl<'a> Lowering<'a> {
                 function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
             } => {
                 let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let collation = arg.expression_type().and_then(|input| input.text_collation());
+                let collation = arg.try_return_type().and_then(LogicalType::text_collation);
                 let name = match (collation, *function) {
                     (None, StringEditFunction::Charset) => None,
                     (None, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
@@ -376,10 +372,7 @@ fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, Loweri
 }
 
 fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
-    match expression.result_type() {
-        BoundExprType::Resolved { logical_type, .. } => Ok(logical_type),
-        _ => Err(LoweringError::Unsupported),
-    }
+    expression.try_return_type().cloned().ok_or(LoweringError::Unsupported)
 }
 
 fn string_type(expression: &BoundExpr) -> Result<(Option<TextCollation>, usize), LoweringError> {
@@ -396,7 +389,7 @@ fn decimal_literal(
     literal: &BoundLiteral,
     negative: bool,
 ) -> Result<PhysicalExprKind, LoweringError> {
-    let decimal_type = &literal.column_type.logical_type;
+    let decimal_type = &literal.return_type;
     if decimal_type.decimal_parts().is_none() {
         return Err(LoweringError::Unsupported);
     };

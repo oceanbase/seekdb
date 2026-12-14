@@ -133,9 +133,9 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
         BoundExpr::SignedInteger { value, .. } => Some(TypedValue::bigint(*value)),
         BoundExpr::Literal(literal)
             if column.column_type.id() == LogicalTypeId::Varchar
-                && column.column_type.collation() == literal.column_type.collation() =>
+                && column.column_type.collation() == literal.return_type.collation().map_or(BINARY_COLLATION, TextCollation::catalog_id) =>
         {
-            match (literal.column_type.collation(), literal.form) {
+            match (literal.return_type.collation().map_or(BINARY_COLLATION, TextCollation::catalog_id), literal.form) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
                     Some(TypedValue::binary(literal.bytes.as_ref().into()))
                 }
@@ -203,7 +203,7 @@ mod tests {
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {
                     bytes: "É".as_bytes().into(),
-                    column_type,
+                    return_type: column_type.logical_type,
                     form: LiteralForm::Text,
                 })),
             };

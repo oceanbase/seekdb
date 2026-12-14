@@ -411,10 +411,11 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| OutputColumn {
-            expression: BoundExpr::OutputColumn {
+            expression: { let inferred = ExpressionType::from_column(&column.column_type,column.width);
+BoundExpr::OutputColumn {
                 index: crate::OutputOrdinal(index),
-                result_column_type: Some(ExpressionType::from_column(&column.column_type,column.width)),
-            },
+                nullable: inferred.nullable, width_info: inferred.width(), return_type: Some(inferred.logical_type),
+            } },
             source_name: output.source_name.clone(),
             original_name: None,
             display_name: output.display_name.clone(),

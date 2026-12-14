@@ -31,9 +31,9 @@ pub enum BoundExpr {
     Null,
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
-    StatementTimestamp { utc: bool, precision: u8 },
-    FromUnixTime { seconds: Box<Self>, precision: u8 },
-    UnixTimestamp { local: Option<Box<Self>>, decimal: Option<LogicalType> },
+    StatementTimestamp { utc: bool, return_type: LogicalType },
+    FromUnixTime { seconds: Box<Self>, return_type: LogicalType },
+    UnixTimestamp { local: Option<Box<Self>>, return_type: LogicalType },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -43,7 +43,9 @@ pub enum BoundExpr {
     InsertedValue(ColumnRef),
     InsertSelectColumn {
         index: usize,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
         inserted_value: bool,
     },
     OuterColumn {
@@ -53,12 +55,16 @@ pub enum BoundExpr {
     OuterOutput {
         levels: usize,
         index: super::OutputOrdinal,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
     },
     Subquery {
         index: usize,
         width: usize,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
         set: bool,
     },
     Quantified {
@@ -81,82 +87,112 @@ pub enum BoundExpr {
         function: NumericFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     Round {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     Truncate {
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     Power {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     Logarithm {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     StringEdit {
         function: StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        length: i32,
     },
     Trim {
         function: TrimFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        length: i32,
     },
     StringLength {
         kind: StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     StringInteger {
         function: StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        precision: i16,
     },
     JsonDocument {
         function: JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
         returning_collation: u16,
     },
     CaseConversion {
         uppercase: bool,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        length: i32,
     },
     Concat {
         syntax: ConcatSyntax<Box<[u8]>>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        length: i32,
     },
     IfNull {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
     },
     Coalesce {
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
     },
     MatchAgainst {
         mode: FulltextMode,
@@ -172,7 +208,8 @@ pub enum BoundExpr {
     Bitwise {
         operator: BitwiseOperator,
         operands: Box<[BoundExpr]>,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
     },
     Cast {
         value: Box<BoundExpr>,
@@ -182,7 +219,9 @@ pub enum BoundExpr {
     Collate {
         value: Box<BoundExpr>,
         collation: u16,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        length: i32,
     },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
@@ -191,7 +230,9 @@ pub enum BoundExpr {
     Row(Vec<BoundExpr>),
     OutputColumn {
         index: super::OutputOrdinal,
-        result_column_type: Option<ExpressionType>,
+        return_type: Option<LogicalType>,
+        nullable: bool,
+        width_info: sql_types::ColumnWidth,
     },
 }
 
@@ -255,7 +296,9 @@ pub struct Aggregate {
     pub distinct: bool,
     pub arguments: Vec<BoundExpr>,
     pub order: Vec<BoundOrder>,
-    pub result_column_type: Option<ExpressionType>,
+    pub return_type: Option<LogicalType>,
+    pub nullable: bool,
+    pub width_info: sql_types::ColumnWidth,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,7 +317,9 @@ pub struct Arithmetic {
     pub left: BoundExpr,
     pub right: BoundExpr,
     /// File-driven SET arithmetic gets its operand types during execution setup.
-    pub result_column_type: Option<ExpressionType>,
+    pub return_type: Option<LogicalType>,
+    pub nullable: bool,
+    pub precision: i16,
 }
 
 #[derive(Clone, PartialEq)]
@@ -282,15 +327,9 @@ pub struct BoundCase {
     pub operand: Option<BoundExpr>,
     pub arms: Vec<[BoundExpr; 2]>,
     pub otherwise: BoundExpr,
-    pub result_column_type: Option<ExpressionType>,
-}
-
-/// Result information available on the bound tree before physical lowering.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BoundExprType {
-    Resolved { logical_type: LogicalType, nullable: bool },
-    Parameter { expected: Option<LogicalType> },
-    Unresolved,
+    pub return_type: Option<LogicalType>,
+    pub nullable: bool,
+    pub width_info: sql_types::ColumnWidth,
 }
 
 #[derive(Clone, PartialEq)]
@@ -387,7 +426,7 @@ pub enum BoundPredicate {
 
 #[derive(Clone, PartialEq)]
 pub enum CastOutput {
-    Known(ExpressionType),
+    Known { return_type: LogicalType, nullable: bool, width: sql_types::ColumnWidth },
     Deferred { collation: u16 },
 }
 
@@ -409,7 +448,7 @@ pub enum TemporalLiteralValue {
 pub struct BoundTemporalLiteral {
     pub kind: TemporalKind,
     pub value: TemporalLiteralValue,
-    pub scale: i16,
+    pub return_type: LogicalType,
 }
 
 #[derive(Clone, PartialEq)]
@@ -450,7 +489,9 @@ pub struct Window {
     pub function: WindowFunction,
     pub arguments: Vec<BoundExpr>,
     pub distinct: bool,
-    pub result_column_type: Option<ExpressionType>,
+    pub return_type: Option<LogicalType>,
+    pub nullable: bool,
+    pub width_info: sql_types::ColumnWidth,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
@@ -488,17 +529,11 @@ pub struct BoundIntervalUnit {
 impl CastOutput {
     pub fn collation(&self) -> u16 {
         match self {
-            Self::Known(column_type) => column_type.collation(),
+            Self::Known { return_type, .. } => return_type.collation().map_or(sql_types::column::BINARY_COLLATION, TextCollation::catalog_id),
             Self::Deferred { collation } => *collation,
         }
     }
 
-    pub fn expression_type(&self) -> Option<ExpressionType> {
-        match self {
-            Self::Known(column_type) => Some(column_type.clone()),
-            Self::Deferred { .. } => None,
-        }
-    }
 }
 
 impl TemporalKind {
@@ -514,7 +549,7 @@ impl BoundTemporalLiteral {
         Some(Self {
             kind,
             value: TemporalLiteralValue::ZeroDate,
-            scale: 0,
+            return_type: if scalar == LogicalTypeId::Date { LogicalType::DATE } else { LogicalType::datetime(0)? },
         })
     }
 
@@ -531,23 +566,15 @@ impl BoundTemporalLiteral {
                 8 + i32::from(value < 0) + i32::from(extra_hour_digit)
             }
         };
-        length + i32::from(self.scale) + i32::from(self.scale > 0)
+        length + i32::from(self.scale()) + i32::from(self.scale() > 0)
     }
 
-    pub fn column_type(&self) -> ExpressionType {
-        ExpressionType::temporal(match self.kind {
-            TemporalKind::Date => LogicalTypeId::Date,
-            TemporalKind::Time => LogicalTypeId::Time,
-            TemporalKind::DateTime => LogicalTypeId::DateTime,
-        }, self.scale, false).expect("validated temporal literal")
+    pub fn scale(&self) -> i16 {
+        i16::from(self.return_type.fractional_seconds_precision().unwrap_or(0))
     }
 }
 
 impl Window {
-    pub fn result_column_type(&self) -> Option<ExpressionType> {
-        self.result_column_type.clone()
-    }
-
     pub fn expressions(&self) -> impl Iterator<Item = &BoundExpr> {
         self.arguments
             .iter()
@@ -658,123 +685,164 @@ impl BoundExpr {
         }
     }
 
-    pub fn result_type(&self) -> BoundExprType {
-        use BoundExprType::{Parameter, Resolved, Unresolved};
-        match self {
-            Self::Null => {
-                Resolved { logical_type: LogicalType::NULL, nullable: true }
-            }
-            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => Resolved {
-                logical_type: parameter_type.clone(),
-                nullable: *parameter_type == LogicalType::NULL,
-            },
-            Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: expected.clone() },
+    /// Return the declaration of an already resolved scalar. Use
+    /// try_return_type during binding, including for row-valued expressions.
+    pub fn return_type(&self) -> &LogicalType {
+        self.try_return_type().expect("resolved scalar")
+    }
+
+    pub fn try_return_type(&self) -> Option<&LogicalType> {
+        static NULL: LogicalType = LogicalType::NULL;
+        static I8: LogicalType = LogicalType::I8;
+        static I32: LogicalType = LogicalType::I32;
+        static I64: LogicalType = LogicalType::I64;
+        static U64: LogicalType = LogicalType::U64;
+        static F64: LogicalType = LogicalType::F64;
+        Some(match self {
+            Self::Null => &NULL,
+            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
+            Self::Parameter(BoundParameter::Prepare { .. }) | Self::DateUnit(_) | Self::UserVariable(_)
+            | Self::Quantified { .. } | Self::Row(_) => return None,
+            Self::Boolean(_) => &I8,
+            Self::Column(value) | Self::OuterColumn { value, .. } => &value.descriptor().logical_type,
+            Self::InsertedValue(column) => &column.column_type.logical_type,
+            Self::DefaultColumn(column) => column.try_return_type()?,
+            Self::SignedInteger { .. } => &I64,
+            Self::UnsignedInteger { .. } => &U64,
             Self::Negate(operand) => match operand.as_ref() {
-                Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => {
-                    operand.result_type()
-                }
-                _ => Resolved {
-                    logical_type: LogicalType::I64,
-                    nullable: operand.expression_type().is_none_or(|operand_type| operand_type.nullable),
-                },
+                Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => &literal.return_type,
+                _ => &I64,
             },
             Self::Numeric { function: NumericFunction::Abs, operands, .. }
-            | Self::Round { operands, .. }
-                if matches!(operands.first(), Some(Self::Null)) =>
-            {
-                Resolved { logical_type: LogicalType::NULL, nullable: true }
-            }
-            Self::StringLength { kind: StringLengthKind::Characters, operands, result_column_type: None, .. }
-                if matches!(operands.as_ref(), [input]
-                    if matches!(input.result_type(), Resolved { logical_type, .. } if logical_type == LogicalType::NULL)) =>
-            {
-                Resolved { logical_type: LogicalType::NULL, nullable: true }
-            }
-            Self::Case(case) if case.result_column_type.is_none() && matches!(case.otherwise, Self::Null)
-                && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) =>
-            {
-                Resolved { logical_type: LogicalType::NULL, nullable: true }
-            }
-            _ => {
-                let Some(column_type) = self.expression_type() else {
-                    return Unresolved;
-                };
-                Resolved {
-                    logical_type: column_type.logical_type,
-                    nullable: column_type.nullable,
-                }
-            }
+            | Self::Round { operands, .. } if matches!(operands.first(), Some(Self::Null)) => &NULL,
+            Self::StringLength { kind: StringLengthKind::Characters, operands, return_type: None, .. }
+                if matches!(operands.as_ref(), [input] if input.try_return_type() == Some(&NULL)) => &NULL,
+            Self::Case(case) if case.return_type.is_none() && matches!(case.otherwise, Self::Null)
+                && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) => &NULL,
+            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => &F64,
+            Self::Predicate(predicate) => if matches!(**predicate, BoundPredicate::Like(_)) { &I64 } else { &I32 },
+            Self::Cast { output: CastOutput::Known { return_type, .. }, .. } => return_type,
+            Self::Cast { output: CastOutput::Deferred { .. }, .. } => return None,
+            Self::Literal(literal) => &literal.return_type,
+            Self::TemporalLiteral(literal) => &literal.return_type,
+            Self::StatementTimestamp { return_type, .. } | Self::FromUnixTime { return_type, .. }
+            | Self::UnixTimestamp { return_type, .. } => return_type,
+            Self::InsertSelectColumn { return_type, .. }
+            | Self::OuterOutput { return_type, .. }
+            | Self::Subquery { return_type, .. }
+            | Self::Numeric { return_type, .. }
+            | Self::Round { return_type, .. }
+            | Self::Truncate { return_type, .. }
+            | Self::Power { return_type, .. }
+            | Self::Logarithm { return_type, .. }
+            | Self::StringEdit { return_type, .. }
+            | Self::Trim { return_type, .. }
+            | Self::StringLength { return_type, .. }
+            | Self::StringInteger { return_type, .. }
+            | Self::JsonDocument { return_type, .. }
+            | Self::CaseConversion { return_type, .. }
+            | Self::Concat { return_type, .. }
+            | Self::IfNull { return_type, .. }
+            | Self::Coalesce { return_type, .. }
+            | Self::NullIf { return_type, .. }
+            | Self::Bitwise { return_type, .. }
+            | Self::Collate { return_type, .. }
+            | Self::OutputColumn { return_type, .. } => return_type.as_ref()?,
+            Self::Arithmetic(arithmetic) => arithmetic.return_type.as_ref()?,
+            Self::Case(case) => case.return_type.as_ref()?,
+            Self::Aggregate(aggregate) => aggregate.return_type.as_ref()?,
+            Self::Window(window) => window.return_type.as_ref()?,
+        })
+    }
+
+    pub fn nullable(&self) -> bool {
+        match self {
+            Self::StatementTimestamp { utc, .. } => !utc,
+            Self::Column(value) | Self::OuterColumn { value, .. } => value.descriptor().nullable,
+            Self::InsertedValue(value) => value.column_type.nullable,
+            Self::DefaultColumn(value) | Self::Negate(value) => value.nullable(),
+            Self::SignedInteger { .. } | Self::UnsignedInteger { .. } | Self::Literal(_) | Self::TemporalLiteral(_)
+            | Self::Boolean(_) => false,
+            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type.id() == LogicalTypeId::Null,
+            Self::Predicate(p) => p.nullable(),
+            Self::Cast { output: CastOutput::Known { nullable, .. }, .. } => *nullable,
+            Self::InsertSelectColumn { nullable, .. }
+            | Self::OuterOutput { nullable, .. }
+            | Self::Subquery { nullable, .. }
+            | Self::Numeric { nullable, .. }
+            | Self::Round { nullable, .. }
+            | Self::Truncate { nullable, .. }
+            | Self::Power { nullable, .. }
+            | Self::Logarithm { nullable, .. }
+            | Self::StringEdit { nullable, .. }
+            | Self::Trim { nullable, .. }
+            | Self::StringLength { nullable, .. }
+            | Self::StringInteger { nullable, .. }
+            | Self::JsonDocument { nullable, .. }
+            | Self::CaseConversion { nullable, .. }
+            | Self::Concat { nullable, .. }
+            | Self::IfNull { nullable, .. }
+            | Self::Coalesce { nullable, .. }
+            | Self::NullIf { nullable, .. }
+            | Self::Bitwise { nullable, .. }
+            | Self::Collate { nullable, .. }
+            | Self::OutputColumn { nullable, .. } => *nullable,
+            Self::Arithmetic(arithmetic) => arithmetic.nullable,
+            Self::Case(case) => case.nullable,
+            Self::Aggregate(aggregate) => aggregate.nullable,
+            Self::Window(window) => window.nullable,
+            _ => true,
+        }
+    }
+
+    fn width(&self) -> sql_types::ColumnWidth {
+        use sql_types::ColumnWidth;
+        match self {
+            Self::Column(column) | Self::OuterColumn { value: column, .. } => column.width(),
+            Self::InsertedValue(column) => column.width,
+            Self::DefaultColumn(column) => column.width(),
+            Self::Literal(literal) => ColumnWidth::Length(literal.bytes.len() as i32),
+            Self::SignedInteger { length, precision, .. } | Self::UnsignedInteger { length, precision, .. } =>
+                ColumnWidth::Numeric { precision: *precision, length: i32::from(*length) },
+            Self::Cast { output: CastOutput::Known { width, .. }, .. } => *width,
+            Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
+            Self::UnixTimestamp { local, return_type } if return_type.is_integer() =>
+                ColumnWidth::declared(if local.is_some() {12} else {20}, -1),
+            Self::Case(case) => case.width_info,
+            Self::Window(window) => window.width_info,
+            Self::Aggregate(aggregate) => aggregate.width_info,
+            Self::Arithmetic(arithmetic) => ColumnWidth::declared(arithmetic.precision, arithmetic.precision.into()),
+            Self::Numeric { precision, .. }
+            | Self::Round { precision, .. }
+            | Self::Truncate { precision, .. }
+            | Self::Power { precision, .. }
+            | Self::Logarithm { precision, .. }
+            | Self::StringLength { precision, .. }
+            | Self::StringInteger { precision, .. } => ColumnWidth::declared(*precision, (*precision).into()),
+            Self::StringEdit { length, .. }
+            | Self::Trim { length, .. }
+            | Self::CaseConversion { length, .. }
+            | Self::Concat { length, .. }
+            | Self::Collate { length, .. } => ColumnWidth::Length(*length),
+            Self::InsertSelectColumn { width_info, .. }
+            | Self::OuterOutput { width_info, .. }
+            | Self::Subquery { width_info, .. }
+            | Self::JsonDocument { width_info, .. }
+            | Self::IfNull { width_info, .. }
+            | Self::Coalesce { width_info, .. }
+            | Self::NullIf { width_info, .. }
+            | Self::OutputColumn { width_info, .. } => *width_info,
+            _ => ColumnWidth::Default,
         }
     }
 
     pub fn expression_type(&self) -> Option<ExpressionType> {
-        let (scalar, length, precision) = match self {
-            Self::DefaultColumn(column) => return column.expression_type(),
-            Self::InsertedValue(column) => return Some(ExpressionType::from_column(&column.column_type, column.width)),
-            Self::InsertSelectColumn { result_column_type, .. } => return result_column_type.clone(),
-            Self::Column(value) | Self::OuterColumn { value, .. } => {
-                let column_type = value.column_type();
-                return (column_type.id() != LogicalTypeId::Null).then_some(column_type);
-            }
-            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => {
-                return (*parameter_type != LogicalType::NULL)
-                    .then(|| ExpressionType::new(parameter_type.clone(), false));
-            }
-            Self::SignedInteger {
-                length, precision, ..
-            } => (LogicalType::I64, *length, *precision),
-            Self::UnsignedInteger {
-                length, precision, ..
-            } => (LogicalType::U64, *length, *precision),
-            Self::Arithmetic(expression) => return expression.result_column_type.clone(),
-            Self::Cast { output, .. } => return output.expression_type(),
-            Self::Collate { result_column_type, .. } => return result_column_type.clone(),
-            Self::Numeric { result_column_type, .. }
-            | Self::Round { result_column_type, .. }
-            | Self::IfNull { result_column_type, .. }
-            | Self::Coalesce { result_column_type, .. }
-            | Self::Truncate { result_column_type, .. }
-            | Self::Power { result_column_type, .. }
-            | Self::Logarithm { result_column_type, .. }
-            | Self::JsonDocument { result_column_type, .. }
-            | Self::NullIf { result_column_type, .. }
-            | Self::Concat { result_column_type, .. }
-            | Self::CaseConversion { result_column_type, .. }
-            | Self::StringLength { result_column_type, .. }
-            | Self::StringInteger { result_column_type, .. }
-            | Self::Trim { result_column_type, .. }
-            | Self::StringEdit { result_column_type, .. } => return result_column_type.clone(),
-            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
-                return Some(ExpressionType::new(LogicalType::F64, true))
-            }
-            Self::Bitwise { result_column_type, .. } => return result_column_type.clone(),
-            Self::Case(case) => return case.result_column_type.clone(),
-            Self::Literal(literal) => return Some(literal.column_type.clone()),
-            Self::TemporalLiteral(literal) => return Some(literal.column_type()),
-            Self::StatementTimestamp { utc, precision } => return Some(ExpressionType::new(sql_types::LogicalType::datetime(u64::from(*precision)).unwrap(), !utc)),
-            Self::FromUnixTime { precision, .. } => return Some(ExpressionType::new(sql_types::LogicalType::datetime(u64::from(*precision)).unwrap(), true)),
-            Self::UnixTimestamp { local, decimal } => return Some(match decimal {
-                Some(decimal) => ExpressionType::new(decimal.clone(), true),
-                None => ExpressionType::new(LogicalType::I64, true)
-                    .with_display(if local.is_some() { 12 } else { 20 }, -1),
-            }),
-            Self::Aggregate(aggregate) => return aggregate.result_column_type.clone(),
-            Self::Window(window) => return window.result_column_type(),
-            Self::OutputColumn { result_column_type, .. }
-            | Self::OuterOutput { result_column_type, .. }
-            | Self::Subquery { result_column_type, .. } => return result_column_type.clone(),
-            Self::Predicate(predicate) => return Some(predicate.column_type()),
-            Self::Boolean(_) => (LogicalType::I8, 1, 1),
-            Self::Null
-            | Self::Negate(_)
-            | Self::DateUnit(_)
-            | Self::UserVariable(_)
-            | Self::Parameter(_)
-            | Self::Row(_)
-            | Self::Quantified { .. } => return None,
-        };
-        Some(ExpressionType::new(scalar, false).with_display(precision, i32::from(length)))
+        if matches!(self, Self::Negate(_)) { return None; }
+        let t = self.try_return_type()?;
+        if t.id() == LogicalTypeId::Null { return None; }
+        Some(ExpressionType::from_parts(t.clone(),self.nullable(),self.width()))
     }
+
 }
 
 impl BoundPredicate {
@@ -804,13 +872,11 @@ impl BoundPredicate {
         self.any_operand(BoundExpr::uses_parameter)
     }
 
-    pub fn column_type(&self) -> ExpressionType {
+    pub fn nullable(&self) -> bool {
         if let Self::Like([subject, pattern, _]) = self {
-            return ExpressionType::new(LogicalType::I64, [subject, pattern].iter()
-                .any(|value| value.expression_type().is_none_or(|column_type| column_type.nullable)))
-                .with_display(1, 1);
+            return subject.nullable() || pattern.nullable();
         }
-        let nullable = !matches!(
+        !matches!(
             self,
             Self::NullTest { .. }
                 | Self::AutoIncrementNullTest {
@@ -823,8 +889,7 @@ impl BoundPredicate {
                     ..
                 }
         ) && self
-            .any_operand(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
-        ExpressionType::new(LogicalType::I32, nullable).with_display(1, 1)
+            .any_operand(BoundExpr::nullable)
     }
 }
 

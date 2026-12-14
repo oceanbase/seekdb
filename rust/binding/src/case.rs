@@ -63,7 +63,7 @@ impl BindCase for BoundCase {
         } else {
             BoundExpr::Null
         };
-        Ok(Some(Self { operand, arms: bound_arms, otherwise, result_column_type: None }))
+        Ok(Some(Self { operand, arms: bound_arms, otherwise, return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default }))
     }
 }
 
@@ -131,7 +131,11 @@ impl<'sql> CaseInput<'sql> {
             .chain(std::iter::once(&bound.otherwise));
         crate::type_rules::explicit_collation(values.clone())?;
         if let Some(result_column_type) = result_type(values, context.connection_collation) {
-            bound.result_column_type = result_column_type;
+            if let Some(output) = result_column_type {
+                bound.nullable = output.nullable;
+                bound.width_info = output.width();
+                bound.return_type = Some(output.logical_type);
+            }
         } else {
             return Ok(None);
         }
