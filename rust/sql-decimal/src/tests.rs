@@ -78,7 +78,7 @@ fn validates_declarations_in_sql_diagnostic_order() {
 }
 
 #[test]
-fn converts_nullable_procedure_assignments() {
+fn converts_nullable_decimal_assignments() {
     let target = DecimalType::declare(5, 2).unwrap();
     let strict = AssignmentContext {
         mode: AssignmentMode::Strict,

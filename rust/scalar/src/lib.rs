@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolved scalar operations shared by stored programs and SQL execution.
+//! Resolved scalar operations for SQL execution.
 
 use sql_types::collation::utf8_character_widths;
 use std::cmp::Ordering;
