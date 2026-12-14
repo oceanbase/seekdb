@@ -18,9 +18,8 @@
 use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarView, Temporal, Truth};
 use sql_decimal::Decimal;
 use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
-    FractionalSecondsPrecision, LobKind, LogicalType,
-    LogicalTypeId as Id, PhysicalType, TemporalType, TextType,
+    BinaryStringType, CharacterType, CollationCoercibility, LobKind, LogicalType,
+    LogicalTypeId as Id, PhysicalType, TextType,
 };
 use std::sync::Arc;
 
@@ -33,18 +32,18 @@ enum Repr {
     Null(LogicalType),
     Signed(sql_types::LogicalTypeId, i64),
     Unsigned(sql_types::LogicalTypeId, u64),
-    Float32(FloatingType, f32),
-    Float64(FloatingType, f64),
+    Float32(crate::value::FloatFormat, f32),
+    Float64(crate::value::FloatFormat, f64),
     Bit(u8, u64),
     Date(Option<i32>),
     Year(u16),
     CalendarDate(CalendarDate),
-    CalendarDateTime(FractionalSecondsPrecision, CalendarDateTime),
-    DateTime(FractionalSecondsPrecision, i64),
-    ZeroDateTime(FractionalSecondsPrecision),
-    Timestamp(FractionalSecondsPrecision, i64),
-    ZeroTimestamp(FractionalSecondsPrecision),
-    Time(FractionalSecondsPrecision, i64),
+    CalendarDateTime(u8, CalendarDateTime),
+    DateTime(u8, i64),
+    ZeroDateTime(u8),
+    Timestamp(u8, i64),
+    ZeroTimestamp(u8),
+    Time(u8, i64),
     Enum(u16, LogicalType),
     Set(Arc<(LogicalType, u64)>),
     Decimal(Arc<(LogicalType, Decimal)>),
@@ -106,10 +105,10 @@ impl TypedValue {
         Self(Repr::Unsigned(sql_types::LogicalTypeId::U64, n))
     }
     pub const fn float(n: f32) -> Self {
-        Self(Repr::Float32(FloatingType::SINGLE, n))
+        Self(Repr::Float32(crate::value::FloatFormat::UNSCALED, n))
     }
     pub const fn double(n: f64) -> Self {
-        Self(Repr::Float64(FloatingType::DOUBLE, n))
+        Self(Repr::Float64(crate::value::FloatFormat::UNSCALED, n))
     }
 
     pub fn signed_integer(width: sql_types::LogicalTypeId, n: i64) -> Result<Self, Error> {
@@ -165,11 +164,12 @@ impl TypedValue {
     }
 
     pub fn temporal(value: Temporal) -> Self {
-        Self::temporal_at(value, FractionalSecondsPrecision::new(6).unwrap())
+        Self::temporal_at(value, 6).expect("valid temporal precision")
     }
 
-    pub fn temporal_at(value: Temporal, precision: FractionalSecondsPrecision) -> Self {
-        Self(match value {
+    pub fn temporal_at(value: Temporal, precision: u8) -> Result<Self, Error> {
+        if precision > LogicalType::MAX_FRACTIONAL_SECONDS { return Err(Error::TypeMismatch); }
+        Ok(Self(match value {
             Temporal::Date(v) => Repr::Date(v),
             Temporal::CalendarDate(v) => Repr::CalendarDate(v),
             Temporal::CalendarDateTime(v) => Repr::CalendarDateTime(precision, v),
@@ -179,7 +179,7 @@ impl TypedValue {
             Temporal::Timestamp(Some(v)) => Repr::Timestamp(precision, v),
             Temporal::Time(v) => Repr::Time(precision, v),
             Temporal::Year(v) => Repr::Year(v),
-        })
+        }))
     }
 
     pub fn binary(bytes: Arc<[u8]>) -> Self {
@@ -438,25 +438,25 @@ impl TypedValue {
                 TextKind::Varchar(*max_chars),
             ),
             Repr::Long(pair) => V::from_bytes(&pair.0, &pair.1),
-            Repr::Date(v) => V::Temporal(Temporal::Date(*v), TemporalType::Date),
-            Repr::Year(v) => V::Temporal(Temporal::Year(*v), TemporalType::Year),
-            Repr::CalendarDate(v) => V::Temporal(Temporal::CalendarDate(*v), TemporalType::Date),
+            Repr::Date(v) => V::Temporal(Temporal::Date(*v), 0),
+            Repr::Year(v) => V::Temporal(Temporal::Year(*v), 0),
+            Repr::CalendarDate(v) => V::Temporal(Temporal::CalendarDate(*v), 0),
             Repr::CalendarDateTime(f, v) => {
-                V::Temporal(Temporal::CalendarDateTime(*v), TemporalType::DateTime(*f))
+                V::Temporal(Temporal::CalendarDateTime(*v), *f)
             }
             Repr::ZeroDateTime(f) => {
-                V::Temporal(Temporal::DateTime(None), TemporalType::DateTime(*f))
+                V::Temporal(Temporal::DateTime(None), *f)
             }
             Repr::DateTime(f, v) => {
-                V::Temporal(Temporal::DateTime(Some(*v)), TemporalType::DateTime(*f))
+                V::Temporal(Temporal::DateTime(Some(*v)), *f)
             }
             Repr::ZeroTimestamp(f) => {
-                V::Temporal(Temporal::Timestamp(None), TemporalType::Timestamp(*f))
+                V::Temporal(Temporal::Timestamp(None), *f)
             }
             Repr::Timestamp(f, v) => {
-                V::Temporal(Temporal::Timestamp(Some(*v)), TemporalType::Timestamp(*f))
+                V::Temporal(Temporal::Timestamp(Some(*v)), *f)
             }
-            Repr::Time(f, v) => V::Temporal(Temporal::Time(*v), TemporalType::Time(*f)),
+            Repr::Time(f, v) => V::Temporal(Temporal::Time(*v), *f),
         }
     }
 }
@@ -483,8 +483,8 @@ impl ScalarView<'_> {
             Self::Signed(_, w) => t.id() == w && w.is_signed_integer(),
             Self::Unsigned(_, w) => t.id() == w && w.is_unsigned_integer(),
             Self::Bit(_, b) => t.bit_width() == Some(b),
-            Self::Float32(_, f) | Self::Float64(_, f) => t.as_floating() == Some(f),
-            Self::Temporal(_, dt) => t.as_temporal() == Some(dt),
+            Self::Float32(_, f) | Self::Float64(_, f) => self.type_id() == t.id() && f == crate::value::FloatFormat::from_type(t),
+            Self::Temporal(v, p) => v.id() == t.id() && p == t.fractional_seconds_precision().unwrap_or(0),
             Self::Decimal(_, d) => t == d,
             Self::Enum(_, domain) | Self::Set(_, domain) | Self::Null(domain) => domain == t,
             Self::Text(_, text, TextKind::Varchar(max_chars)) => {
@@ -514,7 +514,7 @@ impl ScalarView<'_> {
                 Repr::Decimal(Arc::new((t.clone(), value.as_decimal().into_owned())))
             }
             Self::Temporal(value, t) => {
-                return TypedValue::temporal_at(value, temporal_precision(t))
+                return TypedValue::temporal_at(value, t).expect("checked precision")
             }
             Self::Text(bytes, text, TextKind::Varchar(max_chars)) if bytes.len() <= 8 => {
                 Repr::ShortVarchar {
@@ -558,13 +558,6 @@ impl ScalarView<'_> {
     }
 }
 
-fn temporal_precision(t: TemporalType) -> FractionalSecondsPrecision {
-    match t {
-        TemporalType::DateTime(p) | TemporalType::Timestamp(p) | TemporalType::Time(p) => p,
-        _ => FractionalSecondsPrecision::new(0).unwrap(),
-    }
-}
-
 impl TypedValue {
     /// Check an already evaluated result against its bound declaration. This
     /// cannot convert between SQL families, round a decimal or change a domain.
@@ -585,24 +578,14 @@ impl TypedValue {
                 Self::unsigned_integer(width, n)
             }
             ScalarView::Bit(n, _) => Self::bit_value(target.bit_width().ok_or(mismatch)?, n),
-            ScalarView::Float32(n, _)
-                if let Some(t) = target.as_floating()
-                    && t.width == FloatingWidth::Single
-                    && (!t.unsigned || n >= 0.) =>
-            {
-                Ok(Self(Repr::Float32(t, n)))
+            ScalarView::Float32(n, _) if target.id() == Id::F32 || target.id() == Id::UnsignedF32 && n >= 0. => {
+                Ok(Self(Repr::Float32(crate::value::FloatFormat::from_type(target), n)))
             }
-            ScalarView::Float64(n, _)
-                if let Some(t) = target.as_floating()
-                    && t.width == FloatingWidth::Double
-                    && (!t.unsigned || n >= 0.) =>
-            {
-                Ok(Self(Repr::Float64(t, n)))
+            ScalarView::Float64(n, _) if target.id() == Id::F64 || target.id() == Id::UnsignedF64 && n >= 0. => {
+                Ok(Self(Repr::Float64(crate::value::FloatFormat::from_type(target), n)))
             }
-            ScalarView::Temporal(v, _) if self.type_id() == target.id() => Ok(Self::temporal_at(
-                v,
-                temporal_precision(target.as_temporal().ok_or(mismatch)?),
-            )),
+            ScalarView::Temporal(v, _) if v.id() == target.id() =>
+                Self::temporal_at(v, target.fractional_seconds_precision().unwrap_or(0)),
             ScalarView::Decimal(_, declaration) if target.id() == Id::Decimal => {
                 if declaration == target {
                     return Ok(self);

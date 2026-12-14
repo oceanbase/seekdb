@@ -98,7 +98,7 @@ impl WindowResultType for WindowFunction {
         context: BindingContext<'_>,
     ) -> Option<ExpressionType> {
         let (logical_type, nullable) = match self {
-            Self::PercentRank | Self::CumeDist => (sql_types::LogicalType::DOUBLE, false),
+            Self::PercentRank | Self::CumeDist => (sql_types::LogicalType::F64, false),
             Self::Ntile => (sql_types::LogicalType::I64, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let mut result_column_type = arguments.first()?.expression_type()?;

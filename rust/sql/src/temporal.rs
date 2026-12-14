@@ -14,7 +14,7 @@
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 use row_data::{DateRepresentation, FractionalSecondsMode, Temporal};
-use sql_types::{FractionalSecondsPrecision, TemporalType};
+
 
 pub(super) struct NativeTemporalLiterals;
 
@@ -24,12 +24,12 @@ impl TemporalConverter for NativeTemporalLiterals {
             return Err(TemporalConversionError::Unavailable);
         }
         let digits = text.iter().position(|&byte| byte == b'.').map_or(0, |dot| text.len() - dot - 1);
-        let Some(precision) = FractionalSecondsPrecision::new(digits as u64) else { return Ok(TemporalValue::Invalid) };
+        let Some(precision) = sql_types::LogicalType::check_fractional_seconds(digits as u64) else { return Ok(TemporalValue::Invalid) };
         let temporal = Temporal::parse_canonical_literal(
-            text, TemporalType::DateTime(precision), DateRepresentation::Epoch, FractionalSecondsMode::Round,
+            text, sql_types::LogicalTypeId::DateTime, precision, DateRepresentation::Epoch, FractionalSecondsMode::Round,
         );
         Ok(match temporal {
-            Some(Temporal::DateTime(Some(value))) => TemporalValue::Valid { value, scale: i16::from(precision.digits()) },
+            Some(Temporal::DateTime(Some(value))) => TemporalValue::Valid { value, scale: i16::from(precision) },
             _ => TemporalValue::Invalid,
         })
     }

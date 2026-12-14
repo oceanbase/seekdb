@@ -36,8 +36,7 @@ pub use row_data::{
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, FloatingDeclarationError,
-    FloatingType, FloatingWidth, FractionalSecondsPrecision,
-    LogicalType, LogicalTypeId, PhysicalType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    LogicalType, LogicalTypeId, PhysicalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.
@@ -153,11 +152,11 @@ fn compare_temporal_in_choice(
         | (_, Temporal::CalendarDate(_) | Temporal::CalendarDateTime(_)) => DateRepresentation::Calendar,
         _ => DateRepresentation::Epoch,
     };
-    let precision = FractionalSecondsPrecision::new(u64::from(FractionalSecondsPrecision::MAX))
+    let precision = sql_types::LogicalType::check_fractional_seconds(u64::from(sql_types::LogicalType::MAX_FRACTIONAL_SECONDS))
         .expect("maximum fractional precision is valid");
     let as_datetime = |value: Temporal| {
         value.assign(
-            TemporalType::DateTime(precision),
+            LogicalTypeId::DateTime, precision,
             FractionalSecondsMode::Round,
             dates,
             TemporalInputs { time_zone: zone, ..TemporalInputs::default() },
@@ -168,13 +167,13 @@ fn compare_temporal_in_choice(
 }
 
 fn canonical_datetime(
-    bytes: &[u8], precision: FractionalSecondsPrecision, mode: FractionalSecondsMode,
+    bytes: &[u8], precision: u8, mode: FractionalSecondsMode,
 ) -> Option<Temporal> {
     if matches!(bytes, b"0000-00-00" | b"0000-00-00 00:00:00") {
         return Some(Temporal::DateTime(None));
     }
-    Temporal::parse_canonical_literal(bytes, TemporalType::DateTime(precision), DateRepresentation::Epoch, mode)
-        .or_else(|| Temporal::parse_canonical_literal(bytes, TemporalType::Date, DateRepresentation::Epoch, mode))
+    Temporal::parse_canonical_literal(bytes, LogicalTypeId::DateTime, precision, DateRepresentation::Epoch, mode)
+        .or_else(|| Temporal::parse_canonical_literal(bytes, LogicalTypeId::Date, 0, DateRepresentation::Epoch, mode))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -714,17 +713,17 @@ fn checked_floating_range(
     }
 }
 
-fn assign_floating(value: TypedValue, target: FloatingType, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
+fn assign_floating(value: TypedValue, target: &LogicalType, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
     if value.is_null() {
         return Ok(value);
     }
     let number = value.view().to_double()?;
-    let single = target.width == FloatingWidth::Single;
+    let single = target.physical_type() == PhysicalType::F32;
     let at_target_width = |number: f64| if single { f64::from(number as f32) } else { number };
     let max = if single { f64::from(f32::MAX) } else { f64::MAX };
-    let min = if target.unsigned { 0.0 } else { -max };
+    let min = if matches!(target.id(), LogicalTypeId::UnsignedF32 | LogicalTypeId::UnsignedF64) { 0.0 } else { -max };
     let mut number = at_target_width(checked_floating_range(number, min, max, overflow)?);
-    if let Some((digits, scale)) = target.fixed_digits() {
+    if let Some((digits, scale)) = target.floating_fixed_digits().zip(target.floating_scale()) {
         // Range and rounding use the value after conversion to the target's binary width.
         let factor = at_target_width(10.0_f64.powf(f64::from(scale)));
         let units = at_target_width(10.0_f64.powf(f64::from(digits - scale)));
@@ -736,7 +735,8 @@ fn assign_floating(value: TypedValue, target: FloatingType, overflow: OverflowPo
             number = ((number - whole) * factor).round_ties_even() / factor + whole;
         }
     }
-    Ok(if single { TypedValue::float(number as f32) } else { TypedValue::double(number) })
+    let result = if single { TypedValue::float(number as f32) } else { TypedValue::double(number) };
+    Ok(result.with_type(target)?)
 }
 
 fn numeric_function(value: TypedValue, result: &LogicalType, places: Option<i64>) -> Result<TypedValue, Error> {
@@ -878,8 +878,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
     Parameter { slot: usize, expected: Option<LogicalType> },
     Constant(TypedValue),
-    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
-    FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
+    StatementTimestamp { utc: bool, precision: u8, dates: DateRepresentation },
+    FromUnixTime { seconds: T, precision: u8 },
     UnixTimestamp { local: Option<T>, decimal: Option<LogicalType> },
     Binary(BinaryOp, T, T),
     And(Vec<T>),
@@ -921,7 +921,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     CollationLabel { input: T, label: TypedValue },
     ToDouble(T),
     ToFloat { input: T, overflow: OverflowPolicy },
-    AssignFloating { input: T, target: FloatingType, overflow: OverflowPolicy },
+    AssignFloating { input: T, target: LogicalType, overflow: OverflowPolicy },
     NegateDouble(T),
     Sqrt(T),
     Substring {
@@ -959,7 +959,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         target: TextType,
     },
     ConvertUtf8 { input: T, target: TextType },
-    CastDateTime { input: T, precision: FractionalSecondsPrecision },
+    CastDateTime { input: T, precision: u8 },
     CastInteger {
         input: T,
         target: LogicalTypeId,
@@ -972,7 +972,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     AssignTemporal {
         input: T,
-        target: TemporalType,
+        target: LogicalType,
         mode: FractionalSecondsMode,
         dates: DateRepresentation,
         overflow: OverflowPolicy,
@@ -1264,11 +1264,11 @@ impl<T> PhysicalExprKind<T> {
             I32 | I64 | I128 | I256 if target.decimal_parts().is_some() => {
                 Self::AssignDecimal { input, target: target.clone(), overflow }
             }
-            I32 | I64 | U16 => Self::AssignTemporal {
-                input, target: target.as_temporal()?, mode: FractionalSecondsMode::Round,
+            I32 | I64 | U16 if target.is_temporal() => Self::AssignTemporal {
+                input, target: target.clone(), mode: FractionalSecondsMode::Round,
                 dates: DateRepresentation::Epoch, overflow,
             },
-            F32 | F64 => Self::AssignFloating { input, target: target.as_floating()?, overflow },
+            F32 | F64 => Self::AssignFloating { input, target: target.clone(), overflow },
             Bytes if let Some(character) = target.as_character() => Self::AssignCharacter {
                 input, target: character, overflow,
                 assignment: if target.id() == LogicalTypeId::Char {
@@ -1287,7 +1287,7 @@ impl<T> PhysicalExprKind<T> {
                     Self::AssignBinary { input, max_bytes, overflow }
                 }
             },
-            Null | I128 | I256 => return None,
+            Null | I32 | I64 | U16 | I128 | I256 => return None,
         })
     }
 }
@@ -1515,7 +1515,7 @@ impl PhysicalExpr {
                     return Ok(TypedValue::NULL);
                 };
                 Ok(Temporal::Timestamp(Some(micros)).assign(
-                    TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
+                    LogicalTypeId::DateTime, *precision, FractionalSecondsMode::Truncate,
                     DateRepresentation::Epoch, context.temporal(), OverflowPolicy::Error,
                 )?.map_or(TypedValue::NULL, TypedValue::temporal))
             }
@@ -1528,9 +1528,9 @@ impl PhysicalExpr {
                         ScalarView::Temporal(value, _) => value,
                         _ => return Err(Error::TypeMismatch),
                     };
-                    let precision = FractionalSecondsPrecision::new(6).unwrap();
+                    let precision = sql_types::LogicalType::check_fractional_seconds(6).unwrap();
                     let converted = value.assign(
-                        TemporalType::Timestamp(precision), FractionalSecondsMode::Truncate,
+                        LogicalTypeId::Timestamp, precision, FractionalSecondsMode::Truncate,
                         DateRepresentation::Epoch, context.temporal(), OverflowPolicy::Clamp,
                     );
                     match (value, converted) {
@@ -1546,7 +1546,7 @@ impl PhysicalExpr {
                 }.max(0);
                 match decimal {
                     Some(target) => {
-                        let scale = FractionalSecondsPrecision::MAX.checked_sub(target.decimal_scale().ok_or(Error::TypeMismatch)?)
+                        let scale = sql_types::LogicalType::MAX_FRACTIONAL_SECONDS.checked_sub(target.decimal_scale().ok_or(Error::TypeMismatch)?)
                             .ok_or(Error::TypeMismatch)?;
                         let unit = 10_i64.pow(u32::from(scale));
                         Decimal::from_coefficient((micros / unit).into(), target)
@@ -1563,7 +1563,7 @@ impl PhysicalExpr {
                     temporal.time_zone = None;
                 }
                 Temporal::Timestamp(Some(timestamp)).assign(
-                    TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
+                    LogicalTypeId::DateTime, *precision, FractionalSecondsMode::Truncate,
                     *dates, temporal, OverflowPolicy::Error,
                 )?.map(TypedValue::temporal).ok_or(Error::InvalidTemporal)
             }
@@ -1726,10 +1726,10 @@ impl PhysicalExpr {
                 value => Ok(TypedValue::double(value.to_double()?)),
             },
             PhysicalExprKind::ToFloat { input, overflow } => {
-                assign_floating(child(input)?, FloatingType::SINGLE, *overflow)
+                assign_floating(child(input)?, &LogicalType::F32, *overflow)
             }
             PhysicalExprKind::AssignFloating { input, target, overflow } => {
-                assign_floating(child(input)?, *target, *overflow)
+                assign_floating(child(input)?, target, *overflow)
             }
             PhysicalExprKind::NegateDouble(input) => match child(input)?.view() {
                 ScalarView::Null(_) => Ok(TypedValue::NULL),
@@ -1873,7 +1873,7 @@ impl PhysicalExpr {
             } => cast_integer(*target, &child(input)?, *overflow),
             PhysicalExprKind::CastDateTime { input, precision } => {
                 let input = operand(input)?;
-                let target = TemporalType::DateTime(*precision);
+
                 let temporal = match input.as_ref() {
                     ScalarView::Temporal(value, _) => Some(value),
                     ScalarView::Binary(bytes, _) | ScalarView::Text(bytes, _, _) =>
@@ -1882,7 +1882,7 @@ impl PhysicalExpr {
                     _ => return Err(Error::TypeMismatch),
                 };
                 if let Some(temporal) = temporal {
-                    return Ok(temporal.assign(target, FractionalSecondsMode::Round, DateRepresentation::Epoch,
+                    return Ok(temporal.assign(LogicalTypeId::DateTime, *precision, FractionalSecondsMode::Round, DateRepresentation::Epoch,
                         context.temporal(), OverflowPolicy::Error)?.map_or(TypedValue::NULL, TypedValue::temporal));
                 }
                 Ok(TypedValue::NULL)
@@ -1890,7 +1890,7 @@ impl PhysicalExpr {
             PhysicalExprKind::CastBit { input, target, overflow } => cast_bit(*target, &child(input)?, *overflow),
             PhysicalExprKind::AssignTemporal { input, target, mode, dates, overflow } => match child(input)?.view() {
                 ScalarView::Null(_) => Ok(TypedValue::NULL),
-                ScalarView::Temporal(value, _) => Ok(value.assign(*target, *mode, *dates, context.temporal(), *overflow)?.map_or(TypedValue::NULL, TypedValue::temporal)),
+                ScalarView::Temporal(value, _) => Ok(value.assign(target.id(), target.fractional_seconds_precision().unwrap_or(0), *mode, *dates, context.temporal(), *overflow)?.map_or(TypedValue::NULL, TypedValue::temporal).with_type(target)?),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignSqlValue { input, target } => {

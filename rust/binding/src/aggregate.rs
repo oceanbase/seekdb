@@ -196,15 +196,15 @@ pub(crate) fn result_type(
     let argument = argument?;
     if function.is_statistical() {
         let scalar = match argument.expression_type().map(|argument_type| argument_type.id()) {
-            Some(LogicalTypeId::UnsignedDouble) => LogicalTypeId::UnsignedDouble,
-            _ => LogicalTypeId::Double,
+            Some(LogicalTypeId::UnsignedF64) => LogicalTypeId::UnsignedF64,
+            _ => LogicalTypeId::F64,
         };
         return ExpressionType::number(scalar, -1, -1, true);
     }
     let mut result_column_type = match argument.expression_type() {
         Some(argument_type) => argument_type,
         None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
-            return ExpressionType::number(LogicalTypeId::Double, -1,
+            return ExpressionType::number(LogicalTypeId::F64, -1,
                 if function == Avg { context.div_precision_increment } else { 0 }, true);
         }
         None => return None,
@@ -228,12 +228,12 @@ fn numeric_result(input: ExpressionType, average: bool, div_precision_increment:
         let scale = input.scale().saturating_add(increment);
         let precision = if average { input.precision().saturating_add(increment) } else { f64::DIGITS as i16 + 2 + scale };
         if input.scale() < 0 || scale > 30 || precision > 255 {
-            return Some(ExpressionType::new(sql_types::LogicalType::DOUBLE, true));
+            return Some(ExpressionType::new(sql_types::LogicalType::F64, true));
         }
-        return ExpressionType::number(Double, precision, scale, true);
+        return ExpressionType::number(F64, precision, scale, true);
     }
     if input.logical_type.text_type().is_some() || input.logical_type.is_binary_string() || input.id() == Json {
-        return Some(ExpressionType::new(sql_types::LogicalType::DOUBLE, true));
+        return Some(ExpressionType::new(sql_types::LogicalType::F64, true));
     }
     let precision = if average {
         input.precision().saturating_add(increment)

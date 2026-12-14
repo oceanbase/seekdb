@@ -35,7 +35,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         let BoundExpr::Round { result_column_type: Some(column_type), .. } = &query.projection[0].expression else {
             panic!("expected ROUND expression");
         };
-        assert!(column_type.id() == LogicalTypeId::Double);
+        assert!(column_type.id() == LogicalTypeId::F64);
         assert_eq!((column_type.precision(), column_type.scale()), (25, 8));
     }
 }
@@ -2378,7 +2378,7 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
         let parsed = parse_query(sql);
         let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
         let column_type = query.projection[0].expression.expression_type().unwrap();
-        assert!(column_type.id() == LogicalTypeId::Double && column_type.nullable);
+        assert!(column_type.id() == LogicalTypeId::F64 && column_type.nullable);
     }
     for sql in [
         &b"SELECT STDDEV(DISTINCT absent) FROM db.tab"[..],

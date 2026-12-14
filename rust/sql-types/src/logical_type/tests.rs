@@ -158,51 +158,46 @@ fn precision_scale_and_sign_survive_round_trips() {
         logical_type,
         LogicalType::declare_decimal(38, 9).unwrap()
     );
-    for (width, signed, unsigned) in [
-        (FloatingWidth::Single, Id::Float, Id::UnsignedFloat),
-        (FloatingWidth::Double, Id::Double, Id::UnsignedDouble),
+    for (signed, unsigned, physical) in [
+        (Id::F32, Id::UnsignedF32, PhysicalType::F32),
+        (Id::F64, Id::UnsignedF64, PhysicalType::F64),
     ] {
-        let computed = FloatingType::computed(width, Some(2));
-        let fixed = FloatingType::declare(width, false, 8, Some(2)).unwrap();
-        for (declaration, id) in [
-            (computed, signed),
-            (fixed, signed),
-            (
-                FloatingType::declare(width, true, 8, Some(2)).unwrap(),
-                unsigned,
-            ),
-        ] {
-            let logical_type = LogicalType::floating(declaration);
-            assert_eq!(logical_type.id(), id);
-            assert_eq!(logical_type.as_floating(), Some(declaration));
-            assert_eq!(
-                logical_type.physical_type(),
-                match width {
-                    FloatingWidth::Single => PhysicalType::F32,
-                    FloatingWidth::Double => PhysicalType::F64,
-                }
-            );
+        for id in [signed, unsigned] {
+            let computed = LogicalType::computed_floating(id, Some(2)).unwrap();
+            let fixed = LogicalType::declare_floating(id, 8, Some(2)).unwrap();
+            assert_ne!(computed, fixed);
+            assert_eq!(computed.floating_fixed_digits(), None);
+            assert_eq!(fixed.floating_fixed_digits(), Some(8));
+            for t in [computed, fixed] {
+                assert_eq!(t.id(), id);
+                assert_eq!(t.physical_type(), physical);
+                assert_eq!(t.floating_scale(), Some(2));
+            }
         }
-        assert_ne!(
-            LogicalType::floating(computed),
-            LogicalType::floating(fixed)
-        );
     }
-    let fsp = FractionalSecondsPrecision::new(6).unwrap();
+    for (n, id) in [(24, Id::F32),(25, Id::F64),(53, Id::F64)] {
+        assert_eq!(LogicalType::declare_floating(Id::F32,n,None).unwrap().id(),id);
+        assert_eq!(LogicalType::declare_floating(Id::UnsignedF32,n,None).unwrap().id(),Id::UnsignedF32);
+    }
+    assert!(LogicalType::declare_floating(Id::F32,54,None).is_err());
+    for (p, s) in [(0,0),(256,0),(32,31),(5,6)] {
+        assert!(LogicalType::declare_floating(Id::F64,p,Some(s)).is_err());
+    }
+    let fsp = crate::LogicalType::check_fractional_seconds(6).unwrap();
     for (temporal, id, layout) in [
-        (TemporalType::Time(fsp), Id::Time, PhysicalType::I64),
+        (crate::LogicalType::time(u64::from(fsp)).unwrap(), Id::Time, PhysicalType::I64),
         (
-            TemporalType::Timestamp(fsp),
+            crate::LogicalType::timestamp(u64::from(fsp)).unwrap(),
             Id::Timestamp,
             PhysicalType::I64,
         ),
-        (TemporalType::DateTime(fsp), Id::DateTime, PhysicalType::I64),
-        (TemporalType::Date, Id::Date, PhysicalType::I32),
-        (TemporalType::Year, Id::Year, PhysicalType::U16),
+        (crate::LogicalType::datetime(u64::from(fsp)).unwrap(), Id::DateTime, PhysicalType::I64),
+        (crate::LogicalType::DATE, Id::Date, PhysicalType::I32),
+        (crate::LogicalType::YEAR, Id::Year, PhysicalType::U16),
     ] {
-        let logical_type = LogicalType::temporal(temporal);
+        let logical_type = temporal;
         assert_eq!(logical_type.id(), id);
-        assert_eq!(logical_type.as_temporal(), Some(temporal));
+        assert_eq!(logical_type.fractional_seconds_precision(), (!matches!(id, Id::Date | Id::Year)).then_some(6));
         assert_eq!(logical_type.physical_type(), layout);
     }
 }

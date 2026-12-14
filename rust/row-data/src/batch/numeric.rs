@@ -184,11 +184,11 @@ numeric_columns! {
     }
     Float32(f32, Float32Array) {
         ScalarView::Float32(x, _) => x,
-        |x, t| ScalarView::Float32(x, t.as_floating().unwrap())
+        |x, t| ScalarView::Float32(x, crate::value::FloatFormat::from_type(t))
     }
     Float64(f64, Float64Array) {
         ScalarView::Float64(x, _) => x,
-        |x, t| ScalarView::Float64(x, t.as_floating().unwrap())
+        |x, t| ScalarView::Float64(x, crate::value::FloatFormat::from_type(t))
     }
     Bit(u64, UInt64Array) {
         ScalarView::Bit(x, _) => x,
@@ -204,23 +204,23 @@ numeric_columns! {
     }
     Year(u16, UInt16Array) {
         ScalarView::Temporal(Temporal::Year(x), _) => x,
-        |x, t| ScalarView::Temporal(Temporal::Year(x), t.as_temporal().unwrap())
+        |x, t| ScalarView::Temporal(Temporal::Year(x), t.fractional_seconds_precision().unwrap_or(0))
     }
     Time(i64, Int64Array) {
         ScalarView::Temporal(Temporal::Time(x), _) => x,
-        |x, t| ScalarView::Temporal(Temporal::Time(x), t.as_temporal().unwrap())
+        |x, t| ScalarView::Temporal(Temporal::Time(x), t.fractional_seconds_precision().unwrap_or(0))
     }
     Date(i32, Int32Array) {
         ScalarView::Temporal(Temporal::Date(x), _) if x != Some(i32::MIN) => x.unwrap_or(i32::MIN),
-        |x, t| ScalarView::Temporal(Temporal::Date((x != i32::MIN).then_some(x)), t.as_temporal().unwrap())
+        |x, t| ScalarView::Temporal(Temporal::Date((x != i32::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
     }
     DateTime(i64, Int64Array) {
         ScalarView::Temporal(Temporal::DateTime(x), _) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarView::Temporal(Temporal::DateTime((x != i64::MIN).then_some(x)), t.as_temporal().unwrap())
+        |x, t| ScalarView::Temporal(Temporal::DateTime((x != i64::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
     }
     Timestamp(i64, Int64Array) {
         ScalarView::Temporal(Temporal::Timestamp(x), _) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarView::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)), t.as_temporal().unwrap())
+        |x, t| ScalarView::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
     }
     ;
     I32(i32, Decimal32Type, |value: &Decimal| i32::try_from(value.coefficient()).ok())

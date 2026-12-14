@@ -147,7 +147,7 @@ impl Vector {
             ColumnData::Constant(value) => value.view(),
             ColumnData::Calendar(values) => values[i]
                 .map_or(ScalarView::Null(&self.logical_type), |v| {
-                    ScalarView::Temporal(v, self.logical_type.as_temporal().unwrap())
+                    ScalarView::Temporal(v, self.logical_type.fractional_seconds_precision().unwrap_or(0))
                 }),
             ColumnData::Decimal(values) => {
                 values[i]

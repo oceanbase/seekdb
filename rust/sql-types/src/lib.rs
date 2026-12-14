@@ -34,115 +34,11 @@ pub use logical_type::{LogicalType, LogicalTypeId};
 pub use physical_types::PhysicalType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FloatingWidth {
-    Single,
-    Double,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FloatingType {
-    pub width: FloatingWidth,
-    pub unsigned: bool,
-    accuracy: FloatingAccuracy,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FloatingAccuracy {
-    Unscaled,
-    Fixed { digits: u8, scale: u8 },
-    Expression { scale: u8 },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingDeclarationError {
     BinaryPrecision,
     DisplayWidth,
     ScaleTooLarge,
     ScaleExceedsPrecision,
-}
-
-impl FloatingType {
-    pub const MAX_SCALE: u8 = 30;
-    pub const SINGLE: Self = Self::unscaled(FloatingWidth::Single, false);
-    pub const DOUBLE: Self = Self::unscaled(FloatingWidth::Double, false);
-
-    pub const fn unscaled(width: FloatingWidth, unsigned: bool) -> Self {
-        Self { width, unsigned, accuracy: FloatingAccuracy::Unscaled }
-    }
-
-    pub fn declare(
-        width: FloatingWidth,
-        unsigned: bool,
-        precision: u64,
-        scale: Option<u64>,
-    ) -> Result<Self, FloatingDeclarationError> {
-        use FloatingDeclarationError::*;
-        if let Some(scale) = scale {
-            if scale > u64::from(Self::MAX_SCALE) {
-                return Err(ScaleTooLarge);
-            }
-            if precision > u64::from(u8::MAX) || precision == 0 && scale == 0 {
-                return Err(DisplayWidth);
-            }
-            if precision < scale {
-                return Err(ScaleExceedsPrecision);
-            }
-            return Ok(Self {
-                width,
-                unsigned,
-                accuracy: FloatingAccuracy::Fixed { digits: precision as u8, scale: scale as u8 },
-            });
-        }
-        if precision > 53 {
-            return Err(BinaryPrecision);
-        }
-        let width = if !unsigned && precision > 24 { FloatingWidth::Double } else { width };
-        Ok(Self::unscaled(width, unsigned))
-    }
-
-    pub fn computed(width: FloatingWidth, scale: Option<u8>) -> Self {
-        let accuracy = scale.filter(|&scale| scale <= Self::MAX_SCALE)
-            .map_or(FloatingAccuracy::Unscaled, |scale| FloatingAccuracy::Expression { scale });
-        Self { width, unsigned: false, accuracy }
-    }
-
-    pub const fn scale(self) -> Option<u8> {
-        match self.accuracy {
-            FloatingAccuracy::Unscaled => None,
-            FloatingAccuracy::Fixed { scale, .. } | FloatingAccuracy::Expression { scale } => Some(scale),
-        }
-    }
-
-    pub const fn fixed_digits(self) -> Option<(u8, u8)> {
-        match self.accuracy {
-            FloatingAccuracy::Fixed { digits, scale } => Some((digits, scale)),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct FractionalSecondsPrecision(u8);
-
-impl FractionalSecondsPrecision {
-    pub const MAX: u8 = 6;
-
-    pub fn new(digits: u64) -> Option<Self> {
-        (digits <= u64::from(Self::MAX)).then_some(Self(digits as u8))
-    }
-
-    pub const fn digits(self) -> u8 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TemporalType {
-    Date,
-    DateTime(FractionalSecondsPrecision),
-    Time(FractionalSecondsPrecision),
-    Timestamp(FractionalSecondsPrecision),
-    Year,
 }
 
 /// The input to temporal declaration validation before precision has been checked.
@@ -155,61 +51,13 @@ pub enum TemporalDeclaration {
 }
 
 impl TemporalDeclaration {
-    pub fn bind(self) -> Result<TemporalType, u64> {
-        let (precision, make): (u64, fn(FractionalSecondsPrecision) -> TemporalType) = match self {
-            Self::Date => return Ok(TemporalType::Date),
-            Self::Year => return Ok(TemporalType::Year),
-            Self::DateTime(precision) => (precision, TemporalType::DateTime),
-            Self::Time(precision) => (precision, TemporalType::Time),
-            Self::Timestamp(precision) => (precision, TemporalType::Timestamp),
-        };
-        FractionalSecondsPrecision::new(precision).map(make).ok_or(precision)
-    }
-}
-
-impl TemporalType {
-    pub fn same_kind(self, other: Self) -> bool {
-        std::mem::discriminant(&self) == std::mem::discriminant(&other)
-    }
-
-    pub fn converts_from_without_context(self, source: Self) -> bool {
-        use TemporalType::*;
-        self.same_kind(source)
-            || matches!((source, self), (Date, DateTime(_) | Time(_)) | (DateTime(_), Date | Time(_)))
-    }
-
-    pub fn converts_using_time_zone(self, source: Self) -> bool {
-        use TemporalType::*;
-        matches!((source, self), (Timestamp(_), Date | DateTime(_) | Time(_)) | (Date | DateTime(_), Timestamp(_)))
-    }
-
-    pub fn converts_using_statement_date(self, source: Self) -> bool {
-        matches!((source, self), (Self::Time(_), Self::Date | Self::DateTime(_) | Self::Timestamp(_)))
-    }
-
-    pub fn common_choice_type(self, other: Self) -> Option<Self> {
-        use TemporalType::*;
-        Some(match (self, other) {
-            (Date, Date) => Date,
-            (Year, Year) => Year,
-            (DateTime(left), DateTime(right)) => DateTime(left.max(right)),
-            (Time(left), Time(right)) => Time(left.max(right)),
-            (Timestamp(left), Timestamp(right)) => Timestamp(left.max(right)),
-            (Date, DateTime(precision) | Timestamp(precision))
-            | (DateTime(precision) | Timestamp(precision), Date) => DateTime(precision),
-            (DateTime(left), Timestamp(right)) | (Timestamp(right), DateTime(left)) => {
-                DateTime(left.max(right))
-            }
-            _ => return None,
-        })
-    }
-
-    pub const fn fractional_seconds(self) -> Option<FractionalSecondsPrecision> {
+    pub fn bind(self) -> Result<LogicalType, u64> {
         match self {
-            Self::Date | Self::Year => None,
-            Self::DateTime(precision) | Self::Time(precision) | Self::Timestamp(precision) => {
-                Some(precision)
-            }
+            Self::Date => Ok(LogicalType::DATE),
+            Self::Year => Ok(LogicalType::YEAR),
+            Self::DateTime(p) => LogicalType::datetime(p).ok_or(p),
+            Self::Time(p) => LogicalType::time(p).ok_or(p),
+            Self::Timestamp(p) => LogicalType::timestamp(p).ok_or(p),
         }
     }
 }

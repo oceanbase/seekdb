@@ -16,9 +16,7 @@
 
 pub use crate::LogicalTypeId;
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
-    FractionalSecondsPrecision,
-    LobKind, LogicalType, TemporalType, TextCollation, TextLobType, TextType,
+    BinaryStringType, CharacterType, CollationCoercibility, LobKind, LogicalType, TextCollation, TextLobType, TextType,
 };
 
 /// Catalog marker for opaque bytes and values without a text collation.
@@ -86,10 +84,10 @@ impl ExpressionType {
     pub fn scale(&self) -> i16 {
         if let Some(decimal) = self.logical_type.decimal_parts() {
             i16::from(decimal.1)
-        } else if let Some(temporal) = self.logical_type.as_temporal() {
-            temporal.fractional_seconds().map_or(0, |p| i16::from(p.digits()))
-        } else if let Some(floating) = self.logical_type.as_floating() {
-            floating.scale().map_or(-1, i16::from)
+        } else if self.logical_type.is_temporal() {
+            i16::from(self.logical_type.fractional_seconds_precision().unwrap_or(0))
+        } else if self.logical_type.is_floating() {
+            self.logical_type.floating_scale().map_or(-1, i16::from)
         } else if let Some(bit) = self.logical_type.bit_width() {
             i16::from(bit)
         } else if self.logical_type.is_integer() {
@@ -144,15 +142,8 @@ impl ExpressionType {
                     Self::new(decimal, nullable).with_display(-1, i32::from(precision)),
                 );
             }
-            Float | UnsignedFloat | Double | UnsignedDouble => {
-                let width = if matches!(id, Float | UnsignedFloat) {
-                    FloatingWidth::Single
-                } else {
-                    FloatingWidth::Double
-                };
-                let mut floating = FloatingType::computed(width, scale.try_into().ok());
-                floating.unsigned = matches!(id, UnsignedFloat | UnsignedDouble);
-                LogicalType::floating(floating)
+            F32 | UnsignedF32 | F64 | UnsignedF64 => {
+                LogicalType::computed_floating(id, scale.try_into().ok())?
             }
             _ => return Some(Self::integer(id.integer_id()?, precision, nullable)),
         };
@@ -161,16 +152,15 @@ impl ExpressionType {
 
     pub fn temporal(id: LogicalTypeId, scale: i16, nullable: bool) -> Option<Self> {
         use LogicalTypeId::*;
-        let fraction = || FractionalSecondsPrecision::new(scale.try_into().ok()?);
         let temporal = match id {
-            Date => TemporalType::Date,
-            DateTime => TemporalType::DateTime(fraction()?),
-            Timestamp => TemporalType::Timestamp(fraction()?),
-            Time => TemporalType::Time(fraction()?),
-            Year => TemporalType::Year,
+            Date => LogicalType::DATE,
+            DateTime => LogicalType::datetime(scale.try_into().ok()?)?,
+            Timestamp => LogicalType::timestamp(scale.try_into().ok()?)?,
+            Time => LogicalType::time(scale.try_into().ok()?)?,
+            Year => LogicalType::YEAR,
             _ => return None,
         };
-        Some(Self::new(LogicalType::temporal(temporal), nullable))
+        Some(Self::new(temporal, nullable))
     }
 
     pub fn string(id: LogicalTypeId, length: i32, collation: u16, nullable: bool) -> Option<Self> {

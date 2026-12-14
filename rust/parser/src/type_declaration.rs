@@ -23,7 +23,7 @@ use sql_types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
 use sql_types::declaration::{
     FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput,
 };
-use sql_types::{FloatingWidth, };
+
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
@@ -74,8 +74,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => FloatingWidth::Single,
-            TypeName::Double => FloatingWidth::Double,
+            TypeName::Float => sql_types::LogicalTypeId::F32,
+            TypeName::Double => sql_types::LogicalTypeId::F64,
             _ => return Ok(None),
         };
         let mut precision = self.precision;
@@ -212,8 +212,7 @@ mod tests {
         ParseMode, SqlMode, StackBounds,
     };
     use sql_types::{
-        declaration::TemporalDeclarationError, FractionalSecondsPrecision, TemporalType,
-    };
+        declaration::TemporalDeclarationError, };
 
     fn parse_declaration(source: &[u8]) -> crate::Parsed {
         parse(
@@ -257,24 +256,24 @@ mod tests {
 
     #[test]
     fn stored_sql_temporal_declarations_bind_logical_type_and_precision() {
-        let precision = |digits| FractionalSecondsPrecision::new(digits).unwrap();
+        let precision = |digits| sql_types::LogicalType::check_fractional_seconds(digits).unwrap();
         for (declaration, expected) in [
-            ("DATE", Ok(Some(TemporalType::Date))),
-            ("YEAR(2)", Ok(Some(TemporalType::Year))),
+            ("DATE", Ok(Some(sql_types::LogicalType::DATE))),
+            ("YEAR(2)", Ok(Some(sql_types::LogicalType::YEAR))),
             (
                 "YEAR(18446744073709551616)",
                 Err(TemporalDeclarationError::InvalidParameter(
                     IntegerDeclarationError::InvalidParameter(b"18446744073709551616"),
                 )),
             ),
-            ("TIME", Ok(Some(TemporalType::Time(precision(0))))),
+            ("TIME", Ok(Some(sql_types::LogicalType::time(u64::from(precision(0))).unwrap()))),
             (
                 "DATETIME(6)",
-                Ok(Some(TemporalType::DateTime(precision(6)))),
+                Ok(Some(sql_types::LogicalType::datetime(u64::from(precision(6))).unwrap())),
             ),
             (
                 "TIMESTAMP(3)",
-                Ok(Some(TemporalType::Timestamp(precision(3)))),
+                Ok(Some(sql_types::LogicalType::timestamp(u64::from(precision(3))).unwrap())),
             ),
             (
                 "TIME(7)",

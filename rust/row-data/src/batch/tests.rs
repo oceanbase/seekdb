@@ -127,7 +127,7 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
 #[test]
 fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
     use crate::{ColumnDesc, RowLayout};
-    use sql_types::{FloatingType, FloatingWidth};
+
 
     let field = |logical_type| {
         RowLayout::new(vec![ColumnDesc {
@@ -145,8 +145,8 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
             Some("24"),
         ),
         (LogicalType::U32, DataType::UInt32, None),
-        (LogicalType::FLOAT, DataType::Float32, None),
-        (LogicalType::DOUBLE, DataType::Float64, None),
+        (LogicalType::F32, DataType::Float32, None),
+        (LogicalType::F64, DataType::Float64, None),
     ] {
         let schema = field(logical_type).unwrap();
         let column = schema.field(0);
@@ -160,11 +160,11 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
         );
     }
     for floating_type in [
-        FloatingType::computed(FloatingWidth::Double, Some(2)),
-        FloatingType::declare(FloatingWidth::Single, false, 8, Some(2)).unwrap(),
-        FloatingType::unscaled(FloatingWidth::Single, true),
+        LogicalType::computed_floating(sql_types::LogicalTypeId::F64, Some(2)).unwrap(),
+        LogicalType::declare_floating(sql_types::LogicalTypeId::F32, 8, Some(2)).unwrap(),
+        LogicalType::UNSIGNED_F32,
     ] {
-        assert!(field(LogicalType::floating(floating_type)).is_err());
+        assert!(field(floating_type).is_err());
     }
 }
 
@@ -349,13 +349,13 @@ fn unsigned_and_floating_kernels_share_native_buffers_and_write_validity() {
 #[test]
 fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
     use crate::Temporal::*;
-    use sql_types::{FractionalSecondsPrecision, TemporalType};
-    let precision = FractionalSecondsPrecision::new(6).unwrap();
+
+    let precision = sql_types::LogicalType::check_fractional_seconds(6).unwrap();
     let types = [
         LogicalType::DATE,
-        LogicalType::temporal(TemporalType::DateTime(precision)),
-        LogicalType::temporal(TemporalType::Timestamp(precision)),
-        LogicalType::temporal(TemporalType::Time(precision)),
+        sql_types::LogicalType::datetime(u64::from(precision)).unwrap(),
+        sql_types::LogicalType::timestamp(u64::from(precision)).unwrap(),
+        sql_types::LogicalType::time(u64::from(precision)).unwrap(),
         LogicalType::YEAR,
     ];
     let mut writer = ColumnarBatchWriter::with_types(4, types.iter().map(Some));

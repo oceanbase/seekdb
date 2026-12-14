@@ -140,8 +140,8 @@ impl RowLayout {
                     U16 => DataType::UInt16,
                     U24 | U32 => DataType::UInt32,
                     U64 => DataType::UInt64,
-                    Float if desc.logical_type == LogicalType::FLOAT => DataType::Float32,
-                    Double if desc.logical_type == LogicalType::DOUBLE => DataType::Float64,
+                    F32 if desc.logical_type == LogicalType::F32 => DataType::Float32,
+                    F64 if desc.logical_type == LogicalType::F64 => DataType::Float64,
                     Binary | Varbinary if let Some(b) = desc.logical_type.as_binary() => {
                         let kind = if desc.logical_type.id() == Binary {
                             "BINARY"
@@ -432,8 +432,8 @@ impl Vector {
             DataType::UInt32 if medium => LogicalType::U24,
             DataType::UInt32 => LogicalType::U32,
             DataType::UInt64 => LogicalType::U64,
-            DataType::Float32 => LogicalType::FLOAT,
-            DataType::Float64 => LogicalType::DOUBLE,
+            DataType::Float32 => LogicalType::F32,
+            DataType::Float64 => LogicalType::F64,
             DataType::Binary => {
                 let metadata = field.metadata();
                 let max_bytes = metadata

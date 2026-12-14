@@ -84,7 +84,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (LogicalTypeId::Double, -1, -1)
+                (LogicalTypeId::F64, -1, -1)
             }
             _ if matches!(
                 operator,
@@ -95,7 +95,7 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (LogicalTypeId::Double, -1, -1),
+            _ => (LogicalTypeId::F64, -1, -1),
         };
         let result_column_type = ExpressionType::number(scalar, precision, scale, nullable)?;
         Some(BoundExpr::Arithmetic(Box::new(Self {
@@ -197,7 +197,7 @@ impl ArithmeticOperand {
             });
         let floating = matches!(
             operand_type.id(),
-            LogicalTypeId::Float | LogicalTypeId::Double | LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble
+            LogicalTypeId::F32 | LogicalTypeId::F64 | LogicalTypeId::UnsignedF32 | LogicalTypeId::UnsignedF64
         );
         if exact.is_some() || floating || operand_type.id() == LogicalTypeId::Varbinary
             || (matches!(

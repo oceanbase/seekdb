@@ -344,8 +344,8 @@ impl VectorWriter {
 
     numeric_output!(i64_output, i64, Signed, I64);
     numeric_output!(u64_output, u64, Unsigned, U64);
-    numeric_output!(f32_output, f32, Float32, FLOAT);
-    numeric_output!(f64_output, f64, Float64, DOUBLE);
+    numeric_output!(f32_output, f32, Float32, F32);
+    numeric_output!(f64_output, f64, Float64, F64);
 
     fn finish(self) -> Result<Vector, Error> {
         if self.written() != self.rows {

@@ -16,7 +16,7 @@
 
 use crate::{
     BinaryStringType, CharacterType, EnumSetKind, EnumSetType,
-    FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision, LobKind, TemporalType, TextLobType, TextType,
+    FloatingDeclarationError, LobKind, TextLobType, TextType,
 };
 
 /// SQL identity, independent of a plan's type table and of the execution layout.
@@ -37,10 +37,10 @@ pub enum LogicalTypeId {
     U64,
     Bit,
     Decimal,
-    Float,
-    Double,
-    UnsignedFloat,
-    UnsignedDouble,
+    F32,
+    F64,
+    UnsignedF32,
+    UnsignedF64,
     Date,
     DateTime,
     Time,
@@ -74,7 +74,7 @@ impl LogicalTypeId {
 
     pub const fn is_numeric(self) -> bool {
         self.integer_id().is_some()
-            || matches!(self, Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble | Id::Decimal)
+            || matches!(self, Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64 | Id::Decimal)
     }
 
     pub const fn is_signed_integer(self) -> bool {
@@ -133,8 +133,9 @@ enum LogicalTypeInfo {
     None,
     Bit { width: u8 },
     Decimal { precision: u8, scale: u8 },
-    Floating(FloatingAccuracy),
-    Fraction(FractionalSecondsPrecision),
+    FloatingFixed { digits: u8, scale: u8 },
+    FloatingExpression { scale: u8 },
+    FractionalSeconds { precision: u8 },
     Character(CharacterType),
     Binary(BinaryStringType),
     Text(TextType),
@@ -180,8 +181,8 @@ impl LogicalType {
     pub const U24: Self = builtin!(U24);
     pub const U32: Self = builtin!(U32);
     pub const U64: Self = builtin!(U64);
-    pub const FLOAT: Self = builtin!(Float);
-    pub const DOUBLE: Self = builtin!(Double);
+    pub const F32: Self = builtin!(F32);
+    pub const F64: Self = builtin!(F64);
     pub const DATE: Self = builtin!(Date);
     pub const YEAR: Self = builtin!(Year);
     pub const JSON: Self = builtin!(Json);
@@ -215,8 +216,8 @@ impl LogicalType {
             I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
             U8 | U16 | U24 | U32
             | U64 | Bit => PhysicalType::U64,
-            Float | UnsignedFloat => PhysicalType::F32,
-            Double | UnsignedDouble => PhysicalType::F64,
+            F32 | UnsignedF32 => PhysicalType::F32,
+            F64 | UnsignedF64 => PhysicalType::F64,
             Decimal => Self::decimal_physical_type(self.decimal_precision().expect("DECIMAL has a declaration")),
             // Native date offsets count days, times and timestamps use microseconds.
             Date => PhysicalType::I32,
@@ -236,7 +237,7 @@ impl LogicalType {
     pub const fn is_floating(&self) -> bool {
         matches!(
             self.id(),
-            Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble
+            Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64
         )
     }
 
@@ -363,65 +364,85 @@ impl LogicalType {
         self.decimal_parts().map(|(_, scale)| scale)
     }
 
-    pub fn floating(floating_type: FloatingType) -> Self {
-        let id = match (floating_type.width, floating_type.unsigned) {
-            (FloatingWidth::Single, false) => Id::Float,
-            (FloatingWidth::Single, true) => Id::UnsignedFloat,
-            (FloatingWidth::Double, false) => Id::Double,
-            (FloatingWidth::Double, true) => Id::UnsignedDouble,
-        };
-        match (id, floating_type.accuracy) {
-            (Id::Float, FloatingAccuracy::Unscaled) => Self::FLOAT,
-            (Id::Double, FloatingAccuracy::Unscaled) => Self::DOUBLE,
-            (Id::UnsignedFloat, FloatingAccuracy::Unscaled) => builtin!(UnsignedFloat),
-            (Id::UnsignedDouble, FloatingAccuracy::Unscaled) => builtin!(UnsignedDouble),
-            (_, accuracy) => Self::with_info(id, LogicalTypeInfo::Floating(accuracy)),
+    pub const UNSIGNED_F32: Self = builtin!(UnsignedF32);
+    pub const UNSIGNED_F64: Self = builtin!(UnsignedF64);
+    pub const MAX_FLOATING_SCALE: u8 = 30;
+    pub const MAX_FRACTIONAL_SECONDS: u8 = 6;
+
+    fn unscaled_float(id: Id) -> Option<Self> {
+        Some(match id {
+            Id::F32 => Self::F32,
+            Id::F64 => Self::F64,
+            Id::UnsignedF32 => Self::UNSIGNED_F32,
+            Id::UnsignedF64 => Self::UNSIGNED_F64,
+            _ => return None,
+        })
+    }
+
+    pub fn declare_floating(id: Id, precision: u64, scale: Option<u64>) -> Result<Self, FloatingDeclarationError> {
+        use FloatingDeclarationError::*;
+        let unscaled = Self::unscaled_float(id).ok_or(BinaryPrecision)?;
+        if let Some(scale) = scale {
+            if scale > u64::from(Self::MAX_FLOATING_SCALE) { return Err(ScaleTooLarge); }
+            if precision > u64::from(u8::MAX) || precision == 0 && scale == 0 { return Err(DisplayWidth); }
+            if precision < scale { return Err(ScaleExceedsPrecision); }
+            return Ok(Self::with_info(id, LogicalTypeInfo::FloatingFixed { digits: precision as u8, scale: scale as u8 }));
+        }
+        if precision > 53 { return Err(BinaryPrecision); }
+        Ok(if id == Id::F32 && precision > 24 { Self::F64 } else { unscaled })
+    }
+
+    pub fn computed_floating(id: Id, scale: Option<u8>) -> Option<Self> {
+        let unscaled = Self::unscaled_float(id)?;
+        Some(if let Some(scale) = scale.filter(|&s| s <= Self::MAX_FLOATING_SCALE) {
+            Self::with_info(id, LogicalTypeInfo::FloatingExpression { scale })
+        } else { unscaled })
+    }
+
+    pub const fn floating_scale(&self) -> Option<u8> {
+        match self.definition.get().info {
+            LogicalTypeInfo::FloatingFixed { scale, .. } | LogicalTypeInfo::FloatingExpression { scale } => Some(scale),
+            _ => None,
         }
     }
 
-    pub const fn as_floating(&self) -> Option<FloatingType> {
-        let accuracy = match self.definition.get().info {
-            LogicalTypeInfo::None => FloatingAccuracy::Unscaled,
-            LogicalTypeInfo::Floating(accuracy) => accuracy,
-            _ => return None,
-        };
-        let (width, unsigned) = match self.id() {
-            Id::Float => (FloatingWidth::Single, false),
-            Id::UnsignedFloat => (FloatingWidth::Single, true),
-            Id::Double => (FloatingWidth::Double, false),
-            Id::UnsignedDouble => (FloatingWidth::Double, true),
-            _ => return None,
-        };
-        Some(FloatingType {
-            width,
-            unsigned,
-            accuracy,
-        })
-    }
-
-    pub fn temporal(temporal_type: TemporalType) -> Self {
-        match temporal_type {
-            TemporalType::Date => Self::DATE,
-            TemporalType::Year => Self::YEAR,
-            TemporalType::DateTime(p) => {
-                Self::with_info(Id::DateTime, LogicalTypeInfo::Fraction(p))
-            }
-            TemporalType::Time(p) => Self::with_info(Id::Time, LogicalTypeInfo::Fraction(p)),
-            TemporalType::Timestamp(p) => {
-                Self::with_info(Id::Timestamp, LogicalTypeInfo::Fraction(p))
-            }
+    pub const fn floating_fixed_digits(&self) -> Option<u8> {
+        match self.definition.get().info {
+            LogicalTypeInfo::FloatingFixed { digits, .. } => Some(digits),
+            _ => None,
         }
     }
 
-    pub const fn as_temporal(&self) -> Option<TemporalType> {
-        Some(match (self.id(), &self.definition.get().info) {
-            (Id::Date, _) => TemporalType::Date,
-            (Id::Year, _) => TemporalType::Year,
-            (Id::DateTime, LogicalTypeInfo::Fraction(p)) => TemporalType::DateTime(*p),
-            (Id::Time, LogicalTypeInfo::Fraction(p)) => TemporalType::Time(*p),
-            (Id::Timestamp, LogicalTypeInfo::Fraction(p)) => TemporalType::Timestamp(*p),
-            _ => return None,
-        })
+    pub fn check_fractional_seconds(digits: u64) -> Option<u8> {
+        (digits <= u64::from(Self::MAX_FRACTIONAL_SECONDS)).then_some(digits as u8)
+    }
+
+    fn fractional(id: Id, digits: u64) -> Option<Self> {
+        let precision = Self::check_fractional_seconds(digits)?;
+        Some(Self::with_info(id, LogicalTypeInfo::FractionalSeconds { precision }))
+    }
+
+    pub fn datetime(digits: u64) -> Option<Self> { Self::fractional(Id::DateTime, digits) }
+    pub fn timestamp(digits: u64) -> Option<Self> { Self::fractional(Id::Timestamp, digits) }
+    pub fn time(digits: u64) -> Option<Self> { Self::fractional(Id::Time, digits) }
+
+    pub const fn fractional_seconds_precision(&self) -> Option<u8> {
+        match self.definition.get().info {
+            LogicalTypeInfo::FractionalSeconds { precision } => Some(precision),
+            _ => None,
+        }
+    }
+
+    pub fn common_temporal_type(&self, other: &Self) -> Option<Self> {
+        use LogicalTypeId::*;
+        let precision = self.fractional_seconds_precision().max(other.fractional_seconds_precision()).unwrap_or(0);
+        match (self.id(), other.id()) {
+            (Date, Date) | (Year, Year) => Some(self.clone()),
+            (Time, Time) => Self::time(precision.into()),
+            (Timestamp, Timestamp) => Self::timestamp(precision.into()),
+            (Date | DateTime | Timestamp, Date | DateTime | Timestamp) => Self::datetime(precision.into()),
+            _ => None,
+        }
     }
 
     pub fn char(character_type: CharacterType) -> Self {

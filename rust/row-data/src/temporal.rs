@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{FractionalSecondsPrecision, TemporalType};
+use sql_types::{LogicalType, LogicalTypeId};
 use std::cmp::Ordering;
 
 use crate::{Error, OverflowPolicy};
@@ -81,23 +81,34 @@ const DAYS_BEFORE_EPOCH: i64 = 719_527;
 const MAX_TIME_MICROSECONDS: i64 = (838 * 3600 + 59 * 60 + 59) * MICROS_PER_SECOND;
 
 impl Temporal {
+    pub const fn id(self) -> LogicalTypeId {
+        match self {
+            Self::Date(_) | Self::CalendarDate(_) => LogicalTypeId::Date,
+            Self::DateTime(_) | Self::CalendarDateTime(_) => LogicalTypeId::DateTime,
+            Self::Time(_) => LogicalTypeId::Time,
+            Self::Timestamp(_) => LogicalTypeId::Timestamp,
+            Self::Year(_) => LogicalTypeId::Year,
+        }
+    }
+
     /// Parse canonical DATE, DATETIME and TIME literals. The full SQL conversion
     /// rules, including invalid-date modes, can be handled by the caller.
     pub fn parse_canonical_literal(
         text: &[u8],
-        target: TemporalType,
+        target: LogicalTypeId,
+        precision: u8,
         dates: DateRepresentation,
         mode: FractionalSecondsMode,
     ) -> Option<Self> {
         let value = match target {
-            TemporalType::Date => {
+            LogicalTypeId::Date => {
                 let (date, days) = parse_date(text)?;
                 match dates {
                     DateRepresentation::Epoch => Self::Date(Some(i32::try_from(days).ok()?)),
                     DateRepresentation::Calendar => Self::CalendarDate(date),
                 }
             }
-            TemporalType::DateTime(_) => {
+            LogicalTypeId::DateTime => {
                 let (date, clock) = text.split_at_checked(10)?;
                 let (date, days) = parse_date(date)?;
                 let (hour, minute, second, microsecond) = parse_clock(clock.strip_prefix(b" ")?, 2)?;
@@ -112,7 +123,7 @@ impl Temporal {
                     DateRepresentation::Calendar => Self::CalendarDateTime(calendar),
                 }
             }
-            TemporalType::Time(_) => {
+            LogicalTypeId::Time => {
                 let (clock, sign) = text.strip_prefix(b"-").map_or((text, 1), |clock| (clock, -1));
                 let (hour, minute, second, microsecond) = parse_clock(clock, 3)?;
                 let seconds = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
@@ -124,7 +135,7 @@ impl Temporal {
             }
             _ => return None,
         };
-        value.assign(target, mode, dates, TemporalInputs::default(), OverflowPolicy::Error).ok()?
+        value.assign(target, precision, mode, dates, TemporalInputs::default(), OverflowPolicy::Error).ok()?
     }
 
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
@@ -144,56 +155,58 @@ impl Temporal {
 
     pub fn assign(
         self,
-        target: TemporalType,
+        target: LogicalTypeId,
+        precision: u8,
         mode: FractionalSecondsMode,
         dates: DateRepresentation,
         context: TemporalInputs<'_>,
         overflow: OverflowPolicy,
     ) -> Result<Option<Self>, Error> {
+        if precision > LogicalType::MAX_FRACTIONAL_SECONDS { return Err(Error::TypeMismatch); }
         let zone = context.time_zone;
         let value = match (self, target) {
-            (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
-            | (Self::Year(_), TemporalType::Year) => Some(self),
-            (Self::Date(days), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+            (Self::Date(_) | Self::CalendarDate(_), LogicalTypeId::Date)
+            | (Self::Year(_), LogicalTypeId::Year) => Some(self),
+            (Self::Date(days), LogicalTypeId::DateTime | LogicalTypeId::Timestamp) => {
                 let midnight = days
                     .map(|days| i64::from(days).checked_mul(MICROS_PER_DAY).ok_or(Error::TypeMismatch))
                     .transpose()?;
-                if let TemporalType::Timestamp(precision) = target {
+                if let LogicalTypeId::Timestamp = target {
                     local_to_timestamp(midnight, precision, mode, zone, false)?
                 } else {
                     Some(Self::DateTime(midnight))
                 }
             }
-            (Self::CalendarDate(date), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+            (Self::CalendarDate(date), LogicalTypeId::DateTime | LogicalTypeId::Timestamp) => {
                 let midnight = Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() });
-                if matches!(target, TemporalType::Timestamp(_)) {
-                    return midnight.assign(target, mode, dates, context, overflow);
+                if matches!(target, LogicalTypeId::Timestamp) {
+                    return midnight.assign(target, precision, mode, dates, context, overflow);
                 }
                 Some(midnight)
             }
-            (Self::DateTime(value), TemporalType::Date) => Some(Self::Date(
+            (Self::DateTime(value), LogicalTypeId::Date) => Some(Self::Date(
                 value.map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))
                     .transpose().map_err(|_| Error::TypeMismatch)?,
             )),
-            (Self::CalendarDateTime(value), TemporalType::Date) => Some(Self::CalendarDate(value.date)),
-            (Self::Date(_) | Self::CalendarDate(_), TemporalType::Time(_)) => Some(Self::Time(0)),
-            (Self::DateTime(value), TemporalType::Time(precision)) => {
+            (Self::CalendarDateTime(value), LogicalTypeId::Date) => Some(Self::CalendarDate(value.date)),
+            (Self::Date(_) | Self::CalendarDate(_), LogicalTypeId::Time) => Some(Self::Time(0)),
+            (Self::DateTime(value), LogicalTypeId::Time) => {
                 let clock = value.map_or(0, |value| value.rem_euclid(MICROS_PER_DAY));
                 Some(Self::Time(mode.adjust(clock, precision)?))
             }
-            (Self::CalendarDateTime(value), TemporalType::Time(precision)) => {
+            (Self::CalendarDateTime(value), LogicalTypeId::Time) => {
                 Some(Self::Time(mode.adjust(value.microseconds_since_midnight(), precision)?))
             }
-            (Self::DateTime(value), TemporalType::DateTime(precision)) => {
+            (Self::DateTime(value), LogicalTypeId::DateTime) => {
                 adjust_epoch(value, precision, mode, Self::DateTime)?
             }
-            (Self::Timestamp(value), TemporalType::Timestamp(precision)) => {
+            (Self::Timestamp(value), LogicalTypeId::Timestamp) => {
                 adjust_epoch(value, precision, mode, Self::Timestamp)?
             }
-            (Self::Timestamp(value), TemporalType::Date | TemporalType::DateTime(_) | TemporalType::Time(_)) => {
+            (Self::Timestamp(value), LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Time) => {
                 let local = value.map(|value| shift_by_zone(value, zone, true)).transpose()?;
                 let value = match (dates, target) {
-                    (DateRepresentation::Calendar, TemporalType::Date | TemporalType::DateTime(_)) => {
+                    (DateRepresentation::Calendar, LogicalTypeId::Date | LogicalTypeId::DateTime) => {
                         let Some(local) = CalendarDateTime::from_epoch(local) else {
                             return Ok(None);
                         };
@@ -201,12 +214,12 @@ impl Temporal {
                     }
                     _ => Self::DateTime(local),
                 };
-                return value.assign(target, mode, dates, context, overflow);
+                return value.assign(target, precision, mode, dates, context, overflow);
             }
-            (Self::DateTime(value), TemporalType::Timestamp(precision)) => {
+            (Self::DateTime(value), LogicalTypeId::Timestamp) => {
                 local_to_timestamp(value, precision, mode, zone, false)?
             }
-            (Self::CalendarDateTime(value), TemporalType::Timestamp(precision)) => {
+            (Self::CalendarDateTime(value), LogicalTypeId::Timestamp) => {
                 let lenient = matches!(overflow, OverflowPolicy::Clamp);
                 let local = match value.to_epoch() {
                     Err(Error::InvalidTemporal) if lenient => None,
@@ -214,12 +227,12 @@ impl Temporal {
                 };
                 local_to_timestamp(local, precision, mode, zone, lenient)?
             }
-            (Self::CalendarDateTime(value), TemporalType::DateTime(precision)) => {
+            (Self::CalendarDateTime(value), LogicalTypeId::DateTime) => {
                 value.adjust(precision, mode)?.map(Self::CalendarDateTime)
             }
-            (Self::Time(duration), TemporalType::Date | TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+            (Self::Time(duration), LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Timestamp) => {
                 let local = local_datetime_from_time(duration, context)?;
-                if let TemporalType::Timestamp(precision) = target {
+                if let LogicalTypeId::Timestamp = target {
                     let utc = shift_by_zone(local, zone, false).map_err(|error| match error {
                         Error::InvalidTemporal => Error::UnexpectedTimeZoneTransition,
                         error => error,
@@ -235,9 +248,9 @@ impl Temporal {
                         Self::CalendarDateTime(date)
                     }
                 };
-                return value.assign(target, mode, dates, context, overflow);
+                return value.assign(target, precision, mode, dates, context, overflow);
             }
-            (Self::Time(value), TemporalType::Time(precision)) => {
+            (Self::Time(value), LogicalTypeId::Time) => {
                 Some(Self::Time(mode.adjust(value, precision)?))
             }
             _ => return Err(Error::TypeMismatch),
@@ -315,7 +328,7 @@ fn shift_by_zone(
 
 fn local_to_timestamp(
     value: Option<i64>,
-    precision: FractionalSecondsPrecision,
+    precision: u8,
     mode: FractionalSecondsMode,
     zone: Option<&dyn TimestampTimeZone>,
     keep_local_on_gap: bool,
@@ -328,8 +341,8 @@ fn local_to_timestamp(
 }
 
 impl FractionalSecondsMode {
-    fn adjust(self, value: i64, precision: FractionalSecondsPrecision) -> Result<i64, Error> {
-        let unit = 10_i64.pow(u32::from(FractionalSecondsPrecision::MAX - precision.digits()));
+    fn adjust(self, value: i64, precision: u8) -> Result<i64, Error> {
+        let unit = 10_i64.pow(u32::from(sql_types::LogicalType::MAX_FRACTIONAL_SECONDS - precision));
         let adjustment = match self {
             Self::Truncate => -(value % unit),
             Self::Round => {
@@ -343,7 +356,7 @@ impl FractionalSecondsMode {
 
 fn adjust_epoch(
     value: Option<i64>,
-    precision: FractionalSecondsPrecision,
+    precision: u8,
     mode: FractionalSecondsMode,
     temporal: impl FnOnce(Option<i64>) -> Temporal,
 ) -> Result<Option<Temporal>, Error> {
@@ -395,7 +408,7 @@ impl CalendarDateTime {
 
     fn adjust(
         mut self,
-        precision: FractionalSecondsPrecision,
+        precision: u8,
         mode: FractionalSecondsMode,
     ) -> Result<Option<Self>, Error> {
         if self.date.year > 9999 {

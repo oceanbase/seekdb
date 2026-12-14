@@ -73,7 +73,7 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         })?;
         expr.evaluate(&[])
     };
-    let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(6).unwrap()));
+    let time = LogicalType::time(6).unwrap();
     let bit = LogicalType::bit(8).unwrap();
     assert_eq!(absolute(TypedValue::bigint(-3), LogicalType::I32), Ok(TypedValue::bigint(3)));
     assert_eq!(absolute(TypedValue::unsigned(u64::MAX), LogicalType::U64), Ok(TypedValue::unsigned(u64::MAX)));
@@ -98,8 +98,8 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
         let kind = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error).unwrap();
         PhysicalExpr::try_new(kind)?.evaluate(&[])
     };
-    let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(3).unwrap()));
-    assert_eq!(assign(TypedValue::temporal(Temporal::Time(123_600)), time), Ok(TypedValue::temporal(Temporal::Time(124_000))));
+    let time = LogicalType::time(3).unwrap();
+    assert_eq!(assign(TypedValue::temporal(Temporal::Time(123_600)), time), Ok(TypedValue::temporal_at(Temporal::Time(124_000), 3).unwrap()));
     assert_eq!(assign(TypedValue::temporal(Temporal::Year(2026)), LogicalType::YEAR), Ok(TypedValue::temporal(Temporal::Year(2026))));
     let bit = LogicalType::bit(2).unwrap();
     assert_eq!(assign(TypedValue::unsigned(4), bit), Err(Error::ValueTooLong));
@@ -634,16 +634,16 @@ fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
 
 #[test]
 fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
-    let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
+    let target = LogicalType::declare_floating(sql_types::LogicalTypeId::F32, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, &LogicalType::floating(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, &LogicalType::floating(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
-    assert_eq!(program[1].evaluate(&[TypedValue::double(1.125)]), Ok(TypedValue::float(1.12)));
-    assert_eq!(program[1].evaluate(&[TypedValue::double(999.990001)]), Ok(TypedValue::float(999.99)));
+    assert_eq!(program[1].evaluate(&[TypedValue::double(1.125)]), Ok(TypedValue::float(1.12).with_type(&target).unwrap()));
+    assert_eq!(program[1].evaluate(&[TypedValue::double(999.990001)]), Ok(TypedValue::float(999.99).with_type(&target).unwrap()));
     assert_eq!(program[1].evaluate(&[TypedValue::double(1000.0)]), Err(Error::FloatOutOfRange));
-    assert_eq!(program[2].evaluate(&[TypedValue::double(-1000.0)]), Ok(TypedValue::float(-999.99)));
+    assert_eq!(program[2].evaluate(&[TypedValue::double(-1000.0)]), Ok(TypedValue::float(-999.99).with_type(&target).unwrap()));
 }
 
 #[test]

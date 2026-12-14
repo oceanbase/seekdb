@@ -15,7 +15,7 @@
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
 use crate::{
-    BinaryStringType, CharacterType, FloatingDeclarationError, FloatingType, FloatingWidth,
+    BinaryStringType, CharacterType, FloatingDeclarationError, LogicalType, LogicalTypeId,
 };
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
@@ -61,30 +61,32 @@ impl IntegerDeclarationInput {
 
 #[derive(Clone, Copy)]
 pub struct FloatingDeclaration {
-    pub width: FloatingWidth,
-    pub unsigned: bool,
+    pub id: LogicalTypeId,
     pub precision: u64,
     pub scale: Option<u64>,
 }
 
 impl FloatingDeclaration {
     pub fn new(
-        width: FloatingWidth,
+        id: LogicalTypeId,
         unsigned: bool,
         zerofill: bool,
         precision: u64,
         scale: Option<u64>,
     ) -> Self {
         Self {
-            width,
-            unsigned: unsigned || zerofill,
+            id: match (id, unsigned || zerofill) {
+                (LogicalTypeId::F32, true) => LogicalTypeId::UnsignedF32,
+                (LogicalTypeId::F64, true) => LogicalTypeId::UnsignedF64,
+                _ => id,
+            },
             precision,
             scale,
         }
     }
 
-    pub fn bind(self) -> Result<FloatingType, FloatingDeclarationError> {
-        FloatingType::declare(self.width, self.unsigned, self.precision, self.scale)
+    pub fn bind(self) -> Result<LogicalType, FloatingDeclarationError> {
+        LogicalType::declare_floating(self.id, self.precision, self.scale)
     }
 }
 

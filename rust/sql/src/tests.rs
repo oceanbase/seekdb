@@ -660,7 +660,7 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let datetime = |value,precision| TypedValue::temporal_at(Temporal::DateTime(value),sql_types::FractionalSecondsPrecision::new(precision).unwrap());
+    let datetime = |value,precision| TypedValue::temporal_at(Temporal::DateTime(value),sql_types::LogicalType::check_fractional_seconds(precision).unwrap()).unwrap();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
             datetime(Some(1_796_823_951_124_000),3), datetime(Some(1_796_823_951_123_000),3),
@@ -918,8 +918,7 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
 fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     use executor::plan::{PhysicalNode, Projection};
     use scalar::{
-        DateRepresentation, EvalContext, FractionalSecondsMode, FractionalSecondsPrecision,
-        OverflowPolicy, PhysicalExpr, PhysicalExprKind, Temporal, TemporalType, TimestampTimeZone,
+        DateRepresentation, EvalContext, FractionalSecondsMode, OverflowPolicy, PhysicalExpr, PhysicalExprKind, Temporal, TimestampTimeZone,
     };
 
     struct FixedOffset(i32);
@@ -930,8 +929,8 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(self.0) }
     }
 
-    let target = TemporalType::Timestamp(FractionalSecondsPrecision::new(6).unwrap());
-    let layout = RowLayout::new(vec![ColumnDesc { logical_type: LogicalType::temporal(target), nullable: false }]);
+    let target = sql_types::LogicalType::timestamp(6).unwrap();
+    let layout = RowLayout::new(vec![ColumnDesc { logical_type: target.clone(), nullable: false }]);
     let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
         input: PhysicalExpr::constant(TypedValue::temporal(Temporal::Time(3_600_000_000))),
         target,

@@ -21,7 +21,7 @@ use sql_types::expression::{
 use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
 use sql_types::column::{ExpressionType, LogicalTypeId};
 use sql_types::{
-    CollationCoercibility, FractionalSecondsPrecision, LogicalType, TextCollation,
+    CollationCoercibility, LogicalType, TextCollation,
 };
 
 use super::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -31,8 +31,8 @@ pub enum BoundExpr {
     Null,
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
-    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
-    FromUnixTime { seconds: Box<Self>, precision: FractionalSecondsPrecision },
+    StatementTimestamp { utc: bool, precision: u8 },
+    FromUnixTime { seconds: Box<Self>, precision: u8 },
     UnixTimestamp { local: Option<Box<Self>>, decimal: Option<LogicalType> },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
@@ -745,14 +745,14 @@ impl BoundExpr {
             | Self::Trim { result_column_type, .. }
             | Self::StringEdit { result_column_type, .. } => return result_column_type.clone(),
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
-                return Some(ExpressionType::new(LogicalType::DOUBLE, true))
+                return Some(ExpressionType::new(LogicalType::F64, true))
             }
             Self::Bitwise { result_column_type, .. } => return result_column_type.clone(),
             Self::Case(case) => return case.result_column_type.clone(),
             Self::Literal(literal) => return Some(literal.column_type.clone()),
             Self::TemporalLiteral(literal) => return Some(literal.column_type()),
-            Self::StatementTimestamp { utc, precision } => return Some(ExpressionType::new(LogicalType::temporal(sql_types::TemporalType::DateTime(*precision)), !utc)),
-            Self::FromUnixTime { precision, .. } => return Some(ExpressionType::new(LogicalType::temporal(sql_types::TemporalType::DateTime(*precision)), true)),
+            Self::StatementTimestamp { utc, precision } => return Some(ExpressionType::new(sql_types::LogicalType::datetime(u64::from(*precision)).unwrap(), !utc)),
+            Self::FromUnixTime { precision, .. } => return Some(ExpressionType::new(sql_types::LogicalType::datetime(u64::from(*precision)).unwrap(), true)),
             Self::UnixTimestamp { local, decimal } => return Some(match decimal {
                 Some(decimal) => ExpressionType::new(decimal.clone(), true),
                 None => ExpressionType::new(LogicalType::I64, true)

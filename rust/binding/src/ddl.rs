@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, LobKind, TemporalDeclaration, TextCollation};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, LobKind, TemporalDeclaration, TextCollation};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -178,7 +178,7 @@ fn bind_column_definitions<'a>(
                 Some((ColumnKind::MysqlDateTime, digits)),
             _ => None,
         }.map(|(kind, digits)| {
-            let precision = FractionalSecondsPrecision::new(digits).ok_or(ColumnError::Unsupported)?;
+            let precision = sql_types::LogicalType::check_fractional_seconds(digits).ok_or(ColumnError::Unsupported)?;
             Ok((kind, precision))
         }).transpose()?;
         let mut declared = syntax.has_collation.then_some(syntax.collation);
@@ -212,7 +212,7 @@ fn bind_column_definitions<'a>(
             }
             (None, Some((kind, precision)), _) => (
                 kind,
-                19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
+                19 + u32::from(precision) + u32::from(precision > 0),
             ),
             (None, None, Some(lob)) => lob,
             (None, None, None) => {
@@ -268,8 +268,8 @@ fn bind_column_definitions<'a>(
         );
         definition.storage.autoincrement = autoincrement;
         if let Some((_, precision)) = temporal {
-            definition.storage.scale = i16::from(precision.digits());
-            definition.storage.precision = 19 + i16::from(precision.digits());
+            definition.storage.scale = i16::from(precision);
+            definition.storage.precision = 19 + i16::from(precision);
         }
         if let Some(bytes) = default {
             definition.storage.has_current_default = true;

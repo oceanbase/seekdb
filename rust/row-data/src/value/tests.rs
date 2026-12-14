@@ -93,8 +93,8 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 
 #[test]
 fn calendar_zero_values_and_nulls_have_separate_ordering() {
-    let zero = ScalarView::Temporal(Temporal::Date(None), TemporalType::Date);
-    let before_epoch = ScalarView::Temporal(Temporal::Date(Some(-1)), TemporalType::Date);
+    let zero = ScalarView::Temporal(Temporal::Date(None), 0);
+    let before_epoch = ScalarView::Temporal(Temporal::Date(Some(-1)), 0);
     assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
     assert_eq!(
         zero.compare_for_ordering(ScalarView::Null(&LogicalType::NULL), NullOrder::First),

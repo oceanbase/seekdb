@@ -16,10 +16,36 @@
 //! inline scalar or a native vector without allocating another owned value.
 
 use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, TypedValue};
-use sql_types::{CharacterType, FloatingType, LogicalType,
-    LogicalTypeId as Id, PhysicalType, TemporalType, TextLobType, TextType,
+use sql_types::{CharacterType, LogicalType,
+    LogicalTypeId as Id, PhysicalType, TextLobType, TextType,
 };
 use std::cmp::Ordering;
+
+/// Inline attributes of an evaluated floating value. Its payload fixes the width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatFormat {
+    unsigned: bool,
+    digits: Option<u8>,
+    scale: Option<u8>,
+}
+
+impl FloatFormat {
+    pub(crate) const UNSCALED: Self = Self { unsigned: false, digits: None, scale: None };
+    pub(crate) fn from_type(t: &LogicalType) -> Self {
+        Self {
+            unsigned: matches!(t.id(), Id::UnsignedF32 | Id::UnsignedF64),
+            digits: t.floating_fixed_digits(),
+            scale: t.floating_scale(),
+        }
+    }
+    fn declaration(self, id: Id) -> LogicalType {
+        if let Some(digits) = self.digits {
+            LogicalType::declare_floating(id, digits.into(), self.scale.map(u64::from)).expect("checked float")
+        } else {
+            LogicalType::computed_floating(id, self.scale).expect("float payload")
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarView<'a> {
@@ -27,9 +53,9 @@ pub enum ScalarView<'a> {
     Signed(i64, sql_types::LogicalTypeId),
     Unsigned(u64, sql_types::LogicalTypeId),
     Bit(u64, u8),
-    Float32(f32, FloatingType),
-    Float64(f64, FloatingType),
-    Temporal(Temporal, TemporalType),
+    Float32(f32, FloatFormat),
+    Float64(f64, FloatFormat),
+    Temporal(Temporal, u8),
     Decimal(DecimalRef<'a>, &'a LogicalType),
     Enum(u16, &'a LogicalType),
     Set(u64, &'a LogicalType),
@@ -99,8 +125,15 @@ impl<'a> ScalarView<'a> {
             Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.clone(),
             Self::Signed(_, w) => LogicalType::integer(w).expect("signed integer"),
             Self::Unsigned(_, w) => LogicalType::integer(w).expect("unsigned integer"),
-            Self::Float32(_, t) | Self::Float64(_, t) => LogicalType::floating(t),
-            Self::Temporal(_, t) => LogicalType::temporal(t),
+            Self::Float32(_, t) | Self::Float64(_, t) => t.declaration(self.type_id()),
+            Self::Temporal(value, p) => match value.id() {
+                Id::Year => LogicalType::YEAR,
+                Id::Date => LogicalType::DATE,
+                Id::DateTime => LogicalType::datetime(p.into()).expect("checked precision"),
+                Id::Time => LogicalType::time(p.into()).expect("checked precision"),
+                Id::Timestamp => LogicalType::timestamp(p.into()).expect("checked precision"),
+                _ => unreachable!(),
+            },
             Self::Decimal(_, t) => t.clone(),
             Self::Bit(_, t) => LogicalType::bit(t).expect("BIT width"),
             Self::Text(_, text, TextKind::Char(max_chars)) => {
@@ -139,25 +172,19 @@ impl<'a> ScalarView<'a> {
             Self::Decimal(..) => Id::Decimal,
             Self::Float32(_, t) => {
                 if t.unsigned {
-                    Id::UnsignedFloat
+                    Id::UnsignedF32
                 } else {
-                    Id::Float
+                    Id::F32
                 }
             }
             Self::Float64(_, t) => {
                 if t.unsigned {
-                    Id::UnsignedDouble
+                    Id::UnsignedF64
                 } else {
-                    Id::Double
+                    Id::F64
                 }
             }
-            Self::Temporal(_, kind) => match kind {
-                TemporalType::Date => Id::Date,
-                TemporalType::DateTime(_) => Id::DateTime,
-                TemporalType::Time(_) => Id::Time,
-                TemporalType::Timestamp(_) => Id::Timestamp,
-                TemporalType::Year => Id::Year,
-            },
+            Self::Temporal(value, _) => value.id(),
             Self::Binary(_, BinaryKind::String { fixed, .. }) => {
                 if fixed {
                     Id::Binary
@@ -184,8 +211,8 @@ impl<'a> ScalarView<'a> {
             Self::Unsigned(..) | Self::Bit(..) | Self::Set(..) => PhysicalType::U64,
             Self::Float32(..) => PhysicalType::F32,
             Self::Float64(..) => PhysicalType::F64,
-            Self::Enum(..) | Self::Temporal(_, TemporalType::Year) => PhysicalType::U16,
-            Self::Temporal(_, TemporalType::Date) => PhysicalType::I32,
+            Self::Enum(..) | Self::Temporal(Temporal::Year(_), _) => PhysicalType::U16,
+            Self::Temporal(Temporal::Date(_) | Temporal::CalendarDate(_), _) => PhysicalType::I32,
             Self::Temporal(..) => PhysicalType::I64,
             Self::Decimal(_, t) => t.physical_type(),
             _ => PhysicalType::Bytes,

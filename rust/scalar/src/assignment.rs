@@ -17,7 +17,7 @@ use crate::{
     canonical_datetime, cast_integer,
 };
 use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
-use sql_types::{FractionalSecondsPrecision, LogicalType, LogicalTypeId, TemporalType};
+use sql_types::{LogicalType, LogicalTypeId, };
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -110,8 +110,8 @@ pub(super) fn apply(
                 },
             )
         }
-        value if let Some(target) = target_type.as_temporal() => {
-            assign_temporal(value, target, context).map_err(|error| {
+        value if target_type.is_temporal() => {
+            assign_temporal(value, target_type, context).map_err(|error| {
                 match (error, context.assignment_site) {
                     (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
                         Error::Assignment(AssignmentDiagnostic {
@@ -157,7 +157,7 @@ fn apply_policy(
 
 fn assign_temporal(
     input: ScalarView<'_>,
-    target: TemporalType,
+    target: &LogicalType,
     context: EvalContext<'_>,
 ) -> Result<TypedValue, Error> {
     let policy = context.assignment_mode;
@@ -170,14 +170,14 @@ fn assign_temporal(
         ScalarView::Null(_) => return Ok(TypedValue::NULL),
         ScalarView::Temporal(value, _) => Some(value),
         ScalarView::Binary(bytes, _) | ScalarView::Text(bytes, _, _) => {
-            let full = FractionalSecondsPrecision::new(6).unwrap();
+            let full = sql_types::LogicalType::check_fractional_seconds(6).unwrap();
             canonical_datetime(bytes, full, mode)
         }
         _ => return Err(Error::TypeMismatch),
     };
-    let zero = match target {
-        TemporalType::DateTime(_) => Temporal::DateTime(None),
-        TemporalType::Timestamp(_) => Temporal::Timestamp(None),
+    let zero = match target.id() {
+        LogicalTypeId::DateTime => Temporal::DateTime(None),
+        LogicalTypeId::Timestamp => Temporal::Timestamp(None),
         _ => return Err(Error::TypeMismatch),
     };
     let converted = temporal
@@ -185,7 +185,7 @@ fn assign_temporal(
         .and_then(|temporal| {
             temporal
                 .assign(
-                    target,
+                    target.id(), target.fractional_seconds_precision().unwrap_or(0),
                     mode,
                     DateRepresentation::Epoch,
                     context.temporal(),
@@ -197,11 +197,11 @@ fn assign_temporal(
         Ok(value) if value == zero && policy.strict && policy.reject_zero_dates => {
             Err(Error::InvalidTemporal)
         }
-        Ok(value) => Ok(TypedValue::temporal(value)),
+        Ok(value) => Ok(TypedValue::temporal(value).with_type(target)?),
         Err(row_data::Error::InvalidTemporal | row_data::Error::UnexpectedTimeZoneTransition)
             if !policy.strict =>
         {
-            Ok(TypedValue::temporal(zero))
+            Ok(TypedValue::temporal(zero).with_type(target)?)
         }
         Err(error) => Err(error.into()),
     }
