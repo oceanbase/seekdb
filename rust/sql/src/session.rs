@@ -19,7 +19,7 @@ use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Val
 use row_data::Value;
 use std::cell::RefCell;
 use std::time::Instant;
-use std::{io, num::NonZeroUsize, sync::Arc};
+use std::{num::NonZeroUsize, sync::Arc};
 
 use native_catalog::Catalog;
 use crate::{PointRead, RowStore, Table};
@@ -40,123 +40,12 @@ mod tests;
 
 use point_reads::PointReads;
 
-#[derive(Debug, Clone)]
-pub enum QueryError {
-    Syntax,
-    InvalidParameters,
-    ChangedResultType,
-    ChangedRelation,
-    FailedTransaction,
-    TooManyParameters,
-    Unsupported,
-    Storage(Arc<engine::Error>),
-    Catalog(Arc<native_catalog::Error>),
-    Tablet(Arc<engine::TabletError>),
-    InvalidRow,
-    RowTooLarge,
-    UnknownTable,
-    UnknownColumn,
-    DuplicateColumn,
-    UnknownVariable,
-    Configuration(Arc<io::Error>),
-    ActiveTransaction,
-    Output(Arc<io::Error>),
-    StatementTimeout,
-    TransactionTimeout,
-    Cancelled,
-    Diagnostic(Box<sql_error::Diagnostic>),
-    Evaluation(scalar::Error),
-    Transaction(engine::TransactionError),
-    RowConflict(Option<engine::LockRelease>),
-}
-
-impl From<scalar::Error> for QueryError {
-    fn from(error: scalar::Error) -> Self {
-        use scalar::{Error as Eval, ExecutionInterruption};
-        match error {
-            Eval::Interrupted(ExecutionInterruption::TransactionTimedOut) => Self::TransactionTimeout,
-            Eval::Interrupted(ExecutionInterruption::TimedOut) => Self::StatementTimeout,
-            Eval::Interrupted(_) => Self::Cancelled,
-            other => Self::Evaluation(other),
-        }
-    }
-}
-
-impl From<executor::ReadInterruption> for QueryError {
-    fn from(error: executor::ReadInterruption) -> Self {
-        scalar::Error::Interrupted(error).into()
-    }
-}
-
-impl From<executor::MemoryLimit> for QueryError {
-    fn from(_: executor::MemoryLimit) -> Self {
-        Self::diagnosed(sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded")
-    }
-}
-
 pub enum Reply {
     Command(&'static str, Option<u64>),
     Rows,
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
-
-impl From<io::Error> for QueryError {
-    fn from(error: io::Error) -> Self {
-        Self::Output(Arc::new(error))
-    }
-}
-
-impl QueryError {
-    pub(crate) fn storage(error: engine::Error) -> Self {
-        match error {
-            engine::Error::Transaction(error) => Self::Transaction(error),
-            engine::Error::Tablet(error) => Self::tablet(error),
-            error => Self::Storage(Arc::new(error)),
-        }
-    }
-    pub(crate) fn catalog(error: native_catalog::Error) -> Self {
-        match error {
-            native_catalog::Error::Transaction(error) => Self::Transaction(error),
-            native_catalog::Error::Tablet(error) => Self::tablet(error),
-            error => Self::Catalog(Arc::new(error)),
-        }
-    }
-
-    pub(crate) fn tablet(error: engine::TabletError) -> Self {
-        match error {
-            engine::TabletError::Transaction(error) => Self::Transaction(error),
-            error => Self::Tablet(Arc::new(error)),
-        }
-    }
-
-    pub(crate) fn plan(error: crate::StatementError<Self>) -> Self {
-        match error {
-            crate::StatementError::Catalog(error) => error,
-            crate::StatementError::Evaluation(error) => error.into(),
-            crate::StatementError::Syntax => Self::Syntax,
-            crate::StatementError::UnknownColumn(None) => Self::UnknownColumn,
-            crate::StatementError::UnknownColumn(Some(name)) => Self::diagnosed(
-                sql_error::SqlState::UNDEFINED_COLUMN,
-                format!("column \"{}\" does not exist", String::from_utf8_lossy(&name)),
-            ),
-            crate::StatementError::Unsupported => Self::Unsupported,
-            crate::StatementError::InvalidArgument => {
-                Self::diagnosed(sql_error::SqlState::INVALID_PARAMETER_VALUE, "invalid argument")
-            }
-            crate::StatementError::CollationConflict(..) => {
-                Self::diagnosed(sql_error::SqlState::COLLATION_MISMATCH, "collation mismatch")
-            }
-            crate::StatementError::NoDatabase => {
-                Self::diagnosed(sql_error::SqlState::INVALID_CATALOG_NAME, "no database selected")
-            }
-            crate::StatementError::DuplicateIndex => {
-                Self::diagnosed(sql_error::SqlState::DUPLICATE_TABLE, "index already exists")
-            }
-        }
-    }
-
-}
 
 #[derive(Clone)]
 pub struct PreparedMetadata {
@@ -166,12 +55,12 @@ pub struct PreparedMetadata {
     pub columns: Vec<crate::SelectColumn>,
 }
 
-fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::ParsedStatement<'_>, QueryError> {
+fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
     crate::parse_statement(
         source,
         crate::StackBounds { low: 0, high: usize::MAX },
         settings,
-    ).map_err(QueryError::from)
+    ).map_err(error::Error::from)
 }
 
 type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
@@ -191,22 +80,20 @@ impl ReadExecution {
 }
 
 fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: bool)
-    -> Result<ReadPlan, QueryError>
+    -> error::Result<ReadPlan>
 {
     crate::prepare_select(access.database, query, parameters, || Ok(Access {
         instance: access.instance,
         snapshot: access.snapshot.clone(),
         database: access.database,
         dependencies: access.dependencies,
-    })).map_err(QueryError::plan)
+    }))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: bool)
-    -> Result<crate::CompiledWrite<Table>, QueryError>
+    -> error::Result<crate::CompiledWrite<Table>>
 {
-    crate::prepare_write(source, parameters, |table, _| {
-        access.write_table(table).map_err(crate::StatementError::Catalog)
-    }).map_err(QueryError::plan)
+    crate::prepare_write(source, parameters, |table, _| access.write_table(table))
 }
 
 pub struct Session {
@@ -229,11 +116,11 @@ struct TransactionOverrides {
 }
 
 impl RowStore {
-    pub fn database_exists(&self, database: &str) -> Result<bool, QueryError> {
-        let snapshot = self.engine().snapshot(None).map_err(QueryError::Transaction)?;
+    pub fn database_exists(&self, database: &str) -> error::Result<bool> {
+        let snapshot = self.engine().snapshot(None)?;
         Catalog::new(self.engine())
             .database_exists(&snapshot, database)
-            .map_err(QueryError::catalog)
+            .map_err(error::Error::from)
     }
 }
 
@@ -259,7 +146,7 @@ impl Session {
         }
     }
 
-    pub fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
+    pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
         if !self.started {
             if let Some(database) = database {
                 self.select_database(database.as_bytes())?;
@@ -269,10 +156,10 @@ impl Session {
         Ok(())
     }
 
-    fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
-        let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+    fn select_database(&mut self, database: &[u8]) -> error::Result<()> {
+        let database = std::str::from_utf8(database).map_err(|_| sql_error::syntax())?;
         if !self.instance.database_exists(database)? {
-            return Err(QueryError::catalog(native_catalog::Error::DatabaseNotFound));
+            return Err(native_catalog::Error::DatabaseNotFound.into());
         }
         self.database = database.to_owned();
         Ok(())
@@ -284,22 +171,22 @@ impl Session {
 
     pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
         parse(sql, self.compile_settings()).is_ok_and(|statement| {
-            matches!(statement.classify::<QueryError>(),
+            matches!(statement.classify(),
                 Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))))
         })
     }
 
-    pub fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+    pub fn describe_prepared(&self, source: &[u8]) -> error::Result<PreparedMetadata> {
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
-            crate::PrepareError::Unsupported => QueryError::Unsupported,
-            crate::PrepareError::TooManyParameters => QueryError::TooManyParameters,
+            crate::PrepareError::Unsupported => sql_error::unsupported(),
+            crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
         })?);
-        let statement = parsed.classify::<QueryError>().map_err(QueryError::plan)?;
+        let statement = parsed.classify()?;
         let dependencies = RefCell::new(Vec::new());
         let (parameters, columns) = match statement {
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) if count == 0 => {
-                let (columns, _) = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
+                let (columns, _) = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
                 (Vec::new(), columns)
             }
             Statement::Session(SessionCommand::ShowVariables { scope, like }) if count == 0 => {
@@ -323,7 +210,7 @@ impl Session {
                 let access = self.read_access(self.database.as_bytes(), Some(&dependencies))?;
                 (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
             }
-            _ => return Err(QueryError::Unsupported),
+            _ => return Err(sql_error::unsupported()),
         };
         Ok(PreparedMetadata {
             database: self.database.clone(),
@@ -337,9 +224,8 @@ impl Session {
         &'s self,
         database: &'s [u8],
         dependencies: Option<&'s RefCell<Vec<RelationDependency>>>,
-    ) -> Result<Access<'s>, QueryError> {
-        let snapshot = self.instance.engine().snapshot(self.active.as_ref())
-            .map_err(QueryError::Transaction)?;
+    ) -> error::Result<Access<'s>> {
+        let snapshot = self.instance.engine().snapshot(self.active.as_ref())?;
         Ok(Access { instance: &self.instance, snapshot, database, dependencies })
     }
 
@@ -351,8 +237,8 @@ impl Session {
         mut emit: impl FnMut(
             &[crate::SelectColumn],
             Vec<Vec<Value>>,
-        ) -> Result<(), QueryError>,
-    ) -> Result<Reply, QueryError> {
+        ) -> error::Result<()>,
+    ) -> error::Result<Reply> {
         let settings = self.compile_settings();
         let current_database = self.database.clone();
         let (database, parameters, dependencies) = prepared.map_or(
@@ -368,17 +254,17 @@ impl Session {
         }
         let parsed = parse(query, settings)?;
         if let Some(values) = parameters {
-            let count = parsed.parameter_count().map_err(|_| QueryError::InvalidParameters)?;
+            let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
             if usize::from(count) != values.len() {
-                return Err(QueryError::InvalidParameters);
+                return Err(sql_error::invalid_parameters());
             }
         }
-        let statement = parsed.classify::<QueryError>().map_err(QueryError::plan)?;
+        let statement = parsed.classify()?;
         if failed_transaction && !matches!(statement,
             Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
             | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))))
         {
-            return Err(QueryError::FailedTransaction);
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted").into());
         }
         match statement {
             Statement::Transaction(command) => {
@@ -404,13 +290,13 @@ impl Session {
             }
             Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
                 let changes = variables.into_iter().map(|variable| {
-                    let key = Key::named(variable.name).ok_or(QueryError::UnknownVariable)?;
+                    let key = Key::named(variable.name).ok_or_else(crate::diagnostic::unknown_variable)?;
                     Ok((key, setting_input(variable.value)?))
-                }).collect::<Result<Vec<_>, QueryError>>()?;
+                }).collect::<error::Result<Vec<_>>>()?;
                 self.update_global(&changes).map(|()| Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
-                let rows = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
+                let rows = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
                 self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
@@ -445,7 +331,7 @@ impl Session {
                 explain: None,
             } => self.read(database, query, parameters, dependencies, point, &mut emit),
             Statement::Write(write) => self.write(database, write, parameters, dependencies),
-            _ => Err(QueryError::Unsupported),
+            _ => Err(sql_error::unsupported()),
         }
     }
 
@@ -459,8 +345,8 @@ impl Session {
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
             Vec<Vec<Value>>,
-        ) -> Result<(), QueryError>,
-    ) -> Result<Reply, QueryError> {
+        ) -> error::Result<()>,
+    ) -> error::Result<Reply> {
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
             let config = self.config.snapshot();
             let select = |access: &Access<'_>| {
@@ -491,9 +377,9 @@ impl Session {
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
             Vec<Vec<Value>>,
-        ) -> Result<(), QueryError>,
-        compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
-    ) -> Result<Reply, QueryError> {
+        ) -> error::Result<()>,
+        compile: impl FnOnce(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+    ) -> error::Result<Reply> {
         let columns = self.with_read_access(database, |access, cache| {
             let execution = compile(access, cache)?;
             let (plan, parameters) = execution.parts();
@@ -515,8 +401,8 @@ impl Session {
     fn with_read_access<T>(
         &mut self,
         database: &[u8],
-        operation: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
+        operation: impl FnOnce(&Access<'_>, &mut PointReads) -> error::Result<T>,
+    ) -> error::Result<T> {
         let temporary = self.active.is_none()
             && self.autocommit()
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
@@ -526,8 +412,7 @@ impl Session {
         let result = (|| {
             let access = Access {
                 instance: &self.instance,
-                snapshot: self.instance.engine().snapshot(self.active.as_ref())
-                    .map_err(QueryError::Transaction)?,
+                snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
                 database,
                 dependencies: None,
             };
@@ -546,28 +431,27 @@ impl Session {
         }
     }
 
-    fn update_global(&self, changes: &[(Key, Option<Input>)]) -> Result<(), QueryError> {
-        self.config.update(changes).map_err(|error| QueryError::Configuration(Arc::new(error)))
+    fn update_global(&self, changes: &[(Key, Option<Input>)]) -> error::Result<()> {
+        self.config.update(changes).map_err(crate::diagnostic::configuration)
     }
 
-    fn set_session(&mut self, variable: VariableAssignment<'_>) -> Result<(), QueryError> {
-        let key = Key::named(variable.name).filter(|key| key.session()).ok_or(QueryError::UnknownVariable)?;
-        key.require_writable(true).map_err(|error| QueryError::Configuration(Arc::new(error)))?;
+    fn set_session(&mut self, variable: VariableAssignment<'_>) -> error::Result<()> {
+        let key = Key::named(variable.name).filter(|key| key.session()).ok_or_else(crate::diagnostic::unknown_variable)?;
+        key.require_writable(true).map_err(crate::diagnostic::configuration)?;
         let value = match setting_input(variable.value)? {
-            Some(input) => input.parse(key).map_err(|error| QueryError::Configuration(Arc::new(error)))?,
+            Some(input) => input.parse(key).map_err(crate::diagnostic::configuration)?,
             None => self.config.snapshot().effective.get(key).clone(),
         };
         self.set_session_value(key, value)
     }
 
-    fn set_session_value(&mut self, key: Key, value: Setting) -> Result<(), QueryError> {
+    fn set_session_value(&mut self, key: Key, value: Setting) -> error::Result<()> {
         if key == Key::AUTOCOMMIT && value == Setting::Bool(true) && !self.autocommit() {
             self.transaction(TransactionCommand::Commit)?;
         }
         if let (Key::TRANSACTION_ISOLATION, Setting::Isolation(isolation)) = (key, &value) {
             if let Some(tx) = self.active.as_mut() {
-                self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))
-                    .map_err(QueryError::Transaction)?;
+                self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))?;
             }
         }
         self.settings.set(key, value);
@@ -589,42 +473,42 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
-    ) -> Result<Reply, QueryError> {
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
         emit(&columns, rows)?;
         Ok(Reply::Rows)
     }
 
     fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
-        -> Result<QueryRows, QueryError>
+        -> error::Result<QueryRows>
     {
         let snapshot = self.config.snapshot();
         let mut columns = Vec::with_capacity(projections.len());
         let mut row = Vec::with_capacity(projections.len());
         for projection in projections {
-            let value = match projection.value.ok_or(QueryError::Unsupported)? {
+            let value = match projection.value.ok_or_else(sql_error::unsupported)? {
                 SessionValue::Version => sql_value(snapshot.effective.get(Key::VERSION)),
                 SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VERSION_COMMENT)),
                 SessionValue::GlobalVariable(name) => {
-                    sql_value(snapshot.effective.get(Key::named(name).filter(|key| key.global()).ok_or(QueryError::UnknownVariable)?))
+                    sql_value(snapshot.effective.get(Key::named(name).filter(|key| key.global()).ok_or_else(crate::diagnostic::unknown_variable)?))
                 }
                 SessionValue::Variable(name, scope) => {
-                    let key = Key::named(name).ok_or(QueryError::UnknownVariable)?;
+                    let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
                     match self.settings.get(key) {
                         Some(value) => sql_value(value),
-                        None if scope == VariableScope::Session => return Err(QueryError::UnknownVariable),
+                        None if scope == VariableScope::Session => return Err(crate::diagnostic::unknown_variable()),
                         None => sql_value(snapshot.effective.get(key)),
                     }
                 },
             };
-            columns.push(system_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
+            columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, &value));
             row.push(value);
         }
         Ok((columns, if has_row { vec![row] } else { Vec::new() }))
     }
 
     fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
-        -> Result<QueryRows, QueryError>
+        -> error::Result<QueryRows>
     {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
@@ -648,7 +532,7 @@ impl Session {
         ], rows))
     }
 
-    fn set_transaction(&mut self, settings: TransactionSetting) -> Result<(), QueryError> {
+    fn set_transaction(&mut self, settings: TransactionSetting) -> error::Result<()> {
         let read_only = match settings.access {
             TransactionAccess::Default => None,
             TransactionAccess::ReadOnly => Some(true),
@@ -658,7 +542,7 @@ impl Session {
             TransactionIsolation::Default => None,
             TransactionIsolation::ReadCommitted => Some(Isolation::ReadCommitted),
             TransactionIsolation::RepeatableRead => Some(Isolation::RepeatableRead),
-            _ => return Err(QueryError::Unsupported),
+            _ => return Err(sql_error::unsupported()),
         };
         match settings.scope {
             VariableScope::Session => {
@@ -673,7 +557,7 @@ impl Session {
                 self.next.isolation = isolation.or(self.next.isolation);
                 self.next.read_only = read_only.or(self.next.read_only);
             }
-            VariableScope::Default => return Err(QueryError::ActiveTransaction),
+            VariableScope::Default => return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "transaction is in progress").into()),
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
@@ -688,56 +572,53 @@ impl Session {
         Ok(())
     }
 
-    fn begin(&mut self) -> Result<(), QueryError> {
+    fn begin(&mut self) -> error::Result<()> {
         self.active = Some(self.begin_transaction(true)?);
         Ok(())
     }
 
-    fn begin_transaction(&mut self, explicit: bool) -> Result<Transaction, QueryError> {
+    fn begin_transaction(&mut self, explicit: bool) -> error::Result<Transaction> {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(b"ob_trx_timeout").and_then(|timeout| Instant::now().checked_add(timeout));
         let tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
-        ).map_err(QueryError::Transaction)?;
+        )?;
         self.next = TransactionOverrides::default();
         Ok(tx)
     }
 
-    fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
+    fn savepoint(&mut self, command: SavepointCommand<'_>) -> error::Result<()> {
         let instance = self.instance.clone();
         let engine = instance.engine();
-        let result = match command {
+        match command {
             SavepointCommand::Create(name) => {
                 if self.active.is_none() && !self.autocommit() {
                     self.begin()?;
                 }
-                match self.active.as_ref() {
-                    Some(tx) => engine.savepoint_named(tx, name),
-                    None => Ok(()),
+                if let Some(tx) = &self.active {
+                    engine.savepoint_named(tx, name)?;
                 }
             }
-            SavepointCommand::Rollback(name) => self
-                .active
-                .as_ref()
-                .ok_or(engine::TransactionError::Outcome(TxFailure::InvalidSavepoint))
-                .and_then(|tx| engine.rollback_to_named(tx, name)),
-            SavepointCommand::Release(name) => self
-                .active
-                .as_ref()
-                .ok_or(engine::TransactionError::Outcome(TxFailure::InvalidSavepoint))
-                .and_then(|tx| engine.release_savepoint_named(tx, name)),
-        };
-        result.map_err(QueryError::Transaction)
+            SavepointCommand::Rollback(name) => {
+                let tx = self.active.as_ref().ok_or(TxFailure::InvalidSavepoint)?;
+                engine.rollback_to_named(tx, name)?;
+            }
+            SavepointCommand::Release(name) => {
+                let tx = self.active.as_ref().ok_or(TxFailure::InvalidSavepoint)?;
+                engine.release_savepoint_named(tx, name)?;
+            }
+        }
+        Ok(())
     }
 
-    fn transaction(&mut self, command: TransactionCommand) -> Result<(), QueryError> {
+    fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
         let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
-                engine.abort(&tx).map_err(QueryError::Transaction)
+                engine.abort(&tx).map_err(error::Error::from)
             } else {
-                engine.commit(&tx).map(drop).map_err(QueryError::storage)
+                engine.commit(&tx).map(drop).map_err(error::Error::from)
             };
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
@@ -773,18 +654,18 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> {
+fn setting_input(value: VariableValue<'_>) -> error::Result<Option<Input>> {
     let text = match value {
         VariableValue::Default => return Ok(None),
         VariableValue::Null => return Ok(Some(Input::Null)),
         VariableValue::Integer(value) => value.to_string(),
         VariableValue::Text(value) => std::str::from_utf8(value)
-            .map_err(|_| QueryError::Unsupported)?.to_owned(),
+            .map_err(|_| sql_error::unsupported())?.to_owned(),
         VariableValue::Decimal { text, negative } => {
-            let text = std::str::from_utf8(text).map_err(|_| QueryError::Unsupported)?;
+            let text = std::str::from_utf8(text).map_err(|_| sql_error::unsupported())?;
             if negative { format!("-{text}") } else { text.to_owned() }
         }
-        VariableValue::Invalid => return Err(QueryError::Unsupported),
+        VariableValue::Invalid => return Err(sql_error::unsupported()),
     };
     Ok(Some(Input::Text(text)))
 }
@@ -805,11 +686,11 @@ fn sql_value(value: &Setting) -> Value {
     }
 }
 
-fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> Result<bool, QueryError> {
+fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> error::Result<bool> {
     let escape = match escape {
         [] => None,
         [byte] => Some(*byte),
-        _ => return Err(QueryError::Unsupported),
+        _ => return Err(sql_error::unsupported()),
     };
     let mut matched = vec![false; name.len() + 1];
     matched[0] = true;

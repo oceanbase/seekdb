@@ -39,6 +39,7 @@ impl SqlState {
     pub const SERIALIZATION_FAILURE: Self = Self("40001");
     pub const STATEMENT_COMPLETION_UNKNOWN: Self = Self("40003");
     pub const DEADLOCK_DETECTED: Self = Self("40P01");
+    pub const INSUFFICIENT_PRIVILEGE: Self = Self("42501");
     pub const SYNTAX_ERROR: Self = Self("42601");
     pub const DUPLICATE_COLUMN: Self = Self("42701");
     pub const AMBIGUOUS_COLUMN: Self = Self("42702");
@@ -109,7 +110,11 @@ impl Diagnostic {
 /// Failures shared by several SQL stages. Use with ok_or_else to keep
 /// formatting and allocation off the success path.
 pub fn unsupported() -> error::Error {
-    Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "SQL feature is not supported").into()
+    Diagnostic::error(
+        SqlState::FEATURE_NOT_SUPPORTED,
+        "SQL feature is not supported",
+    )
+    .into()
 }
 
 pub fn invalid_row() -> error::Error {
@@ -123,10 +128,18 @@ pub fn syntax() -> error::Error {
 pub fn undefined_column(name: &[u8]) -> error::Error {
     Diagnostic::error(
         SqlState::UNDEFINED_COLUMN,
-        format!("column \"{}\" does not exist", String::from_utf8_lossy(name)),
-    ).into()
+        format!(
+            "column \"{}\" does not exist",
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
 }
 
 pub fn invalid_parameters() -> error::Error {
-    Diagnostic::error(SqlState::PROTOCOL_VIOLATION, "incorrect statement parameters").into()
+    Diagnostic::error(
+        SqlState::PROTOCOL_VIOLATION,
+        "incorrect statement parameters",
+    )
+    .into()
 }

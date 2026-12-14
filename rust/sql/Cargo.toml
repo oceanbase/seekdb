@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+thiserror = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
 catalog-metadata = { workspace = true }

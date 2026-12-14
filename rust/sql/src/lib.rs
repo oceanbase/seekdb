@@ -30,7 +30,8 @@ mod write;
 
 pub use row_store::RowStore;
 pub use select::SelectColumn;
-pub use session::{PreparedMetadata, QueryError, Reply, Session};
+pub use diagnostic::{into_diagnostic, OutputError};
+pub use session::{PreparedMetadata, Reply, Session};
 
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
@@ -40,7 +41,7 @@ use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
 use statement::{
     parse_statement, ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
-    SessionValue, StackBounds, Statement, StatementError, TableReference, TransactionCommand,
+    SessionValue, StackBounds, Statement, TableReference, TransactionCommand,
     VariableAssignment, VariableProjection, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};

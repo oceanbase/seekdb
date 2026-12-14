@@ -5,5 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+sql-error = { workspace = true }
+error = { workspace = true }
 binding = { workspace = true }
 sql-types = { workspace = true }

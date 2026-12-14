@@ -36,17 +36,12 @@ pub enum Error {
     RowTooLarge,
     NotNull { slot: usize },
     DuplicateKey { tablet: TabletId },
-    Tablet(engine::TabletError),
-    Transaction(engine::TransactionError),
-    RowConflict(Option<engine::LockRelease>),
+    Engine(error::Error),
 }
 
 impl From<engine::TabletError> for Error {
     fn from(error: engine::TabletError) -> Self {
-        match error {
-            engine::TabletError::Transaction(error) => Self::Transaction(error),
-            error => Self::Tablet(error),
-        }
+        Self::Engine(error.into())
     }
 }
 

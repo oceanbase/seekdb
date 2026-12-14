@@ -492,7 +492,10 @@ fn bind_rows<'sql, C: BindingCatalog>(
         } else if values.len() != columns.len() {
             InsertRow::Error {
                 prefix: Vec::new(),
-                error: width_error(),
+                error: BindError::InsertColumnCount {
+                    targets: columns.len(),
+                    expressions: values.len(),
+                },
             }
         } else {
             let mut prefix = Vec::with_capacity(columns.len());

@@ -15,21 +15,20 @@
 //! Shared carrier for failures crossing module boundaries.
 //! Local control flow can still use a concrete, exhaustively matched error.
 
-use std::{error::Error as StdError, fmt, sync::Arc};
+use std::{error::Error as StdError, fmt};
 
 pub mod resource;
 pub mod transaction;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A parallel executor may deliver the same failure to several consumers.
-/// Cloning shares the original error, including its typed source chain.
-#[derive(Clone, Debug)]
-pub struct Error(Arc<dyn StdError + Send + Sync>);
+/// Keep the original error and its typed source chain across module boundaries.
+#[derive(Debug)]
+pub struct Error(Box<dyn StdError + Send + Sync>);
 
 impl<E: StdError + Send + Sync + 'static> From<E> for Error {
     fn from(error: E) -> Self {
-        Self(Arc::new(error))
+        Self(Box::new(error))
     }
 }
 
@@ -40,6 +39,10 @@ impl fmt::Display for Error {
 }
 
 impl Error {
+    pub fn downcast<E: StdError + Send + Sync + 'static>(self) -> std::result::Result<E, Self> {
+        self.0.downcast::<E>().map(|value| *value).map_err(Self)
+    }
+
     pub fn is<E: StdError + 'static>(&self) -> bool {
         self.0.is::<E>()
     }
@@ -50,12 +53,12 @@ impl Error {
 
     /// Inspect causes for diagnosis. Retry decisions must respect the outer outcome.
     pub fn find<E: StdError + 'static>(&self) -> Option<&E> {
-        let mut cause: &(dyn StdError + 'static) = self.0.as_ref();
-        loop {
-            if let Some(value) = cause.downcast_ref() {
-                return Some(value);
-            }
-            cause = cause.source()?;
-        }
+        self.chain().find_map(|cause| cause.downcast_ref())
+    }
+
+    /// Iterate from the outermost error to its innermost cause.
+    pub fn chain(&self) -> impl Iterator<Item = &(dyn StdError + 'static)> {
+        let root: &(dyn StdError + 'static) = self.0.as_ref();
+        std::iter::successors(Some(root), |cause| (*cause).source())
     }
 }

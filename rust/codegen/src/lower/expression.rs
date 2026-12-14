@@ -35,6 +35,15 @@ pub enum LoweringError {
     Evaluation(scalar::Error),
 }
 
+impl From<LoweringError> for error::Error {
+    fn from(error: LoweringError) -> Self {
+        match error {
+            LoweringError::Unsupported => sql_error::unsupported(),
+            LoweringError::Evaluation(error) => error.into(),
+        }
+    }
+}
+
 impl From<scalar::Error> for LoweringError {
     fn from(value: scalar::Error) -> Self {
         Self::Evaluation(value)
