@@ -71,15 +71,6 @@ fn git_version(root: &Path) -> (String, String) {
 }
 
 fn build_metadata(root: &Path) {
-    let config = root.join("bazel/compile_config.bzl");
-    println!("cargo::rerun-if-changed={}", config.display());
-    let source = std::fs::read_to_string(config).expect("read project version");
-    let version = source
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(name, _)| name.trim() == "VERSION")
-        .and_then(|(_, value)| value.trim().strip_prefix('"')?.strip_suffix('"'))
-        .expect("missing VERSION in bazel/compile_config.bzl");
     let (revision, branch) = git_version(root);
     println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
     let time = match env::var("SOURCE_DATE_EPOCH") {
@@ -98,7 +89,6 @@ fn build_metadata(root: &Path) {
         (_, Ok("true")) => "RelWithDebInfo",
         _ => "Release",
     };
-    println!("cargo::rustc-env=PRODUCT_VERSION={version}");
     println!("cargo::rustc-env=BUILD_REVISION=1-{revision}");
     println!("cargo::rustc-env=BUILD_BRANCH={branch}");
     println!("cargo::rustc-env=BUILD_TIME={}", time.format("%b %e %Y %T"));

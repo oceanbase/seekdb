@@ -15,13 +15,14 @@
 use std::{env, io};
 use variables::{instance::Values, Key, Settings};
 
-const PRODUCT: &str = concat!("OceanBase seekdb ", env!("PRODUCT_VERSION"));
+const VERSION: &str = include_str!("../../../VERSION");
 const REVISION: &str = env!("BUILD_REVISION");
 const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
 /// Handle informational requests before opening the configuration or locking an instance.
 pub(crate) fn startup_options() -> io::Result<Option<Values>> {
-    eprintln!("Starting seekdb ({PRODUCT}) source revision {REVISION}.");
+    let product_version = option_env!("PRODUCT_VERSION").unwrap_or_else(|| VERSION.trim());
+    eprintln!("Starting seekdb (OceanBase seekdb {product_version}) source revision {REVISION}.");
     let mut values = Values::new();
     let mut help = false;
     let mut version = false;
@@ -74,7 +75,7 @@ pub(crate) fn startup_options() -> io::Result<Option<Values>> {
     if help {
         print_help(&name);
     } else {
-        print_version(&name);
+        print_version(&name, product_version);
     }
     Ok(None)
 }
@@ -83,8 +84,8 @@ fn usage() -> io::Error {
     io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP] [--data-dir PATH] [--help] [--version]")
 }
 
-fn print_version(name: &str) {
-    eprintln!("{name} ({PRODUCT})\n");
+fn print_version(name: &str, version: &str) {
+    eprintln!("{name} (OceanBase seekdb {version})\n");
     eprintln!("REVISION: {REVISION}");
     eprintln!("BUILD_BRANCH: {}", env!("BUILD_BRANCH"));
     eprintln!("BUILD_TIME: {}", env!("BUILD_TIME"));
