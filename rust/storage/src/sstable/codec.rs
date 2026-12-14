@@ -21,7 +21,7 @@ use crate::sstable::micro_block::{
     WriterConfig,
 };
 use std::borrow::Cow;
-use storage_row::{Kind, Layout};
+use storage_row::{Layout, PhysicalType};
 
 const MAGIC: &[u8; 4] = b"SBC1";
 const HEADER: usize = 10;
@@ -61,8 +61,8 @@ fn encode(bytes: &[u8], layout: Option<&Layout>, mode: RowStoreType) -> Result<O
     let mut specs = vec![ColumnSpec::variable(22); width];
     if let Some(layout) = layout {
         for (spec, col) in specs[2..].iter_mut().zip(&layout.columns()[1..]) {
-            if col.kind == Kind::Signed64 {
-                *spec = ColumnSpec::fixed(5, 8);
+            if col.physical_type == PhysicalType::I64 {
+                *spec = ColumnSpec::fixed(5, size_of::<i64>());
                 spec.enable_bit_packing = true;
             }
         }
@@ -84,7 +84,7 @@ fn encode(bytes: &[u8], layout: Option<&Layout>, mode: RowStoreType) -> Result<O
                     if col >= 2
                         && layout
                             .and_then(|l| l.columns().get(col - 1))
-                            .is_some_and(|c| c.kind == Kind::Signed64) =>
+                            .is_some_and(|c| c.physical_type == PhysicalType::I64) =>
                 {
                     BorrowedDatum::UInt(u64::from_le_bytes(
                         bytes.try_into().map_err(|_| Error::InvalidData)?,

@@ -6,3 +6,6 @@ publish = false
 
 [package.metadata.architecture]
 layer = 10
+
+[dependencies]
+physical-types = { workspace = true }

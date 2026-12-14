@@ -17,7 +17,8 @@ mod encode;
 mod layout;
 mod version;
 pub use version::{FrozenRowVersion, FrozenTabletData, TabletId, TxId};
-pub use layout::{Column, Kind, Layout};
+pub use layout::{Column, Layout};
+pub use physical_types::PhysicalType;
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 
 const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();

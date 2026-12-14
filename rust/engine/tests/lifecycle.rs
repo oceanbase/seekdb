@@ -583,12 +583,12 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
 
 #[test]
 fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
-    use storage_row::{Column, Kind, Layout};
+    use storage_row::{Column, Layout, PhysicalType};
     let dir = tempfile::tempdir().unwrap();
     let engine = open(dir.path(), true);
     let key = Column {
         id: 16,
-        kind: Kind::Signed64,
+        physical_type: PhysicalType::I64,
         nullable: false,
         added: 0,
         dropped: None,
@@ -601,7 +601,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             key,
             Column {
                 id: 17,
-                kind: Kind::Bytes,
+                physical_type: PhysicalType::Bytes,
                 nullable: false,
                 added: 1,
                 dropped: None,

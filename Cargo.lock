@@ -1500,6 +1500,9 @@ dependencies = [
 [[package]]
 name = "storage-row"
 version = "0.1.0"
+dependencies = [
+ "physical-types",
+]
 
 [[package]]
 name = "stringprep"

@@ -17,7 +17,7 @@ use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
-use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalType, LogicalTypeId};
+use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalType, LogicalTypeId, PhysicalType};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
@@ -277,9 +277,10 @@ impl Table {
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
-            let bytes: Option<&[u8]> = match (&column.logical_type, value) {
+            let logical_type = &column.logical_type;
+            let bytes: Option<&[u8]> = match (logical_type.physical_type(), value) {
                 (_, Value::Null) if column.nullable => None,
-                (logical_type, Value::Signed(value))
+                (PhysicalType::I64, Value::Signed(value))
                     if let Some(IntegerType::Signed(width)) = logical_type.as_integer() =>
                 {
                     let shift = 64 - width as u32;
@@ -289,13 +290,15 @@ impl Table {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (logical_type, Value::Text(value, _)) if let Some(character_type) = logical_type.as_character() => {
+                (PhysicalType::Utf8, Value::Text(value, _))
+                    if let Some(character_type) = logical_type.as_character() =>
+                {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
                     if text.chars().count() > character_type.max_chars as usize {
                         return Err(Error::InvalidRow);
                     }
                     Some(
-                        if column.logical_type.id() == LogicalTypeId::Char {
+                        if logical_type.id() == LogicalTypeId::Char {
                             text.trim_end_matches(' ')
                         } else {
                             text
@@ -303,13 +306,15 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (logical_type, Value::Text(value, _)) if let Some(lob) = logical_type.as_text_lob() => {
+                (PhysicalType::Utf8, Value::Text(value, _))
+                    if let Some(lob) = logical_type.as_text_lob() =>
+                {
                     if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)
                 }
-                (logical_type, Value::Binary(value)) => {
+                (PhysicalType::Bytes, Value::Binary(value)) => {
                     let limit = match logical_type.id() {
                         LogicalTypeId::Varbinary => logical_type.as_binary().map(|b| b.max_bytes),
                         _ => logical_type.as_blob().map(LobKind::max_bytes),
@@ -374,18 +379,11 @@ impl Table {
         schema: &VersionedColumns,
         full: &TableLayout,
     ) -> Result<storage_row::Layout, Error> {
-        use storage_row::{Column, Kind, Layout};
+        use storage_row::{Column, Layout};
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let kind = match &descriptor.logical_type {
-                logical_type if logical_type.is_integer() => Kind::Signed64,
-                logical_type if logical_type.text_type().is_some() => Kind::Utf8,
-                logical_type if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary => {
-                    Kind::Bytes
-                }
-                _ => return Err(Error::Unsupported),
-            };
+            let physical_type = descriptor.logical_type.physical_type();
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
@@ -406,7 +404,7 @@ impl Table {
             };
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
-                kind,
+                physical_type,
                 nullable: descriptor.nullable,
                 added: column.lifetime.added,
                 dropped: column.lifetime.dropped,
@@ -456,13 +454,14 @@ impl Table {
 }
 
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
-    Some(match (bytes, &column.logical_type) {
+    let logical_type = &column.logical_type;
+    Some(match (bytes, logical_type.physical_type()) {
         (None, _) if column.nullable => ValueRef::Null,
-        (Some(bytes), logical_type) if logical_type.is_integer() => {
+        (Some(bytes), PhysicalType::I64) if logical_type.id().is_signed_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }
-        (Some(bytes), logical_type) if let Some(text) = logical_type.text_type() => ValueRef::Text(bytes, text),
-        (Some(bytes), logical_type)
+        (Some(bytes), PhysicalType::Utf8) => ValueRef::Text(bytes, logical_type.text_type()?),
+        (Some(bytes), PhysicalType::Bytes)
             if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary =>
         {
             ValueRef::Binary(bytes)
@@ -470,7 +469,6 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<Valu
         _ => return None,
     })
 }
-
 
 pub(super) fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
