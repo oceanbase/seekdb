@@ -16,29 +16,27 @@
 //! Use [`crate::Session`] for transactional statement execution.
 
 use crate::codegen;
-pub use crate::ddl::{
-    RecordProjection, compile_partition_predicate, compile_index_expression, CheckConstraint, ColumnAttribute, HashPartition, ColumnChange, CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex,
+pub(crate) use crate::ddl::{
+    RecordProjection, compile_partition_predicate, compile_index_expression, CheckConstraint, ColumnAttribute, HashPartition, ColumnChange, CreateIndex, CreateTable, DdlStatement,
 };
-pub use crate::select::{
-    prepare_select, CompiledQuery, QueryBatches, ReadCatalog, ReadTable, SelectColumn,
-    SelectExplanation,
+pub(crate) use crate::select::{
+    prepare_select, CompiledQuery, ReadCatalog, ReadTable, SelectColumn,
 };
-pub use crate::settings::{CompileSettings, SqlMode, SqlModeError};
-pub use crate::statement::{
+pub(crate) use crate::settings::CompileSettings;
+pub(crate) use crate::statement::{
     BlockStep, parse_statement, ParsedStatement, PrepareError, QuerySource, RoleActivation, SavepointCommand,
-    SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
-    SyntaxError, TableReference, TransactionCommand, VariableAssignment, VariableProjection,
+    SessionCommand, SessionValue, StackBounds, Statement, StatementTime,
+    TableReference, TransactionCommand, VariableAssignment, VariableProjection,
     VariableValue, WriteSource,
 };
-pub use crate::write::{
+pub(crate) use crate::write::{
     prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable,
 };
-pub use parser::query::ExplainFormat;
-pub use parser::{
-    ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope,
+pub(crate) use parser::{
+    TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope,
 };
 
-pub enum StatementError<E> {
+pub(crate) enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,

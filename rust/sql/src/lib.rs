@@ -16,7 +16,7 @@
 
 mod catalog;
 mod codegen;
-pub mod compiler;
+mod compiler;
 mod ddl;
 mod logical_plan;
 mod optimizer;

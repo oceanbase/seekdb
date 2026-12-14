@@ -344,7 +344,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
-    use crate::compiler::{CompileSettings, SqlMode};
+    use crate::settings::{CompileSettings, SqlMode};
     use sql_types::TextCollation;
 
     let compile = |sql: &[u8], settings| {
@@ -383,7 +383,7 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
 
 #[test]
 fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
-    use crate::compiler::{CompileSettings, SqlMode};
+    use crate::settings::{CompileSettings, SqlMode};
 
     let base = CompileSettings { sql_mode: SqlMode::parse(b"").unwrap(), ..CompileSettings::default() };
     let execution = CompileSettings {
@@ -419,7 +419,7 @@ fn extended_explain_describes_the_physical_operators() {
     let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, explain: Some(crate::compiler::ExplainFormat::Extended) } = parsed.classify::<StorageError>()
+    let Statement::Select { query, explain: Some(parser::query::ExplainFormat::Extended) } = parsed.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN EXTENDED"); };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
