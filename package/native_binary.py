@@ -11,7 +11,6 @@ import shutil
 import tempfile
 
 import binary_distribution
-import compliance
 import debug_symbols
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,7 +131,7 @@ def main(arguments=None):
     parser.add_argument("--version")
     parser.add_argument("--source-commit", required=True)
     options = parser.parse_args(arguments)
-    version = options.version or compliance.project_version()
+    version = options.version or (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
         parser.error("invalid release version")
     if not re.fullmatch(r"[0-9a-f]{40}", options.source_commit):

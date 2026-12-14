@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSES = ROOT / "licenses"
-VERSION_FILE = ROOT / "VERSION"
+VERSION_FILE = ROOT / "bazel" / "compile_config.bzl"
 PROJECT = {
     "name": "seekdb",
     "source": "https://github.com/oceanbase/seekdb",
@@ -37,10 +37,10 @@ REQUIRED_COMPONENT_FIELDS = (
 
 
 def project_version():
-    version = VERSION_FILE.read_text(encoding="utf-8").strip()
-    if not version:
-        raise ValueError("empty project version in %s" % VERSION_FILE)
-    return version
+    match = re.search(r'^VERSION\s*=\s*"([^"]+)"', VERSION_FILE.read_text(encoding="utf-8"), re.MULTILINE)
+    if not match:
+        raise ValueError("cannot determine project version from %s" % VERSION_FILE)
+    return match.group(1)
 
 
 def load_manifest():
