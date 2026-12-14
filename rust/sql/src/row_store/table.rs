@@ -19,7 +19,6 @@ use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
 use storage_row::{Encoder, Layout, Selection};
-use engine::TabletId;
 
 use super::Error;
 
@@ -31,10 +30,7 @@ struct TableLayout {
 
 #[derive(Clone)]
 pub struct Table {
-    relation: native_catalog::RelationId,
-    pub(super) tablet: TabletId,
     pub(super) write_target: engine::WriteTarget,
-    revision: i64,
     pub(super) indexes: Vec<native_catalog::Index>,
     layout: RowLayout,
     columns: Vec<Column>,
@@ -53,11 +49,9 @@ impl Table {
             },
             physical,
         ) = Self::versioned_layout(schema)?;
+        i64::try_from(table.revision.get()).map_err(|_| Error::InvalidRow)?;
         Ok(Table {
-            relation: table.id,
-            tablet: table.tablet,
             write_target: table.write_target(),
-            revision: i64::try_from(table.revision.get()).map_err(|_| Error::InvalidRow)?,
             layout,
             columns,
             defaults,
@@ -74,31 +68,12 @@ impl Table {
         &self.columns
     }
 
-    pub(super) fn reads_all_values(&self, slots: &[usize]) -> bool {
-        // The key travels separately. A dropped column may still own an LOB
-        // in older images, so keep pruning when physical and live widths differ.
-        let width = self.columns.len();
-        self.physical.columns().len() == width
-            && slots.strip_prefix(&[0]).unwrap_or(slots).iter().copied().eq(1..width)
-    }
-
     pub fn default_value(&self, slot: usize) -> Option<&Value> {
         self.defaults.get(slot)?.as_ref()
     }
 
     pub fn indexes(&self) -> &[native_catalog::Index] {
         &self.indexes
-    }
-
-    pub fn identity(&self) -> (TabletId, u64) {
-        (self.tablet, self.revision as u64)
-    }
-
-    pub fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.ty {
-            SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
-            _ => None,
-        }
     }
 
     pub fn validate_layout(columns: &[ColumnDefinition]) -> Result<(), Error> {
@@ -188,39 +163,6 @@ impl Table {
         })
     }
 
-    pub fn catalog_identity(&self) -> (native_catalog::RelationId, std::num::NonZeroU64) {
-        let revision = self
-            .write_target
-            .schema_version
-            .expect("catalog tables have a revision");
-        (self.relation, revision)
-    }
-
-    pub fn index_column(&self, name: &[u8]) -> Result<u64, Error> {
-        for (slot, column) in self.columns.iter().enumerate().skip(1) {
-            if catalog_metadata::name_matches(false, &column.name, name)
-                && matches!(
-                    self.layout.column(slot).map(|column| column.ty),
-                    Some(SqlType::Integer(IntegerType::Signed(_)))
-                )
-            {
-                return Ok(column.id);
-            }
-        }
-        Err(Error::Unsupported)
-    }
-
-    pub fn backfill_key(
-        &self,
-        column: u64,
-        unique: bool,
-        primary: &[u8],
-        row: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
-        let row = self.decode(primary, row, None)?;
-        self.index_key(column, unique, primary, row.values())
-    }
-
     pub(super) fn index_key(
         &self,
         column: u64,
@@ -244,15 +186,6 @@ impl Table {
                 Ok(Some(encoded))
             }
             _ => Err(Error::InvalidRow),
-        }
-    }
-
-    pub fn metadata(&self) -> catalog_metadata::Table {
-        catalog_metadata::Table {
-            id: self.relation.0,
-            version: self.revision,
-            has_triggers: false,
-            columns: self.columns.clone(),
         }
     }
 

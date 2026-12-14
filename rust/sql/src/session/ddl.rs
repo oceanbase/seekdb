@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(test)]
 use std::num::NonZeroU64;
 
-use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
+use native_catalog::{Catalog, CatalogEdit, TableName};
+#[cfg(test)]
+use native_catalog::{Index, RelationId};
 use catalog_metadata::native_table::VersionedColumns;
 use crate::Table;
 use engine::{Isolation, TabletId, Transaction};
@@ -101,6 +104,7 @@ impl<'a> Ddl<'a> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn create_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
@@ -124,6 +128,7 @@ impl<'a> Ddl<'a> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn drop_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
@@ -198,6 +203,7 @@ impl<'a> Ddl<'a> {
         })
     }
 
+    #[cfg(test)]
     fn create_index<'n>(
         &self,
         name: impl Into<TableName<'n>>,
@@ -225,6 +231,7 @@ impl<'a> Ddl<'a> {
         })
     }
 
+    #[cfg(test)]
     fn drop_index<'n>(
         &self,
         name: impl Into<TableName<'n>>,

@@ -22,6 +22,7 @@ use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
 pub struct SqlMode(u64);
 
 // Keep the catalog bit positions and the order used to format @@sql_mode.
+#[cfg(test)]
 const MODE_NAMES: [&str; 34] = [
     "REAL_AS_FLOAT", "PIPES_AS_CONCAT", "ANSI_QUOTES", "IGNORE_SPACE", "",
     "ONLY_FULL_GROUP_BY", "NO_UNSIGNED_SUBTRACTION", "NO_DIR_IN_CREATE",
@@ -32,9 +33,12 @@ const MODE_NAMES: [&str; 34] = [
     "NO_AUTO_CREATE_USER", "HIGH_NOT_PRECEDENCE", "NO_ENGINE_SUBSTITUTION",
     "PAD_CHAR_TO_FULL_LENGTH", "ERROR_ON_RESOLVE_CAST", "TIME_TRUNCATE_FRACTIONAL",
 ];
+#[cfg(test)]
 const DIALECT: u64 = (1 << 1) | (1 << 2) | (1 << 3);
+#[cfg(test)]
 const OMIT_OPTIONS: u64 = (1 << 13) | (1 << 14) | (1 << 15);
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlModeError {
     Invalid,
@@ -49,6 +53,7 @@ impl Default for SqlMode {
 }
 
 impl SqlMode {
+    #[cfg(test)]
     pub fn from_bits(bits: u64) -> Result<Self, SqlModeError> {
         let known = MODE_NAMES.iter().enumerate().filter(|(_, name)| !name.is_empty())
             .fold(0u64, |mask, (bit, _)| mask | (1 << bit));
@@ -58,6 +63,7 @@ impl SqlMode {
         Ok(Self(bits))
     }
 
+    #[cfg(test)]
     pub fn parse(names: &[u8]) -> Result<Self, SqlModeError> {
         if names.len() >= 512 || names.contains(&0) {
             return Err(SqlModeError::Invalid);
@@ -86,10 +92,12 @@ impl SqlMode {
         self.0 & (1 << bit) != 0
     }
 
+    #[cfg(test)]
     pub fn division_by_zero_is_error(self) -> bool {
         self.has(26) && (self.has(21) || self.has(22))
     }
 
+    #[cfg(test)]
     pub fn assignment_mode(self) -> scalar::AssignmentMode {
         scalar::AssignmentMode {
             strict: self.has(21) || self.has(22),
@@ -150,6 +158,7 @@ impl CompileSettings {
         mode
     }
 
+    #[cfg(test)]
     pub fn same_plan_inputs(self, previous: Self) -> bool {
         self.client_charset == previous.client_charset
             && self.connection_collation == previous.connection_collation

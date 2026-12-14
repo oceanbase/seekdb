@@ -34,7 +34,6 @@ pub struct RecordProjection<'a> {
 
 pub enum DdlStatement<'sql> {
     RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
-    AlterColumn { table: TableReference<'sql>, change: ColumnChange<'sql> },
     AttachDefault { parent: TableReference<'sql>, child: TableReference<'sql> },
     Domain { name: &'sql [u8], base: Option<parser::Span>, cascade: bool },
     CreateComposite(CreateTable<'sql>),
@@ -504,11 +503,6 @@ impl<'sql> CreateTable<'sql> {
 
     pub fn has_non_inherited_check(&self) -> bool {
         self.elements.iter().filter_map(Node::check_constraint).any(|check| check.no_inherit)
-    }
-
-    pub fn has_hash_partition_count(&self) -> bool {
-        self.partition.and_then(Node::partition).is_some_and(|part|
-            part.kind == parser::PartitionKind::Hash && part.count.is_some())
     }
 
     pub fn is_partitioned(&self) -> bool {

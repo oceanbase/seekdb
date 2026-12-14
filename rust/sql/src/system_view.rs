@@ -25,7 +25,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
+use crate::{QuerySource, ReadCatalog, ReadTable, TableReference};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 use variables::{instance::Snapshot, Key};
 
@@ -145,31 +145,6 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
         unreachable!();
     };
     Value::Text(value.as_ref().into(), kind.text)
-}
-
-pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
-    let ty = match value {
-        Value::Signed(_) => integer_type(),
-        Value::Unsigned(_) => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
-        Value::Decimal(value) => SqlType::Decimal(value.exact_type()),
-        _ => text_type(false)
-            .sql_type(CollationCoercibility::Implicit)
-            .unwrap(),
-    };
-    SelectColumn {
-        display_length: None,
-        computed: true,
-        primary_key: false,
-        descriptor: ColumnDesc {
-            ty,
-            nullable: matches!(value, Value::Null),
-        },
-        database: Vec::new(),
-        table: Vec::new(),
-        original_table: Vec::new(),
-        name: name.to_vec(),
-        original_name: Vec::new(),
-    }
 }
 
 pub(crate) fn select_plan(

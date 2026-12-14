@@ -17,10 +17,13 @@ use executor::{ExecContext, QueryBatches, StatementReader};
 use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
-use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
+#[cfg(test)]
+use executor::plan::Projection;
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fmt::Write;
 
 use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
@@ -86,13 +89,14 @@ pub struct CompiledQuery<T, I> {
     timeout_hint_us: Option<u64>,
 }
 
-pub struct SelectExplanation<'a, T> {
-    pub table: &'a T,
+#[cfg(test)]
+pub struct SelectExplanation<'a> {
     pub access: &'static [u8],
     pub key: Option<&'a [u8]>,
 }
 
 impl<T, I> CompiledQuery<T, I> {
+    #[cfg(test)]
     pub fn timeout_hint_us(&self) -> Option<u64> {
         self.timeout_hint_us
     }
@@ -105,12 +109,13 @@ impl<T, I> CompiledQuery<T, I> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 
+    #[cfg(test)]
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
-    ) -> Option<SelectExplanation<'a, T>> {
-        let (table, access) = self.scan()?;
+    ) -> Option<SelectExplanation<'a>> {
+        let (_, access) = self.scan()?;
         let (access, key) = scan_explanation(access, index_name);
-        Some(SelectExplanation { table, access, key })
+        Some(SelectExplanation { access, key })
     }
 
     pub fn primary_point_table(&self) -> Option<&T> {
@@ -128,6 +133,7 @@ impl<T, I> CompiledQuery<T, I> {
         Some((table, access))
     }
 
+    #[cfg(test)]
     pub fn explain_extended<'a>(
         &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
     ) -> String {
@@ -148,6 +154,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 }
 
+#[cfg(test)]
 fn scan_explanation<'a, I>(
     access: &'a ScanAccess<I>, index_name: impl FnOnce(&'a I) -> &'a [u8],
 ) -> (&'static [u8], Option<&'a [u8]>) {
@@ -162,6 +169,7 @@ fn scan_explanation<'a, I>(
     }
 }
 
+#[cfg(test)]
 fn describe_node<'a, T, I>(
     description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],

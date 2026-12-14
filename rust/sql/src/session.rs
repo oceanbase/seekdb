@@ -462,7 +462,7 @@ impl Session {
     fn execute_ddl(&mut self, command: DdlStatement<'_>, source: &[u8], original: &[u8]) -> Result<Reply, QueryError> {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
-            DdlStatement::RenameTable { .. } | DdlStatement::AlterColumn { .. } | DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::RenameTable { .. } | DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
             DdlStatement::Domain { base, .. } => if base.is_some() { "CREATE DOMAIN" } else { "DROP DOMAIN" },
             DdlStatement::CreateComposite(_) => "CREATE TYPE",
             DdlStatement::DropComposite(_) => "DROP TYPE",
@@ -989,7 +989,6 @@ impl Session {
                 let to = table_name(self.database.as_bytes(), to)?;
                 ddl::Ddl::new(self.instance.engine()).rename_table(from, to)
             }
-            DdlStatement::AlterColumn { table, change } => self.alter_column(table, change, None),
             DdlStatement::Domain { name, base, cascade } => self.change_domain(name, base.map(|span| &source[span.start..span.end]), cascade),
             DdlStatement::CreateComposite(def) => self.create_composite(def, source),
             DdlStatement::DropComposite(target) => self.drop_composite(target),
