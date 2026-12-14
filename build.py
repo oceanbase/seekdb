@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare dependencies or run repository Bazel targets."""
+"""Prepare dependencies, check Rust architecture, or build the server and Bazel targets."""
 
 import argparse
 import hashlib
@@ -190,6 +190,22 @@ def _route_options(
     return startup, forwarded, defaults
 
 
+def _run_architecture(root: Path, *, install: bool = False, offline: bool = False) -> int:
+    environment = os.environ.copy()
+    # The checker runs on the build host, even when the server is cross-compiled.
+    environment.pop("CARGO_BUILD_TARGET", None)
+    if offline:
+        environment["CARGO_NET_OFFLINE"] = "true"
+    target = Path(environment.get("CARGO_TARGET_DIR", "target")) / "architecture"
+    command = [
+        "cargo", "run", "--quiet", "--locked", "--manifest-path",
+        "tools/architecture/Cargo.toml", "--target-dir", str(target),
+    ]
+    if install:
+        command.extend(["--", "--init"])
+    return subprocess.run(command, cwd=root, env=environment).returncode
+
+
 def main(arguments: List[str]) -> int:
     root = Path(__file__).resolve().parent
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -200,8 +216,28 @@ def main(arguments: List[str]) -> int:
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
     if arguments and arguments[0] == "init":
-        return subprocess.run([
+        status = subprocess.run([
             sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
+        ], cwd=root).returncode
+        if status or len(arguments) > 1:
+            return status
+        return _run_architecture(root, install=True)
+    if arguments and arguments[0] == "architecture":
+        parser = argparse.ArgumentParser(prog="build.py architecture", description="Check Rust dependencies and public APIs.")
+        parser.add_argument("--offline", action="store_true", help="use the local Cargo cache")
+        return _run_architecture(root, offline=parser.parse_args(arguments[1:]).offline)
+
+    # Explicit Bazel labels still select the C++ build below.
+    if arguments and arguments[0] == "build" and not any(
+        arg.startswith(("//", "@", ":")) for arg in arguments[1:]
+    ):
+        options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
+        if "--help" not in options and "-h" not in options:
+            status = _run_architecture(root, offline="--offline" in options or "--frozen" in options)
+            if status:
+                return status
+        return subprocess.run([
+            "cargo", "build", "--locked", "-p", "server", "--bin", "seekdb", *options,
         ], cwd=root).returncode
 
     # Find the binary before asking it which options belong before the command.
@@ -211,8 +247,8 @@ def main(arguments: List[str]) -> int:
     parser = argparse.ArgumentParser(
         parents=[bootstrap],
         description=__doc__,
-        usage="%(prog)s <command> [-o PATH] [-j N] [Bazel options] [targets]",
-        epilog="Build the server with cargo build --locked --release -p server.",
+        usage="%(prog)s {init,architecture,build} [options] | %(prog)s <Bazel command> [options] [targets]",
+        epilog="Use build --release for the Rust server or build //package:target for Bazel.",
         allow_abbrev=False,
     )
     parser.add_argument("-o", "--output_base", type=Path, default=Path("build"),

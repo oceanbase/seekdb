@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
 
 use refpact::{any_of, rule, Kind, Workspace};
 
@@ -85,7 +86,13 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
 
-pub fn check(workspace: &Workspace) {
+pub(crate) fn is_internal(name: &str) -> bool {
+    CRATES
+        .iter()
+        .any(|&(member, _, _, role)| member == name && matches!(role, Internal))
+}
+
+pub(crate) fn check(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     let mut remaining: BTreeSet<_> = workspace
         .members()
         .iter()
@@ -97,10 +104,13 @@ pub fn check(workspace: &Workspace) {
     let mut non_entries = Vec::new();
 
     for &(name, layer, domain, role) in CRATES {
-        assert!(
-            remaining.remove(name),
-            "unknown or duplicate crate {name} in rust/server/architecture.rs"
-        );
+        if !remaining.remove(name) {
+            return Err(format!(
+                "unknown or duplicate crate {name} in tools/architecture/{}",
+                file!()
+            )
+            .into());
+        }
         layers.entry(layer).or_default().push(name);
         if let Internal = role {
             internal.entry(domain).or_default().push(name);
@@ -110,10 +120,9 @@ pub fn check(workspace: &Workspace) {
             Shared | Internal => non_entries.push(name),
         }
     }
-    assert!(
-        remaining.is_empty(),
-        "register {remaining:?} in rust/server/architecture.rs"
-    );
+    if !remaining.is_empty() {
+        return Err(format!("register {remaining:?} in tools/architecture/{}", file!()).into());
+    }
 
     let mut hierarchy = refpact::layers("workspace");
     for (layer, names) in layers.into_iter().rev() {
@@ -122,14 +131,14 @@ pub fn check(workspace: &Workspace) {
     hierarchy
         .only_kinds(PRODUCTION)
         .except_in_test_code()
-        .check(workspace);
+        .verify(workspace)?;
 
     rule("only entry points may depend on other services")
         .modules(any_of(non_entries))
         .must_not_use(any_of(entries))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
-        .check(workspace);
+        .verify(workspace)?;
 
     for (domain, implementation) in internal {
         let members = CRATES.iter().filter(|c| c.2 == domain).map(|c| c.0);
@@ -140,6 +149,7 @@ pub fn check(workspace: &Workspace) {
         .must_only_be_used_by(any_of(members))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
-        .check(workspace);
+        .verify(workspace)?;
     }
+    Ok(())
 }
