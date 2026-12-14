@@ -91,6 +91,7 @@ dependencies = [
  "sql-decimal",
  "sql-error",
  "sql-types",
+ "thiserror",
 ]
 
 [[package]]

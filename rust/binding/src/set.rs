@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use parser::{
     SetOperator,
     query::{Query, SetQuery},
@@ -23,7 +24,7 @@ use sql_types::{
 };
 
 use crate::{
-    BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, BoundExpr, OutputColumn,
+    BindingCatalog, BoundParameter, BoundQuery, ColumnType, BoundExpr, OutputColumn,
     ParameterType, BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
@@ -39,7 +40,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
     let values = union
         && context.allow_union_values
@@ -101,13 +102,10 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         if row == 0 {
             if values && frame.depth == 0 && !context.values_target.is_empty() {
                 if context.values_target.len() != branch.projection.len() {
-                    return Err(BindError::ValuesTargetColumnCount(1));
+                    return Err(crate::diagnostic::values_width());
                 }
                 if let Some(column) = context.values_target.iter().find(|column| column.generated) {
-                    return Err(BindError::GeneratedValuesTarget {
-                        table: column.table.to_vec(),
-                        column: column.name.to_vec(),
-                    });
+                    return Err(crate::diagnostic::generated_column(column.table, column.name));
                 }
             }
             for (index, column) in branch.projection.iter_mut().enumerate() {
@@ -125,7 +123,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 });
             }
         } else if projection.len() != branch.projection.len() {
-            return Err(BindError::SetColumnCount);
+            return Err(crate::diagnostic::query_width());
         } else {
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
@@ -188,7 +186,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>> {
     let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
     let ctes = if common_tables.is_empty() {
         frame.ctes
@@ -203,13 +201,15 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         ..Namespace::from_tables(&[])
     };
     let tail = match tail.bind(&scope, context, catalog) {
-        Err(BindError::SetOrderTable(_)) if matches!(set.input, SetInput::Values { .. }) => {
-            // Qualified references can use the VALUES table name assigned by the optimizer.
-            return Ok(None);
+        Err(error) if matches!(set.input, SetInput::Values { .. }) => {
+            // The optimizer can assign a table name and column_N aliases to VALUES.
+            match error.downcast_ref() {
+                Some(LookupError::SetOrderTable(_)) => return Ok(None),
+                Some(LookupError::UnknownColumn(name, crate::ColumnScope::Order))
+                    if name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
+                _ => return Err(error),
+            }
         }
-        Err(BindError::UnknownColumn(name, crate::ColumnScope::Order))
-            if matches!(set.input, SetInput::Values { .. })
-                && name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
         result => result?,
     };
     let Some(tail) = tail else {

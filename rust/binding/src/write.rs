@@ -14,12 +14,12 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use crate::{
-    BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
-    BoundPredicate, StatementContext,
-};
-use crate::type_rules::bind_assignment;
 use crate::bound::BoundWrite;
+use crate::type_rules::bind_assignment;
+use crate::{
+    BoundInsertSource, BoundPredicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    StatementContext,
+};
 
 pub enum WriteKind {
     Insert,
@@ -83,13 +83,14 @@ impl WriteTarget<'_> {
         sql: &'sql [u8],
         context: StatementContext<'sql>,
         catalog: &C,
-    ) -> error::Result<Option<BoundWrite>>
-    where
-        C::Error: Into<error::Error>,
-    {
-        let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
-            return Ok(None);
-        };
+    ) -> error::Result<Option<BoundWrite>> {
+        crate::bind_statement(node, sql, context, catalog)
+            .and_then(|bound| self.finish(bound))
+            .map_err(crate::namespace::finish_lookup)
+    }
+
+    fn finish(&self, bound: Option<BoundStatement<'_>>) -> error::Result<Option<BoundWrite>> {
+        let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<BoundPredicate>>| match filter {
             Some(filter) => Some(filter),
             None if self.has_filter => None,
@@ -113,10 +114,15 @@ impl WriteTarget<'_> {
                     let assignments = match values {
                         InsertRow::Values(assignments) => assignments,
                         InsertRow::Defaults => Vec::new(),
-                        InsertRow::Error { error, .. } => return Err(error.into()),
+                        InsertRow::Error { error, .. } => return Err(error),
                     };
-                    let Some(row) = insert.columns.iter().zip(assignments)
-                        .map(|(column, value)| bind_assignment(crate::CatalogColumnId(column.id), column.ty, value))
+                    let Some(row) = insert
+                        .columns
+                        .iter()
+                        .zip(assignments)
+                        .map(|(column, value)| {
+                            bind_assignment(crate::CatalogColumnId(column.id), column.ty, value)
+                        })
                         .collect::<Option<Vec<_>>>()
                     else {
                         return Ok(None);
@@ -129,10 +135,16 @@ impl WriteTarget<'_> {
                 let Some(filter) = filter(update.filter?) else {
                     return Ok(None);
                 };
-                let Some(assignments) = update.assignments.into_iter()
-                    .map(|assignment| bind_assignment(
-                        assignment.target.catalog_id()?, assignment.target.ty, assignment.value,
-                    ))
+                let Some(assignments) = update
+                    .assignments
+                    .into_iter()
+                    .map(|assignment| {
+                        bind_assignment(
+                            assignment.target.catalog_id()?,
+                            assignment.target.ty,
+                            assignment.value,
+                        )
+                    })
                     .collect::<Option<Vec<_>>>()
                 else {
                     return Ok(None);

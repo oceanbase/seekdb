@@ -29,12 +29,10 @@ impl<F> Snapshot<F> {
     }
 }
 
-impl<F, E> CatalogSnapshot for Snapshot<F>
+impl<F> CatalogSnapshot for Snapshot<F>
 where
-    F: FnMut(&TableName<'_>) -> Result<RelationLookup, E>,
+    F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
 {
-    type Error = E;
-
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
         use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
 
@@ -54,7 +52,7 @@ where
         TextCollation::from_sql_name(name).map(TextCollation::catalog_id)
     }
 
-    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
         let mut lookup = self.lookup.borrow_mut();
         names.iter().map(&mut *lookup).collect()
     }

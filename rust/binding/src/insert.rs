@@ -12,34 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use std::cell::RefCell;
 
 use parser::{InsertSource, Node, NodeKind};
 
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
+    AssignmentValue, BindingCatalog, BoundAssignment, BoundRelation, Column,
     ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
     RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
-pub struct BoundInsert<'sql, E> {
+pub struct BoundInsert<'sql> {
     pub relation: BoundRelation<'sql>,
     pub explicit_columns: bool,
     pub columns: Vec<WriteColumn>,
-    pub source: Option<BoundInsertSource<E>>,
-    pub duplicate_update: Option<InsertAssignments<E>>,
+    pub source: Option<BoundInsertSource>,
+    pub duplicate_update: Option<InsertAssignments>,
 }
 
-pub enum BoundInsertSource<E> {
-    Rows(InsertRows<E>),
-    Assignments(InsertAssignments<E>),
+pub enum BoundInsertSource {
+    Rows(InsertRows),
+    Assignments(InsertAssignments),
 }
 
-pub struct InsertAssignments<E> {
+pub struct InsertAssignments {
     pub assignments: Vec<BoundAssignment>,
-    pub error: Option<BindError<E>>,
+    pub error: Option<error::Error>,
 }
 
 pub(crate) struct DuplicateKeyScope<'a, 'sql> {
@@ -52,14 +53,14 @@ struct SelectScope<'a, 'sql> {
     columns: RefCell<Vec<ColumnRef>>,
 }
 
-pub(crate) struct InsertSelect<'sql, E> {
+pub(crate) struct InsertSelect<'sql> {
     pub syntax: &'sql Node,
     pub target: Option<RelationLookup>,
-    pub update: Option<InsertSelectUpdate<E>>,
+    pub update: Option<InsertSelectUpdate>,
 }
 
-pub(crate) struct InsertSelectUpdate<E> {
-    pub assignments: InsertAssignments<E>,
+pub(crate) struct InsertSelectUpdate {
+    pub assignments: InsertAssignments,
     pub columns: Vec<ColumnRef>,
 }
 
@@ -80,19 +81,19 @@ impl DuplicateKeyScope<'_, '_> {
             ))
     }
 
-    pub(crate) fn bind_column<E>(
+    pub(crate) fn bind_column(
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
         context: BindingContext<'_>,
         inserted_value: bool,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
             Ok(value) => value,
-            Err(BindError::UnknownColumn(..)) if self.select.is_some() =>
+            Err(LookupError::UnknownColumn(..)) if self.select.is_some() =>
                 return self.bind_select_column(path, context, inserted_value, catalog, |_| true),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         Ok(if inserted_value {
             match value {
@@ -104,14 +105,14 @@ impl DuplicateKeyScope<'_, '_> {
         })
     }
 
-    pub(crate) fn bind_select_column<E>(
+    pub(crate) fn bind_select_column(
         &self,
         path: &[Node],
         context: BindingContext<'_>,
         inserted_value: bool,
-        catalog: &impl BindingCatalog<Error = E>,
+        catalog: &impl BindingCatalog,
         accepts: impl FnOnce(ColumnRef) -> bool,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+    ) -> error::Result<Option<BoundExpr>> {
         let Some(select) = self.select else { return Ok(None) };
         let BoundColumnRef::Column(column) = crate::namespace::bind_catalog_column(
             path, select.namespace, context, ColumnScope::FieldList, catalog,
@@ -134,14 +135,14 @@ impl DuplicateKeyScope<'_, '_> {
         }))
     }
 
-    pub(crate) fn bind_target_column<E>(
+    pub(crate) fn bind_target_column(
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
         context: BindingContext<'_>,
         inserted_value: bool,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<BoundColumnRef, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> Result<BoundColumnRef, LookupError> {
         let target_scope =
             || crate::namespace::bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog);
         let Some(alias) = &self.alias else {
@@ -152,7 +153,7 @@ impl DuplicateKeyScope<'_, '_> {
         };
         let name = name.as_text();
         let missing = || {
-            BindError::UnknownColumn(
+            LookupError::UnknownColumn(
                 qualified_name(
                     path,
                     if context.lowercase_table_names {
@@ -208,25 +209,25 @@ impl DuplicateKeyScope<'_, '_> {
         }
         let source_column = alias_column();
         if written && source_column.is_some() {
-            return Err(BindError::AmbiguousColumn(
+            return Err(LookupError::AmbiguousColumn(
                 name.to_vec(),
                 ColumnScope::FieldList,
             ));
         }
         match target_scope() {
-            Err(error @ BindError::UnknownColumn(..)) => source_column.ok_or(error),
+            Err(error @ LookupError::UnknownColumn(..)) => source_column.ok_or(error),
             result => result,
         }
     }
 }
 
-impl<'sql, E> InsertSelect<'sql, E> {
+impl<'sql> InsertSelect<'sql> {
     pub fn bind(
         &mut self,
         namespace: &Namespace<'_, 'sql>,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        catalog: &impl BindingCatalog<Error = E>,
+        catalog: &impl BindingCatalog,
     ) -> Option<()> {
         let input = self.syntax.insert_duplicate_assignments()?;
         let context = BindingContext { unicode_column_names: true, ..context };
@@ -264,20 +265,20 @@ pub struct DecimalTarget {
     pub ty: sql_decimal::DecimalType,
 }
 
-pub struct InsertRows<E> {
+pub struct InsertRows {
     pub decimal_targets: Vec<DecimalTarget>,
     /// Positions in the user-supplied target order, with generated columns last.
     pub column_order: Vec<usize>,
-    pub rows: Vec<InsertRow<E>>,
+    pub rows: Vec<InsertRow>,
 }
 
-pub enum InsertRow<E> {
+pub enum InsertRow {
     Defaults,
     Values(Vec<AssignmentValue>),
     /// Materialize the preceding values before reporting the first row error.
     Error {
         prefix: Vec<AssignmentValue>,
-        error: BindError<E>,
+        error: error::Error,
     },
 }
 
@@ -286,7 +287,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundInsert<'sql, C::Error>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundInsert<'sql>>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
     };
@@ -335,9 +336,9 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
             .map(|name| {
                 let column = table.columns.iter()
                     .find(|column| catalog.identifier_names_equal(&column.name, name))
-                    .ok_or_else(|| BindError::UnknownColumn(name.to_vec(), ColumnScope::FieldList))?;
+                    .ok_or_else(|| LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList))?;
                 if !seen.insert(column.id) {
-                    return Err(BindError::DuplicateWriteColumn(column.name.clone()));
+                    return Err(crate::diagnostic::duplicate_column(&column.name));
                 }
                 Ok(column)
             })
@@ -376,7 +377,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
     columns: &[&Column],
     context: BindingContext<'_>,
     catalog: &C,
-) -> Option<InsertAssignments<C::Error>> {
+) -> Option<InsertAssignments> {
     let input = syntax.insert_duplicate_assignments()?;
     let source = syntax.insert_source_kind();
     let alias = if source == InsertSource::AliasedRows {
@@ -420,7 +421,7 @@ fn bind_assignments<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
     unresolved_source_columns: bool,
-) -> Option<InsertAssignments<C::Error>> {
+) -> Option<InsertAssignments> {
     let mut assignments = Vec::with_capacity(input.len());
     for (target, value) in input {
         let input = AssignmentInput::read(target, value, context)?;
@@ -434,7 +435,7 @@ fn bind_assignments<'sql, C: BindingCatalog>(
         match input.bind(scope, context, catalog) {
             Ok(Some(assignment)) => assignments.push(assignment),
             Ok(None) => return None,
-            Err(BindError::UnknownColumn(..)) if unresolved_source_columns => return None,
+            Err(error) if unresolved_source_columns && LookupError::missing(&error).is_some() => return None,
             Err(error) => {
                 return Some(InsertAssignments {
                     assignments,
@@ -456,7 +457,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     explicit: bool,
     context: BindingContext<'_>,
     catalog: &C,
-) -> Option<InsertRows<C::Error>> {
+) -> Option<InsertRows> {
     let target = match &table.relation {
         BoundRelation::Table(table) | BoundRelation::View { table, .. } => table,
         _ => unreachable!("a named INSERT target resolves to a table or view"),
@@ -479,12 +480,12 @@ fn bind_rows<'sql, C: BindingCatalog>(
         if index == 0 {
             first_empty = empty;
         }
-        let width_error = || BindError::ValuesTargetColumnCount(index + 1);
+
         let row = if empty {
             if explicit || !first_empty {
                 InsertRow::Error {
                     prefix: Vec::new(),
-                    error: width_error(),
+                    error: crate::diagnostic::values_width(),
                 }
             } else {
                 InsertRow::Defaults
@@ -492,10 +493,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
         } else if values.len() != columns.len() {
             InsertRow::Error {
                 prefix: Vec::new(),
-                error: BindError::InsertColumnCount {
-                    targets: columns.len(),
-                    expressions: values.len(),
-                },
+                error: crate::diagnostic::insert_width(columns.len(), values.len()),
             }
         } else {
             let mut prefix = Vec::with_capacity(columns.len());
@@ -513,10 +511,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 }
                 match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
                     Ok(Some(_)) if column.generated => {
-                        error = Some(BindError::GeneratedValuesTarget {
-                            table: target.name.clone(),
-                            column: column.name.clone(),
-                        });
+                        error = Some(crate::diagnostic::generated_column(&target.name, &column.name));
                         break;
                     }
                     Ok(Some(value)) => prefix.push(AssignmentValue::Scalar(value)),
@@ -528,7 +523,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 }
             }
             if first_empty {
-                error = error.or_else(|| Some(width_error()));
+                error = error.or_else(|| Some(crate::diagnostic::values_width()));
             }
             match error {
                 Some(error) => InsertRow::Error { prefix, error },

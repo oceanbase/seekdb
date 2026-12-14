@@ -12,6 +12,14 @@ INSERT INTO checked_rows (id,label) VALUES (8,'a',4);
 UPDATE checked_rows SET n=4,n=5 WHERE id=1;
 --error 42702
 SELECT id FROM checked_rows a JOIN checked_rows b ON a.id=b.id;
+--error 42703
+SELECT a.id FROM checked_rows a WHERE EXISTS (SELECT b.id FROM checked_rows b WHERE b.id=a.missing);
+--error 42703
+UPDATE checked_rows SET n=4,n=5 WHERE missing=1;
+--error 42703
+DELETE FROM checked_rows WHERE missing=1;
+--error 42P19
+WITH RECURSIVE q(n) AS (SELECT n FROM q UNION ALL SELECT 1) SELECT n FROM q;
 --error 23502
 INSERT INTO checked_rows VALUES (NULL,'c',9);
 --error 23502
