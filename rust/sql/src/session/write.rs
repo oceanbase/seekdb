@@ -107,11 +107,11 @@ impl Session {
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),
             statement: self
-                .timeout(b"ob_query_timeout")
+                .timeout(Key::QueryTimeout)
                 .and_then(|timeout| started.checked_add(timeout)),
             lock: None,
         };
-        let lock_timeout = self.timeout(b"ob_trx_lock_timeout");
+        let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
         let result = (|| loop {
             let control = match self.check_write(&deadlines)? {
@@ -238,8 +238,8 @@ impl Session {
         result
     }
 
-    pub(super) fn timeout(&self, name: &[u8]) -> Option<Duration> {
-        let setting = self.settings.get(Key::named(name)?)?;
+    pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
+        let setting = self.settings.get(key)?;
         let micros = match setting {
             Setting::Integer(value) => *value,
             Setting::Signed(value) => u64::try_from(*value).ok()?,

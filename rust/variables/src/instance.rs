@@ -57,7 +57,10 @@ impl Input {
     pub fn parse(&self, key: Key) -> io::Result<Value> {
         match self {
             Self::Text(text) => key.parse(text),
-            Self::Null => key.null(),
+            Self::Null => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} does not accept NULL", key.name()),
+            )),
         }
     }
 }
@@ -66,7 +69,7 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
     values
         .iter()
         .map(|(&key, value)| {
-            key.require_configurable()?;
+            key.require_writable()?;
             Ok((key, key.parse(value)?))
         })
         .collect()
@@ -190,7 +193,7 @@ impl Config {
             scope,
         } in changes
         {
-            key.require_writable(false)?;
+            key.require_writable()?;
             if scope == Scope::Memory && pinned(key) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -263,7 +266,7 @@ fn parse(text: &str) -> io::Result<FileValues> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_configurable()
+        key.require_writable()
             .map_err(|error| invalid(&error.to_string()))?;
         let value = value.trim();
         let decoded = read_value(value).map_err(invalid)?;
@@ -405,11 +408,11 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            Change::both(Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
-            Change::both(Key::PG_PORT, Some(Input::Text("70000".to_owned()))),
+            Change::both(Key::Autocommit, Some(Input::Text("off".to_owned()))),
+            Change::both(Key::PgPort, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
-        assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
+        assert!(config.snapshot().effective.boolean(Key::Autocommit));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
     }
 
@@ -417,7 +420,7 @@ mod tests {
     fn scoped_updates_keep_live_and_saved_values_independent() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        let key = Key::SYSLOG_LEVEL;
+        let key = Key::SyslogLevel;
         Config::install(&path, Values::new()).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
         let change = |scope, level: &str| Change {
@@ -432,12 +435,11 @@ mod tests {
         // A mixed batch must neither persist the live override nor activate
         // the saved value, even when a later write reloads the file.
         config
-            .update(&[
-                change(Scope::File, "WARN"),
-                change(Scope::Memory, "TRACE"),
-            ])
+            .update(&[change(Scope::File, "WARN"), change(Scope::Memory, "TRACE")])
             .unwrap();
-        config.update(&[Change::both(Key::AUTOCOMMIT, None)]).unwrap();
+        config
+            .update(&[Change::both(Key::Autocommit, None)])
+            .unwrap();
         assert_eq!(config.snapshot().effective.text(key), "TRACE");
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(reopened.snapshot().effective.text(key), "WARN");
@@ -447,71 +449,47 @@ mod tests {
     fn startup_override_never_replaces_the_saved_value() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::from([(Key::PG_PORT, "2881".to_owned())])).unwrap();
-        let config =
-            Config::open(&path, Values::from([(Key::PG_PORT, "2882".to_owned())])).unwrap();
+        Config::install(&path, Values::from([(Key::PgPort, "2881".to_owned())])).unwrap();
+        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".to_owned())])).unwrap();
 
         config
             .update(&[Change::both(
-                Key::PG_PORT,
+                Key::PgPort,
                 Some(Input::Text("2883".to_owned())),
             )])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
-        assert_eq!(
-            current.file_value(Key::PG_PORT),
-            Some(&Value::Integer(2883))
-        );
-        assert_eq!(current.source(Key::PG_PORT), "COMMAND_LINE");
-        assert!(current.pending_restart(Key::PG_PORT));
+        assert_eq!(current.file_value(Key::PgPort), Some(&Value::Integer(2883)));
+        assert_eq!(current.source(Key::PgPort), "COMMAND_LINE");
+        assert!(current.pending_restart(Key::PgPort));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 2883);
-        assert!(!restarted.pending_restart(Key::PG_PORT));
+        assert!(!restarted.pending_restart(Key::PgPort));
     }
     #[test]
-    fn persisted_null_is_distinct_from_quoted_text_and_default() {
+    fn null_cannot_clear_a_saved_setting() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        let key = Key::named(b"secure_file_priv").unwrap();
-        Config::install(&path, Values::new()).unwrap();
+        let key = Key::SyslogLevel;
+        Config::install(&path, Values::from([(key, "DEBUG".into())])).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
-        config
-            .update(&[Change::both(key, Some(Input::Text("NULL".to_owned())))])
-            .unwrap();
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &Value::Text("NULL".into())
-        );
-
-        config
+        assert!(config
             .update(&[Change::both(key, Some(Input::Null))])
-            .unwrap();
+            .is_err());
         let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(reopened.snapshot().effective.get(key), &Value::Null);
-
-        config.update(&[Change::both(key, None)]).unwrap();
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &Value::Text("/".into())
-        );
+        assert_eq!(reopened.snapshot().effective.text(key), "DEBUG");
     }
 
     #[test]
-    fn saved_text_round_trips_spaces_quotes_and_comment_characters() {
+    fn saved_filter_round_trips_with_spaces_and_module_overrides() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::new()).unwrap();
-        let config = Config::open(&path, Values::new()).unwrap();
-        let key = Key::named(b"sql_mode").unwrap();
-        let value = r#" a #"b"\c "#;
-        config
-            .update(&[Change::both(key, Some(Input::Text(value.to_owned())))])
-            .unwrap();
+        let key = Key::SyslogLevel;
+        let value = "INFO, engine::tablet=DEBUG, transaction=TRACE";
+        Config::install(&path, Values::from([(key, value.into())])).unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(reopened.snapshot().effective.get(key).to_string(), value);
+        assert_eq!(reopened.snapshot().effective.text(key), value);
     }
 }

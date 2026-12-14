@@ -59,20 +59,20 @@ fn main() -> io::Result<()> {
 fn configure_logging(config: &mut Config) {
     let settings = config.snapshot();
     let filter = |settings: &variables::Settings| {
-        settings.text(Key::SYSLOG_LEVEL).parse().expect("validated log filter")
+        settings.text(Key::SyslogLevel).parse().expect("validated log filter")
     };
     // Logging is best effort even when the output is unavailable at startup.
     let Ok(logger) = logger::Logger::start(
         Path::new("log"),
         filter(&settings.effective),
-        settings.effective.integer(Key::MAX_SYSLOG_FILE_SIZE),
-        settings.effective.integer(Key::MAX_SYSLOG_FILE_COUNT),
+        settings.effective.integer(Key::MaxSyslogFileSize),
+        settings.effective.integer(Key::MaxSyslogFileCount),
     ) else {
         return;
     };
     // The main thread retains the config through the final shutdown event.
     config.on_change(move |old, new| {
-        if old.get(Key::SYSLOG_LEVEL) != new.get(Key::SYSLOG_LEVEL) {
+        if old.get(Key::SyslogLevel) != new.get(Key::SyslogLevel) {
             logger.set_filter(filter(new));
         }
     });
@@ -105,8 +105,8 @@ fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<(
     let settings = Arc::clone(&config);
     let maintenance = database.engine().start_maintenance("storage-maintenance", move || {
         let config = settings.snapshot();
-        let interval = std::time::Duration::from_millis(config.effective.integer(Key::MAINTENANCE_INTERVAL_MS));
-        (interval, config.effective.integer(Key::MAINTENANCE_WORKERS) as usize)
+        let interval = std::time::Duration::from_millis(config.effective.integer(Key::MaintenanceIntervalMs));
+        (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
     let address = listener.local_addr()?;
     tracing::info!(%address, "server ready");

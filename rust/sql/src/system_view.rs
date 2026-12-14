@@ -197,7 +197,6 @@ pub(crate) fn select(
         relation,
         rows: match relation {
             Relation::InstanceSettings => Key::all()
-                .filter(|key| key.global())
                 .map(|key| {
                     vec![
                         text(key.name()),

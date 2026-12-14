@@ -15,7 +15,7 @@
 use error::transaction::Failure as TxFailure;
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Change, Config, Input, Scope};
-use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
+use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
 use std::time::Instant;
@@ -453,8 +453,7 @@ impl Session {
     {
         let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
         match scope {
-            VariableScope::Global if key.global() => Ok(global.get(key)),
-            VariableScope::Global => Err(crate::diagnostic::unknown_variable()),
+            VariableScope::Global => Ok(global.get(key)),
             VariableScope::Session => self.settings.get(key).ok_or_else(crate::diagnostic::unknown_variable),
             VariableScope::Default => Ok(self.settings.get(key).unwrap_or_else(|| global.get(key))),
         }
@@ -462,12 +461,7 @@ impl Session {
 
     fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
         let text = match value {
-            VariableValue::Reference(name, scope) => {
-                match self.variable(name, scope, global)? {
-                    Setting::Null => return Ok(Some(Input::Null)),
-                    value => value.to_string(),
-                }
-            }
+            VariableValue::Reference(name, scope) => self.variable(name, scope, global)?.to_string(),
             VariableValue::Default => return Ok(None),
             VariableValue::Null => return Ok(Some(Input::Null)),
             VariableValue::Integer(value) => value.to_string(),
@@ -484,7 +478,6 @@ impl Session {
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> error::Result<()> {
         let key = Key::named(variable.name).filter(|key| key.session()).ok_or_else(crate::diagnostic::unknown_variable)?;
-        key.require_writable(true).map_err(crate::diagnostic::configuration)?;
         let snapshot = self.config.snapshot();
         let value = match self.setting_input(variable.value, &snapshot.effective)? {
             Some(input) => input.parse(key).map_err(crate::diagnostic::configuration)?,
@@ -494,10 +487,10 @@ impl Session {
     }
 
     fn set_session_value(&mut self, key: Key, value: Setting) -> error::Result<()> {
-        if key == Key::AUTOCOMMIT && value == Setting::Bool(true) && !self.autocommit() {
+        if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
             self.transaction(TransactionCommand::Commit)?;
         }
-        if let (Key::TRANSACTION_ISOLATION, Setting::Isolation(isolation)) = (key, &value) {
+        if let (Key::TransactionIsolation, Setting::Isolation(isolation)) = (key, &value) {
             if let Some(tx) = self.active.as_mut() {
                 self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))?;
             }
@@ -507,7 +500,7 @@ impl Session {
     }
 
     fn autocommit(&self) -> bool {
-        self.settings.boolean(Key::AUTOCOMMIT)
+        self.settings.boolean(Key::Autocommit)
     }
 
     fn isolation(&self) -> Isolation {
@@ -515,7 +508,7 @@ impl Session {
     }
 
     fn read_only(&self) -> bool {
-        self.settings.boolean(Key::TRANSACTION_READ_ONLY)
+        self.settings.boolean(Key::TransactionReadOnly)
     }
 
     fn emit_rows(
@@ -535,8 +528,8 @@ impl Session {
         let mut row = Vec::with_capacity(projections.len());
         for projection in projections {
             let value = match projection.value.ok_or_else(sql_error::unsupported)? {
-                SessionValue::Version => sql_value(snapshot.effective.get(Key::VERSION)),
-                SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VERSION_COMMENT)),
+                SessionValue::Version => sql_value(snapshot.effective.get(Key::Version)),
+                SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VersionComment)),
                 SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
             };
             columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, &value));
@@ -550,7 +543,7 @@ impl Session {
     {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
-        for key in Key::all().filter(|key| scope != VariableScope::Global || key.global()) {
+        for key in Key::all() {
             if let Some((pattern, escape)) = like {
                 if !matches_pattern(key.name().as_bytes(), pattern, escape)? {
                     continue;
@@ -585,10 +578,10 @@ impl Session {
         match settings.scope {
             VariableScope::Session => {
                 if let Some(isolation) = isolation {
-                    self.set_session_value(Key::TRANSACTION_ISOLATION, Setting::Isolation(config_isolation(isolation)))?;
+                    self.set_session_value(Key::TransactionIsolation, Setting::Isolation(config_isolation(isolation)))?;
                 }
                 if let Some(read_only) = read_only {
-                    self.settings.set(Key::TRANSACTION_READ_ONLY, Setting::Bool(read_only));
+                    self.settings.set(Key::TransactionReadOnly, Setting::Bool(read_only));
                 }
             }
             VariableScope::Default if self.active.is_none() => {
@@ -599,10 +592,10 @@ impl Session {
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
-                    changes.push(Change::both(Key::TRANSACTION_ISOLATION, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
+                    changes.push(Change::both(Key::TransactionIsolation, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
                 }
                 if let Some(read_only) = read_only {
-                    changes.push(Change::both(Key::TRANSACTION_READ_ONLY, Some(Input::Text(read_only.to_string()))));
+                    changes.push(Change::both(Key::TransactionReadOnly, Some(Input::Text(read_only.to_string()))));
                 }
                 self.update_global(&changes)?;
             }
@@ -618,7 +611,7 @@ impl Session {
     fn begin_transaction(&mut self, explicit: bool) -> error::Result<Transaction> {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
-        let deadline = self.timeout(b"ob_trx_timeout").and_then(|timeout| Instant::now().checked_add(timeout));
+        let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
         )?;
@@ -694,13 +687,9 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
 
 fn sql_value(value: &Setting) -> Value {
     match value {
-        Setting::Null => Value::Null,
         Setting::Signed(value) => Value::Signed(*value),
-        Setting::Decimal(value) => Value::Decimal(Arc::new(
-            Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
-        )),
         Setting::Bool(value) => Value::Signed(i64::from(*value)),
-        Setting::Integer(value) | Setting::DurationMicros(value) => {
+        Setting::Integer(value) => {
             i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
         }
         Setting::Text(value) => system_view::text(value.as_bytes()),
