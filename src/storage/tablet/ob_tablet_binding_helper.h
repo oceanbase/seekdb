@@ -259,6 +259,12 @@ struct TabletIDCmp final
   }
 };
 
+struct LobBindingDefense
+{
+  int64_t schema_version_ = OB_INVALID_VERSION;
+  bool protect_reads_ = false;
+};
+
 class ObTabletBindingMdsHelper
 {
 public:
@@ -278,7 +284,8 @@ public:
     ObIArray<ObTabletBindingMdsUserData> &datas);
   static int modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    ObMySQLTransaction &trans);
+    ObMySQLTransaction &trans,
+    const LobBindingDefense *defense = nullptr);
   static int modify_tablet_binding_for_unbind(
     const ObIArray<ObTabletID> &orig_tablet_ids,
     const ObIArray<ObTabletID> &hidden_tablet_ids,

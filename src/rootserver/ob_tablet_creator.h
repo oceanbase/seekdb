@@ -30,6 +30,10 @@
 
 namespace oceanbase
 {
+namespace storage
+{
+struct LobBindingDefense;
+}
 namespace rootserver
 {
 struct ObTabletCreatorArg
@@ -130,7 +134,7 @@ const static int64_t BATCH_ARG_SIZE = 1024 * 1024;  // 1M
   
   virtual ~ObTabletCreator();
   int init(const bool need_check_tablet_cnt);
-  int execute();
+  int execute(const storage::LobBindingDefense *defense = nullptr);
   int add_create_tablet_arg(const ObTabletCreatorArg &arg);
   void reset();
 private:
