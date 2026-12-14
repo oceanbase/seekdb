@@ -268,6 +268,14 @@ func (r *interpreter) step(ctx context.Context, item statement, depth int) error
 	if !r.instance.Running() {
 		return scriptErrorf("instance is stopped, use --start")
 	}
+	if item.directive && op == "expect_start_error" {
+		setting, message, _ := strings.Cut(arg, " ")
+		message = strings.TrimSpace(message)
+		if setting == "" || message == "" || len(r.expect) > 0 || r.sendNext {
+			return scriptErrorf("expected --expect_start_error [--]name=value diagnostic")
+		}
+		return r.instance.ExpectStartError(ctx, setting, message)
+	}
 	if op == "error" {
 		if len(r.expect) > 0 {
 			return scriptErrorf("duplicate --error")
@@ -520,6 +528,8 @@ func (r *interpreter) command(op, arg string) error {
 	case "enable_abort_on_error", "disable_abort_on_error":
 		setting = &r.continueOnError
 		enabled = !enabled
+	case "enable_command_tag", "disable_command_tag":
+		setting = &r.display.commandTag
 	case "enable_query_log", "disable_query_log":
 		setting = &r.queryLog
 	case "enable_result_log", "disable_result_log":
