@@ -21,6 +21,12 @@ pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryLimit;
 
+impl From<MemoryLimit> for error::Error {
+    fn from(_: MemoryLimit) -> Self {
+        sql_error::Diagnostic::error(sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded").into()
+    }
+}
+
 pub(super) struct MemoryBudget {
     limit: usize,
     used: Cell<usize>,

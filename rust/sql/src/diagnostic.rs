@@ -14,15 +14,17 @@
 
 use std::io;
 
-use engine::TransactionError as Tx;
-use error::transaction::Failure as TxFailure;
+use error::transaction::Failure;
 use native_catalog::Error as Catalog;
-use scalar::{AssignmentIssue, DecimalError, Error as Eval};
+use scalar::AssignmentIssue;
 use sql_error::{Diagnostic, SqlState};
 
-use crate::QueryError;
+/// The client may already have received part of a frame.
+#[derive(Debug, thiserror::Error)]
+#[error("client output failed: {0}")]
+pub struct OutputError(#[source] pub io::Error);
 
-impl From<crate::statement::SyntaxError> for QueryError {
+impl From<crate::statement::SyntaxError> for error::Error {
     fn from(error: crate::statement::SyntaxError) -> Self {
         let mut diagnostic = match error.kind {
             parser::ParseErrorKind::Syntax => {
@@ -34,304 +36,230 @@ impl From<crate::statement::SyntaxError> for QueryError {
             ),
         };
         diagnostic.position = error.position;
-        Self::Diagnostic(Box::new(diagnostic))
+        diagnostic.into()
     }
 }
 
-impl QueryError {
-    pub(crate) fn diagnosed(state: SqlState, message: impl Into<String>) -> Self {
-        Self::Diagnostic(Box::new(Diagnostic::error(state, message)))
-    }
+pub(crate) fn unknown_table() -> error::Error {
+    Diagnostic::error(SqlState::UNDEFINED_TABLE, "table does not exist").into()
+}
 
-    /// Convert after statement rollback and retry decisions. Output failures
-    /// belong to the connection and cannot be sent as SQL errors.
-    pub fn into_diagnostic(self) -> Result<Diagnostic, io::Error> {
-        let (state, message) = match self {
-            Self::Output(error) => return Err(io::Error::new(error.kind(), error)),
-            Self::Diagnostic(diagnostic) => return Ok(*diagnostic),
-            Self::Evaluation(error) => return Ok(evaluation(error)),
-            Self::Syntax => (SqlState::SYNTAX_ERROR, "invalid SQL"),
-            Self::ChangedRelation => (
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "cached statement references a changed relation",
-            ),
-            Self::ChangedResultType => (
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "cached statement cannot change result type",
-            ),
-            Self::InvalidParameters => (
-                SqlState::PROTOCOL_VIOLATION,
-                "incorrect statement parameters",
-            ),
-            Self::FailedTransaction => (
-                SqlState::IN_FAILED_SQL_TRANSACTION,
-                "current transaction is aborted",
-            ),
-            Self::TooManyParameters => (
-                SqlState::PROGRAM_LIMIT_EXCEEDED,
-                "too many statement parameters",
-            ),
-            Self::Unsupported => (
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "SQL feature is not supported",
-            ),
-            Self::UnknownColumn => (SqlState::UNDEFINED_COLUMN, "column does not exist"),
-            Self::DuplicateColumn => (SqlState::DUPLICATE_COLUMN, "column already exists"),
-            Self::UnknownTable => (SqlState::UNDEFINED_TABLE, "table does not exist"),
-            Self::UnknownVariable => (
-                SqlState::UNDEFINED_OBJECT,
-                "unknown configuration parameter",
-            ),
-            Self::RowTooLarge => (
+pub(crate) fn unknown_variable() -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_OBJECT,
+        "unknown configuration parameter",
+    )
+    .into()
+}
+
+pub(crate) fn configuration(error: io::Error) -> error::Error {
+    if error.kind() == io::ErrorKind::InvalidInput {
+        Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, error.to_string()).into()
+    } else {
+        error.into()
+    }
+}
+
+impl From<crate::RowStoreError> for error::Error {
+    fn from(error: crate::RowStoreError) -> Self {
+        use crate::RowStoreError::*;
+        match error {
+            Unsupported => sql_error::unsupported(),
+            InvalidRow => sql_error::invalid_row(),
+            NotNull { .. } => Diagnostic::error(
+                SqlState::NOT_NULL_VIOLATION,
+                "null value in non-nullable column",
+            )
+            .into(),
+            DuplicateKey { .. } => {
+                Diagnostic::error(SqlState::UNIQUE_VIOLATION, "duplicate key").into()
+            }
+            RowTooLarge => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
                 "row exceeds the storage size limit",
-            ),
-            Self::InvalidRow => (SqlState::DATA_EXCEPTION, "invalid row value"),
-            Self::ActiveTransaction => (
-                SqlState::ACTIVE_SQL_TRANSACTION,
-                "transaction is in progress",
-            ),
-            Self::Catalog(ref failure) => match **failure {
-                Catalog::IndexExists => (SqlState::DUPLICATE_TABLE, "index already exists"),
-                Catalog::IndexNotFound => (SqlState::UNDEFINED_OBJECT, "index does not exist"),
-                Catalog::TableExists => (SqlState::DUPLICATE_TABLE, "table already exists"),
-                Catalog::TableNotFound => (SqlState::UNDEFINED_TABLE, "table does not exist"),
-                Catalog::DatabaseExists => {
-                    (SqlState::DUPLICATE_DATABASE, "database already exists")
-                }
-                Catalog::DatabaseNotFound => {
-                    (SqlState::INVALID_CATALOG_NAME, "database does not exist")
-                }
-                Catalog::InvalidCatalog | Catalog::Transaction(_) | Catalog::Tablet(_) => {
-                    return Ok(internal(failure))
-                }
-            },
-            Self::Transaction(Tx::Outcome(TxFailure::InvalidSavepoint)) => (
-                SqlState::INVALID_SAVEPOINT_SPECIFICATION,
-                "savepoint does not exist",
-            ),
-            Self::Transaction(Tx::Outcome(TxFailure::ReadOnly)) => (
-                SqlState::READ_ONLY_SQL_TRANSACTION,
-                "transaction is read only",
-            ),
-            Self::Transaction(Tx::Outcome(TxFailure::DuplicateKey { .. })) => {
-                (SqlState::UNIQUE_VIOLATION, "duplicate key")
-            }
-            Self::Transaction(Tx::Outcome(TxFailure::TimedOut)) => (SqlState::QUERY_CANCELED, "transaction timeout"),
-            Self::Transaction(Tx::Outcome(TxFailure::Conflict)) | Self::RowConflict(_) => {
-                (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict")
-            }
-            Self::Transaction(Tx::Outcome(TxFailure::StaleSchema | TxFailure::StaleWrite)) => (
-                SqlState::SERIALIZATION_FAILURE,
-                "transaction snapshot was invalidated",
-            ),
-            Self::Transaction(Tx::Outcome(TxFailure::Deadlock)) => (SqlState::DEADLOCK_DETECTED, "deadlock detected"),
-            Self::TransactionTimeout => (SqlState::QUERY_CANCELED, "transaction timeout"),
-            Self::StatementTimeout => (SqlState::QUERY_CANCELED, "statement timeout"),
-            Self::Cancelled => (SqlState::QUERY_CANCELED, "query canceled"),
-            Self::Configuration(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                return Ok(Diagnostic::error(
-                    SqlState::INVALID_PARAMETER_VALUE,
-                    error.to_string(),
-                ))
-            }
-            // A publication failure can wrap a disk error after the commit
-            // decision. The client needs to know that the outcome is uncertain.
-            Self::Transaction(Tx::Outcome(TxFailure::CommitUnknown)) => return Ok(commit_unknown(Tx::Outcome(TxFailure::CommitUnknown))),
-            Self::Storage(error) if matches!(*error, engine::Error::CommitUnknown(_)) => {
-                return Ok(commit_unknown(error))
-            }
-            Self::Tablet(error) if matches!(*error, engine::TabletError::CommitUnknown(_)) => {
-                return Ok(commit_unknown(error))
-            }
-            Self::Configuration(error) => return Ok(storage_failure(error.as_ref())),
-            Self::Storage(error) => return Ok(storage_failure(error.as_ref())),
-            Self::Tablet(error) => return Ok(storage_failure(error.as_ref())),
-            Self::Transaction(error) => return Ok(storage_failure(&error)),
+            )
+            .into(),
+            Engine(error) => error,
+        }
+    }
+}
+
+/// Called after retry and rollback. Only explicit transport failures escape
+/// as connection errors. All other unrecognized details stay in server logs.
+pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
+    let error = match error.downcast::<Diagnostic>() {
+        Ok(diagnostic) => return Ok(diagnostic),
+        Err(error) => error,
+    };
+    let error = match error.downcast::<OutputError>() {
+        Ok(OutputError(output)) => return Err(output),
+        Err(error) => error,
+    };
+    if let Some(reason) = error.downcast_ref::<scalar::ExecutionInterruption>() {
+        return Ok(reason.diagnostic());
+    }
+    if let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() {
+        return Ok(assignment.diagnostic());
+    }
+    if let Some(failure) = engine::transaction_failure(&error) {
+        if failure == Failure::CommitUnknown {
+            eprintln!("SQL commit outcome unknown: {error}");
+        }
+        return Ok(transaction(failure));
+    }
+    if let Some(catalog) = error.downcast_ref::<Catalog>() {
+        let state = match catalog {
+            Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
+            Catalog::IndexNotFound => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
+            Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
+            Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
+            Catalog::InvalidCatalog | Catalog::Transaction(_) | Catalog::Tablet(_) => None,
         };
-        Ok(Diagnostic::error(state, message))
-    }
-}
-
-fn commit_unknown(error: impl std::fmt::Display) -> Diagnostic {
-    eprintln!("SQL commit failed: {error}");
-    Diagnostic::error(
-        SqlState::STATEMENT_COMPLETION_UNKNOWN,
-        "transaction commit outcome is unknown",
-    )
-}
-
-fn storage_failure(error: &(dyn std::error::Error + 'static)) -> Diagnostic {
-    let mut cause = Some(error);
-    while let Some(failure) = cause {
-        if failure.is::<error::resource::DiskFull>() || failure
-            .downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
-        {
-            eprintln!("SQL storage failure: {error}");
-            return Diagnostic::error(SqlState::DISK_FULL, "no space left on device");
+        if let Some(state) = state {
+            return Ok(Diagnostic::error(state, catalog.to_string()));
         }
-        cause = failure.source();
     }
-    internal(error)
-}
 
-fn internal(error: impl std::fmt::Display) -> Diagnostic {
     eprintln!("SQL execution failed: {error}");
-    Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error")
+    if error.find::<error::resource::DiskFull>().is_some()
+        || error
+            .find::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+    {
+        return Ok(Diagnostic::error(
+            SqlState::DISK_FULL,
+            "no space left on device",
+        ));
+    }
+    Ok(Diagnostic::error(
+        SqlState::INTERNAL_ERROR,
+        "internal error",
+    ))
 }
 
-fn evaluation(error: Eval) -> Diagnostic {
-    let (state, message) = match error {
-        Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
-            (SqlState::DIVISION_BY_ZERO, "division by zero")
-        }
-        Eval::Overflow { .. }
-        | Eval::UnsignedOverflow { .. }
-        | Eval::SignedSubtractOverflow { .. }
-        | Eval::MixedIntegerOverflow { .. }
-        | Eval::FloatingOverflow { .. }
-        | Eval::NegationOverflow
-        | Eval::NumericFunctionOverflow
-        | Eval::BitDivisionOutOfRange
-        | Eval::FloatOutOfRange
-        | Eval::IntegerDomainOutOfRange
-        | Eval::SignedOutOfRange { .. }
-        | Eval::UnsignedOutOfRange { .. }
-        | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange)
-        | Eval::Assignment(scalar::AssignmentDiagnostic {
-            issue: AssignmentIssue::OutOfRange,
-            ..
-        }) => (
-            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-            "numeric value out of range",
+fn transaction(failure: Failure) -> Diagnostic {
+    use Failure::*;
+    let (state, message) = match failure {
+        InvalidSavepoint => (
+            SqlState::INVALID_SAVEPOINT_SPECIFICATION,
+            "savepoint does not exist",
         ),
-        Eval::StringTooLong
-        | Eval::ValueTooLong
-        | Eval::Assignment(scalar::AssignmentDiagnostic {
-            issue: AssignmentIssue::TooLong,
-            ..
-        }) => (SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
-        Eval::InvalidTemporal
-        | Eval::Assignment(scalar::AssignmentDiagnostic {
-            issue: AssignmentIssue::InvalidDateTime,
-            ..
-        }) => (SqlState::INVALID_DATETIME_FORMAT, "invalid date or time"),
-        Eval::Decimal(DecimalError::InvalidLiteral) => (
-            SqlState::INVALID_TEXT_REPRESENTATION,
-            "invalid input syntax for type numeric",
+        ReadOnly => (
+            SqlState::READ_ONLY_SQL_TRANSACTION,
+            "transaction is read only",
         ),
-        Eval::DataTruncated => (SqlState::DATA_EXCEPTION, "data truncated"),
-        Eval::SubqueryCardinality => (
-            SqlState::CARDINALITY_VIOLATION,
-            "more than one row returned by a subquery used as an expression",
+        DuplicateKey { .. } => (SqlState::UNIQUE_VIOLATION, "duplicate key"),
+        TimedOut => (SqlState::QUERY_CANCELED, "transaction timeout"),
+        Conflict => (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict"),
+        StaleSchema | StaleWrite => (
+            SqlState::SERIALIZATION_FAILURE,
+            "transaction snapshot was invalidated",
         ),
-        Eval::SpillMemory => (SqlState::OUT_OF_MEMORY, "query memory limit exceeded"),
-        Eval::SpillIo(io::ErrorKind::StorageFull) => {
-            (SqlState::DISK_FULL, "no space left on device")
-        }
-        Eval::ProgramLimit | Eval::SpillLimit => (
-            SqlState::PROGRAM_LIMIT_EXCEEDED,
-            "query resource limit exceeded",
+        Deadlock => (SqlState::DEADLOCK_DETECTED, "deadlock detected"),
+        CommitUnknown => (
+            SqlState::STATEMENT_COMPLETION_UNKNOWN,
+            "transaction commit outcome is unknown",
         ),
-        _ => return internal(format_args!("expression evaluation: {error:?}")),
+        RollbackRequired => (
+            SqlState::IN_FAILED_SQL_TRANSACTION,
+            "current transaction is aborted",
+        ),
     };
     Diagnostic::error(state, message)
 }
 
-impl QueryError {
-    pub(crate) fn write_failure(
-        error: crate::RowStoreError,
-        table: &crate::Table,
-        row: &[row_data::Value],
-    ) -> Self {
-        use crate::RowStoreError;
-        let mut diagnostic = match error {
-            RowStoreError::NotNull { slot } => {
-                let column = String::from_utf8_lossy(&table.columns()[slot].name);
-                let mut report = Diagnostic::error(
+pub(crate) fn write_failure(
+    error: crate::RowStoreError,
+    table: &crate::Table,
+    row: &[row_data::Value],
+) -> error::Error {
+    use crate::RowStoreError;
+    let mut diagnostic = match error {
+        RowStoreError::NotNull { slot } => {
+            let column = String::from_utf8_lossy(&table.columns()[slot].name);
+            let mut report = Diagnostic::error(
                     SqlState::NOT_NULL_VIOLATION,
                     format!(
                         "null value in column \"{column}\" of relation \"{}\" violates not-null constraint",
                         table.name
                     ),
                 );
-                report.column = Some(column.into_owned());
-                report
-            }
-            RowStoreError::DuplicateKey { tablet } => {
-                let (slot, constraint) = if tablet == table.identity().0 {
-                    // The catalog stores the primary key position, without a separate index name.
-                    (0, format!("{}_pkey", table.name))
-                } else {
-                    let Some(index) = table.indexes().iter().find(|index| index.tablet == tablet)
-                    else {
-                        return error.into();
-                    };
-                    let Some(slot) = table
-                        .columns()
-                        .iter()
-                        .position(|column| column.id == index.column)
-                    else {
-                        return error.into();
-                    };
-                    (slot, String::from_utf8_lossy(&index.name).into_owned())
-                };
-                let mut report = Diagnostic::error(
-                    SqlState::UNIQUE_VIOLATION,
-                    format!("duplicate key value violates unique constraint \"{constraint}\""),
-                );
-                report.constraint = Some(constraint);
-                if let Some(row_data::Value::Signed(value)) = row.get(slot) {
-                    let column = String::from_utf8_lossy(&table.columns()[slot].name);
-                    report.detail = Some(format!("Key ({column})=({value}) already exists."));
-                }
-                report
-            }
-            other => return other.into(),
-        };
-        diagnostic.schema = Some("public".into());
-        diagnostic.table = Some(table.name.to_string());
-        Self::Diagnostic(Box::new(diagnostic))
-    }
-
-    pub(crate) fn duplicate_index(table: &crate::Table, name: &[u8]) -> Self {
-        let constraint = String::from_utf8_lossy(name);
-        let mut diagnostic = Diagnostic::error(
-            SqlState::UNIQUE_VIOLATION,
-            format!("could not create unique index \"{constraint}\""),
-        );
-        diagnostic.schema = Some("public".into());
-        diagnostic.table = Some(table.name.to_string());
-        diagnostic.constraint = Some(constraint.into_owned());
-        Self::Diagnostic(Box::new(diagnostic))
-    }
-
-    pub(crate) fn with_assignment_target(self, table: &crate::Table) -> Self {
-        use sql_types::column::ScalarType;
-        let Self::Evaluation(Eval::Assignment(assignment)) = self else {
-            return self;
-        };
-        let Some(column) = table
-            .columns()
-            .iter()
-            .find(|c| c.id == assignment.site.column)
-        else {
-            return self;
-        };
-        let mut diagnostic = evaluation(Eval::Assignment(assignment));
-        diagnostic.table = Some(table.name.to_string());
-        diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
-        if assignment.issue == AssignmentIssue::TooLong && column.ty.length_in_characters {
-            let ty = match column.ty.scalar {
-                ScalarType::Varchar => Some("character varying"),
-                ScalarType::Character => Some("character"),
-                _ => None,
-            };
-            if let Some(ty) = ty {
-                diagnostic.message = format!("value too long for type {ty}({})", column.ty.length);
-            }
+            report.column = Some(column.into_owned());
+            report
         }
-        Self::Diagnostic(Box::new(diagnostic))
+        RowStoreError::DuplicateKey { tablet } => {
+            let (slot, constraint) = if tablet == table.identity().0 {
+                // The catalog stores the primary key position, without a separate index name.
+                (0, format!("{}_pkey", table.name))
+            } else {
+                let Some(index) = table.indexes().iter().find(|index| index.tablet == tablet)
+                else {
+                    return error.into();
+                };
+                let Some(slot) = table
+                    .columns()
+                    .iter()
+                    .position(|column| column.id == index.column)
+                else {
+                    return error.into();
+                };
+                (slot, String::from_utf8_lossy(&index.name).into_owned())
+            };
+            let mut report = Diagnostic::error(
+                SqlState::UNIQUE_VIOLATION,
+                format!("duplicate key value violates unique constraint \"{constraint}\""),
+            );
+            report.constraint = Some(constraint);
+            if let Some(row_data::Value::Signed(value)) = row.get(slot) {
+                let column = String::from_utf8_lossy(&table.columns()[slot].name);
+                report.detail = Some(format!("Key ({column})=({value}) already exists."));
+            }
+            report
+        }
+        other => return other.into(),
+    };
+    diagnostic.schema = Some("public".into());
+    diagnostic.table = Some(table.name.to_string());
+    diagnostic.into()
+}
+
+pub(crate) fn duplicate_index(table: &crate::Table, name: &[u8]) -> error::Error {
+    let constraint = String::from_utf8_lossy(name);
+    let mut diagnostic = Diagnostic::error(
+        SqlState::UNIQUE_VIOLATION,
+        format!("could not create unique index \"{constraint}\""),
+    );
+    diagnostic.schema = Some("public".into());
+    diagnostic.table = Some(table.name.to_string());
+    diagnostic.constraint = Some(constraint.into_owned());
+    diagnostic.into()
+}
+
+pub(crate) fn with_assignment_target(error: error::Error, table: &crate::Table) -> error::Error {
+    use sql_types::column::ScalarType;
+    let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
+        return error;
+    };
+    let Some(column) = table
+        .columns()
+        .iter()
+        .find(|c| c.id == assignment.site.column)
+    else {
+        return error;
+    };
+    let mut diagnostic = assignment.diagnostic();
+    diagnostic.table = Some(table.name.to_string());
+    diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
+    if assignment.issue == AssignmentIssue::TooLong && column.ty.length_in_characters {
+        let ty = match column.ty.scalar {
+            ScalarType::Varchar => Some("character varying"),
+            ScalarType::Character => Some("character"),
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            diagnostic.message = format!("value too long for type {ty}({})", column.ty.length);
+        }
     }
+    diagnostic.into()
 }

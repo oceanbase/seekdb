@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use error::transaction::Failure as TxFailure;
-use super::{QueryError, RowStore, Session};
+use super::{RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
 use row_data::Value;
@@ -48,7 +48,7 @@ impl Instance {
     }
 }
 
-fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<Value>>, QueryError> {
+fn query(session: &mut Session, sql: &str) -> error::Result<Vec<Vec<Value>>> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch| {
         rows.extend(batch);
@@ -68,7 +68,7 @@ fn failed_statement_does_not_publish_partial_writes() {
     let mut run = |sql: &str| query(&mut session, sql);
     run("CREATE TABLE t (id BIGINT PRIMARY KEY)").unwrap();
     run("INSERT INTO t VALUES (1)").unwrap();
-    let error = run("INSERT INTO t VALUES (2), (1)").unwrap_err().into_diagnostic().unwrap();
+    let error = crate::into_diagnostic(run("INSERT INTO t VALUES (2), (1)").unwrap_err()).unwrap();
     assert_eq!(error.state, sql_error::SqlState::UNIQUE_VIOLATION);
     assert_eq!(error.detail.as_deref(), Some("Key (id)=(1) already exists."));
     run("BEGIN").unwrap();
@@ -121,9 +121,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         assert_eq!(read(lookup).unwrap(), [vec![Value::Signed(1)]]);
         assert!(matches!(
             read("UPDATE events SET amount=100 WHERE id=1"),
-            Err(QueryError::Transaction(
-                engine::TransactionError::Outcome(TxFailure::StaleWrite)
-            ))
+            Err(error) if engine::transaction_failure(&error) == Some(TxFailure::StaleWrite)
         ));
         read("ROLLBACK").unwrap();
         assert!(read(lookup).unwrap().is_empty());
@@ -140,24 +138,34 @@ fn index_snapshot_survives_main_wal_recycling() {
 
 #[test]
 fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
-    use engine::{TransactionError, WalError};
+    use engine::TransactionError;
     use sql_error::SqlState;
     use std::io;
 
-    let wal_full = Error::Transaction(TransactionError::Wal(WalError::NoSpace(error::resource::DiskFull)));
-    let error = QueryError::storage(wal_full).into_diagnostic().unwrap();
+    let wal_full = Error::Transaction(TransactionError::Wal(wal::Error::NoSpace(error::resource::DiskFull)));
+    let error = crate::into_diagnostic(wal_full.into()).unwrap();
     assert_eq!(error.state, SqlState::DISK_FULL);
 
     let published = Error::CommitUnknown(Box::new(Error::Io(io::ErrorKind::StorageFull.into())));
-    let error = QueryError::storage(published).into_diagnostic().unwrap();
+    let error = crate::into_diagnostic(published.into()).unwrap();
+    assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
+
+    let conflict = || TransactionError::Outcome(TxFailure::StaleWrite);
+    let nested = engine::kv::Error::Backend(Box::new(conflict()));
+    let metadata: error::Error = Error::from(nested).into();
+    assert_eq!(engine::transaction_failure(&metadata), None);
+    assert_eq!(crate::into_diagnostic(metadata).unwrap().state, SqlState::INTERNAL_ERROR);
+
+    let uncertain = Error::CommitUnknown(Box::new(Error::Transaction(conflict())));
+    let error = crate::into_diagnostic(uncertain.into()).unwrap();
     assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
 
     let private = Error::Io(io::Error::other("/private/path"));
-    let error = QueryError::storage(private).into_diagnostic().unwrap();
+    let error = crate::into_diagnostic(private.into()).unwrap();
     assert_eq!(error.state, SqlState::INTERNAL_ERROR);
     assert!(!error.message.contains("/private/path"));
     assert!(error.detail.is_none());
 
-    let output = QueryError::from(io::Error::from(io::ErrorKind::BrokenPipe));
-    assert_eq!(output.into_diagnostic().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    let output = crate::OutputError(io::ErrorKind::BrokenPipe.into());
+    assert_eq!(crate::into_diagnostic(output.into()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
 }

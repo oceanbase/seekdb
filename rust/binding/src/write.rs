@@ -15,7 +15,7 @@
 use parser::{query::NamedTable, Node, NodeKind};
 
 use crate::{
-    BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     BoundPredicate, StatementContext,
 };
 use crate::type_rules::bind_assignment;
@@ -83,7 +83,10 @@ impl WriteTarget<'_> {
         sql: &'sql [u8],
         context: StatementContext<'sql>,
         catalog: &C,
-    ) -> Result<Option<BoundWrite>, BindError<C::Error>> {
+    ) -> error::Result<Option<BoundWrite>>
+    where
+        C::Error: Into<error::Error>,
+    {
         let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
             return Ok(None);
         };
@@ -110,7 +113,7 @@ impl WriteTarget<'_> {
                     let assignments = match values {
                         InsertRow::Values(assignments) => assignments,
                         InsertRow::Defaults => Vec::new(),
-                        InsertRow::Error { error, .. } => return Err(error),
+                        InsertRow::Error { error, .. } => return Err(error.into()),
                     };
                     let Some(row) = insert.columns.iter().zip(assignments)
                         .map(|(column, value)| bind_assignment(crate::CatalogColumnId(column.id), column.ty, value))

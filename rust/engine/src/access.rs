@@ -20,12 +20,10 @@ use crate::{
     TabletRead, Transaction, TransactionError, WriteTarget,
 };
 
-#[derive(Debug)]
-pub enum WriteError {
-    Tablet(TabletError),
-    /// The owner may have already released the lock by the time we register.
-    Conflict(Option<LockRelease>),
-}
+/// The owner may have released the lock before the watch was registered.
+#[derive(Debug, thiserror::Error)]
+#[error("row lock conflict")]
+pub struct RowConflict(pub Option<LockRelease>);
 
 impl StorageEngine {
     pub fn begin(
@@ -166,16 +164,15 @@ impl StorageEngine {
         statement: &Statement,
         target: WriteTarget,
         mutation: Mutation<'_>,
-    ) -> Result<(), WriteError> {
+    ) -> error::Result<()> {
         match self.write_in_statement(tx, statement, target, mutation) {
             Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
                 let release = self
                     .engine
-                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])
-                    .map_err(|e| WriteError::Tablet(TabletError::Transaction(e)))?;
-                Err(WriteError::Conflict(release))
+                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])?;
+                Err(RowConflict(release).into())
             }
-            result => result.map_err(WriteError::Tablet),
+            result => result.map_err(error::Error::from),
         }
     }
 }

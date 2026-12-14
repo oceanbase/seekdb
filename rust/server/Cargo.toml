@@ -9,6 +9,7 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
 engine = { workspace = true }

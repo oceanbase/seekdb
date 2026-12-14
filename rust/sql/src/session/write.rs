@@ -18,11 +18,11 @@ use std::io;
 use row_data::Value;
 use std::time::{Duration, Instant};
 
-use executor::{ExecContext, ScanReader};
 use engine::Isolation;
+use executor::{ExecContext, ScanReader};
 use variables::{Key, Value as Setting};
 
-use super::{compile_write, QueryError, Reply, Session};
+use super::{compile_write, Reply, Session};
 use crate::rows::{Access, RelationDependency, Writer};
 
 #[derive(Clone, Copy)]
@@ -33,11 +33,11 @@ enum WriteTimeout {
 }
 
 impl WriteTimeout {
-    fn error(self) -> QueryError {
+    fn error(self) -> error::Error {
         match self {
-            Self::Transaction => QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::TimedOut)),
+            Self::Transaction => TxFailure::TimedOut.into(),
             Self::Statement => executor::ReadInterruption::TimedOut.into(),
-            Self::Lock => QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)),
+            Self::Lock => TxFailure::Conflict.into(),
         }
     }
 }
@@ -68,18 +68,18 @@ impl Session {
         write: crate::WriteSource<'_>,
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
-    ) -> Result<Reply, QueryError> {
+    ) -> error::Result<Reply> {
         self.with_statement(database, |access, writer, control| {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
-                return Err(QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::ReadOnly)));
+                return Err(TxFailure::ReadOnly.into());
             }
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
             let (_, changed) = plan
                 .execute(writer, &storage, parameters, Default::default(), control)
-                .map_err(|error| error.with_assignment_target(&plan.table))?;
+                .map_err(|error| crate::diagnostic::with_assignment_target(error, &plan.table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
                 crate::WriteKind::Update => "UPDATE",
@@ -92,14 +92,10 @@ impl Session {
     fn with_statement<T>(
         &mut self,
         database: &[u8],
-        mut operation: impl FnMut(
-            &mut Access<'_>,
-            &mut Writer<'_>,
-            ExecContext<'_>,
-        ) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
+        mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>, ExecContext<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
-        use engine::TransactionError::Outcome;
         let started = Instant::now();
         let implicit = self.autocommit() && self.active.is_none();
         let txn = match self.active.take() {
@@ -125,11 +121,9 @@ impl Session {
                 Some((deadline, _)) => ExecContext::new(deadline, None),
                 None => ExecContext::default(),
             };
-            let statement = engine.begin_statement(&txn)
-                .map_err(QueryError::Transaction)?;
+            let statement = engine.begin_statement(&txn)?;
             let attempt = (|| {
-                let snapshot = engine.statement_snapshot(&statement)
-                    .map_err(QueryError::Transaction)?;
+                let snapshot = engine.statement_snapshot(&statement)?;
                 let mut access = Access {
                     instance: &instance,
                     snapshot,
@@ -146,20 +140,24 @@ impl Session {
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
-                    Err(QueryError::Transaction(Outcome(Deadlock | TimedOut))) => attempt,
+                    Err(ref error)
+                        if matches!(transaction_failure(error), Some(Deadlock | TimedOut)) =>
+                    {
+                        attempt
+                    }
                     _ if deadlines
                         .transaction
                         .is_some_and(|deadline| Instant::now() >= deadline) =>
                     {
                         Err(WriteTimeout::Transaction.error())
                     }
-                    _ => Err(QueryError::Transaction(error)),
+                    _ => Err(error.into()),
                 };
             }
             drop(statement);
             match attempt {
-                Err(QueryError::RowConflict(release)) => {
-                    if let Some(release) = release {
+                Err(ref error) if error.is::<RowConflict>() => {
+                    if let Some(RowConflict(Some(release))) = error.downcast_ref() {
                         if deadlines.lock.is_none() {
                             deadlines.lock =
                                 lock_timeout.and_then(|limit| Instant::now().checked_add(limit));
@@ -184,44 +182,55 @@ impl Session {
                         }
                     }
                 }
-                Err(QueryError::Transaction(Outcome(StaleWrite)))
-                    if implicit || txn.isolation() == Isolation::ReadCommitted => {}
-                Err(QueryError::Transaction(Outcome(StaleSchema))) if implicit => {}
-                Err(QueryError::StatementTimeout | QueryError::TransactionTimeout) => {
+                Err(ref error)
+                    if transaction_failure(error) == Some(StaleWrite)
+                        && (implicit || txn.isolation() == Isolation::ReadCommitted) => {}
+                Err(ref error) if implicit && transaction_failure(error) == Some(StaleSchema) => {}
+                Err(ref error)
+                    if matches!(
+                        error.downcast_ref::<executor::ReadInterruption>(),
+                        Some(
+                            executor::ReadInterruption::TimedOut
+                                | executor::ReadInterruption::TransactionTimedOut
+                        )
+                    ) =>
+                {
                     self.check_write(&deadlines)?;
                     return Err(executor::ReadInterruption::TimedOut.into());
                 }
                 result => return result,
             }
             if implicit {
-                engine.refresh_retry_snapshot(&txn)
-                    .map_err(QueryError::Transaction)?;
+                engine.refresh_retry_snapshot(&txn)?;
             }
         })();
 
         if implicit && result.is_ok() {
             if let Err(error) = engine.commit(&txn) {
                 let _ = engine.abort(&txn);
-                return Err(QueryError::storage(error));
+                return Err(error.into());
             }
         } else if implicit
             || finish_failed
-            || matches!(
-                &result,
-                Err(QueryError::Transaction(Outcome(
-                    Deadlock
-                        | StaleWrite
-                        | StaleSchema
-                        | TimedOut
-                        | TxFailure::RollbackRequired
-                )) | QueryError::Output(_))
-            )
+            || result.as_ref().is_err_and(|error| {
+                error.is::<crate::OutputError>()
+                    || matches!(
+                        transaction_failure(error),
+                        Some(
+                            Deadlock
+                                | StaleWrite
+                                | StaleSchema
+                                | TimedOut
+                                | TxFailure::RollbackRequired
+                        )
+                    )
+            })
         {
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);
                 }
-                return Err(QueryError::Transaction(error));
+                return Err(error.into());
             }
         } else {
             self.active = Some(txn);
@@ -242,12 +251,12 @@ impl Session {
     fn check_write(
         &self,
         deadlines: &WriteDeadlines,
-    ) -> Result<Option<(Instant, WriteTimeout)>, QueryError> {
+    ) -> error::Result<Option<(Instant, WriteTimeout)>> {
         if (self.disconnected)() {
-            return Err(io::Error::new(
+            return Err(crate::OutputError(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "connection closed during write",
-            )
+            ))
             .into());
         }
         let earliest = deadlines.earliest();

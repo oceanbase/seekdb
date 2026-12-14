@@ -98,12 +98,9 @@ impl RowStore {
         mutation: Mutation<'_>,
     ) -> Result<(), Error> {
         self.0.write_or_watch(tx, statement, target, mutation)
-            .map_err(|error| match error {
-                engine::WriteError::Tablet(engine::TabletError::Transaction(
-                    engine::TransactionError::Outcome(TxFailure::DuplicateKey { .. }),
-                )) => Error::DuplicateKey { tablet: target.tablet },
-                engine::WriteError::Tablet(error) => error.into(),
-                engine::WriteError::Conflict(release) => Error::RowConflict(release),
+            .map_err(|error| match engine::transaction_failure(&error) {
+                Some(TxFailure::DuplicateKey { .. }) => Error::DuplicateKey { tablet: target.tablet },
+                _ => Error::Engine(error),
             })
     }
 }

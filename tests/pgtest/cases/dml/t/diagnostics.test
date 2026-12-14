@@ -2,6 +2,16 @@
 CREATE TABLE checked_rows(id BIGINT PRIMARY KEY, label VARCHAR(3) NOT NULL, n BIGINT);
 INSERT INTO checked_rows VALUES (1,'a',7), (2,'b',8);
 CREATE UNIQUE INDEX by_n ON checked_rows(n);
+--error 42701
+INSERT INTO checked_rows (id,label,label,n) VALUES (8,'a','c',4);
+--error 42601
+INSERT INTO checked_rows (id,label) VALUES (8);
+--error 42601
+INSERT INTO checked_rows (id,label) VALUES (8,'a',4);
+--error 42601
+UPDATE checked_rows SET n=4,n=5 WHERE id=1;
+--error 42702
+SELECT id FROM checked_rows a JOIN checked_rows b ON a.id=b.id;
 --error 23502
 INSERT INTO checked_rows VALUES (NULL,'c',9);
 --error 23502

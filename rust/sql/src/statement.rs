@@ -131,7 +131,7 @@ impl ParsedStatement<'_> {
         u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
     }
 
-    pub fn classify<E>(&self) -> Result<Statement<'_>, StatementError<E>> {
+    pub fn classify(&self) -> error::Result<Statement<'_>> {
         let node = match &self.syntax {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
@@ -151,57 +151,6 @@ impl ParsedStatement<'_> {
             return Ok(Statement::Ddl(command));
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
-    }
-}
-
-pub(crate) enum StatementError<E> {
-    Syntax,
-    Unsupported,
-    InvalidArgument,
-    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
-    NoDatabase,
-    UnknownColumn(Option<Vec<u8>>),
-    DuplicateIndex,
-    Catalog(E),
-    Evaluation(scalar::Error),
-}
-
-impl<E> From<codegen::LoweringError> for StatementError<E> {
-    fn from(error: codegen::LoweringError) -> Self {
-        match error {
-            codegen::LoweringError::Unsupported => Self::Unsupported,
-            codegen::LoweringError::Evaluation(error) => Self::Evaluation(error),
-        }
-    }
-}
-
-impl<E> From<optimizer::Unsupported> for StatementError<E> {
-    fn from(_: optimizer::Unsupported) -> Self {
-        Self::Unsupported
-    }
-}
-
-impl<E> From<binding::BindError<E>> for StatementError<E> {
-    fn from(error: binding::BindError<E>) -> Self {
-        Self::binding_error(error, Self::Catalog)
-    }
-}
-
-impl<E> StatementError<E> {
-    pub(crate) fn binding_error<C>(
-        error: binding::BindError<C>,
-        catalog: impl FnOnce(C) -> Self,
-    ) -> Self {
-        match error {
-            binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
-            binding::BindError::CollationConflict(left, right) => {
-                Self::CollationConflict(left, right)
-            }
-            binding::BindError::NoDatabase => Self::NoDatabase,
-            binding::BindError::UnknownColumn(name, _) => Self::UnknownColumn(Some(name)),
-            binding::BindError::Catalog(error) => catalog(error),
-            _ => Self::Unsupported,
-        }
     }
 }
 

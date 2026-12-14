@@ -85,9 +85,11 @@ name = "binding"
 version = "0.1.0"
 dependencies = [
  "catalog-metadata",
+ "error",
  "json",
  "parser",
  "sql-decimal",
+ "sql-error",
  "sql-types",
 ]
 
@@ -221,10 +223,12 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog-metadata",
+ "error",
  "executor",
  "optimizer",
  "row-data",
  "scalar",
+ "sql-error",
  "sql-types",
 ]
 
@@ -357,9 +361,11 @@ dependencies = [
 name = "executor"
 version = "0.1.0"
 dependencies = [
+ "error",
  "fulltext",
  "row-data",
  "scalar",
+ "sql-error",
 ]
 
 [[package]]
@@ -798,6 +804,8 @@ name = "optimizer"
 version = "0.1.0"
 dependencies = [
  "binding",
+ "error",
+ "sql-error",
  "sql-types",
 ]
 
@@ -1181,9 +1189,12 @@ dependencies = [
 name = "scalar"
 version = "0.1.0"
 dependencies = [
+ "error",
  "row-data",
  "sql-decimal",
+ "sql-error",
  "sql-types",
+ "thiserror",
 ]
 
 [[package]]
@@ -1249,6 +1260,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "engine",
+ "error",
  "futures-util",
  "kv",
  "libc",
@@ -1373,6 +1385,7 @@ dependencies = [
  "sql-types",
  "storage-row",
  "tempfile",
+ "thiserror",
  "variables",
  "wal",
 ]

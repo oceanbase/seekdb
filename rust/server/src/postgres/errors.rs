@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use pgwire::error::{ErrorInfo, PgWireError};
-use sql::QueryError;
 use sql_error::{Diagnostic, Severity, SqlState};
 
 pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
@@ -42,8 +41,8 @@ pub(super) fn error(state: SqlState, message: impl Into<String>) -> PgWireError 
     diagnostic(Diagnostic::error(state, message))
 }
 
-pub(super) fn query_error(query: QueryError) -> PgWireError {
-    match query.into_diagnostic() {
+pub(super) fn query_error(query: error::Error) -> PgWireError {
+    match sql::into_diagnostic(query) {
         Ok(report) => diagnostic(report),
         Err(error) => PgWireError::IoError(error),
     }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod access;
-pub use access::WriteError;
+pub use access::RowConflict;
 pub use transaction::{
     Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Snapshot, Statement,
     TabletId, Transaction, WriteTarget,
@@ -41,7 +41,7 @@ pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::{StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;
-pub use wal::{Error as WalError, SegmentSize};
+pub use wal::SegmentSize;
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -78,6 +78,30 @@ impl From<crate::kv::Error> for Error {
     fn from(error: crate::kv::Error) -> Self {
         Self::Tablet(error.into())
     }
+}
+
+/// Outcome of the caller's transaction. Never retry based on a nested
+/// metadata transaction or a cause hidden behind an uncertain commit.
+pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::Failure> {
+    use error::transaction::Failure;
+
+    for cause in error.chain() {
+        if cause.is::<kv::Error>() {
+            return None;
+        }
+        if matches!(cause.downcast_ref(), Some(Error::CommitUnknown(_)))
+            || matches!(cause.downcast_ref(), Some(TabletError::CommitUnknown(_)))
+        {
+            return Some(Failure::CommitUnknown);
+        }
+        if cause.is::<RowConflict>() {
+            return Some(Failure::Conflict);
+        }
+        if let Some(failure) = cause.downcast_ref::<Failure>() {
+            return Some(*failure);
+        }
+    }
+    None
 }
 
 pub struct StorageEngine {

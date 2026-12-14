@@ -17,6 +17,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+mod diagnostic;
 mod assignment;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};

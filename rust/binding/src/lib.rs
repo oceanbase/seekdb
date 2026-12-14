@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod diagnostic;
 mod aggregate;
 mod statement;
 mod arithmetic;
@@ -292,6 +293,7 @@ pub enum BindError<CatalogError> {
     NonUpdatableUpdateTarget(Vec<u8>),
     NonUpdatableDeleteTarget(Vec<u8>),
     DuplicateWriteColumn(Vec<u8>),
+    InsertColumnCount { targets: usize, expressions: usize },
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
     CommonTableColumnCount,
@@ -380,7 +382,10 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     source: &'sql [u8],
     mut context: BindingContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundQuery<'sql>>>
+where
+    C::Error: Into<error::Error>,
+{
     context.defer_predicate_rewrite = true;
     let Some(mut bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
     if node.with_clause().is_recursive()
@@ -395,7 +400,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         bound.ann = match vector::bind_native_ann(&bound) {
             Ok(order) => Some(order),
             Err(vector::AnnBindingError::Unsupported) => return Ok(None),
-            Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::InvalidAnnArgument),
+            Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::<C::Error>::InvalidAnnArgument.into()),
         };
     }
     Ok(Some(bound))
