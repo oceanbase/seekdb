@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use super::*;
-use crate::{TextCollation, TypeHandle, TypeTable};
+use crate::{CollationCoercibility, TextCollation, TypeHandle, TypeTable};
 use std::mem::size_of;
+use std::sync::Arc;
 
 const TEXT: TextType = TextType::utf8mb4(
     TextCollation::Utf8mb4GeneralCi,
@@ -26,8 +27,8 @@ fn declarations_are_compact_and_thread_safe() {
     fn assert_thread_safe<T: Send + Sync>() {}
     assert_thread_safe::<LogicalType>();
     assert_eq!(size_of::<LogicalTypeId>(), 1);
-    assert_eq!(size_of::<LogicalType>(), 8);
-    assert_eq!(size_of::<Option<LogicalType>>(), 8);
+    assert_eq!(size_of::<LogicalType>(), size_of::<usize>());
+    assert_eq!(size_of::<Option<LogicalType>>(), size_of::<usize>());
     assert_eq!(size_of::<TypeHandle>(), 4);
 }
 
@@ -202,28 +203,69 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 }
 
 #[test]
-fn domains_keep_the_kind_separate_from_the_definition_index() {
-    let mut table = TypeTable::default();
+fn enum_set_types_preserve_labels_beyond_their_original_plan() {
     for (kind, id, inner) in [
         (EnumSetKind::Enum, Id::Enum, Id::EnumInner),
         (EnumSetKind::Set, Id::Set, Id::SetInner),
     ] {
-        let domain = EnumSetId {
-            kind,
-            index: u32::MAX,
+        let retained = {
+            let mut table = TypeTable::default();
+            let declaration = domain(kind, [b"z", b"a"], TEXT.collation);
+            let handle = table.intern(&declaration).unwrap();
+            table.get(handle).unwrap().clone()
         };
-        let logical_type = LogicalType::enum_set(domain);
-        assert_eq!(logical_type.id(), id);
-        assert_eq!(logical_type.as_enum_set(), Some(domain));
-        let first = LogicalType::enum_set(EnumSetId { kind, index: 0 });
-        assert_ne!(
-            table.intern(&first).unwrap(),
-            table.intern(&logical_type).unwrap()
-        );
+        let first_label = Arc::downgrade(&retained.as_enum_set().unwrap().labels()[0]);
+        std::thread::spawn(move || {
+            assert_eq!(retained.id(), id);
+            let definition = retained.as_enum_set().unwrap();
+            assert_eq!(definition.kind(), kind);
+            assert_eq!(definition.collation(), TEXT.collation);
+            assert_eq!(definition.labels()[0].as_ref(), b"z");
+            assert_eq!(definition.labels()[1].as_ref(), b"a");
+            assert_eq!(retained.physical_type(), PhysicalType::EnumSet);
+        })
+        .join()
+        .unwrap();
+        assert!(first_label.upgrade().is_none());
+
         let value = LogicalType::enum_set_inner(kind, TEXT);
         assert_eq!(value.id(), inner);
         assert_eq!(value.as_enum_set_inner(), Some((kind, TEXT)));
         assert!(value.as_enum_set().is_none());
         assert!(value.text_type().is_none());
+    }
+}
+
+fn domain(kind: EnumSetKind, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType {
+    let labels = labels.into_iter().map(Arc::from).collect();
+    LogicalType::enum_set(EnumSetType::new(kind, labels, collation).unwrap())
+}
+
+#[test]
+fn interning_uses_ordered_labels_kind_and_collation_across_plans() {
+    let declared = |kind, labels, collation| {
+        let mut table = TypeTable::default();
+        let handle = table.intern(&domain(kind, labels, collation)).unwrap();
+        table.get(handle).unwrap().clone()
+    };
+    let original = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
+    let equal = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
+    let mut table = TypeTable::default();
+    let handle = table.intern(&original).unwrap();
+    let shared = table.get(handle).unwrap();
+    assert!(std::ptr::eq(
+        original.as_enum_set().unwrap(),
+        shared.as_enum_set().unwrap(),
+    ));
+    assert_eq!(original, equal);
+    assert_eq!(table.intern(&equal), Some(handle));
+    for different in [
+        declared(EnumSetKind::Set, [b"a", b"b"], TEXT.collation),
+        declared(EnumSetKind::Enum, [b"b", b"a"], TEXT.collation),
+        declared(EnumSetKind::Enum, [b"a", b"c"], TEXT.collation),
+        declared(EnumSetKind::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
+    ] {
+        assert_ne!(original, different);
+        assert_ne!(table.intern(&different).unwrap(), handle);
     }
 }

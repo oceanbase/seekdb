@@ -2304,7 +2304,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
             BoundPredicate::Compare {
                 right: BoundExpr::Parameter(BoundParameter::Prepare {
                     index: 0,
-                    expected: Some(sql_types::LogicalType::INTEGER),
+                    expected: Some(expected),
                 }),
                 ..
             },
@@ -2316,7 +2316,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: BoundExpr::Null,
                 negated: false
             },
-        ]
+        ] if expected == &sql_types::LogicalType::INTEGER
     ));
 }
 
@@ -2343,8 +2343,8 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 parameter,
                 BoundExpr::Parameter(BoundParameter::Prepare {
                     index,
-                    expected: Some(sql_types::LogicalType::INTEGER),
-                }) if *index == slot
+                    expected: Some(expected),
+                }) if *index == slot && expected == &sql_types::LogicalType::INTEGER
             ));
         }
     }

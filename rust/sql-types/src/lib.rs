@@ -34,19 +34,6 @@ mod type_table;
 pub use logical_type::{LogicalType, LogicalTypeId, PhysicalType};
 pub use type_table::{TypeHandle, TypeTable};
 
-/// A resolved definition in the current compilation's ENUM/SET table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EnumSetId {
-    pub kind: EnumSetKind,
-    pub index: u32,
-}
-
-impl EnumSetId {
-    pub fn resolve(self, definitions: &[EnumSetType]) -> Option<&EnumSetType> {
-        definitions.get(self.index as usize).filter(|definition| definition.kind() == self.kind)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingWidth {
     Single,

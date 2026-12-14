@@ -16,10 +16,6 @@ use super::*;
 use crate::compiler::{CompileOptions, PackageCursorLookup, ParameterDefault, SqlArgumentType, SqlOperandContext};
 use scalar::{BinaryOp, Comparison, DivisionByZero, LogicalType, PhysicalExprKind, OverflowPolicy};
 
-fn domain_type(domains: &[scalar::EnumSetType], index: u32) -> LogicalType {
-    LogicalType::enum_set(scalar::EnumSetId { kind: domains[index as usize].kind(), index })
-}
-
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     overflow: OverflowPolicy::Error,
     no_unsigned_subtraction: false,
@@ -37,7 +33,6 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     },
     connection_collation: Some(scalar::TextCollation::Utf8mb4UnicodeCi),
     local_enum_set: &|_, _| None,
-    signature_enum_sets: &[],
     pad_char_to_full_length: false,
     fractional_seconds_mode: scalar::FractionalSecondsMode::Round,
     date_representation: scalar::DateRepresentation::Epoch,
@@ -1450,8 +1445,8 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
     use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let integer = LogicalType::BIGINT;
-    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let category = LogicalType::enum_set(EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap());
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure,
@@ -1469,14 +1464,14 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
         .collect(),
     };
     let params = [
-        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"category", logical_type: category, output: false },
         Parameter { name: b"result", logical_type: integer.clone(), output: true },
     ];
     let source = b"BEGIN CALL destination.save_value(result=>result,amount=>COALESCE(category+2,8)*3); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-        signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+        procedure_lookup: &lookup, ..COMPILE_OPTIONS
     }).unwrap().unwrap();
     let [call] = body.sql_commands.as_slice() else { panic!("expected a single nested call") };
     assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
@@ -1505,10 +1500,10 @@ fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
     use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let integer = LogicalType::BIGINT;
-    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let category = LogicalType::enum_set(EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap());
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
-    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: category, output: false }];
     let source = b"BEGIN CALL destination.save_value(result=>@destination,amount=>category+4); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1524,7 +1519,7 @@ fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
             }).collect(),
         };
         let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-            signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+            procedure_lookup: &lookup, ..COMPILE_OPTIONS
         }).unwrap().unwrap();
         let [call] = body.sql_commands.as_slice() else { panic!("expected a single nested call") };
         assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
@@ -1551,8 +1546,8 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
     use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let integer = LogicalType::BIGINT;
-    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let category = LogicalType::enum_set(EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap());
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 12, version: 51 },
         parameters: [
@@ -1564,11 +1559,11 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
         }).collect(),
     };
     let source = b"BEGIN CALL put_value(category+4); CALL put_value(5); END";
-    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: category, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-        signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+        procedure_lookup: &lookup, ..COMPILE_OPTIONS
     }).unwrap().unwrap();
     let [computed, plain] = body.sql_commands.as_slice() else { panic!("expected two calls") };
     assert!(matches!(&computed.kind, CommandKind::Call(ProcedureCall::Invoke { host_defaults, .. })
@@ -1587,10 +1582,10 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
     let integer = LogicalType::BIGINT;
     let double = LogicalType::DOUBLE;
     let single = LogicalType::FLOAT;
-    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let category = LogicalType::enum_set(EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap());
     let source = b"BEGIN CALL choose(amount=>category+4); END";
-    let params = [Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false }];
+    let params = [Parameter { name: b"category", logical_type: category, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (types, expected) in [
@@ -1626,7 +1621,7 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
             )
         };
         let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-            signature_enum_sets: &domains, procedure_lookup: &lookup,
+            procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
                 name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
             }), ..COMPILE_OPTIONS
@@ -3357,31 +3352,36 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
 }
 
 #[test]
-fn signature_domains_must_match_the_declared_kind_and_index() {
-    use crate::compiler::{compile_routine, CompileError, Parameter};
+fn independent_signatures_remap_enum_ordinals_and_set_bits_by_label() {
+    use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
-    let source = b"BEGIN SET result=1; END";
+    let source = b"BEGIN SET result=category; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    for (kind, index) in [(EnumSetKind::Set, 0), (EnumSetKind::Enum, 1)] {
-        let params = [
-            Parameter {
-                name: b"category",
-                logical_type: LogicalType::enum_set(EnumSetId { kind, index }),
-                output: false,
-            },
-            Parameter {
-                name: b"result",
-                logical_type: LogicalType::INTEGER,
-                output: true,
-            },
-        ];
-        let options = CompileOptions { signature_enum_sets: &domains, ..COMPILE_OPTIONS };
-        assert!(matches!(compile_routine(parsed.root(), source, &params, None, options), Err(CompileError::InvalidProgram)));
+    for (kind, value, expected) in [
+        (EnumSetKind::Enum, Value::Enum(1), Value::Enum(2)),
+        (EnumSetKind::Set, Value::Set(1), Value::Set(2)),
+    ] {
+        let signature = |labels: [&[u8]; 2]| {
+            LogicalType::enum_set(EnumSetType::new(kind,
+                labels.into_iter().map(Arc::from).collect(), TextCollation::DEFAULT).unwrap())
+        };
+        let program = {
+            let params = [
+                Parameter { name: b"category", logical_type: signature([b"z", b"a"]), output: false },
+                Parameter { name: b"result", logical_type: signature([b"a", b"z"]), output: true },
+            ];
+            compile_routine(parsed.root(), source, &params, None, COMPILE_OPTIONS)
+                .unwrap().unwrap().program.unwrap()
+        };
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(program), vec![value, Value::Null]).unwrap();
+        let Ok(Event::Complete(Ok(result))) = runtime.step(frame, 100) else {
+            panic!("the conversion should run locally");
+        };
+        assert_eq!(result.outputs, [expected]);
     }
 }
 
@@ -3392,13 +3392,13 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
     use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let text = TextCollation::Utf8mb4GeneralCi;
-    let domains = [
+    let [category, members] = [
         EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(), text).unwrap(),
         EnumSetType::new(EnumSetKind::Set, (1..=64).map(|i: u8| Arc::from([i])).collect(), text).unwrap(),
-    ];
+    ].map(LogicalType::enum_set);
     let params = [
-        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
-        Parameter { name: b"members", logical_type: domain_type(&domains, 1), output: false },
+        Parameter { name: b"category", logical_type: category, output: false },
+        Parameter { name: b"members", logical_type: members, output: false },
         Parameter { name: b"ordinal", logical_type: LogicalType::INTEGER, output: true },
         Parameter { name: b"mask_value", logical_type: LogicalType::UNSIGNED_BIGINT, output: true },
     ];
@@ -3412,7 +3412,7 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
         (Value::Enum(1), Value::Set(u64::MAX), OverflowPolicy::Clamp, [Value::Signed(1), Value::Unsigned(u64::MAX)]),
     ] {
         let compiled = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-            signature_enum_sets: &domains, overflow, ..COMPILE_OPTIONS
+            overflow, ..COMPILE_OPTIONS
         }).unwrap().unwrap();
         assert!(compiled.sql_commands.is_empty());
         let mut runtime = Runtime::default();
@@ -3429,19 +3429,17 @@ fn nested_enum_set_assignment_uses_native_arithmetic_and_choice() {
     use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let integer = LogicalType::INTEGER;
-    let domains = [EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(),
-        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let category = LogicalType::enum_set(EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(),
+        TextCollation::Utf8mb4GeneralCi).unwrap());
     let params = [
-        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
+        Parameter { name: b"category", logical_type: category, output: false },
         Parameter { name: b"amount", logical_type: integer.clone(), output: false },
         Parameter { name: b"result", logical_type: integer, output: true },
     ];
     let source = b"BEGIN SET result=amount*100+COALESCE(category+2,8)-1; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let compiled = compile_routine(parsed.root(), source, &params, None, CompileOptions {
-        signature_enum_sets: &domains, ..COMPILE_OPTIONS
-    }).unwrap().unwrap();
+    let compiled = compile_routine(parsed.root(), source, &params, None, COMPILE_OPTIONS).unwrap().unwrap();
     assert!(compiled.sql_commands.is_empty());
     let program = Arc::new(compiled.program.unwrap());
     for (category, expected) in [(Value::Enum(2), 303), (Value::Null, 307)] {
@@ -3460,22 +3458,19 @@ fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
 
     let integer = LogicalType::INTEGER;
     let collation = TextCollation::Utf8mb4GeneralCi;
-    let domains = [EnumSetKind::Enum, EnumSetKind::Set].map(|kind| {
+    let [category, members] = [EnumSetKind::Enum, EnumSetKind::Set].map(|kind| {
         EnumSetType::new(kind, [b"z".as_slice(), b"a"].into_iter().map(Arc::from).collect(), collation).unwrap()
-    });
+    }).map(LogicalType::enum_set);
     let params = [
-        Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false },
-        Parameter { name: b"members", logical_type: domain_type(&domains, 1), output: false },
+        Parameter { name: b"category", logical_type: category, output: false },
+        Parameter { name: b"members", logical_type: members, output: false },
         Parameter { name: b"result", logical_type: integer, output: true },
     ];
     let source = b"BEGIN SET result=COALESCE(category DIV 1,8)+members+0; SET result=result+1; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    assert!(compile_routine(parsed.root(), source, &params, None, CompileOptions {
-        signature_enum_sets: &domains, ..COMPILE_OPTIONS
-    }).unwrap().is_none());
+    assert!(compile_routine(parsed.root(), source, &params, None, COMPILE_OPTIONS).unwrap().is_none());
     let options = CompileOptions {
-        signature_enum_sets: &domains,
         sql_argument_type: &|sql, inputs, context| {
             assert_eq!(sql, b"COALESCE(? DIV 1,8)+?+0");
             assert!(matches!(inputs, [first, second]
@@ -3510,8 +3505,9 @@ fn compiled_enum_signature_converts_between_local_and_result_domains() {
         EnumSetType::new(EnumSetKind::Enum, labels.into_iter().map(Arc::from).collect(),
             TextCollation::Utf8mb4GeneralCi).unwrap()
     };
-    let domains = [definition([b"z", b"a"]), definition([b"a", b"z"])];
-    let parameter = Parameter { name: b"category", logical_type: domain_type(&domains, 0), output: false };
+    let category = LogicalType::enum_set(definition([b"z", b"a"]));
+    let result_type = LogicalType::enum_set(definition([b"a", b"z"]));
+    let parameter = Parameter { name: b"category", logical_type: category, output: false };
     let source = b"FUNCTION p(category ENUM('z','a')) RETURNS ENUM('a','z')
         BEGIN
             DECLARE local_value ENUM('z','a','m');
@@ -3520,9 +3516,8 @@ fn compiled_enum_signature_converts_between_local_and_result_domains() {
         END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let compiled = compile_routine(parsed.root(), source, &[parameter], Some(domain_type(&domains, 1)),
+    let compiled = compile_routine(parsed.root(), source, &[parameter], Some(result_type),
         CompileOptions {
-            signature_enum_sets: &domains,
             local_enum_set: &|_, _| EnumSetType::new(EnumSetKind::Enum,
                 vec![Arc::from(&b"z"[..]), Arc::from(&b"a"[..]), Arc::from(&b"m"[..])],
                 TextCollation::Utf8mb4GeneralCi),

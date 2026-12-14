@@ -15,9 +15,9 @@
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId,
-    EnumSetKind, FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision,
-    IntegerType, IntegerWidth, LobKind, TemporalType, TextLobType, TextType,
+    BinaryStringType, BitType, CharacterType, DecimalType, EnumSetKind, EnumSetType,
+    FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType,
+    IntegerWidth, LobKind, TemporalType, TextLobType, TextType,
 };
 
 /// SQL identity, independent of a plan's type table and of the execution layout.
@@ -102,69 +102,72 @@ impl LogicalTypeId {
     }
 }
 
-/// Type-specific metadata stored inline in a `LogicalType`. Several SQL kinds
-/// can use the same information, e.g. CHAR and VARCHAR both carry `TextType`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+mod definition;
+use definition::{Definition, TypeRef};
+
+/// Extra information associated with one SQL declaration. All parameters of a
+/// kind live together, including string lengths and ordered ENUM/SET labels.
+#[derive(Debug, Eq, PartialEq)]
 enum LogicalTypeInfo {
     None,
     Bit(BitType),
     Decimal(DecimalType),
     Floating(FloatingAccuracy),
     Fraction(FractionalSecondsPrecision),
+    Character(CharacterType),
+    Binary(BinaryStringType),
     Text(TextType),
-    Binary(CollationCoercibility),
+    EnumSet(EnumSetType),
 }
 
-/// A resolved SQL type. The id selects the SQL kind. Equality also includes
-/// its inline metadata and any declared length or definition index.
-/// Large definitions (currently ENUM and SET labels) live in the owning
-/// compilation. Copying a type never allocates or touches a reference count.
+/// An immutable SQL declaration. Built-ins borrow permanent definitions.
+/// Cloning a parameterized type shares its definition across plans and threads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogicalType {
-    id: LogicalTypeId,
-    info: LogicalTypeInfo,
-    /// Character count for CHAR/VARCHAR, byte count for BINARY/VARBINARY,
-    /// definition index for ENUM/SET, or zero for all other types.
-    length_or_index: u32,
+    definition: TypeRef,
+}
+
+macro_rules! builtin {
+    ($id:ident) => {{
+        static DEFINITION: Definition = Definition::builtin(Id::$id);
+        LogicalType {
+            definition: TypeRef::builtin(&DEFINITION),
+        }
+    }};
 }
 
 impl LogicalType {
-    pub const NULL: Self = Self::plain(Id::Null);
-    pub const TINYINT: Self = Self::plain(Id::TinyInt);
-    pub const SMALLINT: Self = Self::plain(Id::SmallInt);
-    pub const MEDIUMINT: Self = Self::plain(Id::MediumInt);
-    pub const INTEGER: Self = Self::plain(Id::Integer);
-    pub const BIGINT: Self = Self::plain(Id::BigInt);
-    pub const UNSIGNED_TINYINT: Self = Self::plain(Id::UnsignedTinyInt);
-    pub const UNSIGNED_SMALLINT: Self = Self::plain(Id::UnsignedSmallInt);
-    pub const UNSIGNED_MEDIUMINT: Self = Self::plain(Id::UnsignedMediumInt);
-    pub const UNSIGNED_INTEGER: Self = Self::plain(Id::UnsignedInteger);
-    pub const UNSIGNED_BIGINT: Self = Self::plain(Id::UnsignedBigInt);
-    pub const FLOAT: Self = Self::floating(FloatingType::SINGLE);
-    pub const DOUBLE: Self = Self::floating(FloatingType::DOUBLE);
-    pub const DATE: Self = Self::plain(Id::Date);
-    pub const YEAR: Self = Self::plain(Id::Year);
-    pub const JSON: Self = Self::plain(Id::Json);
-    pub const GEOMETRY: Self = Self::plain(Id::Geometry);
+    pub const NULL: Self = builtin!(Null);
+    pub const TINYINT: Self = builtin!(TinyInt);
+    pub const SMALLINT: Self = builtin!(SmallInt);
+    pub const MEDIUMINT: Self = builtin!(MediumInt);
+    pub const INTEGER: Self = builtin!(Integer);
+    pub const BIGINT: Self = builtin!(BigInt);
+    pub const UNSIGNED_TINYINT: Self = builtin!(UnsignedTinyInt);
+    pub const UNSIGNED_SMALLINT: Self = builtin!(UnsignedSmallInt);
+    pub const UNSIGNED_MEDIUMINT: Self = builtin!(UnsignedMediumInt);
+    pub const UNSIGNED_INTEGER: Self = builtin!(UnsignedInteger);
+    pub const UNSIGNED_BIGINT: Self = builtin!(UnsignedBigInt);
+    pub const FLOAT: Self = builtin!(Float);
+    pub const DOUBLE: Self = builtin!(Double);
+    pub const DATE: Self = builtin!(Date);
+    pub const YEAR: Self = builtin!(Year);
+    pub const JSON: Self = builtin!(Json);
+    pub const GEOMETRY: Self = builtin!(Geometry);
 
-    const fn plain(id: Id) -> Self {
-        Self::with_info(id, LogicalTypeInfo::None)
-    }
-
-    const fn with_info(id: Id, info: LogicalTypeInfo) -> Self {
+    fn with_info(id: Id, info: LogicalTypeInfo) -> Self {
         Self {
-            id,
-            info,
-            length_or_index: 0,
+            definition: TypeRef::shared(id, info),
         }
     }
 
+    #[inline]
     pub const fn id(&self) -> LogicalTypeId {
-        self.id
+        self.definition.get().id
     }
 
     pub const fn physical_type(&self) -> PhysicalType {
-        self.id.physical_type()
+        self.id().physical_type()
     }
 
     pub const fn is_integer(&self) -> bool {
@@ -173,14 +176,14 @@ impl LogicalType {
 
     pub const fn is_floating(&self) -> bool {
         matches!(
-            self.id,
+            self.id(),
             Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble
         )
     }
 
     pub const fn is_temporal(&self) -> bool {
         matches!(
-            self.id,
+            self.id(),
             Id::Date | Id::DateTime | Id::Time | Id::Timestamp | Id::Year
         )
     }
@@ -224,7 +227,7 @@ impl LogicalType {
     pub const fn as_integer(&self) -> Option<IntegerType> {
         use IntegerType::{Signed, Unsigned};
         use IntegerWidth::*;
-        Some(match self.id {
+        Some(match self.id() {
             Id::TinyInt => Signed(Bits8),
             Id::SmallInt => Signed(Bits16),
             Id::MediumInt => Signed(Bits24),
@@ -239,43 +242,51 @@ impl LogicalType {
         })
     }
 
-    pub const fn bit(bit_type: BitType) -> Self {
+    pub fn bit(bit_type: BitType) -> Self {
         Self::with_info(Id::Bit, LogicalTypeInfo::Bit(bit_type))
     }
 
     pub const fn as_bit(&self) -> Option<BitType> {
-        match self.info {
+        match self.definition.get().info {
             LogicalTypeInfo::Bit(bit_type) => Some(bit_type),
             _ => None,
         }
     }
 
-    pub const fn decimal(decimal_type: DecimalType) -> Self {
+    pub fn decimal(decimal_type: DecimalType) -> Self {
         Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal(decimal_type))
     }
 
     pub const fn as_decimal(&self) -> Option<DecimalType> {
-        match self.info {
+        match self.definition.get().info {
             LogicalTypeInfo::Decimal(decimal_type) => Some(decimal_type),
             _ => None,
         }
     }
 
-    pub const fn floating(floating_type: FloatingType) -> Self {
+    pub fn floating(floating_type: FloatingType) -> Self {
         let id = match (floating_type.width, floating_type.unsigned) {
             (FloatingWidth::Single, false) => Id::Float,
             (FloatingWidth::Single, true) => Id::UnsignedFloat,
             (FloatingWidth::Double, false) => Id::Double,
             (FloatingWidth::Double, true) => Id::UnsignedDouble,
         };
-        Self::with_info(id, LogicalTypeInfo::Floating(floating_type.accuracy))
+        match (id, floating_type.accuracy) {
+            (Id::Float, FloatingAccuracy::Unscaled) => Self::FLOAT,
+            (Id::Double, FloatingAccuracy::Unscaled) => Self::DOUBLE,
+            (Id::UnsignedFloat, FloatingAccuracy::Unscaled) => builtin!(UnsignedFloat),
+            (Id::UnsignedDouble, FloatingAccuracy::Unscaled) => builtin!(UnsignedDouble),
+            (_, accuracy) => Self::with_info(id, LogicalTypeInfo::Floating(accuracy)),
+        }
     }
 
     pub const fn as_floating(&self) -> Option<FloatingType> {
-        let LogicalTypeInfo::Floating(accuracy) = self.info else {
-            return None;
+        let accuracy = match self.definition.get().info {
+            LogicalTypeInfo::None => FloatingAccuracy::Unscaled,
+            LogicalTypeInfo::Floating(accuracy) => accuracy,
+            _ => return None,
         };
-        let (width, unsigned) = match self.id {
+        let (width, unsigned) = match self.id() {
             Id::Float => (FloatingWidth::Single, false),
             Id::UnsignedFloat => (FloatingWidth::Single, true),
             Id::Double => (FloatingWidth::Double, false),
@@ -289,7 +300,7 @@ impl LogicalType {
         })
     }
 
-    pub const fn temporal(temporal_type: TemporalType) -> Self {
+    pub fn temporal(temporal_type: TemporalType) -> Self {
         match temporal_type {
             TemporalType::Date => Self::DATE,
             TemporalType::Year => Self::YEAR,
@@ -304,69 +315,47 @@ impl LogicalType {
     }
 
     pub const fn as_temporal(&self) -> Option<TemporalType> {
-        Some(match (self.id, self.info) {
+        Some(match (self.id(), &self.definition.get().info) {
             (Id::Date, _) => TemporalType::Date,
             (Id::Year, _) => TemporalType::Year,
-            (Id::DateTime, LogicalTypeInfo::Fraction(p)) => TemporalType::DateTime(p),
-            (Id::Time, LogicalTypeInfo::Fraction(p)) => TemporalType::Time(p),
-            (Id::Timestamp, LogicalTypeInfo::Fraction(p)) => TemporalType::Timestamp(p),
+            (Id::DateTime, LogicalTypeInfo::Fraction(p)) => TemporalType::DateTime(*p),
+            (Id::Time, LogicalTypeInfo::Fraction(p)) => TemporalType::Time(*p),
+            (Id::Timestamp, LogicalTypeInfo::Fraction(p)) => TemporalType::Timestamp(*p),
             _ => return None,
         })
     }
 
-    pub const fn char(character_type: CharacterType) -> Self {
-        Self::character(Id::Char, character_type)
+    pub fn char(character_type: CharacterType) -> Self {
+        Self::with_info(Id::Char, LogicalTypeInfo::Character(character_type))
     }
 
-    pub const fn varchar(character_type: CharacterType) -> Self {
-        Self::character(Id::Varchar, character_type)
-    }
-
-    const fn character(id: Id, character_type: CharacterType) -> Self {
-        Self {
-            id,
-            info: LogicalTypeInfo::Text(character_type.text),
-            length_or_index: character_type.max_chars,
-        }
+    pub fn varchar(character_type: CharacterType) -> Self {
+        Self::with_info(Id::Varchar, LogicalTypeInfo::Character(character_type))
     }
 
     pub const fn as_character(&self) -> Option<CharacterType> {
-        match (self.id, self.info) {
-            (Id::Char | Id::Varchar, LogicalTypeInfo::Text(text)) => Some(CharacterType {
-                max_chars: self.length_or_index,
-                text,
-            }),
+        match self.definition.get().info {
+            LogicalTypeInfo::Character(character_type) => Some(character_type),
             _ => None,
         }
     }
 
-    pub const fn binary(binary_string_type: BinaryStringType) -> Self {
-        Self::binary_string(Id::Binary, binary_string_type)
+    pub fn binary(binary_string_type: BinaryStringType) -> Self {
+        Self::with_info(Id::Binary, LogicalTypeInfo::Binary(binary_string_type))
     }
 
-    pub const fn varbinary(binary_string_type: BinaryStringType) -> Self {
-        Self::binary_string(Id::Varbinary, binary_string_type)
-    }
-
-    const fn binary_string(id: Id, binary_string_type: BinaryStringType) -> Self {
-        Self {
-            id,
-            info: LogicalTypeInfo::Binary(binary_string_type.coercibility),
-            length_or_index: binary_string_type.max_bytes,
-        }
+    pub fn varbinary(binary_string_type: BinaryStringType) -> Self {
+        Self::with_info(Id::Varbinary, LogicalTypeInfo::Binary(binary_string_type))
     }
 
     pub const fn as_binary(&self) -> Option<BinaryStringType> {
-        match self.info {
-            LogicalTypeInfo::Binary(coercibility) => Some(BinaryStringType {
-                max_bytes: self.length_or_index,
-                coercibility,
-            }),
+        match self.definition.get().info {
+            LogicalTypeInfo::Binary(binary_string_type) => Some(binary_string_type),
             _ => None,
         }
     }
 
-    pub const fn text(text_lob_type: TextLobType) -> Self {
+    pub fn text(text_lob_type: TextLobType) -> Self {
         let id = match text_lob_type.kind {
             LobKind::Tiny => Id::TinyText,
             LobKind::Regular => Id::Text,
@@ -377,10 +366,10 @@ impl LogicalType {
     }
 
     pub const fn as_text_lob(&self) -> Option<TextLobType> {
-        let LogicalTypeInfo::Text(text) = self.info else {
+        let LogicalTypeInfo::Text(text) = self.definition.get().info else {
             return None;
         };
-        let kind = match self.id {
+        let kind = match self.id() {
             Id::TinyText => LobKind::Tiny,
             Id::Text => LobKind::Regular,
             Id::MediumText => LobKind::Medium,
@@ -391,16 +380,16 @@ impl LogicalType {
     }
 
     pub const fn blob(kind: LobKind) -> Self {
-        Self::plain(match kind {
-            LobKind::Tiny => Id::TinyBlob,
-            LobKind::Regular => Id::Blob,
-            LobKind::Medium => Id::MediumBlob,
-            LobKind::Long => Id::LongBlob,
-        })
+        match kind {
+            LobKind::Tiny => builtin!(TinyBlob),
+            LobKind::Regular => builtin!(Blob),
+            LobKind::Medium => builtin!(MediumBlob),
+            LobKind::Long => builtin!(LongBlob),
+        }
     }
 
     pub const fn as_blob(&self) -> Option<LobKind> {
-        Some(match self.id {
+        Some(match self.id() {
             Id::TinyBlob => LobKind::Tiny,
             Id::Blob => LobKind::Regular,
             Id::MediumBlob => LobKind::Medium,
@@ -409,31 +398,24 @@ impl LogicalType {
         })
     }
 
-    pub const fn enum_set(domain: EnumSetId) -> Self {
-        let id = match domain.kind {
+    /// Own the entire domain. Ordinals and masks are interpreted in declaration order.
+    pub fn enum_set(domain: EnumSetType) -> Self {
+        let id = match domain.kind() {
             EnumSetKind::Enum => Id::Enum,
             EnumSetKind::Set => Id::Set,
         };
-        Self {
-            id,
-            info: LogicalTypeInfo::None,
-            length_or_index: domain.index,
+        Self::with_info(id, LogicalTypeInfo::EnumSet(domain))
+    }
+
+    /// Borrow the ordered definition without consulting a plan or cloning its labels.
+    pub const fn as_enum_set(&self) -> Option<&EnumSetType> {
+        match &self.definition.get().info {
+            LogicalTypeInfo::EnumSet(domain) => Some(domain),
+            _ => None,
         }
     }
 
-    pub const fn as_enum_set(&self) -> Option<EnumSetId> {
-        let kind = match self.id {
-            Id::Enum => EnumSetKind::Enum,
-            Id::Set => EnumSetKind::Set,
-            _ => return None,
-        };
-        Some(EnumSetId {
-            kind,
-            index: self.length_or_index,
-        })
-    }
-
-    pub const fn enum_set_inner(kind: EnumSetKind, text: TextType) -> Self {
+    pub fn enum_set_inner(kind: EnumSetKind, text: TextType) -> Self {
         let id = match kind {
             EnumSetKind::Enum => Id::EnumInner,
             EnumSetKind::Set => Id::SetInner,
@@ -442,9 +424,9 @@ impl LogicalType {
     }
 
     pub const fn as_enum_set_inner(&self) -> Option<(EnumSetKind, TextType)> {
-        match (self.id, self.info) {
-            (Id::EnumInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Enum, text)),
-            (Id::SetInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Set, text)),
+        match (self.id(), &self.definition.get().info) {
+            (Id::EnumInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Enum, *text)),
+            (Id::SetInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Set, *text)),
             _ => None,
         }
     }

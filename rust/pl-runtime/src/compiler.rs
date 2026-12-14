@@ -51,7 +51,7 @@ use parser::{
 };
 use scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
-    CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
+    CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, FractionalSecondsPrecision, IntegerOperation,
     IntegerType, IntegerWidth, PhysicalExpr, PhysicalExprKind as Expr, OverflowPolicy,
     LogicalType, LogicalTypeId as Id, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
@@ -88,8 +88,6 @@ pub struct CompileOptions<'a> {
     pub deferred_condition: &'a dyn Fn(DeferredStatementError) -> crate::Condition,
     pub connection_collation: Option<TextCollation>,
     pub local_enum_set: &'a dyn Fn(&Node, &[u8]) -> Option<EnumSetType>,
-    /// Definitions referenced by the incoming signature's EnumSet IDs.
-    pub signature_enum_sets: &'a [EnumSetType],
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
@@ -256,7 +254,6 @@ pub struct CompiledBody {
     pub references_package_state: bool,
     pub references_session_state: bool,
     pub sql_commands: Vec<BoundSql>,
-    pub enum_sets: Vec<EnumSetType>,
     pub cursor_slots: usize,
     pub trigger_fields: Vec<BoundTriggerField>,
 }
@@ -1896,7 +1893,6 @@ struct Binder<'a> {
     scopes: Vec<Scope<'a>>,
     slots: usize,
     instructions: Vec<Instruction>,
-    enum_sets: Vec<EnumSetType>,
     options: CompileOptions<'a>,
     return_type: Option<LogicalType>,
     source: &'a [u8],
@@ -2942,12 +2938,13 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if let Some(id) = target.as_enum_set() {
-            return self.bind_enum_set_assignment(input, id);
+        if let Some(domain) = target.as_enum_set() {
+            return self.bind_enum_set_assignment(input, domain);
         }
         let source = self.input_type(input)?;
-        let input_id = match (target.id(), source.as_ref().and_then(LogicalType::as_enum_set)) {
-            (_, Some(id)) if target.text_type().is_some() => self.bind_enum_set_text(input, id)?,
+        let input_id = match (target.id(), source.as_ref()) {
+            (_, Some(source)) if target.text_type().is_some() && source.as_enum_set().is_some() =>
+                self.bind_enum_set_text(input, source)?,
             _ if target.is_binary_string() => self.bind_string_argument(input, true)?,
             (Id::Char, _) => self.bind_string_argument(input, false)?,
             _ if target.is_floating() => {
@@ -2994,33 +2991,36 @@ impl<'a> Binder<'a> {
         physical_expr(expression)
     }
 
-    fn enum_set(&self, id: EnumSetId) -> Result<EnumSetType, CompileError> {
-        id.resolve(&self.enum_sets).cloned().ok_or(CompileError::InvalidProgram)
-    }
-
-    fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let source = self.enum_set(id)?;
+    fn bind_enum_set_text(
+        &mut self,
+        input: &Input<'_>,
+        source_type: &LogicalType,
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
+        let source = source_type.as_enum_set().ok_or(CompileError::InvalidProgram)?;
         let text_type = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
-        let input = self.bind_input(input, Some(&LogicalType::enum_set(id)))?;
-        physical_expr(Expr::EnumSetToText { input, source, text_type })
+        let input = self.bind_input(input, Some(source_type))?;
+        physical_expr(Expr::EnumSetToText { input, source: source.clone(), text_type })
     }
 
-    fn bind_enum_set_assignment(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let target = self.enum_set(id)?;
-        let input = match self.input_type(input)? {
+    fn bind_enum_set_assignment(
+        &mut self,
+        input: &Input<'_>,
+        target: &EnumSetType,
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
+        let input = match self.input_type(input)?.as_ref() {
             Some(source) if let Some(domain) = source.as_enum_set() => {
-                if self.enum_set(domain)? == target {
-                    return self.bind_input(input, Some(&source));
+                if domain == target {
+                    return self.bind_input(input, Some(source));
                 }
-                self.bind_enum_set_text(input, domain)?
+                self.bind_enum_set_text(input, source)?
             }
             Some(source) if source.is_integer() || source.as_character().is_some() =>
-                self.bind_input(input, Some(&source))?,
+                self.bind_input(input, Some(source))?,
             None if matches!(input, Input::Literal(Value::Null)) => return self.bind_input(input, None),
             None if matches!(input, Input::Integer(_)) => self.bind_integer_operand(input)?,
             _ => return Err(CompileError::Unsupported),
         };
-        physical_expr(Expr::CastEnumSet { input, target, overflow: self.options.overflow })
+        physical_expr(Expr::CastEnumSet { input, target: target.clone(), overflow: self.options.overflow })
     }
 
     fn bind_temporal_input(
@@ -3171,12 +3171,7 @@ impl<'a> Binder<'a> {
             DeclaredType::EnumSet(syntax) => {
                 let definition = (self.options.local_enum_set)(syntax, declaration.names[0])
                     .ok_or(CompileError::Unsupported)?;
-                let id = EnumSetId {
-                    kind: definition.kind(),
-                    index: u32::try_from(self.enum_sets.len()).map_err(|_| CompileError::Unsupported)?,
-                };
-                self.enum_sets.push(definition);
-                LogicalType::enum_set(id)
+                LogicalType::enum_set(definition)
             }
             DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
                 return Err(CompileError::StringWidthTooLarge {
@@ -4524,8 +4519,7 @@ impl<'a> Binder<'a> {
             .map(|reference| {
                 let mut binding = self.sql_input_binding(reference.node)?;
                 let input = PhysicalExpr::input(scalar::InputSlot(binding.slot));
-                let input = if let Some(id) = binding.logical_type.as_enum_set() {
-                    let source = self.enum_set(id)?;
+                let input = if let Some(source) = binding.logical_type.as_enum_set().cloned() {
                     let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
                     binding.logical_type = LogicalType::enum_set_inner(source.kind(), text);
                     physical_expr(Expr::EnumSetToInner { input, source })?
@@ -4944,16 +4938,12 @@ impl<'a> Binder<'a> {
         if sql.inputs.iter().any(|logical_type| logical_type.as_enum_set().is_some()) {
             return Err(CompileError::Unsupported);
         }
-        for output_type in &sql.outputs {
-            if let Some(id) = output_type.as_enum_set() {
-                if !matches!(&sql.kind, CommandKind::Sql { .. } | CommandKind::Call(_)
-                    | CommandKind::Cursor(CursorAction::Fetch, _)
-                    | CommandKind::PackageCursor(CursorAction::Fetch, _))
-                {
-                    return Err(CompileError::Unsupported);
-                }
-                self.enum_set(id)?;
-            }
+        if sql.outputs.iter().any(|output| output.as_enum_set().is_some())
+            && !matches!(&sql.kind, CommandKind::Sql { .. } | CommandKind::Call(_)
+                | CommandKind::Cursor(CursorAction::Fetch, _)
+                | CommandKind::PackageCursor(CursorAction::Fetch, _))
+        {
+            return Err(CompileError::Unsupported);
         }
         let command = self
             .sql_commands
@@ -5440,10 +5430,10 @@ impl<'a> Binder<'a> {
                                     if !enum_formal {
                                         return Err(CompileError::Unsupported);
                                     }
-                                    let collation = self.enum_set(domain)?.collation();
+                                    let collation = domain.collation();
                                     let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
                                     inputs.push(LogicalType::varchar(CharacterType { max_chars: 0, text }));
-                                    bindings.push(self.bind_enum_set_text(argument, domain)?);
+                                    bindings.push(self.bind_enum_set_text(argument, &resolved_type)?);
                                 } else {
                                     bindings.push(self.bind_input(argument, Some(&resolved_type))?);
                                     inputs.push(resolved_type);
@@ -6026,7 +6016,6 @@ fn compile_body(
         scopes: vec![Scope::default()],
         slots: first_slot + trigger.fields.len(),
         instructions: Vec::new(),
-        enum_sets: options.signature_enum_sets.to_vec(),
         options,
         return_type,
         source,
@@ -6048,14 +6037,6 @@ fn compile_body(
         has_deferred_error: false,
         unbound_package_functions,
     };
-    // Resolve signature domains before local declarations can extend the table.
-    for id in parameters.iter().map(|p| &p.logical_type)
-        .chain(positional_types)
-        .chain(binder.return_type.as_ref())
-        .filter_map(LogicalType::as_enum_set)
-    {
-        id.resolve(options.signature_enum_sets).ok_or(CompileError::InvalidProgram)?;
-    }
     let mut outputs = Vec::new();
     let mut record_parameters = options.record_parameters.iter().peekable();
     for parameter in parameters {
@@ -6121,7 +6102,6 @@ fn compile_body(
         references_package_state: binder.references_package_state,
         references_session_state: binder.references_session_state,
         sql_commands: binder.sql_commands,
-        enum_sets: binder.enum_sets,
         cursor_slots,
         trigger_fields: binder.trigger.fields,
     }))

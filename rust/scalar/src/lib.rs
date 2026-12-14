@@ -34,7 +34,7 @@ pub use row_data::{
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
+    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
     LogicalType, LogicalTypeId, PhysicalType, TypeHandle, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };

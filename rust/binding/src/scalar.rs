@@ -798,10 +798,7 @@ impl<'sql> OperandInput<'sql> {
                 use crate::bound::BoundExprType::Resolved;
                 use sql_types::{LogicalType, TemporalType};
                 let digits = match local.result_type() {
-                    Resolved {
-                        logical_type: LogicalType::NULL,
-                        ..
-                    } => 0,
+                    Resolved { logical_type, .. } if logical_type == LogicalType::NULL => 0,
                     Resolved { logical_type, .. }
                         if let Some(TemporalType::DateTime(precision) | TemporalType::Timestamp(precision)) =
                             logical_type.as_temporal() =>
