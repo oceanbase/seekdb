@@ -16,10 +16,10 @@ use std::num::NonZeroU64;
 
 use crate::tablet::TabletStore;
 use transaction::{
-    CommitProgress, EffectCommitError, EffectKind, StorageEffect, TabletId, Transaction,
+    CommitProgress, EffectCommitError, EffectKind, StorageEffect, TabletId,
 };
 
-use crate::{Error, StorageEngine};
+use crate::{Error, Mutation, Statement, StorageEngine, Transaction, TransactionError};
 
 /// Fixed root for application metadata, provisioned before WAL recovery.
 pub const METADATA_TABLET: TabletId = TabletId(1);
@@ -44,14 +44,14 @@ impl StagedTablet<'_> {
 
     pub fn write(
         &self,
-        statement: &transaction::Statement,
-        mutation: transaction::Mutation<'_>,
-    ) -> transaction::Result<()> {
+        statement: &Statement,
+        mutation: Mutation<'_>,
+    ) -> Result<(), TransactionError> {
         if mutation.is_insert() {
             // Check for duplicates among earlier writes in this transaction.
             self.engine.insert_statement_batch(
-                self.tx,
-                statement,
+                &self.tx.0,
+                &statement.0,
                 self.id,
                 &[mutation],
                 transaction::InsertBase {
@@ -62,14 +62,14 @@ impl StagedTablet<'_> {
                 },
             )
         } else {
-            self.engine.write_statement_batch(self.tx, statement, self.id, &[mutation])
-        }
+            self.engine.write_statement_batch(&self.tx.0, &statement.0, self.id, &[mutation])
+        }.map_err(TransactionError::classify)
     }
 }
 
 impl StorageEngine {
     pub fn stage_create_tablet<'a>(&'a self, tx: &'a Transaction) -> Result<StagedTablet<'a>, Error> {
-        let id = self.engine.allocate_object_id().map_err(Error::Transaction)?;
+        let id = self.engine.allocate_object_id().map_err(Error::transaction)?;
         let tablet = id.get().checked_add(METADATA_TABLET.0).ok_or(Error::InvalidTabletEffect)?;
         self.stage_root(tx, TabletId(tablet))
     }
@@ -80,7 +80,7 @@ impl StorageEngine {
         if ids.iter().any(|id| id.0 <= METADATA_TABLET.0) {
             return Err(Error::InvalidTabletEffect);
         }
-        self.engine.stage_tablet_creation(tx, ids).map_err(Error::Transaction)?;
+        self.engine.stage_tablet_creation(&tx.0, ids).map_err(Error::transaction)?;
         crate::catalog_step("roots");
         Ok(())
     }
@@ -100,8 +100,8 @@ impl StorageEngine {
             return Ok(());
         }
         self.engine
-            .stage_tablet_removal(tx, tablets)
-            .map_err(Error::Transaction)?;
+            .stage_tablet_removal(&tx.0, tablets)
+            .map_err(Error::transaction)?;
         crate::catalog_step("retire");
         Ok(())
     }
@@ -114,15 +114,15 @@ impl StorageEngine {
         revision: NonZeroU64,
     ) -> Result<(), Error> {
         self.engine
-            .stage_write_schema(tx, &[tablet], revision)
-            .map_err(Error::Transaction)?;
+            .stage_write_schema(&tx.0, &[tablet], revision)
+            .map_err(Error::transaction)?;
         crate::catalog_step("revision");
         Ok(())
     }
 
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
-        match self.engine.commit_with_storage(tx).map_err(Error::Transaction)? {
+        match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
             CommitProgress::Published(version) => Ok(version),
             CommitProgress::Install(commit) => commit
                 .install(|commit| {
@@ -135,7 +135,7 @@ impl StorageEngine {
                 .map_err(|error| {
                     let cause = match error {
                         EffectCommitError::Install(error) => error,
-                        EffectCommitError::Transaction(error) => Error::Transaction(error),
+                        EffectCommitError::Transaction(error) => Error::transaction(error),
                     };
                     Error::CommitUnknown(Box::new(cause))
                 }).inspect(|_| crate::catalog_step("published")),

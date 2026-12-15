@@ -270,7 +270,7 @@ fn only_the_selected_index_must_be_readable() {
         engine.maintain(version).unwrap();
     }
     assert!(matches!(
-        engine.tablets().pin(unavailable),
+        engine.validate_tablet(unavailable),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
 

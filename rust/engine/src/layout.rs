@@ -16,7 +16,7 @@
 //! Keys 0..=2 belong to application metadata. Tablet IDs identify incarnations.
 
 use storage_row::Layout;
-use transaction::{Mutation, Snapshot, TabletId, Transaction};
+use crate::{Mutation, Snapshot, TabletId, Transaction};
 
 use crate::{Error, StorageEngine, METADATA_TABLET};
 
@@ -43,14 +43,14 @@ impl StorageEngine {
         };
         let stmt = self
             .engine
-            .begin_statement(tx)
-            .map_err(Error::Transaction)?;
+            .begin_statement(&tx.0)
+            .map_err(Error::transaction)?;
         let written = self
             .engine
-            .write_statement_batch(tx, &stmt, METADATA_TABLET, &[mutation]);
-        let end = self.engine.end_statement(tx, &stmt, written.is_err());
-        written.map_err(Error::Transaction)?;
-        end.map_err(Error::Transaction).inspect(|_| crate::catalog_step("layout"))
+            .write_statement_batch(&tx.0, &stmt, METADATA_TABLET, &[mutation]);
+        let end = self.engine.end_statement(&tx.0, &stmt, written.is_err());
+        written.map_err(Error::transaction)?;
+        end.map_err(Error::transaction).inspect(|_| crate::catalog_step("layout"))
     }
 
     /// Read with the job's pinned snapshot. The returned description owns its bytes.
@@ -59,6 +59,6 @@ impl StorageEngine {
         tablet: TabletId,
         snapshot: &Snapshot,
     ) -> Result<Option<Layout>, Error> {
-        self.tablets.read_layout(METADATA_TABLET, tablet, snapshot).map_err(Error::Tablet)
+        self.tablets.read_layout(METADATA_TABLET, tablet, &snapshot.0).map_err(Error::Tablet)
     }
 }

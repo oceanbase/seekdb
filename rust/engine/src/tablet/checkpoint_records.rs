@@ -204,7 +204,7 @@ fn reconcile(changes: &mut Changes<'_>, cursor: Cursor<'_>) -> Result<(), Error>
     Ok(())
 }
 
-pub struct RecoveryRecords {
+pub(crate) struct RecoveryRecords {
     pub head: Vec<u8>,
     pub entries: BTreeMap<Vec<u8>, Vec<u8>>,
 }

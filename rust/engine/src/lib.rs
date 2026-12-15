@@ -12,14 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use transaction::catalog_step;
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
+#[inline]
+pub fn catalog_step(label: &'static str) {
+    transaction::catalog_step(label);
+}
 
 mod access;
-pub use access::{RowConflict, WriteError};
-pub use transaction::{
-    Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Snapshot, Statement,
-    TabletId, Transaction, WriteTarget, ObjectLockMode, LockObject, ObjectLockKind, StatementLocks,
+pub use access::{
+    Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, Snapshot,
+    Statement, StatementLocks, Transaction, WriteError,
 };
+pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 pub mod kv;
 mod tablet;
@@ -35,15 +41,16 @@ pub use wake::{MaintenanceControl, MaintenanceWait};
 mod startup;
 
 pub use tablet::{
-    BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, PhysicalTablet,
-    ScanScope, TableLayout, TabletRead, TabletScan, TabletStore, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
+    BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, ManifestError,
+    SstableError,
+    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
 };
-pub use storage::sstable::{BlockPolicy, Compression, RowStoreType};
+use tablet::TabletStore;
 pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::{StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;
-pub use wal::SegmentSize;
+pub use startup::SegmentSize;
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -60,19 +67,74 @@ pub enum Error {
     #[error("storage directory sync failure: {0}")]
     DirectorySync(#[source] file_io::DirectorySyncError),
     #[error("storage WAL failure: {0}")]
-    Wal(#[from] wal::Error),
+    Wal(#[source] WalError),
     #[error("transaction failure: {0}")]
-    Transaction(#[source] transaction::Error),
+    Transaction(#[source] TransactionError),
     #[error("tablet failure: {0}")]
     Tablet(#[source] TabletError),
     #[error("tablet publication disagrees with WAL: {0:?}")]
-    TabletWalMismatch(transaction::TabletPublication),
+    TabletWalMismatch(TabletPublication),
     #[error("missing WAL")]
     MissingWal,
     #[error("invalid tablet effect")]
     InvalidTabletEffect,
     #[error("commit outcome unknown: {0}")]
     CommitUnknown(#[source] Box<Error>),
+}
+
+/// Recovery coverage that disagreed with the installed WAL.
+#[derive(Debug)]
+pub struct TabletPublication {
+    pub tablet: TabletId,
+    pub from_exclusive: u64,
+    pub through: u64,
+    pub replay_lsn: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct WalError(#[source] wal::Error);
+
+/// Decisions that a caller can act on without inspecting the transaction engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TransactionError {
+    #[error("{0}")]
+    Outcome(#[from] error::transaction::Failure),
+    #[error("transaction engine fenced")]
+    Fenced,
+    #[error("{0}")]
+    Internal(#[source] TransactionFault),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct TransactionFault(#[source] transaction::Error);
+
+impl TransactionError {
+    fn internal(&self) -> Option<transaction::Error> {
+        match self {
+            Self::Internal(TransactionFault(error)) => Some(*error),
+            Self::Outcome(_) | Self::Fenced => None,
+        }
+    }
+
+    fn classify(error: transaction::Error) -> Self {
+        match error {
+            transaction::Error::Outcome(failure) => Self::Outcome(failure),
+            transaction::Error::Fenced => Self::Fenced,
+            error => Self::Internal(TransactionFault(error)),
+        }
+    }
+}
+
+impl Error {
+    fn transaction(error: transaction::Error) -> Self {
+        Self::Transaction(TransactionError::classify(error))
+    }
+
+    fn wal(error: wal::Error) -> Self {
+        Self::Wal(WalError(error))
+    }
 }
 
 impl From<crate::kv::Error> for Error {
@@ -115,26 +177,26 @@ pub struct StorageEngine {
 }
 
 impl StorageEngine {
-    pub fn transaction_engine(&self) -> &Engine {
+    fn transaction_engine(&self) -> &Engine {
         &self.engine
     }
 
     pub fn close_admission(&self) -> Result<(), TransactionError> {
-        self.engine.close_admission()
+        self.engine.close_admission().map_err(TransactionError::classify)
     }
 
     pub fn transactions_drained(&self) -> Result<bool, TransactionError> {
-        self.engine.transactions_drained()
+        self.engine.transactions_drained().map_err(TransactionError::classify)
     }
 
-    pub fn tablets(&self) -> &TabletStore {
+    fn tablets(&self) -> &TabletStore {
         &self.tablets
     }
 
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
         maintenance::flush_applied_tablets(self, None)?;
-        self.engine.reclaim_outcomes(None).map_err(Error::Transaction)?;
+        self.engine.reclaim_outcomes(None).map_err(Error::transaction)?;
         self.publish_checkpoint()
     }
 

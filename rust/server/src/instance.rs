@@ -145,6 +145,6 @@ mod tests {
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())
         );
-        instance.main.engine().tablets().pin(tablet).unwrap();
+        instance.main.engine().validate_tablet(tablet).unwrap();
     }
 }

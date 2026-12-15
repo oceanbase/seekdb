@@ -215,7 +215,7 @@ impl ClusterCatalog<'_> {
                 )))
             },
         )?;
-        if self.engine.transaction_engine().live_tablets()? != owners
+        if self.engine.live_tablets()? != owners
             || !layouts.into_iter().eq(stored)
         {
             return Err(Error::InvalidCatalog);

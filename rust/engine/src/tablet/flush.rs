@@ -28,7 +28,7 @@ const MAX_FLUSH_BYTES: u64 = 4 << 20;
 
 const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
-pub struct FlushOutcome {
+pub(crate) struct FlushOutcome {
     /// The newly published SCN, or zero if this pass published nothing.
     /// The value remains available if subsequent cleanup fails.
     pub published_through: u64,
@@ -101,7 +101,7 @@ impl TabletStore {
                         deferred.extend_from_slice(group);
                         continue;
                     }
-                    Err(error) => return Err(Error::Transaction(error)),
+                    Err(error) => return Err(Error::transaction(error)),
                 }
             };
             let mut batch = Vec::new();
@@ -151,8 +151,8 @@ impl TabletStore {
             // export, however, must still obtain coverage from a real root.
             for tablet in unregistered {
                 let (_, mut rows) = engine.freeze_committed_tablet(tablet, 0)
-                    .map_err(Error::Transaction)?.into_rows();
-                if rows.next().transpose().map_err(Error::Transaction)?.is_some() {
+                    .map_err(Error::transaction)?.into_rows();
+                if rows.next().transpose().map_err(Error::transaction)?.is_some() {
                     drop(rows);
                     self.flush_for_checkpoint(engine, tablet, budget.map(|d| Instant::now() + d)).result?;
                 }
@@ -208,10 +208,10 @@ impl TabletStore {
                 }
                 engine
                     .seal_freeze_boundary(minimum)
-                    .map_err(Error::Transaction)?;
+                    .map_err(Error::transaction)?;
                 if engine
                     .applied_wal_position(minimum)
-                    .map_err(Error::Transaction)?
+                    .map_err(Error::transaction)?
                     .prev_scn
                     < minimum
                 {
@@ -255,7 +255,7 @@ impl TabletStore {
             match engine.evict_installed_tablet_rows(coverage, EVICTION_BATCH) {
                 // Another publisher may advance the root during reclamation.
                 Err(transaction::Error::PhysicalMergeRequired) => Ok((0, false)),
-                result => result.map_err(Error::Transaction),
+                result => result.map_err(Error::transaction),
             }
         })?;
         Ok(coverage.through)

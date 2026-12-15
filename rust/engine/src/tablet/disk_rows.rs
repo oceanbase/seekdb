@@ -86,7 +86,7 @@ impl Iterator for CommittedRows {
                 continue;
             };
             let Ok(row) = row else {
-                return stream.next().map(|row| row.map_err(Error::from));
+                return stream.next().map(|row| row.map_err(Error::sstable));
             };
             if selected
                 .as_ref()
@@ -108,7 +108,7 @@ impl Iterator for CommittedRows {
         let (index, _) = selected?;
         self.streams[index]
             .next()
-            .map(|row| row.map_err(Error::from))
+            .map(|row| row.map_err(Error::sstable))
     }
 }
 
@@ -165,7 +165,7 @@ impl MixedRows {
             let mut key: Option<&Vec<u8>> = None;
             for (_, stream) in &mut self.streams {
                 if let Some(row) = stream.peek() {
-                    let Ok(row) = row else { return Err(stream.next().unwrap().unwrap_err().into()) };
+                    let Ok(row) = row else { return Err(Error::sstable(stream.next().unwrap().unwrap_err())) };
                     if key.is_none_or(|old| if self.reverse { row.key > *old } else { row.key < *old }) {
                         key = Some(&row.key);
                     }
@@ -176,19 +176,19 @@ impl MixedRows {
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
                 while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
-                    let row = stream.next().unwrap()?;
+                    let row = stream.next().unwrap().map_err(Error::sstable)?;
                     let (version, sequence) = match row.version {
                         FrozenRowVersion::Committed { version } => (version, u64::MAX),
                         FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
                         FrozenRowVersion::Pending { transaction, sequence } => {
                             let version = if let Some(lease) = &self.lease {
-                                match table.pending_visibility(lease, transaction, sequence).map_err(Error::Transaction)? {
+                                match table.pending_visibility(lease, transaction, sequence).map_err(Error::transaction)? {
                                     None => continue,
                                     Some(VisibleVersion::OwnWrite) => u64::MAX,
                                     Some(VisibleVersion::Committed { version }) => version,
                                 }
                             } else {
-                                match table.pending_outcome(transaction, sequence).map_err(Error::Transaction)? {
+                                match table.pending_outcome(transaction, sequence).map_err(Error::transaction)? {
                                     Outcome::Committed { version } => version,
                                     _ => continue,
                                 }
@@ -228,8 +228,8 @@ impl super::TabletStore {
             tablet,
             storage::io::GrowthPolicy { max_bytes: i64::MAX as u64, next_bytes: self.layout.growth_bytes },
             storage::io::SpaceBudget::default(),
-        )?;
-        Ok(storage::sstable::RowWriter::new(writer, 4096)?.with_policy(self.layout.policy))
+        ).map_err(Error::sstable)?;
+        Ok(storage::sstable::RowWriter::new(writer, 4096).map_err(Error::sstable)?.with_policy(self.layout.policy))
     }
 }
 
@@ -258,7 +258,7 @@ impl TabletView {
                     }
                 }
                 Ok(())
-            })?;
+            }).map_err(Error::sstable)?;
         }
         split_keys.sort_unstable();
         split_keys.dedup();

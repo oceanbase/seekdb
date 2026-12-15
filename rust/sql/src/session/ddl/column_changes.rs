@@ -267,7 +267,7 @@ mod tests {
         );
         query(&mut session, "INSERT INTO people VALUES(1, 10, 20)");
         main.engine().checkpoint().unwrap();
-        let engine = main.engine().transaction_engine();
+        let engine = main.engine();
         let snapshot = || engine.snapshot(None).unwrap();
         let tablet = database(main.engine())
             .find_table(&snapshot(), "people")
@@ -283,10 +283,7 @@ mod tests {
         let age = layout.columns()[2].id;
         let key = (1_u64 ^ (1 << 63)).to_be_bytes();
         let read = |view: &engine::Snapshot, ids: &[u32]| {
-            let read = main
-                .engine()
-                .tablets()
-                .pin_columns(tablet, view, ids)
+            let read = engine.read(tablet, view, Some(ids))
                 .unwrap();
             let row = read.get_many(&[&key]).unwrap().pop().unwrap()?;
             let mut values = Vec::new();
@@ -309,10 +306,7 @@ mod tests {
         let deleted = snapshot();
         query(&mut session, "INSERT INTO people VALUES(1, 12, NULL)");
         main.engine().checkpoint().unwrap();
-        main.engine()
-            .tablets()
-            .compact_history(engine.reader(), tablet)
-            .unwrap();
+        engine::test_support::compact_history(engine, tablet);
         assert_eq!(read(&base, &[city]), Some(vec![Some(10)]));
         assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
         assert_eq!(read(&deleted, &[age]), None);
@@ -356,22 +350,14 @@ mod tests {
             "CREATE TABLE events (id BIGINT PRIMARY KEY, old_value BIGINT)",
         );
         query(&mut session, "INSERT INTO events VALUES (1, 10), (2, 20)");
-        let engine = instance.engine().transaction_engine();
-        let tablets = instance.engine().tablets();
+        let engine = instance.engine();
         let tablet = database(instance.engine())
             .find_table(&engine.snapshot(None).unwrap(), "events")
             .unwrap()
             .unwrap()
             .tablet;
         let flush = || {
-            let installed = tablets.flush(engine, tablet).unwrap().unwrap();
-            assert!(
-                installed
-                    .evict(engine, NonZeroUsize::new(128).unwrap())
-                    .unwrap()
-                    .0
-                    > 0
-            );
+            assert!(engine::test_support::flush(engine, tablet, NonZeroUsize::new(128)) > 0);
         };
         flush();
         let pinned = engine.snapshot(None).unwrap();
@@ -398,7 +384,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let score = layout.columns()[2].id;
-            let read = tablets.pin_columns(tablet, &snapshot, &[score]).unwrap();
+            let read = engine.read(tablet, &snapshot, Some(&[score])).unwrap();
             let keys = [1_u64, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
             let rows = read.get_many(&[&keys[0], &keys[1]]).unwrap();
             let mut values = Vec::new();
@@ -422,8 +408,8 @@ mod tests {
         flush();
 
         let floor = engine.snapshot(None).unwrap().version();
-        engine.advance_history_floor(floor).unwrap();
-        assert!(tablets.compact_history(engine.reader(), tablet).unwrap() > 0);
+        engine::test_support::advance_history_floor(engine, floor);
+        assert!(engine::test_support::compact_history(engine, tablet) > 0);
         assert_eq!(
             query(&mut session, "SELECT id, score FROM events ORDER BY id"),
             [
@@ -447,8 +433,7 @@ mod tests {
         // physical layout, even after the history floor has advanced.
         let read = reopened
             .engine()
-            .tablets()
-            .pin_read(tablet, &snapshot)
+            .read(tablet, &snapshot, None)
             .unwrap();
         let keys = [1_u64, 2, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
         let rows = read.get_many(&[&keys[0], &keys[1], &keys[2]]).unwrap();

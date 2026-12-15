@@ -26,7 +26,7 @@ mod space;
 mod metadata;
 mod image;
 mod major_sum;
-pub use major_sum::{MajorColumnSum, MajorSumBuild};
+pub(crate) use major_sum::{MajorColumnSum, MajorSumBuild};
 mod pinned_table;
 use pinned_table::PinnedTable;
 mod publication;
@@ -34,11 +34,12 @@ mod verification;
 pub use verification::IndexColumn;
 mod sequence;
 mod disk_rows;
-pub use storage::sstable::{PhysicalRow, MAX_ROW_BYTES};
+use storage::sstable::PhysicalRow;
+pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
 use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 mod sstable_manifest;
 mod checkpoint_records;
-pub use publication::{Backfill, TabletRestorePoint};
+pub(crate) use publication::{Backfill, TabletRestorePoint};
 
 use std::{
     cmp::Ordering,
@@ -61,11 +62,11 @@ pub enum Error {
     #[error("tablet metadata failure: {0}")]
     Store(#[from] crate::kv::Error),
     #[error("tablet SSTable failure: {0}")]
-    Sstable(#[from] storage::sstable::Error),
+    Sstable(#[source] SstableError),
     #[error("tablet manifest failure: {0}")]
-    Manifest(#[source] sstable_manifest::Error),
+    Manifest(#[source] ManifestError),
     #[error("tablet transaction failure: {0}")]
-    Transaction(#[source] transaction::Error),
+    Transaction(#[source] crate::TransactionError),
     #[error("tablet commit outcome unknown: {0}")]
     CommitUnknown(#[source] Box<Error>),
     #[error("invalid tablet")]
@@ -88,26 +89,40 @@ pub enum Error {
     Corrupt,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ManifestError(#[source] sstable_manifest::Error);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct SstableError(#[source] storage::sstable::Error);
+
 impl Error {
+    pub(crate) fn transaction(error: transaction::Error) -> Self {
+        Self::Transaction(crate::TransactionError::classify(error))
+    }
+
+    fn sstable(error: storage::sstable::Error) -> Self {
+        Self::Sstable(SstableError(error))
+    }
+
     /// The transaction definitely lost a publication race. Preserve the
     /// error's origin and never retry an uncertain commit.
     pub(crate) fn is_publication_conflict(&self) -> bool {
         matches!(self, Self::StaleRoot
             | Self::Store(crate::kv::Error::Conflict)
-            | Self::Manifest(sstable_manifest::Error::Metadata(crate::kv::Error::Conflict)))
+            | Self::Manifest(ManifestError(sstable_manifest::Error::Metadata(crate::kv::Error::Conflict))))
     }
 }
-
-
 
 impl From<sstable_manifest::Error> for Error {
     fn from(error: sstable_manifest::Error) -> Self {
         match error {
             sstable_manifest::Error::Stale => Self::StaleRoot,
             sstable_manifest::Error::CommitUnknown(error) => {
-                Self::CommitUnknown(Box::new(Self::Manifest(*error)))
+                Self::CommitUnknown(Box::new(Self::Manifest(ManifestError(*error))))
             }
-            error => Self::Manifest(error),
+            error => Self::Manifest(ManifestError(error)),
         }
     }
 }
@@ -129,11 +144,6 @@ pub struct TableLayout {
 use storage::sstable::BlockPolicy;
 
 impl TableLayout {
-    pub fn with_policy(mut self, policy: BlockPolicy) -> Self {
-        self.policy = policy;
-        self
-    }
-
     pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
         self.root = Some((id, layout));
         self
@@ -167,7 +177,7 @@ impl TabletStore {
     }
 }
 
-pub struct TabletStore {
+pub(crate) struct TabletStore {
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
@@ -179,7 +189,7 @@ pub struct TabletStore {
 }
 
 /// A durable installation paired with the export that authorized it.
-pub struct InstalledFlush {
+pub(crate) struct InstalledFlush {
     coverage: TabletPublication,
     boundary: TabletFreezeBoundary,
 }
@@ -196,12 +206,12 @@ impl InstalledFlush {
     ) -> Result<(usize, bool), Error> {
         engine
             .evict_published_tablet_rows(&self.boundary, self.coverage, budget)
-            .map_err(Error::Transaction)
+            .map_err(Error::transaction)
     }
 }
 
 /// Pins a consistent view of the physical rows and their coverage.
-pub struct PhysicalTablet {
+pub(crate) struct PhysicalTablet {
     snapshot: Arc<crate::kv::Snapshot>,
     view: Arc<TabletView>,
 }
@@ -215,7 +225,7 @@ impl std::ops::Deref for PhysicalTablet {
 }
 
 /// One published tablet generation, shared by its active readers.
-pub struct TabletView {
+pub(crate) struct TabletView {
     tables: Vec<PinnedTable>,
     tablet: TabletId,
     coverage: Option<TabletPublication>,
@@ -329,16 +339,12 @@ impl BlockSampleScan {
 impl TabletRead {
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
 
-    pub fn overlay(&self) -> &transaction::PhysicalReadLease {
-        &self.overlay
-    }
-
     /// Resolve point reads in request order against the pinned transaction and root.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<VisibleRow>>, Error> {
         let Some(changes) = self
             .overlay
             .read_live_changes(keys)
-            .map_err(Error::Transaction)?
+            .map_err(Error::transaction)?
         else {
             return Ok((0..keys.len()).map(|_| None).collect());
         };
@@ -368,7 +374,7 @@ impl TabletRead {
         let value = if change.is_delta {
             let base = self.physical_delta_base(key, &change, true)?
                 .and_then(visible_row)
-                .ok_or(Error::Transaction(
+                .ok_or(Error::transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;
             Some(Arc::from(
@@ -376,7 +382,7 @@ impl TabletRead {
                     &base.value,
                     change.value.as_deref().ok_or(Error::InvalidExport)?,
                 )
-                .map_err(Error::Transaction)?,
+                .map_err(Error::transaction)?,
             ))
         } else {
             change.value.map(Arc::from)
@@ -418,7 +424,7 @@ impl TabletRead {
         let live = self
             .overlay
             .read_live_changes(&[])
-            .map_err(Error::Transaction)?
+            .map_err(Error::transaction)?
             .is_some();
         Ok(TabletScan {
             read: self.clone(),
@@ -494,7 +500,7 @@ impl TabletRead {
     fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
         if change.is_delta {
             if !self.physical_delta_base(key, change, false)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
-                return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
+                return Err(Error::transaction(transaction::Error::PhysicalMergeRequired));
             }
             if change.value.is_none() {
                 return Err(Error::InvalidExport);
@@ -580,7 +586,7 @@ impl TabletRead {
     /// Read the disk predecessor at or before this statement's snapshot.
     /// Delta callers may additionally restrict the version to the predecessor
     /// boundary returned by the transaction overlay.
-    pub fn physical_row(
+    pub(crate) fn physical_row(
         &self,
         key: &[u8],
         upper_version: u64,
@@ -695,7 +701,7 @@ impl TabletScan {
             .read
             .overlay
             .project_point_changes(range, self.include_values)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
         self.resume = page.last().map(|(key, _)| key.clone());
         self.overlay = page.into_iter().peekable();
@@ -814,7 +820,7 @@ fn visible_entry(row: PhysicalRow) -> Option<(Vec<u8>, VisibleRow)> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct VisibleRow {
-    pub version: VisibleVersion,
+    pub(crate) version: VisibleVersion,
     pub value: Arc<[u8]>,
 }
 
@@ -954,7 +960,7 @@ impl TabletStore {
     pub(crate) fn check_checkpoint_coverage(&self, required: &[TabletPublication]) -> Result<(), Error> {
         self.visit_coverage(required, |root| root.tablet, |&coverage,installed| {
             if !installed.is_some_and(|proof| proof.covers(coverage)) {
-                return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
+                return Err(Error::transaction(transaction::Error::PhysicalMergeRequired));
             }
             Ok(())
         })
@@ -997,10 +1003,10 @@ impl TabletStore {
         target: transaction::WriteTarget,
         mutations: &[transaction::Mutation<'_>],
     ) -> Result<(), Error> {
-        let snapshot = engine.statement_snapshot(statement).map_err(Error::Transaction)?;
+        let snapshot = engine.statement_snapshot(statement).map_err(Error::transaction)?;
         self.with_insert_base(&snapshot, target.tablet, mutations, |base| {
             engine.insert_statement_batch(tx, statement, target, mutations, base)
-        })?.map_err(Error::Transaction)
+        })?.map_err(Error::transaction)
     }
 
     pub fn with_insert_base<R>(
@@ -1088,12 +1094,12 @@ impl TabletStore {
                         version: snapshot.version(),
                     }, metadata));
                 }
-                Err(Error::Transaction(transaction::Error::PhysicalMergeRequired)) => {
+                Err(Error::Transaction(error))
+                    if error.internal() == Some(transaction::Error::PhysicalMergeRequired) =>
+                {
                     let (current, current_metadata) = pin()?;
                     if current.coverage == physical.coverage {
-                        return Err(Error::Transaction(
-                            transaction::Error::PhysicalMergeRequired,
-                        ));
+                        return Err(Error::Transaction(error));
                     }
                     physical = current;
                     metadata = current_metadata;
@@ -1201,7 +1207,7 @@ impl TabletView {
                 self.read_version_at(&key, self.published_through())?
             {
                 split_rows.push(transaction::project_column_row(&value, &key_columns)
-                    .map_err(Error::Transaction)?);
+                    .map_err(Error::transaction)?);
             }
             previous = Some(key);
         }
@@ -1241,7 +1247,7 @@ impl TabletView {
         self.check_history(snapshot.version())?;
         snapshot
             .pin_physical(self.tablet, self.coverage)
-            .map_err(Error::Transaction)
+            .map_err(Error::transaction)
     }
 
     fn published_through(&self) -> u64 {
@@ -1263,7 +1269,7 @@ impl TabletView {
 
     fn check_history(&self, version: u64) -> Result<(), Error> {
         if version < self.history_floor {
-            Err(Error::Transaction(transaction::Error::SnapshotExpired))
+            Err(Error::transaction(transaction::Error::SnapshotExpired))
         } else {
             Ok(())
         }

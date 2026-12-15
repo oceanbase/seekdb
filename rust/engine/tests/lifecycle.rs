@@ -30,9 +30,7 @@ use engine::{
 };
 use engine::TableLayout;
 use tempfile::tempdir;
-use transaction::{
-    Isolation, Mutation, ScanRange, Snapshot, SnapshotId, SnapshotPoint, TabletId, Transaction,
-};
+use engine::{test_support, Isolation, Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
 fn open(root: &Path, create: bool) -> StorageEngine {
     try_open(root, create).unwrap()
@@ -72,12 +70,7 @@ fn create(db: &StorageEngine) -> TabletId {
 }
 
 fn write(db: &StorageEngine, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
-    let engine = db.transaction_engine();
-    let statement = engine.begin_statement(tx).unwrap();
-    engine
-        .write_statement_batch(tx, &statement, id, rows)
-        .unwrap();
-    engine.end_statement(tx, &statement, false).unwrap();
+    test_support::write_batch(db, tx, id.into(), rows);
 }
 
 fn put(db: &StorageEngine, id: TabletId, value: &[u8]) -> u64 {
@@ -97,17 +90,11 @@ fn read(db: &StorageEngine, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>
 }
 
 fn latest(db: &StorageEngine, id: TabletId) -> Option<Vec<u8>> {
-    read(db, id, &db.transaction_engine().snapshot(None).unwrap())
+    read(db, id, &db.snapshot(None).unwrap())
 }
 
 fn flush(db: &StorageEngine, id: TabletId) {
-    let engine = db.transaction_engine();
-    db.tablets()
-        .flush(engine, id)
-        .unwrap()
-        .expect("writes ready to flush")
-        .evict(engine, NonZeroUsize::MAX)
-        .unwrap();
+    test_support::flush(db, id, Some(NonZeroUsize::MAX));
 }
 
 // Use the same create-if-empty policy as startup. A strict reopen alone
@@ -189,12 +176,8 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
 
     for after_reinsert in [false, true] {
         let db = open(dir.path(), false);
-        let id = db
-            .tablets()
-            .pin_all()
-            .unwrap()
+        let id = test_support::tablet_ids(&db)
             .into_iter()
-            .map(|t| t.id())
             .find(|&id| id != METADATA_TABLET)
             .unwrap();
         let snapshot = db.snapshot(None).unwrap();
@@ -222,16 +205,16 @@ fn tablet_creation_follows_commit_and_rollback() {
     assert!(try_open(dir.path(), true).is_err());
     let tx = begin(&db);
     let cancelled = db.stage_create_tablet(&tx).unwrap().id();
-    db.transaction_engine().abort(&tx).unwrap();
+    db.abort(&tx).unwrap();
     let live = create(&db);
     put(&db, live, b"kept");
     let tx = begin(&db);
     db.stage_retire_tablets(&tx, &[live]).unwrap();
-    db.transaction_engine().abort(&tx).unwrap();
+    db.abort(&tx).unwrap();
     drop(db);
     let db = open(dir.path(), false);
     assert!(matches!(
-        db.tablets().pin(cancelled),
+        db.validate_tablet(cancelled),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
     assert_eq!(latest(&db, live).unwrap(), b"kept");
@@ -243,13 +226,11 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let version = put(&db, id, b"old");
-    let old = db.transaction_engine().snapshot(None).unwrap();
+    let old = db.snapshot(None).unwrap();
     put(&db, id, b"new");
-    let tag = SnapshotId(NonZeroU64::new(7).unwrap());
+    let tag = NonZeroU64::new(7).unwrap();
     let tx = begin(&db);
-    db.transaction_engine()
-        .stage_hold_snapshot(&tx, tag, SnapshotPoint::At(version))
-        .unwrap();
+    test_support::hold_snapshot(&db, &tx, tag, version);
     drop(old);
     db.checkpoint().unwrap();
     db.commit(&tx).unwrap();
@@ -260,19 +241,18 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     drop(db);
 
     let db = open(dir.path(), false);
-    let engine = db.transaction_engine();
-    let held = engine.open_held_snapshot(tag).unwrap().unwrap();
+    let held = test_support::held_snapshot(&db, tag).unwrap();
     assert_eq!(read(&db, id, &held).unwrap(), b"old");
     assert_eq!(latest(&db, id), None);
     let tx = begin(&db);
-    engine.stage_release_snapshot(&tx, tag).unwrap();
+    test_support::release_snapshot(&db, &tx, tag);
     db.commit(&tx).unwrap();
-    assert!(engine.open_held_snapshot(tag).unwrap().is_none());
+    assert!(test_support::held_snapshot(&db, tag).is_none());
     assert_eq!(read(&db, id, &held).unwrap(), b"old");
     drop(held);
-    let floor = engine.snapshot(None).unwrap().version();
+    let floor = db.snapshot(None).unwrap().version();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while db.tablets().pin(id).is_ok() {
+    while db.validate_tablet(id).is_ok() {
         assert!(
             Instant::now() < deadline,
             "retired tablet still held after release"
@@ -282,13 +262,9 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     db.checkpoint().unwrap();
     drop(db);
     let db = open(dir.path(), false);
-    assert!(db
-        .transaction_engine()
-        .open_held_snapshot(tag)
-        .unwrap()
-        .is_none());
+    assert!(test_support::held_snapshot(&db, tag).is_none());
     assert!(matches!(
-        db.tablets().pin(id),
+        db.validate_tablet(id),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
 }
@@ -298,7 +274,6 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
-    let engine = db.transaction_engine();
     // Include a range of untouched keys among the updates and the deletion.
     let mut original = std::collections::BTreeMap::from([
         (b"a".to_vec(), b"remove".to_vec()),
@@ -317,14 +292,10 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     write(&db, &tx, id, &batch);
     db.commit(&tx).unwrap();
     db.checkpoint().unwrap();
-    let old = engine.snapshot(None).unwrap();
+    let old = db.snapshot(None).unwrap();
     put(&db, id, b"middle");
     flush(&db, id);
-    let plan = db
-        .tablets()
-        .plan_history(engine.reader(), id, true)
-        .unwrap()
-        .unwrap();
+    let merge = test_support::plan_merge(&db, id, true).unwrap();
     let tx = begin(&db);
     write(
         &db,
@@ -342,7 +313,7 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let check = |db: &StorageEngine,
                  view: &Snapshot,
                  expected: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>| {
-        let reader = db.tablets().pin_read(id, view).unwrap();
+        let reader = db.read(id, view, None).unwrap();
         for reverse in [false, true] {
             let range = ScanRange {
                 lower: Bound::Unbounded,
@@ -364,10 +335,10 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
             assert!(rows.next().is_none());
         }
     };
-    check(&db, &engine.snapshot(None).unwrap(), &current);
+    check(&db, &db.snapshot(None).unwrap(), &current);
     flush(&db, id);
-    db.tablets().execute_history(engine, plan).unwrap();
-    check(&db, &engine.snapshot(None).unwrap(), &current);
+    merge();
+    check(&db, &db.snapshot(None).unwrap(), &current);
     check(&db, &old, &original);
     drop(old);
     db.checkpoint().unwrap();
@@ -375,7 +346,7 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let db = open(dir.path(), false);
     check(
         &db,
-        &db.transaction_engine().snapshot(None).unwrap(),
+        &db.snapshot(None).unwrap(),
         &current,
     );
 }
@@ -397,7 +368,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     let expected = columns(&[(1, Some(b"same")), (2, None), (3, Some(b""))]);
     put(&db, id, &initial);
     db.checkpoint().unwrap();
-    let old = db.transaction_engine().snapshot(None).unwrap();
+    let old = db.snapshot(None).unwrap();
     let tx = begin(&db);
     write(
         &db,
@@ -408,8 +379,8 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     db.commit(&tx).unwrap();
     let verify = |db: &StorageEngine| {
         assert_eq!(latest(db, id).unwrap(), expected);
-        let view = db.transaction_engine().snapshot(None).unwrap();
-        let projected = db.tablets().pin_columns(id, &view, &[1, 3]).unwrap();
+        let view = db.snapshot(None).unwrap();
+        let projected = db.read(id, &view, Some(&[1, 3])).unwrap();
         let rows = projected.get_many(&[b"k"]).unwrap();
         assert_eq!(
             rows[0].as_ref().unwrap().value.as_ref(),
@@ -418,9 +389,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     };
     verify(&db);
     db.checkpoint().unwrap();
-    db.tablets()
-        .compact_history(db.transaction_engine().reader(), id)
-        .unwrap();
+    test_support::compact_history(&db, id);
     assert_eq!(read(&db, id, &old).unwrap(), initial);
     drop(old);
     drop(db);
@@ -433,19 +402,18 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         let dir = tempdir().unwrap();
         let db = open(dir.path(), true);
         let id = create(&db);
-        let engine = db.transaction_engine();
-        engine.set_memory_budget(0);
+        test_support::set_memory_budget(&db, 0);
         let base = vec![7; 192 * 1024];
         put(&db, id, &base);
         db.checkpoint().unwrap();
-        let old = engine.snapshot(None).unwrap();
+        let old = db.snapshot(None).unwrap();
         let tx = begin(&db);
         write(&db, &tx, id, &[Mutation::put(b"k", b"first")]);
         flush(&db, id);
-        let save = engine.savepoint(&tx).unwrap();
+        db.savepoint_named(&tx, b"before_discard").unwrap();
         write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
         flush(&db, id);
-        engine.rollback_to(&tx, &save).unwrap();
+        db.rollback_to_named(&tx, b"before_discard").unwrap();
         write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
         flush(&db, id);
         db.checkpoint().unwrap();
@@ -453,28 +421,24 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         if commit {
             db.commit(&tx).unwrap();
         } else {
-            engine.abort(&tx).unwrap();
+            db.abort(&tx).unwrap();
         }
         let expected = if commit { b"winner".as_slice() } else { &base };
         db.checkpoint().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while let Some(plan) = db
-            .tablets()
-            .plan_history(engine.reader(), id, false)
-            .unwrap()
-        {
+        while let Some(merge) = test_support::plan_merge(&db, id, false) {
             assert!(Instant::now() < deadline, "merge made no progress");
-            db.tablets().execute_history(engine, plan).unwrap();
+            merge();
             assert_eq!(latest(&db, id).unwrap(), expected);
             assert_eq!(read(&db, id, &old).unwrap(), base);
         }
         assert_eq!(latest(&db, id).unwrap(), expected);
         drop(old);
-        db.tablets().compact_history(engine.reader(), id).unwrap();
+        test_support::compact_history(&db, id);
         drop(db);
         let db = open(dir.path(), false);
         assert_eq!(latest(&db, id).unwrap(), expected);
-        db.tablets().scrub().unwrap();
+        test_support::scrub(&db);
     }
 }
 
@@ -484,20 +448,14 @@ fn foreground_commits_and_snapshot_reads_progress_during_background_flush() {
     let db = Arc::new(open(dir.path(), true));
     let id = create(&db);
     put(&db, id, b"original");
-    let old = db.transaction_engine().snapshot(None).unwrap();
+    let old = db.snapshot(None).unwrap();
     let worker = db
         .start_maintenance("test-maintenance", || (Duration::from_millis(10), 4))
         .unwrap();
     for n in 1..=4 {
         let version = put(&db, id, &[n; 1024]);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !db
-            .tablets()
-            .pin(id)
-            .unwrap()
-            .coverage()
-            .is_some_and(|p| p.through >= version)
-        {
+        while !test_support::flush_coverage(&db, id).is_some_and(|through| through >= version) {
             assert!(
                 Instant::now() < deadline,
                 "background flush did not reach the commit"
@@ -522,8 +480,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         let left = create(&db);
         let right = create(&db);
         db.checkpoint().unwrap();
-        let engine = db.transaction_engine();
-        engine.set_memory_budget(0);
+        test_support::set_memory_budget(&db, 0);
         let tx = begin(&db);
         for id in [left, right] {
             write(&db, &tx, id, &[Mutation::put(b"k", &[42; 4096])]);
@@ -568,12 +525,12 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         for _ in 0..2 {
             let db = open(dir.path(), false);
             let mut seen = 0;
-            for tablet in db.tablets().pin_all().unwrap() {
-                if tablet.id() == METADATA_TABLET {
+            for tablet in test_support::tablet_ids(&db) {
+                if tablet == METADATA_TABLET {
                     continue;
                 }
                 let expected = phase.starts_with("commit").then(|| vec![42; 4096]);
-                assert_eq!(latest(&db, tablet.id()), expected, "{phase}");
+                assert_eq!(latest(&db, tablet), expected, "{phase}");
                 seen += 1;
             }
             assert_eq!(seen, 2);
@@ -617,7 +574,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         engine.stage_layout(&create, tablet, Some(&first)).unwrap();
         engine.commit(&create).unwrap();
         engine.checkpoint().unwrap();
-        let old = engine.transaction_engine().snapshot(None).unwrap();
+        let old = engine.snapshot(None).unwrap();
         for commit in [false, true] {
             let tx = begin(&engine);
             engine
@@ -626,7 +583,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             engine.stage_layout(&tx, tablet, Some(&next)).unwrap();
             let live = || {
                 engine
-                    .physical_layout(tablet, &engine.transaction_engine().snapshot(None).unwrap())
+                    .physical_layout(tablet, &engine.snapshot(None).unwrap())
                     .unwrap()
                     .unwrap()
             };
@@ -635,7 +592,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
                 engine.commit(&tx).unwrap();
                 assert_eq!(live(), next);
             } else {
-                engine.transaction_engine().abort(&tx).unwrap();
+                engine.abort(&tx).unwrap();
                 assert_eq!(live(), first);
             }
         }
@@ -648,24 +605,16 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     drop(engine);
     let engine = open(dir.path(), false);
     let stale = begin(&engine);
-    let txns = engine.transaction_engine();
-    let stmt = txns.begin_statement(&stale).unwrap();
-    let old_target = transaction::WriteTarget {
+    let old_target = engine::WriteTarget {
         tablet,
         schema_version: NonZeroU64::new(1),
     };
-    assert_eq!(
-        txns.write_statement_batch(
-            &stale,
-            &stmt,
-            old_target,
-            &[Mutation::put(b"k", b"obsolete")]
-        ),
-        Err(transaction::Error::Outcome(TxFailure::StaleSchema))
-    );
-    txns.end_statement(&stale, &stmt, true).unwrap();
-    txns.abort(&stale).unwrap();
-    let before_drop = engine.transaction_engine().snapshot(None).unwrap();
+    assert!(matches!(
+        engine.write(&stale, old_target, Mutation::put(b"k", b"obsolete")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleSchema)))
+    ));
+    engine.abort(&stale).unwrap();
+    let before_drop = engine.snapshot(None).unwrap();
     assert_eq!(
         engine
             .physical_layout(tablet, &before_drop)
@@ -687,7 +636,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     );
     assert_eq!(
         engine
-            .physical_layout(tablet, &engine.transaction_engine().snapshot(None).unwrap())
+            .physical_layout(tablet, &engine.snapshot(None).unwrap())
             .unwrap(),
         None
     );

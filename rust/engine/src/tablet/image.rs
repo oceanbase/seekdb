@@ -81,7 +81,7 @@ impl PhysicalTablet {
         if physical {
             for table in &self.tables {
                 for row in table.version_rows(crate::kv::Range::all(), false) {
-                    let row = row?;
+                    let row = row.map_err(Error::sstable)?;
                     let (tag, payload) = match row.data {
                         FrozenTabletData::Value(value) => (0, value),
                         FrozenTabletData::Delete(key) => (1, key),
@@ -179,7 +179,7 @@ impl TabletStore {
                         END if writer.is_none() && reader.read(&mut [0])? == 0 => break,
                         TABLE_END => {
                             let builder: storage::sstable::RowWriter<'_> = writer.take().ok_or(Error::InvalidExport)?;
-                            tables.push(PinnedTable::new(builder.finish()?.ok_or(Error::InvalidExport)?));
+                            tables.push(PinnedTable::new(builder.finish().map_err(Error::sstable)?.ok_or(Error::InvalidExport)?));
                         }
                         0 | 1 | 4..=7 => {
                             let first = read_u64(&mut reader)?;
@@ -192,7 +192,7 @@ impl TabletStore {
                             } else { return Err(Error::InvalidExport); };
                             let (key, data) = read_payload(&mut reader, tag & 1)?;
                             if writer.is_none() { writer = Some(self.row_writer(tablet)?); }
-                            writer.as_mut().unwrap().append_version(&key, version, &data)?;
+                            writer.as_mut().unwrap().append_version(&key, version, &data).map_err(Error::sstable)?;
                         }
                         _ => return Err(Error::InvalidExport),
                     }
