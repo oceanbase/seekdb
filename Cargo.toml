@@ -15,6 +15,7 @@ members = [
     "rust/fulltext-analysis",
     "rust/json",
     "rust/kv",
+    "rust/kv-api",
     "rust/local",
     "rust/logger",
     "rust/math",
@@ -65,6 +66,7 @@ file-io = { path = "rust/file-io" }
 fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
+kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
 catalog = { path = "rust/catalog" }

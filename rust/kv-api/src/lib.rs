@@ -17,6 +17,9 @@
 
 use std::{fmt, io, ops::Bound, sync::Arc};
 
+pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
+pub const MAX_VALUE_SIZE: usize = 16 * 1024 * 1024;
+
 pub type Record = (Vec<u8>, Vec<u8>);
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -28,6 +31,7 @@ pub enum Error {
     Conflict,
     Poisoned,
     TransactionAborted,
+    ValueTooLarge,
     Backend(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -39,6 +43,7 @@ impl fmt::Display for Error {
             Self::Busy => f.write_str("KV store is already open"),
             Self::Conflict => f.write_str("concurrent KV transaction conflict"),
             Self::Poisoned => f.write_str("KV store requires recovery"),
+            Self::ValueTooLarge => f.write_str("KV value exceeds the size limit"),
             Self::TransactionAborted => f.write_str("KV transaction was aborted"),
             Self::Backend(e) => e.fmt(f),
         }
@@ -207,4 +212,14 @@ impl<'a> Transaction<'a> {
     pub fn commit(self) -> Result<()> {
         self.0.commit()
     }
+}
+
+/// Ordered reads within a write transaction include earlier writes in that transaction.
+pub trait RecordWrite: Write {
+    fn first(&self, range: Range) -> Result<Option<Record>>;
+}
+
+/// Record mutations require ordered reads in addition to atomic key updates.
+pub trait RecordStore: Backend {
+    fn begin_records(&self) -> Result<Box<dyn RecordWrite + '_>>;
 }

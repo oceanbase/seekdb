@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+kv-api = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }

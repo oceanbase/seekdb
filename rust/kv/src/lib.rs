@@ -36,9 +36,7 @@ use engine::METADATA_TABLET as DATASET;
 use engine::{SegmentSize, StorageDirectory, StorageEngine, StorageOptions, TabletRead};
 pub use write::Transaction;
 
-pub use engine::kv::{Range, Record};
-pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
-pub const MAX_VALUE_SIZE: usize = 16 * 1024 * 1024;
+pub use kv_api::{Range, Record, MAX_KEY_SIZE, MAX_VALUE_SIZE};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -48,9 +46,9 @@ pub enum Error {
     Corrupt(&'static str),
     Busy,
     Conflict,
-    Engine(engine::TransactionError),
-    Storage(engine::Error),
-    Tablet(engine::TabletError),
+    Engine(Box<dyn std::error::Error + Send + Sync>),
+    Storage(Box<dyn std::error::Error + Send + Sync>),
+    Tablet(Box<dyn std::error::Error + Send + Sync>),
     KeyTooLarge,
     ValueTooLarge,
     TransactionAborted,
@@ -79,9 +77,9 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Engine(error) => Some(error),
-            Self::Storage(error) => Some(error),
-            Self::Tablet(error) => Some(error),
+            Self::Engine(error) => Some(error.as_ref()),
+            Self::Storage(error) => Some(error.as_ref()),
+            Self::Tablet(error) => Some(error.as_ref()),
             _ => None,
         }
     }
@@ -101,35 +99,31 @@ pub struct CommitInfo {
     pub bytes_written: u64,
 }
 
-impl From<engine::TransactionError> for Error {
-    fn from(error: engine::TransactionError) -> Self {
+impl Error {
+    fn transaction(error: engine::TransactionError) -> Self {
         match error {
             engine::TransactionError::Outcome(TxFailure::Conflict)
             | engine::TransactionError::Outcome(TxFailure::StaleWrite)
             | engine::TransactionError::Outcome(TxFailure::Deadlock) => Self::Conflict,
             engine::TransactionError::Fenced => Self::Poisoned,
-            other => Self::Engine(other),
+            other => Self::Engine(Box::new(other)),
         }
     }
-}
 
-impl From<engine::Error> for Error {
-    fn from(error: engine::Error) -> Self {
+    fn storage(error: engine::Error) -> Self {
         match error {
             engine::Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock => Self::Busy,
-            engine::Error::Transaction(e) => e.into(),
-            engine::Error::Tablet(e) => e.into(),
-            other => Self::Storage(other),
+            engine::Error::Transaction(e) => Self::transaction(e),
+            engine::Error::Tablet(e) => Self::tablet(e),
+            other => Self::Storage(Box::new(other)),
         }
     }
-}
 
-impl From<engine::TabletError> for Error {
-    fn from(error: engine::TabletError) -> Self {
+    fn tablet(error: engine::TabletError) -> Self {
         match error {
-            engine::TabletError::Transaction(e) => e.into(),
+            engine::TabletError::Transaction(e) => Self::transaction(e),
             engine::TabletError::Store(engine::kv::Error::Busy) => Self::Busy,
-            other => Self::Tablet(other),
+            other => Self::Tablet(Box::new(other)),
         }
     }
 }
@@ -179,14 +173,14 @@ impl KVStore {
     ) -> Result<Self> {
         summary.clear();
         let metadata_path = directory.join("meta");
-        let directory = StorageDirectory::open(directory, create)?;
+        let directory = StorageDirectory::open(directory, create).map_err(Error::storage)?;
         let metadata = FileKV::open_with_durability(
             &metadata_path,
             directory.can_create_metadata(),
             durability,
             summary,
         )
-        .map_err(engine::Error::from)?;
+        .map_err(engine::Error::from).map_err(Error::storage)?;
         Self::start(directory, engine::kv::Store::new(metadata), durability, summary)
     }
 
@@ -203,7 +197,7 @@ impl KVStore {
         };
         let engine = Arc::new(StorageEngine::open_directory(
             directory, options, metadata, summary,
-        )?);
+        ).map_err(Error::storage)?);
         let maintenance = engine.start_maintenance("kv-maintenance", || (engine::DEFAULT_MAINTENANCE_INTERVAL, 2))?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -228,13 +222,13 @@ impl KVStore {
 
     fn pin(&self, snapshot: &engine::Snapshot) -> Result<TabletRead> {
         self.check_health()?;
-        Ok(self.inner.engine.read(DATASET, snapshot, None)?)
+        self.inner.engine.read(DATASET, snapshot, None).map_err(Error::tablet)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         self.check_health()?;
         Ok(Snapshot {
-            snapshot: self.inner.engine.snapshot(None)?,
+            snapshot: self.inner.engine.snapshot(None).map_err(Error::transaction)?,
             kv: self.clone(),
         })
     }
@@ -315,7 +309,7 @@ fn decode_value(row: &[u8]) -> Result<Vec<u8>> {
 
 fn read_point(read: &TabletRead, key: &[u8]) -> Result<Option<Vec<u8>>> {
     read
-        .get_many(&[key])?
+        .get_many(&[key]).map_err(Error::tablet)?
         .pop()
         .flatten()
         .map(|row| decode_value(&row.value))

@@ -15,7 +15,7 @@
 //! File-backed KV. The manifest selects a durable prefix of the records file.
 //! Snapshots pin its index and descriptor.
 use std::sync::atomic::{AtomicBool, Ordering};
-use engine::kv::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
+use kv_api::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use std::{
     collections::BTreeMap,

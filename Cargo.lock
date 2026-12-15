@@ -379,6 +379,7 @@ dependencies = [
  "error",
  "file-io",
  "kv",
+ "kv-api",
  "logger",
  "storage",
  "storage-row",
@@ -683,10 +684,15 @@ dependencies = [
  "engine",
  "error",
  "file-io",
+ "kv-api",
  "libc",
  "storage-row",
  "tempfile",
 ]
+
+[[package]]
+name = "kv-api"
+version = "0.1.0"
 
 [[package]]
 name = "lazy-regex"
@@ -740,6 +746,7 @@ name = "local"
 version = "0.1.0"
 dependencies = [
  "kv",
+ "kv-api",
 ]
 
 [[package]]

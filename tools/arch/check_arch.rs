@@ -80,6 +80,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("wal", 5, Storage, Internal),
     ("storage_row", 5, Storage, Contract),
     ("local", 10, Local, Entry),
+    ("kv_api", 5, Storage, Contract),
     ("kv", 10, Local, Entry),
     ("row_data", 20, Data, Contract),
     ("query", 20, Data, Contract),
