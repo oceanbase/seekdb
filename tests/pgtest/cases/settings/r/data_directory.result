@@ -1,0 +1,5 @@
+name	setting	context	vartype	source	pending_restart
+data_directory	store	postmaster	string	default	f
+setting
+path
+store

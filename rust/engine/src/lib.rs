@@ -46,7 +46,6 @@ pub use wal::SegmentSize;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use file_io::ExclusiveFile;
 use transaction::Engine;
 use wal::{Env, Stream};
 
@@ -112,7 +111,6 @@ pub struct StorageEngine {
     wal: Env,
     checkpoint: CheckpointStore,
     maintenance: Mutex<maintenance::Maintenance>,
-    _lock: ExclusiveFile,
 }
 
 impl StorageEngine {

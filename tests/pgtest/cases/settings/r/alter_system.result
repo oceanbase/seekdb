@@ -1,29 +1,57 @@
 ALTER SYSTEM
-current_value	file_value	source	pending_restart
-WARN	WARN	FILE	0
-source	file_value
-COMMAND_LINE	NULL
+setting	source	pending_restart
+WARN	configuration file	f
+setting	applied	error
+WARN	t	NULL
+source	pending_restart
+command line	f
+setting
 level
 WARN
-current_value	file_value	source	pending_restart
-DEBUG	DEBUG	FILE	0
-current_value	file_value	source	pending_restart
-DEBUG	DEBUG	FILE	0
+setting	source	pending_restart
+DEBUG	configuration file	f
+setting	applied	error
+DEBUG	t	NULL
+setting	source	pending_restart
+DEBUG	configuration file	f
+setting	applied	error
+DEBUG	t	NULL
 global_ro	session_ro
 1	0
+setting	source
+off	default
 session_ro
 1
-current_value	file_value	source	pending_restart
-WARN	WARN	FILE	0
-current_value	file_value	source	pending_restart
-WARN	WARN	FILE	0
-current_value	file_value	source	pending_restart
-INFO	NULL	DEFAULT	0
-current_value	file_value	source	pending_restart
-DEBUG	DEBUG	FILE	0
-current_value	file_value	source	pending_restart
-DEBUG	DEBUG	FILE	0
-current_value	file_value	source	pending_restart
-INFO	NULL	DEFAULT	0
-current_value	file_value	source	pending_restart
-INFO	NULL	DEFAULT	0
+setting	source
+on	configuration file
+setting	source	pending_restart
+WARN	configuration file	f
+setting	applied	error
+WARN	t	NULL
+setting	source	pending_restart
+WARN	configuration file	f
+setting	applied	error
+WARN	t	NULL
+setting	source	pending_restart
+INFO	default	f
+setting	applied	error
+setting	source	pending_restart
+DEBUG	configuration file	f
+setting	applied	error
+DEBUG	t	NULL
+setting	source	pending_restart
+DEBUG	configuration file	f
+setting	applied	error
+DEBUG	t	NULL
+setting	source	pending_restart
+INFO	default	f
+setting	applied	error
+setting	source	pending_restart
+INFO	default	f
+setting	applied	error
+setting	pending_restart
+2	t
+sourceline	seqno	setting	applied	error
+1	1	8	f	max_syslog_file_count requires a server restart
+setting	pending_restart
+8	f

@@ -1,143 +1,33 @@
-# Get the code, build, and run seekdb
+# Build and run seekdb
 
-## Prerequisites
+Install the [host dependencies](toolchain.md) and the PostgreSQL client `psql`.
 
-Install the supported compiler and dependencies described in [Install the toolchain](toolchain.md). A full source build requires substantial disk space and memory.
-
-## Clone the repository
+## Build
 
 ```bash
-git clone https://github.com/oceanbase/seekdb.git
+git clone --branch seekrust https://github.com/oceanbase/seekdb.git
 cd seekdb
-```
-
-## Build the production binary
-
-Build the standalone Rust server on Linux or macOS with the pinned Rust toolchain.
-
-```bash
 ./build.py init
-cargo build --locked --release -p server
+./build.py build --release
 ```
 
-Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
-or use `--target-dir` to select a different output directory. After populating
-the registry cache, add `--offline` for a local build.
+## Run
 
-## Rust build declarations
-
-Declare server dependencies in `rust/server/Cargo.toml` and update
-`Cargo.lock` when dependencies change. Building the server runs the
-[workspace architecture checks](../../../rust/server/architecture.rs).
-Use `cargo check --locked --bin seekdb` to run them without linking the server.
-The [settings registry](../../../rust/variables/src/variables.rs) is declared
-in Rust. The compiler checks name order, uniqueness and integer defaults.
-
-To collect the artifact list and dependencies for `package/package.py binary`,
-pass the resulting file to `--cargo-output`.
+Start with a fresh instance directory. Data defaults to `./instance/store`.
+To change it, pass `--data-directory PATH` on the first start.
+Check `data_directory` in `pg_settings` for the active value and `pg_file_settings` for the file entry.
 
 ```bash
-cargo build --locked --release -p server --bin seekdb --message-format=json-render-diagnostics > seekdb.cargo.jsonl
+target/release/seekdb --base-dir ./instance
 ```
 
-## Set build concurrency
+The server listens on `0.0.0.0:5432`. Without a password, only loopback
+connections are allowed. Set `SEEKDB_ROOT_PASSWORD` before startup for remote access.
+
+In another terminal, check that the query returns `1`.
 
 ```bash
-cargo build --locked --release -p server -j 32
+psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
-## Use remote C++ compilation
-
-Specify your REAPI service address and concurrency:
-
-```bash
-./build.py build --remote_executor=grpc://HOST:PORT --jobs=100 //unittest/oblib:test_jemalloc_hook
-```
-
-The default strategies in `.bazelrc` prefer remote execution for C++ compilation and use local execution when no remote executor is configured. Set `--remote_executor` without adding `--config=remote`. Generators and linking run locally. The default local strategy order is `worker,sandboxed,local` on Linux and macOS, and `worker,local` on Windows, where Bazel does not support sandboxing. Explicit execution strategies on the command line override these defaults. If the service requires an SSH tunnel, establish the tunnel separately.
-
-With `--config=remote` or a nonempty `--remote_executor` on the command line, `--jobs` only controls total concurrency. Bazel still detects the local CPU budget automatically unless you set it separately with `--local_resources=cpu=N`.
-
-## Build directories
-
-Cargo uses `target/` by default. Use `cargo clean` to remove its artifacts.
-The remaining C++ Bazel targets use `build/` by default.
-
-Run `./build.py info output_base` to locate the working directory and `./build.py clean --expunge` to remove it. For a custom directory, use `./build.py info -o build3 output_base` or `./build.py clean -o build3 --expunge`. Exclude build directories when searching source files, for example: `find . -path './build' -prune -o -type f -name '*.cpp' -print`.
-
-## Reuse build caches
-
-The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after the command to override the launcher cache root.
-
-To share build action results between checkouts, enable the disk cache in your user `~/.bazelrc`:
-
-```bazelrc
-build --disk_cache=/absolute/path/to/bazel-actions
-```
-
-You can override that path for one invocation with `./build.py build --disk_cache=PATH //unittest/oblib:test_jemalloc_hook`. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
-
-To change dependency download settings, use Bazel's `--registry=URL` or `--downloader_config=PATH` after the command.
-
-## Maintain build declarations
-
-Choose the file by what you need to change:
-
-| File | Responsibility |
-| --- | --- |
-| `build.py` | Launch the pinned Bazel binary and prepare platform dependencies with `init`. |
-| `.bazelrc` | Default Bazel options and named platform configurations. |
-| `MODULE.bazel` | Bazel module dependencies and repository/toolchain registration. |
-| `bazel/defs.bzl` | Shared C++ and linking rule entry points for `BUILD.bazel` files. |
-| `bazel/compile_config.bzl` | Common compiler options and Sanity instrumentation settings. |
-| `bazel/build_settings.bzl`, `bazel/BUILD.bazel` | Custom setting types and shared flag declarations. |
-| A package's `BUILD.bazel` | Targets, headers, explicit dependencies, and visibility. |
-
-For C++ libraries, load `cc_library`, `unity_cc_library`, or `grouped_unity_cc_library` from `//bazel:defs.bzl`. `cc_library` compiles each source separately. `unity_cc_library` combines an ordered `unity_members` list into one translation unit. `grouped_unity_cc_library` creates one translation unit per named group in `unity_groups`.
-
-- Add a normal source to its owning target's `srcs`. For an existing Unity group, add its repository-relative path to that group's `srcs` in the package's `*_source_inventory.bzl`; preserve the member order. Targets declared with `unity_members` list package-relative paths directly in `BUILD.bazel`.
-- To keep a file out of a multi-file Unity group, add it to the standalone source list consumed by its target. These lists contain paths. Keep C and C++ lists separate; the rule call selects the language. A new list must be connected to a target in `BUILD.bazel`.
-- Put public headers in `hdrs` or the module's public header list. Put private headers in `srcs` or the module's internal header target; modules that use a header `glob()` pick up matching new files automatically. The Unity helpers call these attributes `public_hdrs` and `private_hdrs`.
-- Add dependencies used by public headers to `deps`. Put dependencies used only by implementation files in `implementation_deps`. Set `visibility` to the intended consumers. Dependencies are maintained explicitly; there is no include scanner that generates them.
-
-Build the affected target with `./build.py build //package:target`. Existing module-direction and header-layering checks run as part of the build.
-
-## Run a local instance
-
-The standalone server uses the PostgreSQL wire protocol. Install a PostgreSQL
-client and check that `psql --version` works.
-
-### Start and connect
-
-Start the server in a terminal. Use a new data directory for a fresh instance.
-
-```bash
-seekdb_bin="$PWD/target/release/seekdb"
-mkdir -p ./data
-cd ./data
-"$seekdb_bin"
-```
-
-On first start the server creates an empty `etc/seekdb.conf` if the file
-is missing. The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
-to override the port for one run. To change it on subsequent starts, set
-`pg_port = 5433` in that file or run `ALTER SYSTEM SET pg_port = 5433;` and
-restart the server.
-
-Connect from another terminal. On a loopback address, `root` can connect
-without a password by default.
-
-```bash
-psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -w
-```
-
-```sql
-SELECT 1;
-```
-
-To require a password, set `SEEKDB_ROOT_PASSWORD` when starting the server and
-use `psql -W` to enter it. A non-loopback listener requires this setting.
-
-## Stop the local instance
-
-Press Control+C in the server terminal. Restart with the same data directory to use the existing data.
+Press Ctrl+C to stop the server. Restart with the same `--base-dir`.

@@ -140,7 +140,7 @@ impl Session {
             started: false,
             config,
             active: None,
-            settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
+            settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
         }
@@ -349,14 +349,17 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
-            let config = self.config.snapshot();
-            let select = |access: &Access<'_>| {
-                system_view::select(access, query, relation, &config, parameters)
-            };
-            let rows = if relation == system_view::Relation::InstanceSettings {
-                select(&self.read_access(database, None)?)?
-            } else {
-                self.with_read_access(database, |access, _| select(access))?
+            use system_view::Relation;
+            let select = |rows| system_view::select(query, relation, parameters, rows);
+            let rows = match relation {
+                Relation::Settings => select(system_view::settings(&self.config, &self.settings))?,
+                Relation::FileSettings => select(system_view::file_settings(&self.config)?)?,
+                Relation::Class => self.with_read_access(database, |access, _| {
+                    select(system_view::classes(access)?)
+                })?,
+                Relation::Namespace => self.with_read_access(database, |_, _| {
+                    select(system_view::namespaces())
+                })?,
             };
             return self.emit_rows(rows, emit);
         }

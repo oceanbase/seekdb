@@ -1,18 +1,21 @@
 --disable_query_log
---let $log_setting = SELECT current_value, file_value, source, pending_restart FROM information_schema.instance_settings WHERE name='syslog_level'
+--let $log_setting = SELECT setting, source, pending_restart FROM pg_settings WHERE name='syslog_level'
+--let $log_file = SELECT setting, applied, error FROM pg_file_settings WHERE name='syslog_level'
 --connect observer
 --switch default
 --enable_command_tag ONCE
 ALTER SYSTEM SET syslog_level='WARN';
 --switch observer
 --eval $log_setting
+--eval $log_file
 -- Persisting an unrelated setting must not save the worker's command-line port.
-SELECT source, file_value FROM information_schema.instance_settings WHERE name='pg_port';
+SELECT source, pending_restart FROM pg_settings WHERE name='port';
+SELECT setting FROM pg_file_settings WHERE name='port';
 
 -- A bad assignment must leave the whole batch unapplied.
 --switch default
 --error 22023
-ALTER SYSTEM SET syslog_level='DEBUG', pg_port=70000;
+ALTER SYSTEM SET syslog_level='DEBUG', port=70000;
 --error 22023
 ALTER SYSTEM SET syslog_level='bogus';
 --error 42704
@@ -39,9 +42,11 @@ SELECT @@global.syslog_level AS level;
 ALTER SYSTEM SET syslog_level='DEBUG';
 --switch observer
 --eval $log_setting
+--eval $log_file
 --kill
 --start
 --eval $log_setting
+--eval $log_file
 
 -- Existing sessions keep their transaction defaults. New sessions inherit the change.
 --connect observer
@@ -49,24 +54,44 @@ ALTER SYSTEM SET syslog_level='DEBUG';
 ALTER SYSTEM SET syslog_level='WARN', transaction_read_only=true;
 --switch observer
 SELECT @@global.transaction_read_only AS global_ro, @@session.transaction_read_only AS session_ro;
+SELECT setting, source FROM pg_settings WHERE name='transaction_read_only';
 --connect new_session
 SELECT @@session.transaction_read_only AS session_ro;
+SELECT setting, source FROM pg_settings WHERE name='transaction_read_only';
 --switch default
 SET GLOBAL transaction_read_only=false;
 --switch observer
 --eval $log_setting
+--eval $log_file
 --kill
 --start
 --eval $log_setting
+--eval $log_file
 
 ALTER SYSTEM SET syslog_level=DEFAULT;
 --eval $log_setting
+--eval $log_file
 SET GLOBAL syslog_level='DEBUG';
 --eval $log_setting
+--eval $log_file
 ALTER SYSTEM SET syslog_level=@@global.syslog_level;
 --eval $log_setting
+--eval $log_file
 ALTER SYSTEM RESET syslog_level, transaction_read_only;
 --eval $log_setting
+--eval $log_file
 --kill
 --start
 --eval $log_setting
+--eval $log_file
+
+-- A restart-only change is visible in the file before it becomes effective.
+ALTER SYSTEM SET max_syslog_file_count=8;
+SELECT setting, pending_restart FROM pg_settings WHERE name='max_syslog_file_count';
+SELECT sourceline, seqno, setting, applied, error FROM pg_file_settings WHERE name='max_syslog_file_count';
+--kill
+--start
+SELECT setting, pending_restart FROM pg_settings WHERE name='max_syslog_file_count';
+ALTER SYSTEM RESET max_syslog_file_count;
+--kill
+--start

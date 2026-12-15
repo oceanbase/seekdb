@@ -73,10 +73,15 @@ pub(super) fn fields(
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let ty = data_type(column.descriptor.ty).ok_or_else(sql_error::unsupported)?;
+            let ty = if column.is_catalog_boolean() {
+                Type::BOOL
+            } else {
+                data_type(column.descriptor.ty).ok_or_else(sql_error::unsupported)?
+            };
             let name =
                 String::from_utf8(column.name.clone()).map_err(|_| sql_error::invalid_row())?;
             let size = match ty {
+                Type::BOOL => 1,
                 Type::INT2 => 2,
                 Type::INT4 | Type::FLOAT4 => 4,
                 Type::INT8 | Type::FLOAT8 => 8,
@@ -98,6 +103,7 @@ pub(super) fn encode(
     for (column, value) in columns.iter().zip(values) {
         let result = match value {
             Value::Null => encoder.encode_field(&Option::<i64>::None),
+            Value::Signed(value) if column.is_catalog_boolean() => encoder.encode_field(&(value != 0)),
             Value::Signed(value) => encode_integer(encoder, column.descriptor.ty, value.into())?,
             Value::Unsigned(value) => encode_integer(encoder, column.descriptor.ty, value.into())?,
             Value::Float32(value) => encoder.encode_field(&value),

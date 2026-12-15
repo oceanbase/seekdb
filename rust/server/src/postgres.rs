@@ -17,7 +17,7 @@ mod output;
 mod types;
 
 use std::io;
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 
@@ -51,6 +51,15 @@ use sql::{PreparedMetadata, Reply, Session};
 pub(crate) enum Authentication {
     Local(RowStore),
     Scram(SASLAuthStartupHandler<DefaultServerParameterProvider>),
+}
+
+impl Authentication {
+    pub(crate) fn allows_peer(&self, peer: IpAddr) -> bool {
+        match self {
+            Self::Local(_) => peer.is_loopback(),
+            Self::Scram(_) => true,
+        }
+    }
 }
 
 #[async_trait]

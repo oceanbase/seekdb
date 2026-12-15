@@ -1,6 +1,7 @@
 # Install the toolchain
 
-Cargo builds the Rust server. Bazel is available for C++ targets. Install the host tools below, then run `./build.py init` to prepare Rust and the pinned C/C++ dependencies under `deps/3rd`.
+Install the host packages below, then run `./build.py init` from the repository root.
+It installs the pinned Rust toolchain and prepares native dependencies in `deps/prebuilt/native`.
 
 ## Rust
 
@@ -95,8 +96,6 @@ where sed
 where lib
 python build.py init
 ```
-
-`build.py` selects clang-cl from `deps\prebuilt\native\llvm`.
 
 The Windows allocator uses the bundled jemalloc `je_` APIs. Server startup sets decay to 1000/0 ms for new arenas and arena 0 through `je_mallctl`, before logger workers start. Background threads remain disabled because the upstream Windows backend does not support them.
 
