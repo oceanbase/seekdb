@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::Write;
 use std::process::{Command, ExitCode};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::thread;
 
 use cargo_metadata::{
@@ -46,8 +46,10 @@ enum Role {
     Entry,
     /// An implementation used only within its domain.
     Internal,
-    /// A contract or library that other domains can use.
-    Shared,
+    /// A reusable library whose types stay out of downstream public interfaces.
+    Library,
+    /// A library whose types may also be used in downstream public interfaces.
+    Contract,
 }
 
 use Domain::*;
@@ -66,38 +68,38 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("rewrite", 25, Sql, Internal),
     ("binding", 25, Sql, Internal),
     ("parser", 25, Sql, Internal),
-    ("sql_error", 20, Sql, Shared),
+    ("sql_error", 20, Sql, Contract),
     ("ddl", 40, Catalog, Entry),
     ("catalog", 30, Catalog, Entry),
     ("row_store", 20, Catalog, Entry),
-    ("catalog_types", 20, Catalog, Shared),
+    ("catalog_types", 20, Catalog, Contract),
     ("engine", 10, Storage, Entry),
     ("storage", 10, Storage, Internal),
     ("transaction", 10, Storage, Internal),
     ("wal", 5, Storage, Internal),
-    ("storage_row", 5, Storage, Shared),
+    ("storage_row", 5, Storage, Contract),
     ("local", 10, Local, Entry),
     ("kv", 10, Local, Entry),
-    ("row_data", 20, Data, Shared),
-    ("query", 20, Data, Shared),
-    ("sql_types", 20, Data, Shared),
-    ("sql_decimal", 20, Data, Shared),
-    ("variables", 20, Settings, Shared),
-    ("fulltext", 20, Retrieval, Shared),
-    ("fulltext_analysis", 20, Retrieval, Shared),
-    ("spatial_covering", 20, Retrieval, Shared),
-    ("vector_kernels", 0, Retrieval, Shared),
-    ("checksum", 0, Foundation, Shared),
-    ("compression", 0, Foundation, Shared),
-    ("error", 0, Foundation, Shared),
-    ("file_io", 0, Foundation, Shared),
-    ("json", 0, Foundation, Shared),
-    ("logger", 0, Foundation, Shared),
-    ("math", 0, Foundation, Shared),
-    ("number_parser", 0, Foundation, Shared),
-    ("path_utils", 0, Foundation, Shared),
-    ("uuid_generator", 0, Foundation, Shared),
-    ("xml_parser", 0, Foundation, Shared),
+    ("row_data", 20, Data, Contract),
+    ("query", 20, Data, Contract),
+    ("sql_types", 20, Data, Contract),
+    ("sql_decimal", 20, Data, Contract),
+    ("variables", 20, Settings, Library),
+    ("fulltext", 20, Retrieval, Library),
+    ("fulltext_analysis", 20, Retrieval, Library),
+    ("spatial_covering", 20, Retrieval, Library),
+    ("vector_kernels", 0, Retrieval, Library),
+    ("checksum", 0, Foundation, Library),
+    ("compression", 0, Foundation, Library),
+    ("error", 0, Foundation, Contract),
+    ("file_io", 0, Foundation, Library),
+    ("json", 0, Foundation, Library),
+    ("logger", 0, Foundation, Library),
+    ("math", 0, Foundation, Library),
+    ("number_parser", 0, Foundation, Library),
+    ("path_utils", 0, Foundation, Library),
+    ("uuid_generator", 0, Foundation, Library),
+    ("xml_parser", 0, Foundation, Library),
 ];
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
@@ -169,7 +171,7 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         }
         match role {
             Entry => entries.push(name),
-            Shared | Internal => non_entries.push(name),
+            Contract | Library | Internal => non_entries.push(name),
         }
     }
     if !remaining.is_empty() {
@@ -251,10 +253,10 @@ fn check_exports<'a>(
     Ok(())
 }
 
-fn shared_crates() -> impl Iterator<Item = &'static str> {
+fn contracts() -> impl Iterator<Item = &'static str> {
     CRATES
         .iter()
-        .filter_map(|&(name, _, _, role)| matches!(role, Shared).then_some(name))
+        .filter_map(|&(name, _, _, role)| matches!(role, Contract).then_some(name))
 }
 
 fn is_internal(name: &str) -> bool {
@@ -275,8 +277,8 @@ fn allowed_crates<'a>(
     graph: &'a Resolve,
     node: &'a Node,
 ) -> BTreeSet<&'a str> {
-    // A re-export can expose a Shared type without a direct dependency on its crate.
-    let mut allowed: BTreeSet<_> = shared_crates().collect();
+    // Only contract crates can contribute workspace types to another public interface.
+    let mut allowed: BTreeSet<_> = contracts().collect();
     let mut pending = vec![node];
     let mut visited = BTreeSet::new();
     while let Some(current) = pending.pop() {
@@ -290,16 +292,13 @@ fn allowed_crates<'a>(
                 continue;
             }
             // Rustdoc resolves external re-exports to their defining crate, e.g. serde_core.
-            // Only traverse third-party dependencies. Workspace boundaries stay direct.
-            let external = !metadata.workspace_members.contains(&dep.pkg);
-            if external {
-                pending.push(&graph[&dep.pkg]);
-            } else if current.id != node.id {
+            if metadata.workspace_members.contains(&dep.pkg) {
                 continue;
             }
-            // Resolve dependency aliases using the library name.
+            pending.push(&graph[&dep.pkg]);
             if let Some(lib) = library(&metadata[&dep.pkg]) {
-                if !is_internal(&lib.name) {
+                // The external checker matches names, not Cargo package IDs.
+                if !CRATES.iter().any(|entry| entry.0 == lib.name.as_str()) {
                     allowed.insert(lib.name.as_str());
                 }
             }
@@ -323,15 +322,15 @@ fn check_public_api(
         .filter(|&n| n > 0)
         .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
     let workers = jobs.min(MAX_API_WORKERS).min(libraries.len());
-    let failure = OnceLock::new();
+    let failures = Mutex::new(BTreeMap::new());
     thread::scope(|scope| {
         for worker in 0..workers {
             // Keep a stable group of libraries per cache. Cargo can skip file locks on NFS.
             let dir = metadata.target_directory.join(format!("arch/api/{worker}"));
-            let failure = &failure;
+            let failures = &failures;
             scope.spawn(move || {
                 for &(package, target) in libraries.iter().skip(worker).step_by(workers) {
-                    if failure.get().is_some() {
+                    if quiet && !failures.lock().unwrap().is_empty() {
                         break;
                     }
                     if !quiet {
@@ -341,15 +340,23 @@ fn check_public_api(
                     if let Err(error) =
                         check_library(package, allowed, dir.as_str(), jobs / workers, quiet)
                     {
-                        let _ = failure.set(format!("public API of {} ({error})", target.name));
-                        break;
+                        failures
+                            .lock()
+                            .unwrap()
+                            .insert(&target.name, error.to_string());
                     }
                 }
             });
         }
     });
-    if let Some(error) = failure.into_inner() {
-        return Err(error.into());
+    let failures = failures.into_inner().unwrap();
+    if !failures.is_empty() {
+        let failed = failures
+            .into_iter()
+            .map(|(name, reason)| format!("{name} ({reason})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("public API of {failed}").into());
     }
     Ok(())
 }
@@ -389,7 +396,7 @@ fn check_library(
         let mut stderr = std::io::stderr().lock();
         stderr.write_all(&result.stderr)?;
         for line in result.stdout.split_inclusive(|&byte| byte == b'\n') {
-            // The generated allowlist includes Shared types that this library may never use.
+            // The generated allowlist includes contract types that this library may never use.
             if quiet
                 && line.starts_with(b"warning: Approved external type `")
                 && line

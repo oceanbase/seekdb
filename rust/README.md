@@ -25,7 +25,8 @@ to the same layer or a lower one. The target's role further limits access.
 | --- | --- |
 | `Entry` | Other service entry points |
 | `Internal` | Crates in the same domain |
-| `Shared` | Any crate, subject to the layer rule |
+| `Library` | Any crate subject to the dependency rules |
+| `Contract` | Same as Library. Callers may also expose its types |
 
 For example, `sql` can open an `engine` and call `optimizer`. The optimizer
 can use `sql-types`, but cannot open an engine. The server uses `sql::Session`
@@ -33,7 +34,7 @@ and cannot depend directly on the executor. Only `sql` can call `ddl`.
 Catalog crates use the engine for storage and return domain errors.
 They cannot depend on SQL crates (including `sql_error`), `kv` or `local`.
 
-In Entry and Shared libraries, RefPact requires every `pub` struct, enum,
+In Entry, Library and Contract crates, RefPact requires every `pub` struct, enum,
 union, trait and type alias to have a public path from the crate root.
 Use `pub(crate)` or narrower visibility for internal types. For a public
 type in a private module, add a `pub use` so callers can name the type and
@@ -42,20 +43,26 @@ ordinary imports and re-exports. RefPact rejects `extern crate` declarations
 in production code, including private and renamed imports.
 
 After the RefPact rules pass, `check-arch` runs `cargo-check-external-types`
-on every Entry and Shared library with all features enabled on the host.
+on every non-Internal library with all features enabled on the host.
 This covers libraries that can expose an Internal type through another
 crate's re-export. Up to eight checks run in parallel, each with its own
 Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
 to run them serially.
 
-For each library, the checker allows types from all Shared crates and
-direct Entry dependencies. It uses Cargo's resolved library names, so an
-alias preserves the original crate's role. For example, `catalog` can expose
-`engine::TabletId` because `storage_row`, the crate that defines it, is Shared.
+A public API may use its own types and workspace types defined in a Contract.
+Permission to depend on a crate does not grant permission to expose its types.
+For example, SQL can call DDL but cannot return `ddl::Ddl`. Catalog can expose
+`engine::TabletId` because its definition belongs to the `storage_row` contract.
+This applies to arguments, return values, public fields, re-exports and trait
+implementations. Keep implementations private and share only the data and
+operations that consumers need.
+
+Run `check-arch` separately to collect diagnostics for all libraries. During
+a build the checker stops scheduling more work after a failure.
 
 For third-party dependencies the checker follows normal dependencies to
 resolve re-exports such as `serde::Serialize` from `serde_core`. The resulting
-temporary list excludes Internal crates.
+temporary list excludes workspace names except contracts.
 
 Engine may keep a private field of type `transaction::Transaction`.
 A public getter returning that type or `pub use transaction::*` fails the check.
