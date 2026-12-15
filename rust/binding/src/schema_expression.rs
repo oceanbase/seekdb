@@ -176,7 +176,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Error> {
             }
             instruction.charset =
                 if literal.kind == LiteralKind::NationalString && !literal.concatenated {
-                    "utf8mb4".to_owned()
+                    crate::types::NATIONAL_CHARSET.sql_name().to_owned()
                 } else {
                     literal.charset.to_owned()
                 };

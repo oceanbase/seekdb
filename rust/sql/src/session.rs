@@ -74,13 +74,10 @@ fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
             I128 => 16,
             I256 => 32,
             Bytes => {
-                if let Some(c) = column.logical_type.max_chars() {
-                    (c as usize).saturating_mul(4).saturating_add(4)
-                } else if let Some(b) = column.logical_type.binary_width() {
-                    (b as usize).saturating_add(4)
-                } else {
+                let Some(payload) = column.logical_type.max_bytes() else {
                     return NonZeroUsize::MIN;
-                }
+                };
+                (payload as usize).saturating_add(size_of::<i32>()) // Arrow offset
             }
         };
         row_bytes = row_bytes.saturating_add(width).saturating_add(1);

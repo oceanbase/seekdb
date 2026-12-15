@@ -101,20 +101,28 @@ fn validate_table_options<'a>(
 pub fn default_text_collation<'a>(options: impl IntoIterator<Item = DatabaseOption<'a>>)
     -> Result<Option<TextCollation>, CreateTableError>
 {
-    let mut has_charset = false;
+    let mut charset = None;
     let mut collation = None;
     for option in options {
         match option {
-            DatabaseOption::Charset(name) if charset::CharacterSet::from_sql_name(name.as_text())
-                == Some(charset::CharacterSet::Utf8mb4) => has_charset = true,
+            DatabaseOption::Charset(name) => {
+                charset = Some(charset::CharacterSet::from_sql_name(name.as_text())
+                    .ok_or(CreateTableError::Unsupported)?);
+            }
             DatabaseOption::Collation(name) => {
-                let rule = TextCollation::from_sql_name(name.as_text()).ok_or(CreateTableError::Unsupported)?;
-                collation = Some(rule);
+                collation = Some(TextCollation::from_sql_name(name.as_text())
+                    .ok_or(CreateTableError::Unsupported)?);
             }
             _ => return Err(CreateTableError::Unsupported),
         }
     }
-    Ok(collation.or(has_charset.then_some(TextCollation::DEFAULT)))
+    if let Some(cs) = charset {
+        if collation.is_some_and(|rule| rule.charset() != cs) {
+            return Err(CreateTableError::Unsupported);
+        }
+        collation.get_or_insert(cs.default_collation());
+    }
+    Ok(collation)
 }
 
 pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
@@ -197,7 +205,9 @@ fn bind_column_definitions<'a>(
             inherited,
         ).ok_or(ColumnError::Unsupported)?;
         for attr in column.attributes.iter().filter(|attr| attr.kind() == NodeKind::Collation) {
-            text = TextCollation::from_sql_name(attr.as_text()).ok_or(ColumnError::Unsupported)?;
+            text = TextCollation::resolve(
+                syntax.has_charset.then_some(syntax.charset), Some(attr.as_text()), inherited,
+            ).ok_or(ColumnError::Unsupported)?;
             declared = true;
         }
         if (integer.is_some() || temporal.is_some()) && (syntax.has_charset || declared) {
@@ -341,14 +351,14 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
 
     let syntax = parser::default_expression(attribute);
     let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
-    if let ColumnKind::Utf8mb4(_) | ColumnKind::Utf8mb4Char(_) = kind {
+    if let ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) = kind {
         if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
             || !literal.charset.is_empty() || literal.concatenated
         {
             return Err(ColumnError::Unsupported);
         }
-        let text = std::str::from_utf8(literal.text).map_err(|_| ColumnError::Unsupported)?;
-        if text.chars().count() > size as usize {
+        let count = rule.charset().char_count(literal.text).map_err(|_| ColumnError::Unsupported)?;
+        if count > size as usize {
             return Err(ColumnError::Unsupported);
         }
         return Ok(literal.text.to_vec());

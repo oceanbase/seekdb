@@ -19,6 +19,8 @@ pub use ::types::{ColumnDesc, LogicalTypeId};
 pub use catalog_metadata::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 
+pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet::Utf8mb4;
+
 /// String conversion of JSON yields UTF-8. Raw byte strings have no collation.
 pub(crate) fn string_collation(declaration: &LogicalType) -> Option<TextCollation> {
     if declaration.id() == LogicalTypeId::Json {
@@ -77,17 +79,15 @@ pub(crate) fn string(
 
 pub(crate) fn label_string(declaration: &LogicalType) -> Option<LogicalType> {
     let labels = declaration.labels()?;
-    let width = |label: &std::sync::Arc<[u8]>| {
-        std::str::from_utf8(label).map_or(label.len(), |text| text.chars().count())
-    };
-    let max_chars = match declaration.id() {
-        LogicalTypeId::Enum => labels.iter().map(width).max().unwrap_or(0),
-        LogicalTypeId::Set => labels.iter().map(width).sum::<usize>() + labels.len() - 1,
-        _ => unreachable!(),
-    };
-    let collation = declaration.collation().expect("label collation");
-    Some(LogicalType::varchar(
-        max_chars.try_into().unwrap_or(u32::MAX),
-        collation,
-    ))
+    let rule = declaration.collation()?;
+    let mut width = 0usize;
+    for (index, label) in labels.iter().enumerate() {
+        let count = rule.charset().char_count(label).ok()?;
+        width = match declaration.id() {
+            LogicalTypeId::Enum => width.max(count),
+            LogicalTypeId::Set => width.checked_add(usize::from(index > 0))?.checked_add(count)?,
+            _ => return None,
+        };
+    }
+    Some(LogicalType::varchar(width.try_into().ok()?, rule))
 }

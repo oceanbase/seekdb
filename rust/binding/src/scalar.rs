@@ -247,7 +247,7 @@ impl<'sql> OperandInput<'sql> {
                 return Some(Self::TemporalLiteral(kind, literal.text));
             }
             let charset = if literal.kind == LiteralKind::NationalString && !literal.concatenated && literal.charset.is_empty() {
-                "utf8mb4"
+                crate::types::NATIONAL_CHARSET.sql_name()
             } else {
                 literal.charset
             };
@@ -1290,7 +1290,7 @@ impl<'sql> OperandInput<'sql> {
                             return Ok(None);
                         };
                         width
-                    } else if input.text_collation().is_some() {
+                    } else if input.text_collation().is_some_and(|r| r.charset() == collation.charset()) {
                         value.length()
                     } else {
                         return Ok(None);
@@ -2097,7 +2097,7 @@ fn string_edit_type(
         known_collation_input(source)?;
         return StringBounds::new(
             LogicalTypeId::Varchar,
-            collation_label_width(4),
+            collation_label_width(TextCollation::DEFAULT.charset().max_bytes_per_char().into()),
             Some(TextCollation::DEFAULT),
         );
     }
@@ -2204,7 +2204,7 @@ fn string_edit_type(
                 WidthInput::Dynamic => null_source.then_some(0),
             };
             let (scalar, length) =
-                StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type();
+                StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type(output.collation);
             StringBounds::new(scalar, length, output.collation)
         }
         StringEditFunction::Space => {
@@ -2213,7 +2213,7 @@ fn string_edit_type(
                 WidthInput::Null => 0,
                 WidthInput::Dynamic => i64::MAX,
             };
-            let (scalar, length) = StringWidthClass::classify(width).result_type();
+            let (scalar, length) = StringWidthClass::classify(width).result_type(Some(connection_collation));
             StringBounds::new(scalar, length, Some(connection_collation))
         }
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
@@ -2223,7 +2223,7 @@ fn string_edit_type(
             let (scalar, length) = match count {
                 WidthInput::Literal(value) if value >= 0 => {
                     let width = literal_padding_width(source, padding, value, collation, context)?;
-                    let (scalar, _) = StringWidthClass::classify(width).result_type();
+                    let (scalar, _) = StringWidthClass::classify(width).result_type(collation);
                     (scalar, width.min(i64::from(MAX_VARCHAR_LENGTH)) as i32)
                 }
                 WidthInput::Literal(_) => return None,
@@ -2249,7 +2249,7 @@ fn string_edit_type(
             let (scalar, length) = match output.id {
                 LogicalTypeId::TinyText => (LogicalTypeId::Varchar, 255),
                 LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText => {
-                    (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / 4)
+                    (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / string_unit(output.collation))
                 }
                 _ => (LogicalTypeId::Varchar, output.length),
             };
@@ -2307,8 +2307,8 @@ fn base_conversion_type(
             } else {
                 let text = string_result_type(source, connection_collation)?;
                 match text.id {
-                    TinyText => (Text, WIDTH_FOR_TEXT_RESULT / 4),
-                    Text | MediumText | LongText => (LongText, MAX_LONG_TEXT_LENGTH / 4),
+                    TinyText => (Text, WIDTH_FOR_TEXT_RESULT / string_unit(Some(connection_collation))),
+                    Text | MediumText | LongText => (LongText, MAX_LONG_TEXT_LENGTH / string_unit(Some(connection_collation))),
                     _ => (
                         Varchar,
                         text.length
@@ -2341,8 +2341,7 @@ fn base_conversion_type(
         }
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
-            let collation = source.operand_type().and_then(string_collation);
-            let character_width = i64::from(charset::compat::max_bytes_per_unit(collation));
+            let character_width = i64::from(encoding_unit_width(source)?);
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
                 let characters = ((i64::from(width) + 2) / 3) * 4;
@@ -2358,6 +2357,25 @@ fn base_conversion_type(
         _ => return None,
     };
     StringBounds::new(scalar, length, collation)
+}
+
+/// Width for encoding functions after SQL display conversion. A numeric
+/// display digit and an opaque byte both cost one byte, for different reasons.
+pub(crate) fn encoding_unit_width(input: &BoundExpr) -> Option<u8> {
+    if crate::set::is_null_output(input) {
+        return Some(1); // empty payload
+    }
+    let declaration = match input {
+        BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
+        _ => input.operand_type()?,
+    };
+    if let Some(unit) = declaration.max_bytes_per_unit() {
+        Some(unit)
+    } else if declaration.id().is_numeric() || declaration.is_temporal() {
+        Some(1)
+    } else {
+        Some(string_collation(declaration)?.charset().max_bytes_per_char())
+    }
 }
 
 pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: TextCollation) -> Option<i32> {
@@ -2479,40 +2497,32 @@ fn literal_padding_width(
     {
         return None;
     }
-    let binary = collation.is_none();
-    decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, binary)
+    decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, collation)
 }
 
 pub(crate) fn decoded_padding_width(
-    source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool,
+    source: &[u8], padding: &[u8], count: i64, packet_limit: i64, collation: Option<TextCollation>,
 ) -> Option<i64> {
     if count < 0 || packet_limit <= 0 {
         return None;
     }
     let count = count.min(packet_limit);
-    if binary {
-        return Some(count);
-    }
-    let source = std::str::from_utf8(source).ok()?;
-    let padding = std::str::from_utf8(padding).ok()?;
+    let Some(rule) = collation else { return Some(count) };
+    let cs = rule.charset();
     let count = usize::try_from(count).ok()?;
-    let source_characters = source.chars().count();
+    let (prefix, source_characters) = cs.prefix_by_chars(source, count).ok()?;
     let width = if count <= source_characters {
-        utf8_prefix_bytes(source, count)
+        prefix
     } else if padding.is_empty() {
         count
     } else {
         let remaining = count - source_characters;
-        let padding_characters = padding.chars().count();
+        let padding_characters = cs.char_count(padding).ok()?;
         let repeated_bytes = (remaining / padding_characters).checked_mul(padding.len())?;
-        let trailing_bytes = utf8_prefix_bytes(padding, remaining % padding_characters);
+        let trailing_bytes = cs.prefix_by_chars(padding, remaining % padding_characters).ok()?.0;
         source.len().checked_add(repeated_bytes)?.checked_add(trailing_bytes)?
     };
     Some(i64::try_from(width).ok()?.min(packet_limit))
-}
-
-fn utf8_prefix_bytes(text: &str, characters: usize) -> usize {
-    text.char_indices().nth(characters).map_or(text.len(), |(offset, _)| offset)
 }
 
 enum WidthInput {
@@ -2562,11 +2572,10 @@ fn integer_string_width(precision: i16, integer: ::types::LogicalTypeId) -> i32 
 fn string_result_type(input: &BoundExpr, connection_collation: TextCollation) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
-    if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
-        expected: Some(expected_type), ..
-    }) if matches!(expected_type.id(), ::types::LogicalTypeId::Varchar | ::types::LogicalTypeId::Varbinary))
-    {
-        return StringBounds::new(Varchar, i32::from(u16::MAX), Some(connection_collation));
+    if let BoundExpr::Parameter(BoundParameter::Prepare { expected: Some(expected), .. }) = input {
+        if matches!(expected.id(), Varchar | Varbinary) {
+            return StringBounds::new(Varchar, i32::from(u16::MAX), expected.text_collation());
+        }
     }
     let (scalar, length, collation) = if crate::set::is_null_output(input) {
         (Varchar, 0, None)
@@ -2600,6 +2609,14 @@ fn string_result_type(input: &BoundExpr, connection_collation: TextCollation) ->
     (length >= 0).then_some(StringBounds::new(scalar, length, collation)?)
 }
 
+// StringBounds uses None only for a resolved byte string.
+fn string_unit(collation: Option<TextCollation>) -> i32 {
+    match collation {
+        Some(rule) => rule.charset().max_bytes_per_char().into(),
+        None => 1,
+    }
+}
+
 const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
 const WIDTH_FOR_VARCHAR_RESULT: i32 = 512;
 const WIDTH_FOR_TEXT_RESULT: i32 = 65_535;
@@ -2622,11 +2639,11 @@ impl StringWidthClass {
         }
     }
 
-    fn result_type(self) -> (LogicalTypeId, i32) {
+    fn result_type(self, collation: Option<TextCollation>) -> (LogicalTypeId, i32) {
         match self {
             Self::Varchar => (LogicalTypeId::Varchar, WIDTH_FOR_VARCHAR_RESULT),
-            Self::Text => (LogicalTypeId::Text, WIDTH_FOR_TEXT_RESULT / 4),
-            Self::LongText => (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / 4),
+            Self::Text => (LogicalTypeId::Text, WIDTH_FOR_TEXT_RESULT / string_unit(collation)),
+            Self::LongText => (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / string_unit(collation)),
         }
     }
 }
@@ -2762,7 +2779,7 @@ fn concat_type(
             {
                 i32::try_from(literal.bytes.len()).ok()?
             }
-            _ if operand_type.max_chars().is_some() => width.checked_mul(4)?,
+            _ if operand_type.max_chars().is_some() => width.checked_mul(i32::from(operand_type.max_bytes_per_unit()?))?,
             _ => width,
         };
         byte_length = byte_length.checked_add(byte_width.checked_mul(copies)?)?;
@@ -2774,7 +2791,7 @@ fn concat_type(
     let (scalar, length) = if with_separator {
         (if lob { LongText } else { Varchar }, length)
     } else if lob {
-        (LongText, MAX_LONG_TEXT_LENGTH / 4)
+        (LongText, MAX_LONG_TEXT_LENGTH / string_unit(collation))
     } else {
         (Varchar, if length == 0 { MAX_VARCHAR_LENGTH } else { length.min(MAX_VARCHAR_LENGTH) })
     };
@@ -3270,8 +3287,8 @@ fn substring_type(
     let count = operands.get(2).map(literal_position).unwrap_or(Some(None))?;
     if !matches!(count, Some(1..=512)) {
         let lob = match output.id {
-            TinyText | TinyBlob => Some((Text, WIDTH_FOR_TEXT_RESULT / 4)),
-            Text | MediumText | LongText | Blob | MediumBlob | LongBlob => Some((LongText, MAX_LONG_TEXT_LENGTH / 4)),
+            TinyText | TinyBlob => Some((Text, WIDTH_FOR_TEXT_RESULT / string_unit(output.collation))),
+            Text | MediumText | LongText | Blob | MediumBlob | LongBlob => Some((LongText, MAX_LONG_TEXT_LENGTH / string_unit(output.collation))),
             _ => None,
         };
         if let Some((scalar, length)) = lob {
@@ -3285,15 +3302,13 @@ fn substring_type(
     if let BoundExpr::Literal(literal) = &operands[0] {
         if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
             let bytes = &literal.bytes;
-            length = if output.collation.is_none() {
-                let (first, end) =
-                    literal_substring_range(start, count, i64::try_from(bytes.len()).ok()?);
-                end - first
-            } else {
-                let text = std::str::from_utf8(bytes).ok()?;
-                let (first, end) = literal_substring_range(start, count, i64::try_from(text.chars().count()).ok()?);
-                text.chars().skip(first).take(end - first).map(char::len_utf8).sum()
-            }.try_into().ok()?;
+            use ::types::substring::Unit;
+            let unit = match output.collation {
+                Some(rule) => Unit::Characters(rule.charset()),
+                None => Unit::Bytes,
+            };
+            // Literal descriptors historically report the selected byte width.
+            length = unit.range(bytes, start, count).ok()?.len().try_into().ok()?;
         }
     }
     StringBounds::new(LogicalTypeId::Varchar, length, output.collation)
@@ -3306,15 +3321,6 @@ pub(crate) fn substring_declared_width(width: i64, start: i64, count: i64) -> i6
         count.min(width - start + 1)
     } else {
         width
-    }
-}
-
-fn literal_substring_range(start: i64, count: i64, char_count: i64) -> (usize, usize) {
-    let first = if start >= 0 { start - 1 } else { char_count + start };
-    if !(0..char_count).contains(&first) {
-        (0, 0)
-    } else {
-        (first as usize, (first + count.min(char_count - first)) as usize)
     }
 }
 
@@ -3339,11 +3345,14 @@ fn string_cast_type(length: i32, collation: Option<TextCollation>) -> (LogicalTy
     if collation.is_none() {
         return (LogicalTypeId::Varchar, length);
     }
+    let unit = string_unit(collation);
+    let text = WIDTH_FOR_TEXT_RESULT / unit;
+    let medium = (16_777_216 - 1) / unit;
     match length {
-        ..=512 => (LogicalTypeId::Varchar, length),
-        513..=16_383 => (LogicalTypeId::Text, 16_383),
-        16_384..=4_194_303 => (LogicalTypeId::MediumText, 4_194_303),
-        _ => (LogicalTypeId::LongText, 134_217_727),
+        ..=WIDTH_FOR_VARCHAR_RESULT => (LogicalTypeId::Varchar, length),
+        n if n <= text => (LogicalTypeId::Text, text),
+        n if n <= medium => (LogicalTypeId::MediumText, medium),
+        _ => (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / unit),
     }
 }
 
@@ -3365,10 +3374,12 @@ fn inferred_string_cast_length(
         }
         BoundExpr::Literal(literal) if matches!(column_type.id(), Varchar | Varbinary) => {
             let bytes = &literal.bytes;
-            let size = if collation.is_none() {
-                bytes.len()
-            } else {
-                std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
+            let size = match collation {
+                None => bytes.len(),
+                Some(rule) => {
+                    let cs = rule.charset();
+                    cs.char_count(cs.trim_end_spaces(bytes)).ok()?
+                }
             };
             Some(size)
         }
@@ -3454,10 +3465,9 @@ fn integer_cast_metadata(value: &BoundExpr) -> Option<(i16, bool)> {
 }
 
 pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: Option<TextCollation>, form: LiteralForm) -> Option<BoundExpr> {
-    let length = if text.is_ascii() {
-        text.len()
-    } else {
-        std::str::from_utf8(&text).ok()?.chars().count()
+    let length = match collation {
+        Some(rule) => rule.charset().char_count(&text).ok()?,
+        None => text.len(),
     };
     i32::try_from(text.len()).ok()?;
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {

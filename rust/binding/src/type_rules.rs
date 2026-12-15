@@ -75,7 +75,9 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Opt
 
 fn constrain_parameter(expression: &mut BoundExpr, expected_type: Option<LogicalType>) {
     if let BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) = expression {
-        *expected = expected_type;
+        if expected.is_none() {
+            *expected = expected_type;
+        }
     }
 }
 
@@ -126,17 +128,24 @@ pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: Optio
 
 type RankedCollation = (Option<TextCollation>, Option<u8>);
 
-/// Only text and raw bytes can differ. An equally strong byte operand wins.
+/// Equally strong bytes win over text. Two different text rules at equal
+/// strength conflict; they cannot silently turn the expression into bytes.
 pub(crate) fn merge_string_collation(
     left: RankedCollation, right: RankedCollation,
 ) -> Option<RankedCollation> {
     if left.0 == right.0 {
         return Some((left.0, left.1.zip(right.1).map(|(l, r)| l.min(r))));
     }
+    if let (Some(a), Some(b)) = (left.0, right.0) {
+        if a.charset() != b.charset() {
+            return None; // requires an explicit conversion
+        }
+    }
     match left.1?.cmp(&right.1?) {
         std::cmp::Ordering::Less => Some(left),
         std::cmp::Ordering::Greater => Some(right),
-        std::cmp::Ordering::Equal => Some((None, left.1)),
+        std::cmp::Ordering::Equal if left.0.is_none() || right.0.is_none() => Some((None, left.1)),
+        std::cmp::Ordering::Equal => None,
     }
 }
 
@@ -151,8 +160,10 @@ pub(crate) fn common_text_collation<'a>(
     operands: impl IntoIterator<Item = &'a BoundExpr>,
 ) -> Option<TextCollation> {
     let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
-    let first = expression_text_collation(text.next()?)?;
-    text.all(|operand| expression_text_collation(operand) == Some(first)).then_some(first)
+    let ranked = |expr: &BoundExpr| Some((Some(expression_text_collation(expr)?),
+        Some(expr.collation_coercibility() as u8)));
+    let first = ranked(text.next()?)?;
+    text.try_fold(first, |acc, operand| merge_string_collation(acc, ranked(operand)?))?.0
 }
 
 pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {
@@ -162,17 +173,22 @@ pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> Comparison
 pub(crate) fn membership_comparison_type(
     subject: &BoundExpr,
     values: &[BoundExpr],
-) -> ComparisonType {
+) -> Option<ComparisonType> {
+    let all = std::iter::once(subject).chain(values)
+        .filter(|expr| !crate::set::is_null_output(expr));
+    if all.clone().next().is_some() && all.clone().all(|expr| expression_text_collation(expr).is_some()) {
+        return common_text_collation(all).map(ComparisonType::Text);
+    }
     let mut comparisons = values
         .iter()
         .filter(|value| !matches!(value, BoundExpr::Null))
         .map(|value| comparison_type(subject, value));
     let first = comparisons.next().unwrap_or_default();
-    if comparisons.all(|comparison| comparison == first) {
+    Some(if comparisons.all(|comparison| comparison == first) {
         first
     } else {
         ComparisonType::Value
-    }
+    })
 }
 
 fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
@@ -212,6 +228,9 @@ fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
     let (Some(left), Some(right)) = (left.operand_type(), right.operand_type()) else {
         return true;
     };
+    if left.text_collation().is_some() && right.text_collation().is_some() {
+        return compatible_text;
+    }
     same_comparison_type(left, right)
         || enum_set_comparison(left.id(), right.id())
         || compatible_text

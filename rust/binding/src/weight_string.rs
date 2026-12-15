@@ -146,8 +146,7 @@ impl WeightString {
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.and_then(crate::types::string_collation);
-            let bytes = u64::from(charset::compat::max_bytes_per_unit(collation));
+            let bytes = u64::from(crate::scalar::encoding_unit_width(input)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
@@ -168,4 +167,18 @@ fn temporal_width(column_type: &::types::LogicalType) -> Option<u64> {
     };
     let scale = u64::try_from(column_type.scale().max(0)).ok()?;
     Some(base + if scale == 0 { 0 } else { scale + 1 })
+}
+
+#[test]
+fn explicit_weight_widths_override_the_default_and_reject_overflow() {
+    use charset::TextCollation::C;
+    let source = crate::scalar::text_literal(
+        b"abcd".as_slice().into(), Some(C), crate::LiteralForm::Text,
+    ).unwrap();
+    let options = WeightString { result_length: 9, weights: 7, flags: 0, binary: 1 };
+    let width = |opts: WeightString| opts.result_type(&source, C).and_then(|t| t.binary_width());
+    assert_eq!(width(options), Some(9));
+    assert_eq!(width(WeightString { result_length: 0, ..options }), Some(7));
+    assert_eq!(width(WeightString { result_length: u64::MAX, ..options }), None);
+    assert_eq!(width(WeightString { result_length: 0, weights: u64::MAX, binary: 0, ..options }), None);
 }

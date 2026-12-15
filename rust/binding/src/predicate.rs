@@ -361,7 +361,7 @@ impl<'sql> PredicateInput<'sql> {
                     values.push(value);
                 }
                 bind_membership_subject(&mut subject, &values);
-                let comparison_type = membership_comparison_type(&subject, &values);
+                let Some(comparison_type) = membership_comparison_type(&subject, &values) else { return Ok(None) };
                 if context.defer_predicate_rewrite {
                     BoundPredicate::Membership { subject, values, comparison_type, negated: *negated }
                 } else {

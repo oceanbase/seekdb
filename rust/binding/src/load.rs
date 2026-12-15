@@ -329,7 +329,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             };
             operands.push(value);
         }
-        let comparison_type = crate::type_rules::membership_comparison_type(&subject, &operands);
+        let Some(comparison_type) = crate::type_rules::membership_comparison_type(&subject, &operands) else { return Ok(None) };
         let predicate = BoundPredicate::membership(subject, operands, comparison_type, negated);
         return Ok(Some(BoundExpr::Predicate(Box::new(predicate))));
     }
@@ -340,6 +340,10 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(collation) = charset::TextCollation::from_sql_name(name) else {
             return Ok(None);
         };
+        if value.operand_type().and_then(::types::LogicalType::text_collation)
+            .is_some_and(|rule| rule.charset() != collation.charset()) {
+            return Ok(None);
+        }
         return Ok(Some(BoundExpr::Collate {
             value: Box::new(value),
             target: crate::bound::CollationTarget::Deferred(collation),

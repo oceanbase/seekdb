@@ -15,7 +15,7 @@
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::FloatingDeclarationError;
-use charset::TextCollation;
+use charset::{CharacterSet, TextCollation};
 
 /// SQL identity, independent of a plan's type table and of the execution layout.
 /// For example, VARCHAR(10) and VARCHAR(20) have the same id.
@@ -95,25 +95,23 @@ impl LogicalTypeId {
         })
     }
 
-    /// TEXT(M) counts characters, BLOB(M) counts bytes. A tier's declaration
-    /// threshold includes one byte above its assignment limit.
-    pub fn lob_for_width(width: u32, binary: bool) -> Result<Self, u32> {
-        let unit = if binary { 1 } else { 4 };
-        let limit = (Id::LongBlob.lob_max_bytes().unwrap() + 1) / unit;
-        if width > limit {
-            return Err(limit);
-        }
+    pub fn text_for_width(chars: u32, charset: CharacterSet) -> Result<Self, u32> {
+        Self::lob_tier(chars, charset.max_bytes_per_char().into(),
+            [Id::TinyText, Id::Text, Id::MediumText, Id::LongText])
+    }
+
+    pub fn blob_for_width(bytes: u32) -> Result<Self, u32> {
+        Self::lob_tier(bytes, 1, [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob])
+    }
+
+    // Each declaration threshold includes one byte above the assignment limit.
+    fn lob_tier(width: u32, unit: u32, tiers: [Id; 4]) -> Result<Self, u32> {
         if width == 0 {
-            return Ok(if binary { Id::Blob } else { Id::Text });
+            return Ok(tiers[1]);
         }
-        let tiers = if binary {
-            [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob]
-        } else {
-            [Id::TinyText, Id::Text, Id::MediumText, Id::LongText]
-        };
-        tiers
-            .into_iter()
-            .find(|id| width * unit <= id.lob_max_bytes().unwrap() + 1)
+        let limit = (tiers[3].lob_max_bytes().unwrap() + 1) / unit;
+        tiers.into_iter()
+            .find(|id| width <= (id.lob_max_bytes().unwrap() + 1) / unit)
             .ok_or(limit)
     }
 
@@ -624,9 +622,22 @@ impl LogicalType {
         }
     }
 
+    /// Declared width of a single unit, independent of the total LOB limit.
+    pub const fn max_bytes_per_unit(&self) -> Option<u8> {
+        if let Some(rule) = self.text_collation() {
+            Some(rule.charset().max_bytes_per_char())
+        } else if self.is_binary_string() {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
     pub const fn max_bytes(&self) -> Option<u32> {
         match self.definition.get().info {
-            LogicalTypeInfo::Character { max_chars, .. } => max_chars.checked_mul(4),
+            LogicalTypeInfo::Character { max_chars, collation, .. } => {
+                max_chars.checked_mul(collation.charset().max_bytes_per_char() as u32)
+            }
             LogicalTypeInfo::Binary { max_bytes } => Some(max_bytes),
             _ => self.id().lob_max_bytes(),
         }
@@ -648,7 +659,9 @@ impl LogicalType {
     }
 
     pub fn enumeration(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        if labels.is_empty() || labels.len() > u16::MAX as usize {
+        if labels.is_empty() || labels.len() > u16::MAX as usize
+            || labels.iter().any(|label| collation.charset().validate(label).is_err())
+        {
             return None;
         }
         Some(Self::with_info(
@@ -661,7 +674,9 @@ impl LogicalType {
     }
 
     pub fn set(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        if labels.is_empty() || labels.len() > u64::BITS as usize {
+        if labels.is_empty() || labels.len() > u64::BITS as usize
+            || labels.iter().any(|label| collation.charset().validate(label).is_err())
+        {
             return None;
         }
         Some(Self::with_info(

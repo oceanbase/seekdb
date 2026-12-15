@@ -25,6 +25,8 @@ pub mod declaration;
 #[cfg(feature = "logical")]
 pub mod expression;
 #[cfg(feature = "logical")]
+pub mod substring;
+#[cfg(feature = "logical")]
 mod logical_type;
 #[cfg(feature = "logical")]
 pub mod query;
@@ -65,6 +67,16 @@ mod enum_set_tests {
 mod lob_tests {
     use super::*;
     #[test]
+    fn unit_width_is_distinct_from_payload_capacity() {
+        let text = LogicalType::varchar(4, charset::TextCollation::C);
+        let binary = LogicalType::varbinary(4);
+        assert_eq!((text.max_bytes_per_unit(), text.max_bytes()), (Some(4), Some(16)));
+        assert_eq!((binary.max_bytes_per_unit(), binary.max_bytes()), (Some(1), Some(4)));
+        assert_eq!(LogicalType::NULL.max_bytes_per_unit(), None);
+        assert_eq!(LogicalType::varchar(u32::MAX, charset::TextCollation::C).max_bytes(), None);
+    }
+
+    #[test]
     fn width_thresholds_include_one_byte_above_the_assignment_limit() {
         use LogicalTypeId::*;
         for (width, binary, id) in [
@@ -82,14 +94,19 @@ mod lob_tests {
             (4_194_305, false, LongText),
             (134_217_727, false, LongText),
         ] {
-            assert_eq!(LogicalTypeId::lob_for_width(width, binary), Ok(id));
+            let tier = if binary {
+                LogicalTypeId::blob_for_width(width)
+            } else {
+                LogicalTypeId::text_for_width(width, charset::CharacterSet::Utf8mb4)
+            };
+            assert_eq!(tier, Ok(id));
         }
         assert_eq!(
-            LogicalTypeId::lob_for_width(134_217_728, false),
+            LogicalTypeId::text_for_width(134_217_728, charset::CharacterSet::Utf8mb4),
             Err(134_217_727)
         );
         assert_eq!(
-            LogicalTypeId::lob_for_width(u32::MAX, true),
+            LogicalTypeId::blob_for_width(u32::MAX),
             Err(536_870_911)
         );
     }
