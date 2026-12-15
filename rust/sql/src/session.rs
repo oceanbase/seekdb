@@ -125,7 +125,7 @@ struct TransactionOverrides {
 impl RowStore {
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
-        Ok(ClusterCatalog::new(self.engine()).database_exists(&snapshot, database)?)
+        Ok(ClusterCatalog.database_exists(&snapshot, database)?)
     }
 }
 
@@ -157,7 +157,7 @@ impl Session {
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            self.instance.connection = Some(Arc::new(self.instance.directory.connect(self.instance.engine(), name)?));
+            self.instance.connection = Some(Arc::new(self.instance.directory.connect(self.instance.engine().as_ref(), name)?));
         }
         Ok(())
     }
@@ -467,7 +467,7 @@ impl Session {
                 snapshot: self.instance.engine().snapshot(None)?,
             };
             let execution = compile(&access, &mut self.point_reads);
-            if let Some(_locks) = reads.take().try_acquire(&access.snapshot)? {
+            if let Some(_locks) = access.snapshot.try_statement_locks(reads.take().into_keys())? {
                 self.next = TransactionOverrides::default();
                 let columns = run(&access, execution?)?;
                 emit(&columns, Vec::new())?;

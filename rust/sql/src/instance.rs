@@ -52,9 +52,9 @@ impl RowStore {
     }
 
     pub fn initialize(&self) -> error::Result<()> {
-        let catalog = ClusterCatalog::new(self.engine());
-        catalog.initialize()?;
-        catalog.validate_storage_references()?;
+        let catalog = ClusterCatalog;
+        catalog.initialize(self.engine().as_ref())?;
+        catalog.validate_storage_references(self.engine().as_ref())?;
         Ok(())
     }
 

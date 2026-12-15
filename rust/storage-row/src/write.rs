@@ -30,3 +30,13 @@ pub enum WriteFailure {
     /// Preserve the typed failure, including any lock-release notification.
     Storage(error::Error),
 }
+
+impl<W: StatementWrite + ?Sized> StatementWrite for &W {
+    fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure> {
+        (**self).write(target, mutation)
+    }
+
+    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        (**self).reserve_row_id(tablet)
+    }
+}

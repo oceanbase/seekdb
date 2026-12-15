@@ -39,6 +39,11 @@ impl fmt::Display for Error {
 }
 
 impl Error {
+    /// Retain the original source when wrapping a failure in a domain error.
+    pub fn into_boxed(self) -> Box<dyn StdError + Send + Sync> {
+        self.0
+    }
+
     pub fn downcast<E: StdError + Send + Sync + 'static>(self) -> std::result::Result<E, Self> {
         self.0.downcast::<E>().map(|value| *value).map_err(Self)
     }

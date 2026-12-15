@@ -97,7 +97,7 @@ pub fn held_snapshot(db: &StorageEngine, tag: NonZeroU64) -> Option<Snapshot> {
     db.engine
         .open_held_snapshot(SnapshotId(tag))
         .unwrap()
-        .map(Snapshot)
+        .map(|view| Snapshot(view, db.tablets.clone()))
 }
 
 pub fn wal_position(db: &StorageEngine) -> (u64, u64) {

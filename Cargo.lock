@@ -158,6 +158,7 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 name = "catalog"
 version = "0.1.0"
 dependencies = [
+ "catalog-storage",
  "catalog-types",
  "engine",
  "error",
@@ -169,6 +170,14 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "catalog-storage"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "storage-row",
 ]
 
 [[package]]
@@ -326,11 +335,12 @@ name = "ddl"
 version = "0.1.0"
 dependencies = [
  "catalog",
+ "catalog-storage",
  "catalog-types",
- "engine",
  "error",
  "query",
  "row-store",
+ "storage-row",
 ]
 
 [[package]]
@@ -376,6 +386,7 @@ dependencies = [
 name = "engine"
 version = "0.1.0"
 dependencies = [
+ "catalog-storage",
  "engine",
  "error",
  "file-io",

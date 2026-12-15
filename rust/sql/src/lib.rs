@@ -43,10 +43,10 @@ pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 impl RowStore {
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
-            return Ok(connection.catalog(self.engine()).with_cache(&self.cache));
+            return Ok(connection.catalog().with_cache(&self.cache));
         }
         #[cfg(test)]
-        return Ok(::catalog::ClusterCatalog::new(self.engine()).database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
+        return Ok(::catalog::ClusterCatalog.database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
         #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())
     }

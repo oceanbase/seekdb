@@ -81,29 +81,7 @@ impl Transaction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObjectLockKind {
-    Table,
-    Namespace,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LockObject {
-    pub kind: ObjectLockKind,
-    pub id: NonZeroU64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObjectLockMode {
-    AccessShare,
-    RowShare,
-    RowExclusive,
-    ShareUpdateExclusive,
-    Share,
-    ShareRowExclusive,
-    Exclusive,
-    AccessExclusive,
-}
+pub use catalog_storage::{LockObject, ObjectLockKind, ObjectLockMode};
 
 /// Release the relation locks with the lifetime of this guard.
 pub struct StatementLocks {
@@ -125,7 +103,7 @@ impl LockRelease {
 
 /// Pin a read view without exposing the transaction reader or physical leases.
 #[derive(Clone)]
-pub struct Snapshot(pub(super) transaction::Snapshot);
+pub struct Snapshot(pub(super) transaction::Snapshot, pub(super) Arc<crate::TabletStore>);
 
 impl Snapshot {
     pub fn version(&self) -> u64 {
@@ -317,7 +295,7 @@ impl StorageEngine {
     pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot, TransactionError> {
         self.engine
             .catalog_snapshot(&tx.0)
-            .map(Snapshot)
+            .map(|view| Snapshot(view, self.tablets.clone()))
             .map_err(TransactionError::classify)
     }
 
@@ -389,7 +367,7 @@ impl StorageEngine {
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
         self.engine
             .snapshot(tx.map(|tx| &tx.0))
-            .map(Snapshot)
+            .map(|view| Snapshot(view, self.tablets.clone()))
             .map_err(TransactionError::classify)
     }
 
@@ -426,7 +404,7 @@ impl StorageEngine {
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot, TransactionError> {
         self.engine
             .statement_snapshot(&statement.0)
-            .map(Snapshot)
+            .map(|view| Snapshot(view, self.tablets.clone()))
             .map_err(TransactionError::classify)
     }
 

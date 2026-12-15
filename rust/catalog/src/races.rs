@@ -14,14 +14,14 @@
 
 use super::*;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
-use engine::Isolation;
+use engine::{Isolation, StorageEngine};
 use std::sync::{Arc, Barrier};
 
 pub(super) fn store(path: &std::path::Path) -> StorageEngine {
     let directory = engine::StorageDirectory::open(path, true).unwrap();
     let kv = kv::KVStore::open(path.join("kv")).unwrap();
     let rows = engine::StorageEngine::open_rows(directory, kv_api::Store::new(kv)).unwrap();
-    ClusterCatalog::new(&rows).initialize().unwrap();
+    ClusterCatalog.initialize(&rows).unwrap();
     rows
 }
 
@@ -63,14 +63,15 @@ enum Change {
 }
 
 fn stage(
+    engine: &StorageEngine,
     catalog: DatabaseCatalog<'_>,
     tx: &engine::Transaction,
     name: TableName<'_>,
     change: Change,
 ) -> Result<()> {
-    let engine = catalog.engine;
-    let snapshot = engine.catalog_snapshot(tx)?;
-    let edit = catalog.edit(tx, &snapshot);
+    let snapshot = engine.catalog_snapshot(tx).map_err(error::Error::from)?;
+    let changes = engine.catalog_transaction(tx);
+    let edit = catalog.edit(&changes, &snapshot);
     match change {
         Change::Create => {
             let schema = VersionedColumns::initial(vec![ColumnDefinition::for_create(
@@ -82,9 +83,9 @@ fn stage(
                 false,
             )]);
             let roots = edit.new_tablets(1)?;
-            engine.stage_roots(tx, &roots)?;
+            engine.stage_roots(tx, &roots).map_err(error::Error::from)?;
             let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
-            engine.stage_layout(tx, roots[0], Some(&layout))?;
+            engine.stage_layout(tx, roots[0], Some(&layout)).map_err(error::Error::from)?;
             edit.stage_create_table(name, (&schema).into(), &roots)
         }
         Change::Rename => edit.stage_rename_table(
@@ -99,21 +100,21 @@ fn stage(
             let mut schema = table.table().schema().clone();
             schema.columns[0].definition.name = b"changed".to_vec();
             table.revise(&schema)?;
-            engine.stage_tablet_write_revision(tx, table.table().tablet, table.table().revision)?;
+            engine.stage_tablet_write_revision(tx, table.table().tablet, table.table().revision).map_err(error::Error::from)?;
             edit.stage_table(table, TableChange::Columns { not_null: &[] })
         }
         Change::Drop | Change::Recreate => {
             let table = edit.table(name)?;
             let root = table.table().tablet;
-            engine.stage_retire_tablets(tx, &[root])?;
-            engine.stage_layout(tx, root, None)?;
+            engine.stage_retire_tablets(tx, &[root]).map_err(error::Error::from)?;
+            engine.stage_layout(tx, root, None).map_err(error::Error::from)?;
             edit.dependency_closure(
                 &[ObjectAddress::relation(table.table().oid)],
                 DropBehavior::Restrict,
             )?
             .apply()?;
             if matches!(change, Change::Recreate) {
-                stage(catalog, tx, name, Change::Create)?;
+                stage(engine, catalog, tx, name, Change::Create)?;
             }
             Ok(())
         }
@@ -125,13 +126,13 @@ fn paused_cache_fills_across_two_databases() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let rows = store(tmp.path());
     let engine = &rows;
-    let catalog = ClusterCatalog::new(engine);
-    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let catalog = ClusterCatalog;
+    let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     catalog
-        .edit(&tx, &engine.snapshot(None)?)
+        .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None).map_err(error::Error::from)?)
         .stage_create_database("peer")?;
-    engine.commit(&tx)?;
-    let view = engine.snapshot(None)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
+    let view = engine.snapshot(None).map_err(error::Error::from)?;
     let other_db = catalog.database(&view, "peer")?;
     let catalog = catalog.database(&view, DEFAULT_DATABASE)?;
     drop(view);
@@ -152,7 +153,7 @@ fn paused_cache_fills_across_two_databases() -> Result<()> {
                 table: if i == 4 { "renamed" } else { "same" },
             };
             let peer = name;
-            let before = engine.snapshot(None)?;
+            let before = engine.snapshot(None).map_err(error::Error::from)?;
             let local = catalog.local(&before);
             let other = other_db.local(&before);
             let old = local.class(name.table, Oid(2200))?;
@@ -176,20 +177,20 @@ fn paused_cache_fills_across_two_databases() -> Result<()> {
                 });
                 paused.recv().unwrap();
                 let result = (|| -> Result<_> {
-                    let tx = engine.begin(Isolation::ReadCommitted, false)?;
-                    stage(catalog, &tx, name, change)?;
+                    let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+                    stage(engine, catalog, &tx, name, change)?;
                     assert_eq!(
                         catalog
-                            .local(&engine.snapshot(None)?)
+                            .local(&engine.snapshot(None).map_err(error::Error::from)?)
                             .class(name.table, Oid(2200))?,
                         old
                     );
                     if commit {
-                        engine.commit(&tx)?;
+                        engine.commit(&tx).map_err(error::Error::from)?;
                     } else {
-                        engine.abort(&tx)?;
+                        engine.abort(&tx).map_err(error::Error::from)?;
                     }
-                    let now = engine.snapshot(None)?;
+                    let now = engine.snapshot(None).map_err(error::Error::from)?;
                     let expected = catalog.local(&now).class(name.table, Oid(2200))?;
                     let peer_value = cache.open(other_db, &now, peer)?;
                     assert_eq!(
@@ -216,7 +217,7 @@ fn paused_cache_fills_across_two_databases() -> Result<()> {
                 resume.send(()).unwrap();
                 assert_eq!(reader.join().unwrap()?, old);
                 let expected = result?;
-                let now = engine.snapshot(None)?;
+                let now = engine.snapshot(None).map_err(error::Error::from)?;
                 let hit: Option<Class> =
                     cache.load(&now, tablet, key, || panic!("new fill lost: {change:?}"))?;
                 assert_eq!(hit, expected);
@@ -228,18 +229,18 @@ fn paused_cache_fills_across_two_databases() -> Result<()> {
                 }
                 // Rollbacks consume IDs too. Mirror both outcomes so the
                 // next iteration still exercises identical local OIDs.
-                let tx = engine.begin(Isolation::ReadCommitted, false)?;
-                stage(other_db, &tx, peer, change)?;
+                let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+                stage(engine, other_db, &tx, peer, change)?;
                 if commit {
-                    engine.commit(&tx)?;
+                    engine.commit(&tx).map_err(error::Error::from)?;
                 } else {
-                    engine.abort(&tx)?;
+                    engine.abort(&tx).map_err(error::Error::from)?;
                 }
                 Ok::<_, Error>(())
             })?;
         }
     }
-    ClusterCatalog::new(engine).validate_storage_references()
+    ClusterCatalog.validate_storage_references(engine)
 }
 
 #[test]
@@ -247,23 +248,23 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let rows = store(tmp.path());
     let engine = &rows;
-    let catalog = ClusterCatalog::new(engine);
+    let catalog = ClusterCatalog;
     let name = TableName::from("example");
     let peer = name;
-    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     catalog
-        .edit(&tx, &engine.snapshot(None)?)
+        .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None).map_err(error::Error::from)?)
         .stage_create_database("peer")?;
-    engine.commit(&tx)?;
-    let view = engine.snapshot(None)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
+    let view = engine.snapshot(None).map_err(error::Error::from)?;
     let other_db = catalog.database(&view, "peer")?;
     let catalog = catalog.database(&view, DEFAULT_DATABASE)?;
     drop(view);
-    let tx = engine.begin(Isolation::ReadCommitted, false)?;
-    stage(catalog, &tx, name, Change::Create)?;
-    stage(other_db, &tx, peer, Change::Create)?;
-    engine.commit(&tx)?;
-    let before = engine.snapshot(None)?;
+    let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+    stage(engine, catalog, &tx, name, Change::Create)?;
+    stage(engine, other_db, &tx, peer, Change::Create)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
+    let before = engine.snapshot(None).map_err(error::Error::from)?;
     let r = catalog.local(&before);
     let class = r.class(name.table, Oid(2200))?.unwrap();
     let cache = Cache::default();
@@ -275,13 +276,13 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
         assert_eq!(neighbor.oid(), old.oid());
         assert_eq!(neighbor.version(), old.version());
         assert_ne!(neighbor.leaf().base.tablet, old.leaf().base.tablet);
-        let tx = engine.begin(Isolation::ReadCommitted, false)?;
-        stage(catalog, &tx, name, Change::Alter)?;
-        engine.commit(&tx)?;
-        let current = cache.open(catalog, &engine.snapshot(None)?, name)?.unwrap();
+        let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+        stage(engine, catalog, &tx, name, Change::Alter)?;
+        engine.commit(&tx).map_err(error::Error::from)?;
+        let current = cache.open(catalog, &engine.snapshot(None).map_err(error::Error::from)?, name)?.unwrap();
         assert_eq!(current.codec().columns()[0].name, b"changed");
         let still_peer = cache
-            .open(other_db, &engine.snapshot(None)?, peer)?
+            .open(other_db, &engine.snapshot(None).map_err(error::Error::from)?, peer)?
             .unwrap();
         assert_eq!(still_peer.version(), neighbor.version());
         assert_eq!(still_peer.leaf().base.tablet, neighbor.leaf().base.tablet);
@@ -289,7 +290,7 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
         Ok(old)
     })?;
     assert_eq!(old.codec().columns()[0].name, b"id");
-    let now = engine.snapshot(None)?;
+    let now = engine.snapshot(None).map_err(error::Error::from)?;
     let hot: Relation = cache.load(&now, root, &key, || {
         panic!("stale descriptor displaced current revision")
     })?;
@@ -306,13 +307,13 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let rows = store(tmp.path());
     let engine = &rows;
-    let catalog = ClusterCatalog::new(engine);
-    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let catalog = ClusterCatalog;
+    let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     catalog
-        .edit(&tx, &engine.snapshot(None)?)
+        .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None).map_err(error::Error::from)?)
         .stage_create_database("peer")?;
-    engine.commit(&tx)?;
-    let view = engine.snapshot(None)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
+    let view = engine.snapshot(None).map_err(error::Error::from)?;
     let other_db = catalog.database(&view, "peer")?;
     let catalog = catalog.database(&view, DEFAULT_DATABASE)?;
     drop(view);
@@ -326,14 +327,14 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
     ] {
         for commit in [false, true] {
             let peer = name;
-            let before = engine.snapshot(None)?;
+            let before = engine.snapshot(None).map_err(error::Error::from)?;
             let local = catalog.local(&before);
             let other = other_db.local(&before);
             let old = local.class(name.table, Oid(2200))?;
             assert_eq!(old, other.class(name.table, Oid(2200))?);
-            let tx = engine.begin(Isolation::ReadCommitted, false)?;
-            stage(catalog, &tx, name, change)?;
-            let private = engine.catalog_snapshot(&tx)?;
+            let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+            stage(engine, catalog, &tx, name, change)?;
+            let private = engine.catalog_snapshot(&tx).map_err(error::Error::from)?;
             let new = catalog.local(&private).class(name.table, Oid(2200))?;
             // Before CREATE the same OID lookup must miss. On RECREATE,
             // holding the old OID tests removal of the old composite type.
@@ -345,11 +346,11 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
             let delayed = cache.load(&before, root, &key, || {
                 let found = local.get::<Type>(oid)?;
                 if commit {
-                    engine.commit(&tx)?;
+                    engine.commit(&tx).map_err(error::Error::from)?;
                 } else {
-                    engine.abort(&tx)?;
+                    engine.abort(&tx).map_err(error::Error::from)?;
                 }
-                let now = engine.snapshot(None)?;
+                let now = engine.snapshot(None).map_err(error::Error::from)?;
                 let mut current = catalog.local(&now);
                 let mut unaffected = other_db.local(&now);
                 current.cache = Some(&cache);
@@ -370,22 +371,22 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
                 Ok(found)
             })?;
             assert_eq!(delayed, previous);
-            let now = engine.snapshot(None)?;
+            let now = engine.snapshot(None).map_err(error::Error::from)?;
             let hit: Option<Type> = cache.load(&now, root, &key, || panic!("lost OID fill"))?;
             assert_eq!(hit, catalog.local(&now).get::<Type>(oid)?);
-            let mirror = engine.begin(Isolation::ReadCommitted, false)?;
-            stage(other_db, &mirror, peer, change)?;
+            let mirror = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+            stage(engine, other_db, &mirror, peer, change)?;
             if commit {
-                engine.commit(&mirror)?;
+                engine.commit(&mirror).map_err(error::Error::from)?;
             } else {
-                engine.abort(&mirror)?;
+                engine.abort(&mirror).map_err(error::Error::from)?;
             }
         }
         if matches!(change, Change::Rename) {
             name.table = "renamed";
         }
     }
-    ClusterCatalog::new(engine).validate_storage_references()
+    ClusterCatalog.validate_storage_references(engine)
 }
 
 #[test]
@@ -394,14 +395,14 @@ fn bounded_catalog_ids_survive_abort_and_restart() -> Result<()> {
     for restart in [false, true] {
         let rows = store(tmp.path());
         let engine = &rows;
-        let catalog = ClusterCatalog::new(engine);
-        let tx = engine.begin(Isolation::ReadCommitted, false)?;
-        let view = engine.catalog_snapshot(&tx)?;
+        let catalog = ClusterCatalog;
+        let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+        let view = engine.catalog_snapshot(&tx).map_err(error::Error::from)?;
         for read in [
             catalog.shared(&view),
             catalog.database(&view, DEFAULT_DATABASE)?.local(&view),
         ] {
-            let writer = Writer { read, tx: &tx };
+            let writer = Writer { read, tx: &engine.catalog_transaction(&tx) };
             if !restart {
                 // A reservation advances the counter in constant space.
                 let next = writer.oid()?.0 as usize + 1;
@@ -412,7 +413,7 @@ fn bounded_catalog_ids_survive_abort_and_restart() -> Result<()> {
             }
             assert!(matches!(writer.oid(), Err(Error::IdExhausted)));
         }
-        engine.abort(&tx)?;
+        engine.abort(&tx).map_err(error::Error::from)?;
     }
     Ok(())
 }

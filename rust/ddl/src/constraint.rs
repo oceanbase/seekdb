@@ -15,7 +15,7 @@
 use super::Ddl;
 use catalog::{ConstraintTarget, TableName};
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub fn drop_constraint(
         &self,
         name: TableName<'_>,

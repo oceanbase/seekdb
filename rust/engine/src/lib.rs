@@ -21,6 +21,8 @@ pub fn catalog_step(label: &'static str) {
 }
 
 mod access;
+mod catalog;
+pub use catalog::{CatalogTransaction, StagedIndex};
 pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError,
@@ -169,7 +171,7 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
-    tablets: TabletStore,
+    tablets: Arc<TabletStore>,
     stream: Stream,
     wal: Env,
     checkpoint: CheckpointStore,

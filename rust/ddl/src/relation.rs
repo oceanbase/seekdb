@@ -15,7 +15,7 @@
 use super::Ddl;
 use catalog::{TableChange, TableName};
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub fn create_table<'n, 'd>(
         &self,
         name: impl Into<TableName<'n>>,

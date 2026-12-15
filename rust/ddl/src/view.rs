@@ -16,7 +16,7 @@
 use super::{Ddl, DropBehavior};
 use catalog::TableName;
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub fn create_view(&self, name: TableName<'_>, query: query::Query<'_>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_create_view(name, query)?))
     }

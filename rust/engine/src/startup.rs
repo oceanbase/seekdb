@@ -136,7 +136,7 @@ impl StorageEngine {
         Ok(Self {
             engine: Arc::new(engine),
             maintenance: Mutex::new(Default::default()),
-            tablets,
+            tablets: Arc::new(tablets),
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),

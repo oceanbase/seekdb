@@ -160,8 +160,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::Storage(_)
-            | Catalog::Transaction(_)
-            | Catalog::Tablet(_) => None,
+            | Catalog::Transaction(_) => None,
         };
         if let Some(state) = state {
             return Ok(Diagnostic::error(state, catalog.to_string()));

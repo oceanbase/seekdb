@@ -100,7 +100,7 @@ impl Access<'_> {
             let Some(table) = find(&snapshot)? else {
                 return Ok(None);
             };
-            catalog.lock_relation(tx, table.oid(), mode, nowait)?;
+            catalog.lock_relation(&engine.catalog_transaction(tx), table.oid(), mode, nowait)?;
             let current = engine.catalog_snapshot(tx)?;
             if current.version() == snapshot.version() {
                 return Ok(Some(table));

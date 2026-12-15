@@ -40,7 +40,7 @@ impl<'a> DatabaseCatalog<'a> {
         }
     }
 
-    pub fn resolver<'s>(self, snapshot: &'s Snapshot) -> Resolver<'s, 'static>
+    pub fn resolver<'s>(self, snapshot: &'s dyn View) -> Resolver<'s, 'static>
     where
         'a: 's,
     {
@@ -265,30 +265,30 @@ fn operator_row(row: Operator) -> Result<Routine> {
 fn comparison_uses_the_registered_function_after_operator_lookup() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
-    let cluster = ClusterCatalog::new(&engine);
-    let view = engine.snapshot(None)?;
+    let cluster = ClusterCatalog;
+    let view = engine.snapshot(None).map_err(error::Error::from)?;
     let db = cluster.database(&view, DEFAULT_DATABASE)?;
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     };
 
     // Only the test writer can remove this protected row. The operator
     // still supplies a registered procedure OID even on a cold lookup.
     let function = writer.read.require::<Proc>(Oid(65))?;
     writer.remove(&function)?;
-    let changed = engine.catalog_snapshot(&tx)?;
+    let changed = engine.catalog_snapshot(&tx).map_err(error::Error::from)?;
     assert!(db.local(&changed).get::<Proc>(function.oid)?.is_none());
     assert_eq!(
         db.resolver(&changed)
             .comparison(Comparison::Eq, [Builtin::Int4; 2])?,
         Comparison::Eq
     );
-    engine.commit(&tx)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
     // The same damage must prevent the server from accepting connections.
     assert!(matches!(
-        cluster.validate_storage_references(),
+        cluster.validate_storage_references(&engine),
         Err(Error::InvalidCatalog)
     ));
     Ok(())
@@ -299,8 +299,8 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let cache = Cache::default();
-    let view = engine.snapshot(None)?;
-    let db = ClusterCatalog::new(&engine)
+    let view = engine.snapshot(None).map_err(error::Error::from)?;
+    let db = ClusterCatalog
         .database(&view, DEFAULT_DATABASE)?
         .with_cache(&cache);
     let resolver = db.resolver(&view);
@@ -332,10 +332,10 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
 
     // SQL cannot edit these protected relations. Exercise the same primary
     // and secondary index writes used by DDL inside an aborting transaction.
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     };
     let ty = writer.read.require::<Type>(Builtin::Int4.oid())?;
     writer.remove(&ty)?;
@@ -360,7 +360,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
         ..lt.clone()
     };
     writer.change(Some(&lt), Some(&unknown))?;
-    let changed = engine.catalog_snapshot(&tx)?;
+    let changed = engine.catalog_snapshot(&tx).map_err(error::Error::from)?;
     let local = db.resolver(&changed);
     assert_eq!(local.builtin_type("int4")?, None);
     assert!(local.session_procedure("current_setting", 1)?.is_none());
@@ -375,8 +375,8 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
         ));
         assert_eq!(resolver.comparison(operator, [Builtin::Int4; 2])?, operator);
     }
-    engine.abort(&tx)?;
-    let after = engine.snapshot(None)?;
+    engine.abort(&tx).map_err(error::Error::from)?;
+    let after = engine.snapshot(None).map_err(error::Error::from)?;
     let resolver = db.resolver(&after);
     assert_eq!(resolver.builtin_type("int4")?, Some(Builtin::Int4));
     assert!(resolver.session_procedure("renamed", 1)?.is_none());
@@ -390,14 +390,14 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
 
     // Both the positive old key and negative new key are now warm.
     // Committing the rename must invalidate both, preserving the old view.
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     Writer {
         read: db.local(&after),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     }
     .change(Some(&proc), Some(&renamed))?;
-    engine.commit(&tx)?;
-    let current = engine.snapshot(None)?;
+    engine.commit(&tx).map_err(error::Error::from)?;
+    let current = engine.snapshot(None).map_err(error::Error::from)?;
     let published = db.resolver(&current);
     assert!(published.session_procedure("current_setting", 1)?.is_none());
     assert_eq!(

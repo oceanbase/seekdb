@@ -26,9 +26,7 @@ impl TableEdit {
 
     pub fn require_identity(&self, expected: RelationVersion) -> Result<(), Error> {
         if self.table.version() != expected {
-            return Err(Error::Transaction(engine::TransactionError::Outcome(
-                error::transaction::Failure::StaleSchema,
-            )));
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
         Ok(())
     }
@@ -116,9 +114,9 @@ impl CatalogEdit<'_> {
         }
         self.catalog
             .lock_relation(self.tx, before.oid, mode, false)?;
-        let latest = self.catalog.engine.catalog_snapshot(self.tx)?;
+        let latest = self.tx.view()?;
         if latest.version() != self.snapshot.version() {
-            let current = self.catalog.local(&latest);
+            let current = self.catalog.local(latest.as_ref());
             // Creating a view adds incoming edges without revising pg_class.
             // Rebind after a lock wait if the deletion closure could change.
             let object = ObjectAddress::relation(before.oid);
@@ -126,9 +124,7 @@ impl CatalogEdit<'_> {
                 || (mode == engine::ObjectLockMode::AccessExclusive
                     && r.incoming(object)? != current.incoming(object)?)
             {
-                return Err(Error::Transaction(engine::TransactionError::Outcome(
-                    error::transaction::Failure::StaleSchema,
-                )));
+                return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
             }
         }
         Ok(before)

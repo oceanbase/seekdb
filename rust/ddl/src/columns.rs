@@ -21,7 +21,7 @@ pub enum NotNullCheck {
     AddedWithoutDefault,
 }
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     /// Validate the latest rows after taking AccessExclusive. Keep that
     /// lock through publication so a concurrent insert cannot invalidate the scan.
     pub fn set_not_null(
@@ -36,10 +36,7 @@ impl Ddl<'_> {
             let edit = catalog.table(name)?;
             edit.require_identity(expected)?;
             let table = edit.table().clone().into_descriptor()?;
-            let snapshot = self.storage.catalog_snapshot(self.tx)?;
-            let read = self
-                .storage
-                .read(table.leaf().base.tablet, &snapshot, None)?;
+            let read = self.storage.read(table.leaf().base.tablet)?;
             match check {
                 NotNullCheck::Existing(column) => row_store::require_non_null(table.codec(), &read, column)?,
                 NotNullCheck::AddedWithoutDefault => {
@@ -86,7 +83,7 @@ impl Ddl<'_> {
         edit.revise(schema)?;
         let table = edit.table();
         self.storage
-            .stage_tablet_write_revision(self.tx, table.tablet, table.revision)?;
+            .stage_revision(table.tablet, table.revision)?;
         self.stage_layout(table.tablet, schema)?;
         catalog
             .stage_table(edit, TableChange::Columns { not_null: names })
