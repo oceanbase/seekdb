@@ -1,0 +1,19 @@
+select count(*) as retired_tables from oceanbase.__all_table
+where table_id in (11019, 11037, 11080, 11084, 11094, 12121, 12196,
+12211, 12363, 21017, 21157);
+retired_tables
+0
+select count(*) as retired_columns from oceanbase.__all_column
+where table_id in (11019, 11037, 11080, 11084, 11094, 12121, 12196,
+12211, 12363, 21017, 21157);
+retired_columns
+0
+select count(*) as live_vector_view from information_schema.tables
+where table_schema = 'oceanbase' and table_name = 'V$OB_VECTOR_MEMORY';
+live_vector_view
+1
+desc oceanbase.V$OB_VECTOR_MEMORY;
+Field	Type	Null	Key	Default	Extra
+VECTOR_MEM_HOLD	bigint(21)	NO		NULL	
+VECTOR_MEM_USED	bigint(21)	NO		NULL	
+VECTOR_MEM_LIMIT	bigint(20)	NO		NULL	

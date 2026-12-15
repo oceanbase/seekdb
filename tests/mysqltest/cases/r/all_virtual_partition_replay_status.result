@@ -1,0 +1,13 @@
+select table_name from oceanbase.__all_table where table_name = '__all_virtual_replay_stat';
+table_name
+__all_virtual_replay_stat
+use oceanbase;
+desc __all_virtual_replay_stat;
+Field	Type	Null	Key	Default	Extra
+end_lsn	bigint(20) unsigned	NO		NULL	
+enabled	tinyint(4)	NO		NULL	
+unsubmitted_lsn	bigint(20) unsigned	NO		NULL	
+unsubmitted_log_scn	bigint(20) unsigned	NO		NULL	
+pending_cnt	bigint(20)	NO		NULL	
+select * from __all_virtual_replay_stat where 1 = 0;
+end_lsn	enabled	unsubmitted_lsn	unsubmitted_log_scn	pending_cnt

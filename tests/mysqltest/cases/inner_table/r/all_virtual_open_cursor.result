@@ -1,0 +1,21 @@
+select table_name from oceanbase.__all_table where table_name = '__all_virtual_open_cursor';
+table_name
+__all_virtual_open_cursor
+use oceanbase;
+desc __all_virtual_open_cursor;
+Field	Type	Null	Key	Default	Extra
+SADDR	varchar(8)	NO		NULL	
+SID	bigint(20)	NO		NULL	
+USER_NAME	varchar(30)	NO		NULL	
+ADDRESS	varchar(8)	NO		NULL	
+HASH_VALUE	bigint(20)	NO		NULL	
+SQL_ID	varchar(32)	NO		NULL	
+SQL_TEXT	varchar(60)	NO		NULL	
+LAST_SQL_ACTIVE_TIME	timestamp(6)	NO		NULL	
+SQL_EXEC_ID	bigint(20)	NO		NULL	
+CURSOR_TYPE	varchar(30)	NO		NULL	
+CHILD_ADDRESS	varchar(30)	NO		NULL	
+CON_ID	bigint(20)	NO		NULL	
+select sql_text from __all_virtual_open_cursor where sql_text like '%all_virtual_open_cursor%';
+sql_text
+select sql_text from __all_virtual_open_cursor where sql_tex

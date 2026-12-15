@@ -1,0 +1,13 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+set global innodb_stats_persistent = default;
+select name,value from oceanbase.__all_sys_variable where NAME = "innodb_stats_persistent";
+set global innodb_stats_persistent = OFF;
+select name,value from oceanbase.__all_sys_variable where NAME = "innodb_stats_persistent";
+set global innodb_stats_persistent = ON;
+select name,value from oceanbase.__all_sys_variable where NAME = "innodb_stats_persistent";
+--error 1229
+set innodb_stats_persistent = ON;
+--error 1229
+set innodb_stats_persistent = OFF;

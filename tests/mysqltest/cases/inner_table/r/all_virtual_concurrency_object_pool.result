@@ -1,0 +1,14 @@
+select count(*) from oceanbase.__all_table where table_name = '__all_virtual_concurrency_object_pool';
+count(*)
+0
+use oceanbase;
+desc __all_virtual_concurrency_object_pool;
+ERROR 42S02: Table 'oceanbase.__all_virtual_concurrency_object_pool' doesn't exist
+select free_list_name from __all_virtual_concurrency_object_pool where chunk_byte_size < 0 or chunk_count < 0;
+ERROR 42S02: Table 'oceanbase.__all_virtual_concurrency_object_pool' doesn't exist
+select (select svr_ip from oceanbase.__all_virtual_server_stat limit 1) as svr_ip, (select svr_port from oceanbase.__all_virtual_server_stat limit 1) as svr_port, count from __all_virtual_concurrency_object_pool where allocated < in_use;
+ERROR 42S02: Table 'oceanbase.__all_virtual_concurrency_object_pool' doesn't exist
+select count(*) from __all_virtual_concurrency_object_pool;
+select * from __all_virtual_concurrency_object_pool;
+select count(*) from oceanbase.__all_virtual_concurrency_object_pool where in_use != count*type_size;
+ERROR 42S02: Table 'oceanbase.__all_virtual_concurrency_object_pool' doesn't exist

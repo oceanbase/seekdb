@@ -1,0 +1,19 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : __all_virtual_disk_stat
+
+--disable_abort_on_error
+--disable_warnings
+
+connect (obsys1,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys1;
+use oceanbase;
+desc __all_virtual_disk_stat;
+
+# test monitor virtual table
+select count(*) >= 1 from oceanbase.__all_virtual_disk_stat;
+
+disconnect obsys1;
+--enable_abort_on_error
+--enable_warnings

@@ -1,0 +1,17 @@
+#tags: views
+#description:
+# V$OB_PROCESSLIST (single runtime)
+
+--disable_abort_on_error
+
+connect (sys,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+
+connection sys;
+# case 1: current-runtime sessions
+DESC V$OB_PROCESSLIST;
+SELECT count(*) >= 1 FROM V$OB_PROCESSLIST;
+
+# case 2: other database can access
+USE TEST;
+
+SELECT count(*) >= 1 FROM oceanbase.V$OB_PROCESSLIST;

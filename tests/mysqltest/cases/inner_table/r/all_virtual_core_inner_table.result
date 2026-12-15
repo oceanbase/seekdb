@@ -1,0 +1,140 @@
+use oceanbase;
+desc __all_virtual_core_all_table;
+Field	Type	Null	Key	Default	Extra
+table_id	bigint(20)	NO	PRI	NULL	
+table_name	varchar(256)	NO			
+database_id	bigint(20)	NO		NULL	
+table_type	bigint(20)	NO		NULL	
+load_type	bigint(20)	NO		NULL	
+def_type	bigint(20)	NO		NULL	
+rowkey_column_num	bigint(20)	NO		NULL	
+index_column_num	bigint(20)	NO		NULL	
+max_used_column_id	bigint(20)	NO		NULL	
+autoinc_column_id	bigint(20)	NO		NULL	
+auto_increment	bigint(20) unsigned	YES		1	
+read_only	bigint(20)	NO		NULL	
+rowkey_split_pos	bigint(20)	NO		NULL	
+compress_func_name	varchar(128)	NO		NULL	
+comment	varchar(4096)	NO			
+block_size	bigint(20)	NO		NULL	
+collation_type	bigint(20)	NO		NULL	
+data_table_id	bigint(20)	YES		NULL	
+index_status	bigint(20)	NO		NULL	
+progressive_merge_num	bigint(20)	NO		NULL	
+index_type	bigint(20)	NO		NULL	
+part_level	bigint(20)	NO		NULL	
+part_func_type	bigint(20)	NO		NULL	
+part_func_expr	varchar(4096)	NO		NULL	
+part_num	bigint(20)	NO		NULL	
+sub_part_func_type	bigint(20)	NO		NULL	
+sub_part_func_expr	varchar(4096)	NO		NULL	
+sub_part_num	bigint(20)	NO		NULL	
+schema_version	bigint(20)	NO		NULL	
+view_definition	longtext	NO		NULL	
+view_check_option	bigint(20)	NO		NULL	
+view_is_updatable	bigint(20)	NO		NULL	
+index_using_type	bigint(20)	NO		0	
+parser_name	varchar(128)	YES		NULL	
+index_attributes_set	bigint(20)	YES		0	
+tablet_size	bigint(20)	NO		134217728	
+pctfree	bigint(20)	NO		10	
+partition_status	bigint(20)	YES		0	
+partition_schema_version	bigint(20)	YES		0	
+session_id	bigint(20)	YES		0	
+pk_comment	varchar(4096)	NO			
+row_store_type	varchar(128)	YES		encoding_row_store	
+store_format	varchar(128)	YES			
+progressive_merge_round	bigint(20)	YES		0	
+table_mode	bigint(20)	NO		0	
+tablespace_id	bigint(20)	NO		-1	
+sub_part_template_flags	bigint(20)	NO		0	
+dop	bigint(20)	NO		1	
+character_set_client	bigint(20)	NO		0	
+collation_connection	bigint(20)	NO		0	
+association_table_id	bigint(20)	NO		-1	
+tablet_id	bigint(20)	NO		0	
+max_dependency_version	bigint(20)	NO		-1	
+define_user_id	bigint(20)	NO		-1	
+transition_point	varchar(4096)	YES		NULL	
+b_transition_point	varchar(8192)	YES		NULL	
+interval_range	varchar(4096)	YES		NULL	
+b_interval_range	varchar(8192)	YES		NULL	
+object_status	bigint(20)	NO		1	
+table_flags	bigint(20)	NO		0	
+truncate_version	bigint(20)	NO		-1	
+name_generated_type	bigint(20)	NO		0	
+lob_inrow_threshold	bigint(20)	NO		4096	
+auto_increment_cache_size	bigint(20)	NO		0	
+index_params	varchar(256)	NO			
+micro_index_clustered	tinyint(4)	NO		0	
+parser_properties	longtext	NO			
+semistruct_encoding_type	bigint(20)	NO		0	
+desc __all_virtual_core_column_table;
+Field	Type	Null	Key	Default	Extra
+table_id	bigint(20)	NO	PRI	NULL	
+column_id	bigint(20)	NO	PRI	NULL	
+column_name	varchar(128)	NO			
+rowkey_position	bigint(20)	NO		0	
+index_position	bigint(20)	NO		NULL	
+order_in_rowkey	bigint(20)	NO		NULL	
+partition_key_position	bigint(20)	NO		NULL	
+data_type	bigint(20)	NO		NULL	
+data_length	bigint(20)	NO		NULL	
+data_precision	bigint(20)	YES		NULL	
+data_scale	bigint(20)	YES		NULL	
+zero_fill	bigint(20)	NO		NULL	
+nullable	bigint(20)	NO		NULL	
+on_update_current_timestamp	bigint(20)	NO		NULL	
+autoincrement	bigint(20)	NO		NULL	
+is_hidden	bigint(20)	NO		0	
+collation_type	bigint(20)	NO		NULL	
+orig_default_value	varchar(262144)	YES		NULL	
+cur_default_value	varchar(262144)	YES		NULL	
+comment	longtext	YES		NULL	
+schema_version	bigint(20)	NO		NULL	
+column_flags	bigint(20)	NO		0	
+prev_column_id	bigint(20)	NO		-1	
+extended_type_info	varbinary(65536)	YES		NULL	
+orig_default_value_v2	varbinary(262144)	YES		NULL	
+cur_default_value_v2	varbinary(262144)	YES		NULL	
+srs_id	bigint(20)	NO		-32	
+udt_set_id	bigint(20)	NO		0	
+sub_data_type	bigint(20)	NO		0	
+skip_index_attr	bigint(20)	NO		0	
+lob_chunk_size	bigint(20)	NO		262144	
+local_session_vars	longtext	YES		NULL	
+select table_id,table_name from __all_virtual_core_all_table where table_name like '%column%' group by table_id order by table_id;
+table_id	table_name
+4	__all_column
+13	__all_column_history
+50004	__all_column_aux_lob_meta
+50013	__all_column_history_aux_lob_meta
+60004	__all_column_aux_lob_piece
+60013	__all_column_history_aux_lob_piece
+100004	__idx_4_idx_tb_column_name
+100005	__idx_4_idx_column_name
+select table_id,count(*) from __all_virtual_core_column_table group by table_id order by table_id;
+table_id	count(*)
+1	6
+3	70
+4	34
+5	11
+12	71
+13	35
+50003	6
+50004	6
+50005	6
+50012	6
+50013	6
+60003	3
+60004	3
+60005	3
+60012	3
+60013	3
+100001	2
+100002	3
+100003	2
+100004	3
+100005	3
+100006	2
+100012	3

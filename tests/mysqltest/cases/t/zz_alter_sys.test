@@ -1,0 +1,25 @@
+#description: 
+
+--disable_result_log
+show parameters like '%timeout%';
+show parameters where svr_type='observer' and 1 = 1;
+--enable_result_log
+
+connect(conn1, $OBMYSQL_MS0, admin, $OBMYSQL_PWD, test, $OBMYSQL_PORT);
+connection conn1;
+
+let $original_budget = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='memory_budget', value, 1);
+alter system set memory_budget='0M';
+
+# Don't support memory_budget < 1G
+--error 4147
+alter system set memory_budget='900M';
+
+--error 5099
+alter system set memory_limit='0M';
+alter system set memory_budget='2G';
+let $wait_condition = select memory_limit = 2 * 1024 * 1024 * 1024 from oceanbase.__all_virtual_server_stat;
+--source include/wait_condition.inc
+--disable_query_log
+eval alter system set memory_budget='$original_budget';
+--enable_query_log

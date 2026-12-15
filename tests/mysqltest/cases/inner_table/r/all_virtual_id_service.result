@@ -1,0 +1,9 @@
+desc oceanbase.__all_virtual_id_service;
+Field	Type	Null	Key	Default	Extra
+id_service_type	bigint(20)	NO		NULL	
+last_id	bigint(20)	NO		NULL	
+limit_id	bigint(20)	NO		NULL	
+rec_log_scn	bigint(20) unsigned	NO		NULL	
+latest_log_scn	bigint(20) unsigned	NO		NULL	
+pre_allocated_range	bigint(20)	NO		NULL	
+submit_log_ts	bigint(20)	NO		NULL	

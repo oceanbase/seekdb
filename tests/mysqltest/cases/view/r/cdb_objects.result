@@ -1,0 +1,262 @@
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_core_table';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_core_table	NULL	1	1	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_table	NULL	3	3	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_core_table';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_core_table	NULL	1	1	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_table	NULL	3	3	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table_history';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_table_history	NULL	12	12	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table_history';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_table_history	NULL	12	12	TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = '__all_virtual_server_schema_info';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_virtual_server_schema_info	NULL	11093	NULL	VIRTUAL TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = 'ALL_VIRTUAL_SERVER_SCHEMA_INFO';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = '__all_virtual_server_schema_info';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	__all_virtual_server_schema_info	NULL	11093	NULL	VIRTUAL TABLE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = 'ALL_VIRTUAL_SERVER_SCHEMA_INFO';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'SCHEMATA';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+information_schema	SCHEMATA	NULL	20003	NULL	VIEW	VALID	N	Y	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'DBA_CONTEXT';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'SCHEMATA';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+information_schema	SCHEMATA	NULL	20003	NULL	VIEW	VALID	N	Y	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'DBA_CONTEXT';
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	user_view_yanmu	NULL	1000	NULL	VIEW	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	user_view_yanmu	NULL	1000	NULL	VIEW	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_id < 200000 order by object_id;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	idx_part_name	NULL	101000	101000	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_sub_part_name	NULL	101001	101001	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_def_sub_part_name	NULL	101002	101002	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_child_tid	NULL	101003	101003	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_parent_tid	NULL	101004	101004	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_name	NULL	101005	101005	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_his_child_tid	NULL	101006	101006	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_his_parent_tid	NULL	101007	101007	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_cst_name	NULL	101008	101008	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_base_obj_id	NULL	101009	101009	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_trigger_name	NULL	101010	101010	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_name	NULL	101011	101011	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_his_base_obj_id	NULL	101012	101012	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_task_key	NULL	102000	102000	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ur_name	NULL	102001	102001	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_name	NULL	102002	102002	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_recyclebin_db_type	NULL	102006	102006	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ddl_checksum_task	NULL	102007	102007	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_routine_name	NULL	102008	102008	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_name	NULL	102009	102009	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_pkg_id	NULL	102010	102010	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_param_name	NULL	102011	102011	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_pkg_name	NULL	102012	102012	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_pkg_name	NULL	102013	102013	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_snapshot_tablet	NULL	102014	102014	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_grantee_role_id	NULL	102015	102015	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_grantee_his_role_id	NULL	102016	102016	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_grantor	NULL	102017	102017	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_grantee	NULL	102018	102018	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dependency_ref_obj	NULL	102019	102019	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ddl_error_object	NULL	102020	102020	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_table_stat_his_savtime	NULL	102021	102021	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_column_stat_his_savtime	NULL	102022	102022	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_histogram_stat_his_savtime	NULL	102023	102023	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tablet_to_table_id	NULL	102024	102024	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_job_powner	NULL	102028	102028	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_recyclebin_ori_name	NULL	102031	102031	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tb_priv_db_name	NULL	102032	102032	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tb_priv_tb_name	NULL	102033	102033	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_priv_db_name	NULL	102034	102034	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dbms_lock_allocated_lockhandle	NULL	102035	102035	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dbms_lock_allocated_expiration	NULL	102036	102036	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_column_privilege_name	NULL	102042	102042	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_endpoint_name	NULL	102055	102055	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ai_model_name	NULL	102056	102056	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_mysql_user_id	NULL	102058	102058	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_mysql_obj_name	NULL	102059	102059	INDEX	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_hash_tb_yanmu	NULL	1000	NULL	INDEX	VALID	N	N	N	0	NULL
+test	local_idx_for_non_partitioned_tb_yanmu	NULL	1000	1000	INDEX	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	NULL	1000	NULL	INDEX	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_id < 200000 order by object_id;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	idx_part_name	NULL	101000	101000	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_sub_part_name	NULL	101001	101001	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_def_sub_part_name	NULL	101002	101002	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_child_tid	NULL	101003	101003	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_parent_tid	NULL	101004	101004	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_name	NULL	101005	101005	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_his_child_tid	NULL	101006	101006	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_fk_his_parent_tid	NULL	101007	101007	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_cst_name	NULL	101008	101008	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_base_obj_id	NULL	101009	101009	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_trigger_name	NULL	101010	101010	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_name	NULL	101011	101011	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_trigger_his_base_obj_id	NULL	101012	101012	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_task_key	NULL	102000	102000	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ur_name	NULL	102001	102001	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_name	NULL	102002	102002	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_recyclebin_db_type	NULL	102006	102006	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ddl_checksum_task	NULL	102007	102007	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_routine_name	NULL	102008	102008	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_name	NULL	102009	102009	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_pkg_id	NULL	102010	102010	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_routine_param_name	NULL	102011	102011	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_pkg_name	NULL	102012	102012	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_pkg_name	NULL	102013	102013	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_snapshot_tablet	NULL	102014	102014	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_grantee_role_id	NULL	102015	102015	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_grantee_his_role_id	NULL	102016	102016	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_grantor	NULL	102017	102017	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_grantee	NULL	102018	102018	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dependency_ref_obj	NULL	102019	102019	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ddl_error_object	NULL	102020	102020	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_table_stat_his_savtime	NULL	102021	102021	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_column_stat_his_savtime	NULL	102022	102022	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_histogram_stat_his_savtime	NULL	102023	102023	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tablet_to_table_id	NULL	102024	102024	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_job_powner	NULL	102028	102028	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_recyclebin_ori_name	NULL	102031	102031	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tb_priv_db_name	NULL	102032	102032	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_tb_priv_tb_name	NULL	102033	102033	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_db_priv_db_name	NULL	102034	102034	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dbms_lock_allocated_lockhandle	NULL	102035	102035	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_dbms_lock_allocated_expiration	NULL	102036	102036	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_column_privilege_name	NULL	102042	102042	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_endpoint_name	NULL	102055	102055	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_ai_model_name	NULL	102056	102056	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_mysql_user_id	NULL	102058	102058	INDEX	VALID	N	N	N	0	NULL
+oceanbase	idx_objauth_mysql_obj_name	NULL	102059	102059	INDEX	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_hash_tb_yanmu	NULL	1000	NULL	INDEX	VALID	N	N	N	0	NULL
+test	local_idx_for_non_partitioned_tb_yanmu	NULL	1000	1000	INDEX	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	NULL	1000	NULL	INDEX	VALID	N	N	N	0	NULL
+select owner, substr(object_name, 1, position('OBPK' in object_name) + 3) as object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU_OBPK%' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, substr(object_name, 1, position('OBPK' in object_name) + 3) as object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU_OBPK%' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	hash_tb_yanmu	p0	1000	1000	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	hash_tb_yanmu	p1	1000	1000	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	range_hash_tb_yanmu	p0	1000	NULL	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	range_hash_tb_yanmu	p1	1000	NULL	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	hash_tb_yanmu	p0	1000	1000	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	hash_tb_yanmu	p1	1000	1000	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	range_hash_tb_yanmu	p0	1000	NULL	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+test	range_hash_tb_yanmu	p1	1000	NULL	TABLE PARTITION	VALID	N	NULL	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	range_hash_tb_yanmu	p0sp0	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p0sp1	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p1sp0	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p1sp1	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	range_hash_tb_yanmu	p0sp0	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p0sp1	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p1sp0	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+test	range_hash_tb_yanmu	p1sp1	1000	1000	TABLE SUBPARTITION	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_hash_tb_yanmu	p0	1000	1000	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_hash_tb_yanmu	p1	1000	1000	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p0	1000	NULL	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1	1000	NULL	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_hash_tb_yanmu	p0	1000	1000	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_hash_tb_yanmu	p1	1000	1000	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p0	1000	NULL	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1	1000	NULL	INDEX PARTITION	VALID	N	NULL	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_range_hash_tb_yanmu	p0sp0	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p0sp1	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1sp0	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1sp1	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	local_idx_for_range_hash_tb_yanmu	p0sp0	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p0sp1	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1sp0	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+test	local_idx_for_range_hash_tb_yanmu	p1sp1	1000	1000	INDEX SUBPARTITION	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name = 'dbms_stats' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	dbms_stats	NULL	1000	NULL	PACKAGE	VALID	N	N	N	0	NULL
+oceanbase	dbms_stats	NULL	1000	NULL	PACKAGE BODY	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name = 'dbms_stats' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	dbms_stats	NULL	1000	NULL	PACKAGE	VALID	N	N	N	0	NULL
+oceanbase	dbms_stats	NULL	1000	NULL	PACKAGE BODY	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PROCEDURE' or object_type = 'FUNCTION') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	function_yanmu	NULL	1000	NULL	FUNCTION	VALID	N	N	N	0	NULL
+test	procedure_yanmu	NULL	1000	NULL	PROCEDURE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PROCEDURE' or object_type = 'FUNCTION') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	function_yanmu	NULL	1000	NULL	FUNCTION	VALID	N	N	N	0	NULL
+test	procedure_yanmu	NULL	1000	NULL	PROCEDURE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'TYPE' or object_type = 'TYPE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'TYPE' or object_type = 'TYPE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TRIGGER' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	tr_yanmu	NULL	1000	NULL	TRIGGER	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TRIGGER' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+test	tr_yanmu	NULL	1000	NULL	TRIGGER	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'SYNONYM' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'SYNONYM' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'CONTEXT' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'CONTEXT' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_id < 202000;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	oceanbase	NULL	201001	NULL	DATABASE	VALID	N	N	N	0	NULL
+information_schema	information_schema	NULL	201002	NULL	DATABASE	VALID	N	N	N	0	NULL
+mysql	mysql	NULL	201003	NULL	DATABASE	VALID	N	N	N	0	NULL
+__recyclebin	__recyclebin	NULL	201004	NULL	DATABASE	VALID	N	N	N	0	NULL
+__public	__public	NULL	201005	NULL	DATABASE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+db_yanmu	db_yanmu	NULL	1000	NULL	DATABASE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_id < 202000;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+oceanbase	oceanbase	NULL	201001	NULL	DATABASE	VALID	N	N	N	0	NULL
+information_schema	information_schema	NULL	201002	NULL	DATABASE	VALID	N	N	N	0	NULL
+mysql	mysql	NULL	201003	NULL	DATABASE	VALID	N	N	N	0	NULL
+__recyclebin	__recyclebin	NULL	201004	NULL	DATABASE	VALID	N	N	N	0	NULL
+__public	__public	NULL	201005	NULL	DATABASE	VALID	N	N	N	0	NULL
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_name like '%YANMU' order by owner, object_name;
+owner	object_name	subobject_name	object_id	data_object_id	object_type	status	temporary	generated	secondary	namespace	edition_name
+db_yanmu	db_yanmu	NULL	1000	NULL	DATABASE	VALID	N	N	N	0	NULL

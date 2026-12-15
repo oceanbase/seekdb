@@ -1,0 +1,35 @@
+
+
+************************ test for import time_zone info *********************
+
+
+************************ test for table definition *********************
+desc oceanbase.__all_time_zone_name;
+Field	Type	Null	Key	Default	Extra
+name	varchar(64)	NO	PRI	NULL	
+time_zone_id	bigint(20)	NO		NULL	
+version	bigint(20)	YES		NULL	
+desc oceanbase.__all_time_zone_transition;
+Field	Type	Null	Key	Default	Extra
+time_zone_id	bigint(20)	NO	PRI	NULL	
+transition_time	bigint(20)	NO	PRI	NULL	
+transition_type_id	bigint(20)	NO		NULL	
+version	bigint(20)	YES		NULL	
+desc oceanbase.__all_time_zone_transition_type;
+Field	Type	Null	Key	Default	Extra
+time_zone_id	bigint(20)	NO	PRI	NULL	
+transition_type_id	bigint(20)	NO	PRI	NULL	
+offset	bigint(20)	NO		0	
+is_dst	bigint(20)	NO		0	
+abbreviation	varchar(8)	NO			
+version	bigint(20)	YES		NULL	
+************************ test for result of time_zone *********************
+select count(*) from mysql.time_zone_name;
+count(*)
+575
+select count(*) from mysql.time_zone_transition;
+count(*)
+37961
+select count(*) from mysql.time_zone_transition_type;
+count(*)
+2669

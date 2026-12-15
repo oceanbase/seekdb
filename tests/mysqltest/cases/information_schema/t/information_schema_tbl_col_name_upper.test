@@ -1,0 +1,49 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description: information_schema desc for information_schema
+#备注: 测试表名列名是否大写
+
+use information_schema;
+
+show tables;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc columns;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc session_variables;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc table_privileges;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc key_column_usage;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc processlist;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc collation_character_set_applicability;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc global_status;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc partitions;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc session_status;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc table_constraints;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc schema_privileges;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc user_privileges;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc schemata;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc character_sets;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc global_variables;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc statistics;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc views;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc tables;
+--replace_column 2 Type 3 Null 4 Key 5 Default 6 Extra
+desc collations;
+
+

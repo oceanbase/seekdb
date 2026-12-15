@@ -1,0 +1,8 @@
+#tags: pl
+#description: test pl mysql.proc & information_schema.routines columns
+
+--result_format 4
+
+desc mysql.proc;
+
+desc information_schema.routines;
