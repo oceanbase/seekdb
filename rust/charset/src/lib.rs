@@ -18,6 +18,9 @@ pub mod collation;
 pub mod compat;
 mod utf8;
 
-pub use character_set::CharacterSet;
-pub use collation::TextCollation;
+pub use character_set::{CharacterSet, EncodingError};
+pub use collation::{Padding, TextCollation};
 pub use utf8::{decode_utf8, utf8_character_widths};
+
+#[cfg(test)]
+mod tests;

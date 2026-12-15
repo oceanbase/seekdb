@@ -12,6 +12,51 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::EncodingError;
+
+pub(super) fn decode(bytes: &[u8]) -> Result<&str, EncodingError> {
+    std::str::from_utf8(bytes).map_err(|e| EncodingError::InvalidInput {
+        valid_up_to: e.valid_up_to(),
+    })
+}
+
+pub(super) fn first_width(bytes: &[u8]) -> Option<usize> {
+    let width = match *bytes.first()? {
+        0..=0x7f => return Some(1),
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    std::str::from_utf8(bytes.get(..width)?).ok().map(|_| width)
+}
+
+pub(super) fn prefix(bytes: &[u8], limit: usize) -> Result<&[u8], EncodingError> {
+    let part = &bytes[..limit.min(bytes.len())];
+    match std::str::from_utf8(part) {
+        Ok(_) => Ok(part),
+        Err(e) if e.error_len().is_none() && first_width(&bytes[e.valid_up_to()..]).is_some() => {
+            Ok(&bytes[..e.valid_up_to()])
+        }
+        Err(e) => Err(EncodingError::InvalidInput {
+            valid_up_to: e.valid_up_to(),
+        }),
+    }
+}
+
+pub(super) fn trim_end_spaces(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_suffix(b" ") {
+        bytes = rest;
+    }
+    bytes
+}
+
+pub(super) fn append_spaces(out: &mut Vec<u8>, n: usize) -> Result<(), EncodingError> {
+    out.try_reserve(n).map_err(|_| EncodingError::Capacity)?;
+    out.resize(out.len() + n, b' ');
+    Ok(())
+}
+
 /// Decode a single character for the SQL character-width functions.
 pub fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
     let lead = *bytes.first()?;

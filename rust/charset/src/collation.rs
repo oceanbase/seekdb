@@ -13,7 +13,16 @@
 // limitations under the License.
 
 use crate::CharacterSet;
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    hash::{Hash, Hasher},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Padding {
+    Preserve,
+    TrimTrailingSpaces,
+}
 
 /// PostgreSQL libc C ordering for text in the UTF-8 encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -25,11 +34,15 @@ impl TextCollation {
     pub const DEFAULT: Self = Self::C;
 
     pub const fn charset(self) -> CharacterSet {
-        CharacterSet::Utf8mb4
+        match self {
+            Self::C => CharacterSet::Utf8mb4,
+        }
     }
 
     pub const fn sql_name(self) -> &'static str {
-        "C"
+        match self {
+            Self::C => "C",
+        }
     }
 
     pub fn from_catalog_name(name: &[u8]) -> Option<Self> {
@@ -42,7 +55,30 @@ impl TextCollation {
 
     /// Compare validated text. VARCHAR and TEXT retain all trailing bytes.
     pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
-        left.cmp(right)
+        self.compare_with_padding(left, right, Padding::Preserve)
+    }
+
+    fn key(self, bytes: &[u8], padding: Padding) -> &[u8] {
+        match padding {
+            Padding::Preserve => bytes,
+            Padding::TrimTrailingSpaces => self.charset().trim_end_spaces(bytes),
+        }
+    }
+
+    pub fn compare_with_padding(self, left: &[u8], right: &[u8], padding: Padding) -> Ordering {
+        match self {
+            Self::C => self.key(left, padding).cmp(self.key(right, padding)),
+        }
+    }
+
+    pub fn equals(self, left: &[u8], right: &[u8], padding: Padding) -> bool {
+        self.compare_with_padding(left, right, padding).is_eq()
+    }
+
+    pub fn hash_into(self, bytes: &[u8], padding: Padding, state: &mut impl Hasher) {
+        match self {
+            Self::C => self.key(bytes, padding).hash(state),
+        }
     }
 
     /// An explicit character set selects its default. Without either option,
@@ -52,30 +88,30 @@ impl TextCollation {
         collation: Option<&[u8]>,
         inherited: Self,
     ) -> Option<Self> {
-        let default = match charset {
-            Some(name) => CharacterSet::from_sql_name(name)?.default_collation(),
-            None => inherited,
+        let explicit = match charset {
+            Some(name) => Some(CharacterSet::from_sql_name(name)?),
+            None => None,
         };
         match collation {
-            Some(name) => Self::from_sql_name(name),
-            None => Some(default),
+            Some(name) => {
+                let rule = Self::from_sql_name(name)?;
+                explicit
+                    .is_none_or(|cs| cs == rule.charset())
+                    .then_some(rule)
+            }
+            None => Some(explicit.map_or(inherited, CharacterSet::default_collation)),
         }
     }
 }
 
-/// The equality, ordering and hashing key for a fixed CHAR operand.
-/// Only U+0020 is padding. Borrow the same bytes for all other characters.
-pub fn fixed_char_key(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = bytes.strip_suffix(b" ") {
-        bytes = rest;
-    }
-    bytes
+pub fn fixed_char_key(bytes: &[u8]) -> &[u8] {
+    TextCollation::C.charset().trim_end_spaces(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::hash::{DefaultHasher, Hasher};
 
     #[test]
     fn text_names_do_not_accept_legacy_collations_or_numbers() {
@@ -132,14 +168,16 @@ mod tests {
         }
         let hash = |key: &[u8]| {
             let mut state = DefaultHasher::new();
-            key.hash(&mut state);
+            TextCollation::C.hash_into(key, Padding::TrimTrailingSpaces, &mut state);
             state.finish()
         };
-        assert_eq!(hash(fixed_char_key(b"a   ")), hash(b"a"));
+        assert_eq!(hash(b"a   "), hash(b"a"));
         for suffix in ["\t", "\u{a0}"] {
             let padded = format!("a{suffix} ");
             assert_eq!(
-                fixed_char_key(padded.as_bytes()),
+                TextCollation::C
+                    .charset()
+                    .trim_end_spaces(padded.as_bytes()),
                 format!("a{suffix}").as_bytes()
             );
         }
