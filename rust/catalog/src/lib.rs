@@ -43,7 +43,7 @@ pub use edit::{
 mod relation;
 mod view;
 pub use catalog_types::Oid;
-pub use relation::{Index, Relation};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

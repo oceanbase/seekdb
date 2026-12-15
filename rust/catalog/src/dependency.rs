@@ -73,7 +73,7 @@ impl ObjectAddress {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum DependencyKind {
+pub(crate) enum DependencyKind {
     Normal,
     Auto,
     Internal,
@@ -90,7 +90,7 @@ impl DependencyKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct DependencyEdge {
+pub(crate) struct DependencyEdge {
     pub dependent: ObjectAddress,
     pub referenced: ObjectAddress,
     pub kind: DependencyKind,

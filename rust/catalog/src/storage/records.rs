@@ -16,7 +16,7 @@ use engine::{Mutation, ScanRange, Snapshot, StorageEngine, TabletError, TabletId
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 /// Reads and writes for a resolved primary or secondary key space.
-pub struct Records<'a> {
+pub(crate) struct Records<'a> {
     pub engine: &'a StorageEngine,
     pub tablet: TabletId,
     pub snapshot: &'a Snapshot,

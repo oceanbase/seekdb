@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 description = "Concurrent local transactions over WAL and immutable SSTables"
 
-[lib]
-crate-type = ["rlib"]
-
 [dependencies]
 error = { workspace = true }
 file-io = { workspace = true }
