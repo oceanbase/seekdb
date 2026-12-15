@@ -24,6 +24,7 @@ mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
 mod metadata;
+#[cfg(feature = "test-support")]
 mod image;
 mod major_sum;
 pub(crate) use major_sum::{MajorColumnSum, MajorSumBuild};
@@ -825,6 +826,7 @@ pub struct VisibleRow {
 }
 
 impl TabletStore {
+    #[cfg(feature = "test-support")]
     /// Open the tablet files using the instance's already-open metadata store.
     pub fn open_with_store(directory: &Path, store: crate::kv::Store) -> Result<Self, Error> {
         Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
@@ -885,16 +887,6 @@ impl TabletStore {
         let updates = tablets.iter().map(|&id| sstable_manifest::Change::Register(id, backfill));
         self.tables.publish_group(updates)?;
         Ok(())
-    }
-
-    /// Read the published coverage for the requested tablets from one durable view.
-    pub fn physical_coverage(&self, tablets: &[TabletId]) -> Result<Vec<TabletPublication>, Error> {
-        let mut installed = Vec::new();
-        self.visit_coverage(tablets, |&id| id, |_, root| {
-            installed.extend(root);
-            Ok(())
-        })?;
-        Ok(installed)
     }
 
     // A checkpoint already knows its tablet IDs. Walk consecutive roots
@@ -989,6 +981,7 @@ impl TabletStore {
         self.tables.pin_with_metadata(tablet)
     }
 
+    #[cfg(feature = "test-support")]
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
         self.tables.pin_all()
     }
@@ -1254,12 +1247,6 @@ impl TabletView {
         self.coverage.map_or(0, |root| root.through)
     }
 
-    pub fn get(&self, key: &[u8], version: u64) -> Result<Option<PhysicalRow>, Error> {
-        self.check_history(version)?;
-        if self.coverage.is_none() { return Ok(None); }
-        self.read_version_at(key, version)
-    }
-
     fn read_version_at(&self, key: &[u8], upper: u64) -> Result<Option<PhysicalRow>, Error> {
         if upper == 0 {
             return Ok(None);
@@ -1275,19 +1262,7 @@ impl TabletView {
         }
     }
 
-    /// Streams physical versions in key order and descending version order.
-    pub fn versions(&self) -> Result<impl Iterator<Item = Result<PhysicalRow, Error>> + '_, Error> {
-        self.versions_in(Bound::Unbounded, Bound::Unbounded)
-    }
-
-    pub fn versions_in(
-        &self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-    ) -> Result<impl Iterator<Item = Result<PhysicalRow, Error>> + '_, Error> {
-        self.versions_at(lower, upper, self.published_through())
-    }
-
+    #[cfg(feature = "test-support")]
     fn versions_at(
         &self,
         lower: Bound<&[u8]>,
