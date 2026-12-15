@@ -1191,13 +1191,16 @@ int ObRangeGenerator::try_cast_value(ObIAllocator &allocator,
             meta.column_type_, exec_ctx.get_my_session(), enum_set_meta))) {
       } else {
         expect_type.set_type_infos(enum_set_meta->get_str_values());
+        collation_type = enum_set_meta->get_collation_type();
+        cast_ctx.dest_collation_ = collation_type;
       }
     }
     expect_type.set_type(meta.column_type_.get_type());
     expect_type.set_collation_type(collation_type);
     ObAccuracy res_acc;
     ObObj tmp_dest_obj;
-    if (        value.get_meta().get_type_class() == ObDoubleTC &&
+    if (OB_FAIL(ret)) {
+    } else if (        value.get_meta().get_type_class() == ObDoubleTC &&
         meta.column_type_.get_obj_meta().get_type_class() == ObDoubleTC &&
         meta.column_type_.get_accuracy().get_scale() != SCALE_UNKNOWN_YET) {
       /*

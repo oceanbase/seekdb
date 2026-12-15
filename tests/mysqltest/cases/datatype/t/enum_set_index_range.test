@@ -1,0 +1,51 @@
+--disable_warnings
+DROP TABLE IF EXISTS t_enum_idx;
+DROP TABLE IF EXISTS t_set_idx;
+DROP TABLE IF EXISTS t_enum_bin_idx;
+--enable_warnings
+
+CREATE TABLE t_enum_idx (
+  id INT PRIMARY KEY,
+  c1 ENUM('Alice', 'Bob', 'Charlie', 'David'),
+  KEY idx_c1 (c1)
+);
+INSERT INTO t_enum_idx VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Charlie'), (4, 'David'), (5, NULL);
+
+SELECT id, c1 FROM t_enum_idx WHERE c1 = 'Bob' ORDER BY id;
+SELECT id, c1 FROM t_enum_idx WHERE c1 = 'bob' ORDER BY id;
+SELECT id, c1 FROM t_enum_idx WHERE c1 = 'Unknown' ORDER BY id;
+SELECT id, c1 FROM t_enum_idx WHERE c1 IN ('David', 'Alice', 'Bob') ORDER BY id;
+SELECT id, c1 FROM t_enum_idx WHERE c1 <=> 'Bob' ORDER BY id;
+SELECT id, c1 FROM t_enum_idx WHERE c1 = 'Bob' AND c1 <> 'Alice' ORDER BY id;
+
+CREATE TABLE t_set_idx (
+  id INT PRIMARY KEY,
+  c1 SET('Alice', 'Bob', 'Charlie', 'David'),
+  KEY idx_c1 (c1)
+);
+INSERT INTO t_set_idx VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Alice,Bob'), (4, 'David'), (5, NULL);
+
+SELECT id, c1 FROM t_set_idx WHERE c1 = 'Bob' ORDER BY id;
+SELECT id, c1 FROM t_set_idx WHERE c1 = 'Alice,Bob' ORDER BY id;
+SELECT id, c1 FROM t_set_idx WHERE c1 IN ('Alice', 'Bob', 'Alice,Bob') ORDER BY id;
+SELECT id, c1 FROM t_set_idx WHERE c1 = 'Unknown' ORDER BY id;
+
+CREATE TABLE t_enum_bin_idx (
+  id INT PRIMARY KEY,
+  c1 ENUM('Alice', 'Bob') COLLATE utf8mb4_bin,
+  KEY idx_c1 (c1)
+);
+INSERT INTO t_enum_bin_idx VALUES (1, 'Alice'), (2, 'Bob');
+
+SELECT id, c1 FROM t_enum_bin_idx WHERE c1 = 'Bob' ORDER BY id;
+SELECT id, c1 FROM t_enum_bin_idx WHERE c1 = 'bob' ORDER BY id;
+
+DELETE FROM t_enum_idx WHERE c1 = 'Bob' AND c1 <> 'Alice';
+SELECT id, c1 FROM t_enum_idx ORDER BY id;
+
+UPDATE t_set_idx SET id = id + 10 WHERE NOT EXISTS (SELECT 1 FROM t_enum_idx WHERE t_enum_idx.c1 IN ('Bob'));
+SELECT id, c1 FROM t_set_idx ORDER BY id;
+
+DROP TABLE t_enum_idx;
+DROP TABLE t_set_idx;
+DROP TABLE t_enum_bin_idx;
