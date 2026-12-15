@@ -9,6 +9,7 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+kv-api = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }

@@ -39,7 +39,7 @@ pub struct RowStore {
 impl RowStore {
     pub fn open(
         directory: engine::StorageDirectory,
-        metadata: engine::kv::Store,
+        metadata: kv_api::Store,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
             cache: Default::default(),

@@ -20,7 +20,7 @@ use std::sync::{Arc, Barrier};
 pub(super) fn store(path: &std::path::Path) -> StorageEngine {
     let directory = engine::StorageDirectory::open(path, true).unwrap();
     let kv = kv::KVStore::open(path.join("kv")).unwrap();
-    let rows = engine::StorageEngine::open_rows(directory, engine::kv::Store::new(kv)).unwrap();
+    let rows = engine::StorageEngine::open_rows(directory, kv_api::Store::new(kv)).unwrap();
     ClusterCatalog::new(&rows).initialize().unwrap();
     rows
 }

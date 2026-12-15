@@ -17,7 +17,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use engine::kv::Store;
+use kv_api::Store;
 use engine::{Error, StorageDirectory};
 use kv::KVStore;
 use sql::RowStore;
@@ -101,7 +101,7 @@ impl Instance {
         } else {
             KVStore::open_existing(kv_path)
         }
-        .map_err(engine::kv::Error::from)?;
+        .map_err(kv_api::Error::from)?;
         let main = RowStore::open(row, Store::new(kv.clone()))?;
         Ok(Self { main, kv, _data_directory: owner })
     }

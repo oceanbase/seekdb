@@ -27,7 +27,7 @@ pub use access::{
 };
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
-pub use kv_api as kv;
+use kv_api as kv;
 mod tablet;
 mod tablet_lifecycle;
 mod layout;

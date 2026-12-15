@@ -43,7 +43,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     } else {
         KVStore::open_existing(root.join("kv"))
     }
-    .map_err(engine::kv::Error::from)?;
+    .map_err(kv_api::Error::from)?;
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
@@ -52,7 +52,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     StorageEngine::open_directory(
         dir,
         options,
-        engine::kv::Store::new(metadata),
+        kv_api::Store::new(metadata),
         &mut Default::default(),
     )
 }

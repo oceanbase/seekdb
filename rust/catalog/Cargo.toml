@@ -15,6 +15,7 @@ storage-row = { workspace = true }
 sql-types = { workspace = true }
 
 [dev-dependencies]
+kv-api = { workspace = true }
 kv = { workspace = true }
 tempfile = "3"
 

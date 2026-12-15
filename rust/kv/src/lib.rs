@@ -122,7 +122,7 @@ impl Error {
     fn tablet(error: engine::TabletError) -> Self {
         match error {
             engine::TabletError::Transaction(e) => Self::transaction(e),
-            engine::TabletError::Store(engine::kv::Error::Busy) => Self::Busy,
+            engine::TabletError::Store(kv_api::Error::Busy) => Self::Busy,
             other => Self::Tablet(Box::new(other)),
         }
     }
@@ -181,12 +181,12 @@ impl KVStore {
             summary,
         )
         .map_err(engine::Error::from).map_err(Error::storage)?;
-        Self::start(directory, engine::kv::Store::new(metadata), durability, summary)
+        Self::start(directory, kv_api::Store::new(metadata), durability, summary)
     }
 
     fn start(
         directory: StorageDirectory,
-        metadata: engine::kv::Store,
+        metadata: kv_api::Store,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self> {

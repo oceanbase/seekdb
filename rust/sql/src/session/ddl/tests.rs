@@ -131,7 +131,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
-        let metadata = engine::kv::Store::new(kv::KVStore::open(dest.join("kv")).unwrap());
+        let metadata = kv_api::Store::new(kv::KVStore::open(dest.join("kv")).unwrap());
         test_support::copy_roots(&instance, &dest, metadata, |id| {
             if id == tablet { (old_scn, lsn) } else { current_position }
         });

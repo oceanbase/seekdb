@@ -14,7 +14,8 @@
 
 use error::transaction::Failure as TxFailure;
 use super::{RowStore, Session};
-use engine::{kv::Store, Error, StorageDirectory};
+use engine::{Error, StorageDirectory};
+use kv_api::Store;
 use kv::KVStore;
 use row_data::Value;
 use std::path::Path;
@@ -44,7 +45,7 @@ impl Instance {
         } else {
             KVStore::open_existing(path.join("kv"))
         }
-        .map_err(engine::kv::Error::from)?;
+        .map_err(kv_api::Error::from)?;
         let main = RowStore::open(directory, Store::new(kv.clone()))?;
         catalog::ClusterCatalog::new(main.engine()).initialize().map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })
