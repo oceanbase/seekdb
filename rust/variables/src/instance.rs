@@ -130,11 +130,11 @@ impl Config {
             }
         }
         let file = parse(&fs::read_to_string(path)?)?;
-        if let (Some(saved), Some(requested)) = (file.get(&Key::DataDir), overrides.get(&Key::DataDir)) {
+        if let (Some(saved), Some(requested)) = (file.get(&Key::DataDirectory), overrides.get(&Key::DataDirectory)) {
             if saved != requested {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "data_dir conflicts with the saved directory",
+                    "data_directory conflicts with the saved directory",
                 ));
             }
         }
@@ -165,11 +165,11 @@ impl Config {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
-    /// Save the initial --data-dir only after storage has opened successfully.
+    /// Save the initial --data-directory only after storage has opened successfully.
     /// Other command-line options (in particular the port) remain transient.
-    pub fn save_data_dir(&self) -> io::Result<()> {
+    pub fn save_data_directory(&self) -> io::Result<()> {
         let current = self.snapshot();
-        let key = Key::DataDir;
+        let key = Key::DataDirectory;
         if current.overrides.contains_key(&key) && current.file_value(key).is_none() {
             let value = Input::Text(current.effective.text(key).to_owned());
             self.apply(&[Change::new(key, Some(value))], true)?;

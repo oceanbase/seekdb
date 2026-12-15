@@ -14,7 +14,7 @@ cd seekdb
 ## Run
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.
-To change it, pass `--data-dir PATH` on the first start.
+To change it, pass `--data-directory PATH` on the first start.
 
 ```bash
 target/release/seekdb --base-dir ./instance

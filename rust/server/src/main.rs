@@ -89,8 +89,8 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     };
     shutdown::install()?;
-    let data_dir = Path::new(settings.effective.text(Key::DataDir));
-    let instance = Instance::start(data_dir)?;
+    let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
+    let instance = Instance::start(data_directory)?;
     let database = &instance.main;
     Catalog::new(database.engine())
         .validate_storage_references()
@@ -105,7 +105,7 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
     let address = listener.local_addr()?;
-    config.save_data_dir()?;
+    config.save_data_directory()?;
     tracing::info!(%address, "server ready");
     // Process supervisors and sqltest consume this readiness notification.
     eprintln!("listening on {address}");

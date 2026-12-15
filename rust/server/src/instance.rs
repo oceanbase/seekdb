@@ -57,8 +57,8 @@ impl StoreId {
     const KV: Self = Self(1);
     const DEFAULT_ROW: Self = Self(2);
 
-    fn path(self, data_dir: &Path) -> PathBuf {
-        data_dir.join(self.0.to_string())
+    fn path(self, data_directory: &Path) -> PathBuf {
+        data_directory.join(self.0.to_string())
     }
 }
 
@@ -67,32 +67,32 @@ pub(crate) struct Instance {
     pub(crate) main: RowStore,
     pub(crate) kv: KVStore,
     // Different working directories can resolve to the same data directory.
-    _data_dir: File,
+    _data_directory: File,
 }
 
 impl Instance {
-    pub(crate) fn start(data_dir: &Path) -> io::Result<Self> {
-        // A default instance may have no data_dir line in its configuration.
+    pub(crate) fn start(data_directory: &Path) -> io::Result<Self> {
+        // A default instance may have no data_directory line in its configuration.
         let defaults = Settings::default();
-        let default_dir = Path::new(defaults.text(Key::DataDir));
-        if data_dir != default_dir
+        let default_dir = Path::new(defaults.text(Key::DataDirectory));
+        if data_directory != default_dir
             && StoreId::DEFAULT_ROW.path(default_dir).try_exists()?
-            && (!data_dir.try_exists()? || data_dir.canonicalize()? != default_dir.canonicalize()?)
+            && (!data_directory.try_exists()? || data_directory.canonicalize()? != default_dir.canonicalize()?)
         {
-            return Err(io::Error::other("data_dir conflicts with the existing default store"));
+            return Err(io::Error::other("data_directory conflicts with the existing default store"));
         }
-        Self::open(data_dir, true)
-            .map_err(|error| io::Error::other(format!("open data_dir {}: {error}", data_dir.display())))
+        Self::open(data_directory, true)
+            .map_err(|error| io::Error::other(format!("open data_directory {}: {error}", data_directory.display())))
     }
 
-    fn open(data_dir: &Path, create: bool) -> Result<Self, Error> {
+    fn open(data_directory: &Path, create: bool) -> Result<Self, Error> {
         if create {
-            fs::create_dir_all(data_dir)?;
+            fs::create_dir_all(data_directory)?;
         }
-        let owner = File::open(data_dir)?;
+        let owner = File::open(data_directory)?;
         owner.try_lock().map_err(io::Error::from)?;
-        let row = StorageDirectory::open(&StoreId::DEFAULT_ROW.path(data_dir), create)?;
-        let kv_path = StoreId::KV.path(data_dir);
+        let row = StorageDirectory::open(&StoreId::DEFAULT_ROW.path(data_directory), create)?;
+        let kv_path = StoreId::KV.path(data_directory);
         // Never bootstrap a replacement metadata store for a live row WAL.
         let kv = if row.can_create_metadata() {
             KVStore::open(kv_path)
@@ -101,7 +101,7 @@ impl Instance {
         }
         .map_err(engine::kv::Error::from)?;
         let main = RowStore::open(row, Store::new(kv.clone()))?;
-        Ok(Self { main, kv, _data_dir: owner })
+        Ok(Self { main, kv, _data_directory: owner })
     }
 }
 

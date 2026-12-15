@@ -103,7 +103,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-dir PATH] [--help] [--version]")
+    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-directory PATH] [--help] [--version]")
 }
 
 fn print_version(name: &str, version: &str) {
@@ -140,7 +140,7 @@ fn print_help(name: &str) {
     for key in Key::all() {
         let description = match key {
             Key::Autocommit => "commit each statement automatically",
-            Key::DataDir => "data directory for the instance",
+            Key::DataDirectory => "data directory for the instance",
             Key::Ipv6 => {
                 eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
                 continue;
