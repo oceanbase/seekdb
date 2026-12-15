@@ -22,6 +22,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'rust/**'
+      - 'tools/arch/**'
       - 'package/ios/**'
       - 'deps/external/**'
       - 'build.py'
@@ -54,14 +55,16 @@ jobs:
             ${{ env.CARGO_HOME }}/registry/index
             ${{ env.CARGO_HOME }}/registry/cache
             ${{ env.CARGO_HOME }}/bin
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+            ${{ env.CARGO_HOME }}/.crates.toml
+            ${{ env.CARGO_HOME }}/.crates2.json
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/arch/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Initialize build dependencies
         run: ./build.py init
 
       - name: Build the Rust service and check architecture boundaries
-        run: cargo build --locked --release -p server
+        run: ./build.py build --release
 
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace -- -D warnings
