@@ -57,7 +57,7 @@ WHERE GRAPH_SCHEMA=DATABASE() AND GRAPH_NAME='meta_graph' ORDER BY LABEL_NAME,OR
 GRAPH_SCHEMA	GRAPH_NAME	LABEL_NAME	PROPERTY_NAME	ORDINAL_POSITION	DATA_TYPE	COLUMN_TYPE	CHARACTER_MAXIMUM_LENGTH	CHARACTER_OCTET_LENGTH	NUMERIC_PRECISION	NUMERIC_SCALE	DATETIME_PRECISION	CHARACTER_SET_NAME	COLLATION_NAME
 test	meta_graph	knows	id	1	bigint	bigint(20) unsigned	NULL	NULL	20	0	NULL	NULL	NULL
 test	meta_graph	knows	weight	2	float	float	NULL	NULL	12	NULL	NULL	NULL	NULL
-test	meta_graph	person	tenant	1	int	int(11)	NULL	NULL	11	0	NULL	NULL	NULL
+test	meta_graph	person	tenant	1	int	int(11)	NULL	NULL	10	0	NULL	NULL	NULL
 test	meta_graph	person	id	2	bigint	bigint(20) unsigned	NULL	NULL	20	0	NULL	NULL	NULL
 test	meta_graph	person	na`me	3	varchar	varchar(40)	40	160	NULL	NULL	NULL	utf8mb4	utf8mb4_bin
 test	meta_graph	person	amount	4	decimal	decimal(12,3)	NULL	NULL	12	3	NULL	NULL	NULL
