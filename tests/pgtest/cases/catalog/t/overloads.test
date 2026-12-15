@@ -17,6 +17,8 @@ SELECT 32768::int2;
 SELECT abs('-32768'::int2);
 --error 22003
 SELECT 32767::int2+1::int2;
+--error 22003
+SELECT 9.995::numeric(3,2);
 --error 22012
 SELECT 1::int2/0::int8;
 --error 42846
