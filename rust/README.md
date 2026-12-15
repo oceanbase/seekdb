@@ -36,10 +36,10 @@ Run `./build.py init` once to install the build and analysis tools.
 From the repository root you can run the same checks separately.
 
 ```sh
-./build.py architecture
+./build.py check-arch
 ```
 
-Register each workspace crate once in [`CRATES`](../tools/architecture/src/architecture.rs)
+Register each workspace crate once in [`CRATES`](../tools/arch/check_arch.rs)
 using its Rust name with underscores, numeric layer, domain and role.
 Domains group related crates without adding directory levels.
 
@@ -64,7 +64,7 @@ the API checker can inspect its fields and methods. These libraries use
 ordinary imports and re-exports. RefPact rejects `extern crate` declarations
 in production code, including private and renamed imports.
 
-The [public API check](../tools/architecture/src/public_api.rs) runs
+The [public API check](../tools/arch/check_arch.rs) runs
 `cargo-check-external-types` on every Entry and Shared library with all
 features enabled on the host. This covers libraries that can expose an
 Internal type through another crate's re-export.

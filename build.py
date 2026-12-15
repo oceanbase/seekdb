@@ -190,16 +190,16 @@ def _route_options(
     return startup, forwarded, defaults
 
 
-def _run_architecture(root: Path, *, install: bool = False, offline: bool = False) -> int:
+def _run_arch_check(root: Path, *, install: bool = False, offline: bool = False) -> int:
     environment = os.environ.copy()
     # The checker runs on the build host, even when the server is cross-compiled.
     environment.pop("CARGO_BUILD_TARGET", None)
     if offline:
         environment["CARGO_NET_OFFLINE"] = "true"
-    target = Path(environment.get("CARGO_TARGET_DIR", "target")) / "architecture"
+    target = Path(environment.get("CARGO_TARGET_DIR", "target")) / "arch"
     command = [
         "cargo", "run", "--quiet", "--locked", "--manifest-path",
-        "tools/architecture/Cargo.toml", "--target-dir", str(target),
+        "tools/arch/Cargo.toml", "--target-dir", str(target),
     ]
     if install:
         command.extend(["--", "--init"])
@@ -221,11 +221,11 @@ def main(arguments: List[str]) -> int:
         ], cwd=root).returncode
         if status or len(arguments) > 1:
             return status
-        return _run_architecture(root, install=True)
-    if arguments and arguments[0] == "architecture":
-        parser = argparse.ArgumentParser(prog="build.py architecture", description="Check Rust dependencies and public APIs.")
+        return _run_arch_check(root, install=True)
+    if arguments and arguments[0] == "check-arch":
+        parser = argparse.ArgumentParser(prog="build.py check-arch", description="Check Rust dependencies and public APIs.")
         parser.add_argument("--offline", action="store_true", help="use the local Cargo cache")
-        return _run_architecture(root, offline=parser.parse_args(arguments[1:]).offline)
+        return _run_arch_check(root, offline=parser.parse_args(arguments[1:]).offline)
 
     # Explicit Bazel labels still select the C++ build below.
     if arguments and arguments[0] == "build" and not any(
@@ -233,7 +233,7 @@ def main(arguments: List[str]) -> int:
     ):
         options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
         if "--help" not in options and "-h" not in options:
-            status = _run_architecture(root, offline="--offline" in options or "--frozen" in options)
+            status = _run_arch_check(root, offline="--offline" in options or "--frozen" in options)
             if status:
                 return status
         return subprocess.run([
@@ -247,7 +247,7 @@ def main(arguments: List[str]) -> int:
     parser = argparse.ArgumentParser(
         parents=[bootstrap],
         description=__doc__,
-        usage="%(prog)s {init,architecture,build} [options] | %(prog)s <Bazel command> [options] [targets]",
+        usage="%(prog)s {init,check-arch,build} [options] | %(prog)s <Bazel command> [options] [targets]",
         epilog="Use build --release for the Rust server or build //package:target for Bazel.",
         allow_abbrev=False,
     )

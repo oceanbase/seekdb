@@ -8,7 +8,7 @@ Cargo builds the Rust server. Bazel is available for C++ targets. Install the ho
 
 Native `./build.py init` also installs `cargo-check-external-types` 0.5.0 and
 `nightly-2026-03-20` for its rustdoc JSON format. Only the interface check
-uses this nightly. The server and the [architecture tool](../../../tools/architecture/Cargo.toml)
+uses this nightly. The server and the [architecture tool](../../../tools/arch/Cargo.toml)
 build with the repository toolchain.
 
 The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
