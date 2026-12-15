@@ -81,8 +81,7 @@ impl Head {
         file.write_all(&bytes)?;
         file_io::order_file_writes(&file)?;
         file_io::replace_file(&tmp, &dir.join("manifest"))?;
-        durability
-            .sync_directory(dir, summary)
+        file_io::sync_directory_with(durability, dir, summary)
             .map_err(|err| Error::Backend(Box::new(err)))?;
         file_io::order_device_writes(&file)?;
         Ok(())
@@ -218,8 +217,7 @@ impl FileKV {
                     .truncate(false)
                     .open(head.path(&dir))?;
                 file_io::order_file_writes(&file)?;
-                durability
-                    .sync_directory(&dir, summary)
+                file_io::sync_directory_with(durability, &dir, summary)
                     .map_err(|e| Error::Backend(Box::new(e)))?;
                 head.publish(&dir, durability, summary)?;
                 (head, file)
@@ -231,8 +229,7 @@ impl FileKV {
         }
         let (index, live_bytes) = recover(&file, head)?;
         // Complete directory ordering before reusing records after a process failure.
-        durability
-            .sync_directory(&dir, summary)
+        file_io::sync_directory_with(durability, &dir, summary)
             .map_err(|e| Error::Backend(Box::new(e)))?;
         file_io::order_device_writes(&file)?;
         file.set_len(head.end)?;
@@ -490,9 +487,7 @@ impl State {
                 *loc = writer.append(key, Some(&bytes), loc.revision)?.unwrap();
             }
             self.head = writer.finish()?;
-            store
-                .durability
-                .sync_directory(&store.dir, &mut Default::default())
+            file_io::sync_directory_with(store.durability, &store.dir, &mut Default::default())
                 .map_err(|e| Error::Backend(Box::new(e)))?;
             self.head
                 .publish(&store.dir, store.durability, &mut Default::default())?;

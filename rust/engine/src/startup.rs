@@ -99,9 +99,9 @@ impl StorageEngine {
             return Err(Error::MissingWal);
         }
         let wal = Env::new(wal_path, 0);
-        durability.sync_directory(&directory, summary).map_err(Error::DirectorySync)?;
+        file_io::sync_directory_with(durability, &directory, summary).map_err(Error::DirectorySync)?;
         if let Some(parent) = directory.parent() {
-            durability.sync_directory(parent, summary).map_err(Error::DirectorySync)?;
+            file_io::sync_directory_with(durability, parent, summary).map_err(Error::DirectorySync)?;
         }
         wal.start().map_err(Error::wal)?;
         let stream = match wal.open() {

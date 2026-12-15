@@ -105,7 +105,7 @@ fn prepare_block_file(
         Err(error) => return Err(error.into()),
     }
     // The last process may have stopped between rename and directory sync.
-    durability.sync_directory(parent, summary).map_err(|source| BlockError::DirectorySync {
+    file_io::sync_directory_with(durability, parent, summary).map_err(|source| BlockError::DirectorySync {
         path: parent.to_owned(),
         source,
     })

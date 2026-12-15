@@ -434,8 +434,7 @@ impl UnmarkedBlockFile {
                 encode_block_header(config.block_size, page.as_mut_slice())?;
                 file_io::write_all_at(file.as_file(), page.as_slice(), 0)?;
                 file_io::order_file_writes(file.as_file())?;
-                durability
-                    .sync_directory(parent_path, summary)
+                file_io::sync_directory_with(durability, parent_path, summary)
                     .map_err(|source| BlockError::DirectorySync {
                         path: parent_path.to_owned(),
                         source,

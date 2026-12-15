@@ -11,6 +11,7 @@ members = [
     "rust/error",
     "rust/executor",
     "rust/file-io",
+    "rust/io-types",
     "rust/fulltext",
     "rust/fulltext-analysis",
     "rust/json",
@@ -63,6 +64,7 @@ engine = { path = "rust/engine" }
 error = { path = "rust/error" }
 executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
+io-types = { path = "rust/io-types" }
 fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }

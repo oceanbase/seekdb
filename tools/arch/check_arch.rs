@@ -94,6 +94,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("checksum", 0, Foundation, Library),
     ("compression", 0, Foundation, Library),
     ("error", 0, Foundation, Contract),
+    ("io_types", 0, Foundation, Contract),
     ("file_io", 0, Foundation, Library),
     ("json", 0, Foundation, Library),
     ("logger", 0, Foundation, Library),

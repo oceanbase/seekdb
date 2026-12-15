@@ -441,6 +441,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "file-io"
 version = "0.1.0"
 dependencies = [
+ "io-types",
  "libc",
  "tokio",
  "windows-sys 0.61.2",
@@ -638,6 +639,10 @@ checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "io-types"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"
