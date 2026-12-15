@@ -16,8 +16,8 @@
 
 use crate::{CommonTableExpr, BoundDelete, BoundInsert, BoundUpdate, Predicate};
 
-pub type Source = query::Source<Predicate>;
-pub type Sources = query::Sources<Predicate>;
+pub(crate) type Source = query::Source<Predicate>;
+pub(crate) type Sources = query::Sources<Predicate>;
 
 pub enum BoundStatement<'sql> {
     Query(Query<'sql>),

@@ -43,7 +43,7 @@ pub use ast::{
     SqlMode, ScanOptions, LiteralKind, Literal, ValuesPosition,
     ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, ColumnReference, ExpressionInfo, ExpressionRootFunction, StatementSplits, StackBounds, ParseMode, ParseErrorKind,
     AccountKind, AccountNameForm, AccountIdentity,
-    AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
+    AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsOption, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, SetOperator, AliasForm,
     SortDirection, InsertSource,
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
@@ -52,7 +52,7 @@ pub use ast::{
     TypeSyntax, NullTreatment, NthOrigin, FrameUnit, FrameBound, FrameIntervalUnit,
     WeightStringDefinition, WeightStringLevel,
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
-    JsonColumnKind, JsonOptions, ParallelPolicy, ReadConsistency, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,
+    JsonColumnKind, JsonOptions, JsonStorageDefinition, ParallelPolicy, ReadConsistency, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,
     TransactionSetting, CacheKind, SqlReferenceKind, SqlReference,
     SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterError, NumericSignMode, NumericSignResult,
     StatementClass, TransactionCommand,
@@ -64,12 +64,12 @@ pub use ast::{
     LoadDuplicate, LoadLocation, LoadFormatKind,
     IntoKind,
     LiteralReference, };
-pub use access::{PrivilegeChangeSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
+pub use access::{PrivilegeChangeSyntax, PrivilegeEntry, PrivilegeTargetSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
 pub use command::{RelationLock, RelationLockMode, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, GlobalAssignmentScope, GlobalVariableSyntax, CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
 pub use ddl::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, PartitionValueSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
 pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::AlterTableOptionSyntax;
-pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
+pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableRenameSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
 pub use node::Node;
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};

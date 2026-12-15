@@ -18,7 +18,7 @@ use crate::BatchSource;
 
 /// Keeps a probe open across output batches. A new outer row is requested
 /// only after all matches for the preceding row have been consumed.
-pub struct IndexNestedLoop<O, P, I> {
+pub(crate) struct IndexNestedLoop<O, P, I> {
     outer: O,
     probe: P,
     inner: Option<I>,
