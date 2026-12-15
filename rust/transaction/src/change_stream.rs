@@ -731,7 +731,7 @@ fn decode_batch(event: Decoded<'_>, changes: &PendingChanges) -> Result<ChangeBa
         .enumerate()
         .filter(|(index, _)| !range_contains(&changes.undo, first + *index as u64))
         .map(|(_, mutation)| {
-            let (data, dml) = match (mutation.data, mutation.dml) {
+            let (data, dml) = match (mutation.data(), mutation.dml()) {
                 (RowData::Value(delta), Some(Dml::UpdateColumns { before })) => {
                     let after = crate::column_row::merge(before, delta).ok_or(Error::InvalidLog)?;
                     (RowData::Value(after), Some(Dml::Update { before }))
@@ -739,7 +739,7 @@ fn decode_batch(event: Decoded<'_>, changes: &PendingChanges) -> Result<ChangeBa
                 (data, dml) => (data.map(<[u8]>::to_vec), dml),
             };
             Ok(ChangedRow {
-                key: mutation.key.to_vec(), data, dml: dml.map(|dml| dml.map(<[u8]>::to_vec)),
+                key: mutation.key().to_vec(), data, dml: dml.map(|dml| dml.map(<[u8]>::to_vec)),
             })
         })
         .collect::<Result<_>>()?;
