@@ -81,12 +81,13 @@ int handle_ai_definition(schema::ObSchemaGetterGuard &guard, observer::ObInnerSQ
   } else if (loaded_version < ddl_version) {
     ret = OB_SCHEMA_EAGAIN;
   } else if (OB_FAIL(guard.get_table_schema(table_id, table))) {
-  } else if (table == nullptr || (definition = table->get_ai_column_schema(column_id)) == nullptr) {
+  } else if (table == nullptr || table->is_in_recyclebin()
+             || (definition = table->get_ai_column_schema(column_id)) == nullptr) {
     // A committed DROP supersedes the scan.
   } else if (OB_FAIL(guard.get_database_schema(table->get_database_id(), database))) {
   } else if (OB_ISNULL(database)) {
     ret = OB_SCHEMA_ERROR;
-  } else {
+  } else if (!database->is_in_recyclebin()) {
     // An activation event also recovers definitions whose DDL preceded log retention.
     ObSqlString query;
     bool needs_scan = false;
@@ -199,11 +200,11 @@ int AIColumnPlugin::prepare(ObCSExecCtx &ctx)
       const schema::ObTableSchema *table = nullptr;
       const schema::ObDatabaseSchema *database = nullptr;
       if (OB_FAIL(get_ai_table_schema(guard, row.tablet_id_, tables, table))) {
-      } else if (table == nullptr || table->get_ai_column_schema_count() == 0) {
+      } else if (table == nullptr || table->is_in_recyclebin() || table->get_ai_column_schema_count() == 0) {
       } else if (OB_FAIL(guard.get_database_schema(table->get_database_id(), database))) {
       } else if (OB_ISNULL(database)) {
         ret = OB_SCHEMA_ERROR;
-      } else {
+      } else if (!database->is_in_recyclebin()) {
         if (OB_FAIL(get_ai_connection(connection, conn))) {
           LOG_WARN("failed to open AI evaluation connection", KR(ret));
         }
