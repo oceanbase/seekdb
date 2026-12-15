@@ -356,3 +356,125 @@ fn enum_ordinal_bounds_are_independent_of_set_mask_width() {
         );
     }
 }
+
+#[test]
+fn independently_built_declarations_are_interchangeable_hash_keys() {
+    use std::collections::HashMap;
+    use LogicalType as T;
+    use PhysicalType as P;
+
+    fn declarations() -> [(LogicalType, Id, P); 38] {
+        [
+            (T::NULL, Id::Null, P::Null),
+            (T::I8, Id::I8, P::I64),
+            (T::I16, Id::I16, P::I64),
+            (T::I24, Id::I24, P::I64),
+            (T::I32, Id::I32, P::I64),
+            (T::I64, Id::I64, P::I64),
+            (T::U8, Id::U8, P::U64),
+            (T::U16, Id::U16, P::U64),
+            (T::U24, Id::U24, P::U64),
+            (T::U32, Id::U32, P::U64),
+            (T::U64, Id::U64, P::U64),
+            (T::bit(64).unwrap(), Id::Bit, P::U64),
+            (T::decimal(12, 2).unwrap(), Id::Decimal, P::I64),
+            (T::F32, Id::F32, P::F32),
+            (T::F64, Id::F64, P::F64),
+            (T::UNSIGNED_F32, Id::UnsignedF32, P::F32),
+            (T::UNSIGNED_F64, Id::UnsignedF64, P::F64),
+            (T::DATE, Id::Date, P::I32),
+            (T::datetime(6).unwrap(), Id::DateTime, P::I64),
+            (T::time(6).unwrap(), Id::Time, P::I64),
+            (T::timestamp(6).unwrap(), Id::Timestamp, P::I64),
+            (T::YEAR, Id::Year, P::U16),
+            (T::char(20, TEXT), Id::Char, P::Bytes),
+            (T::varchar(20, TEXT), Id::Varchar, P::Bytes),
+            (T::binary(20), Id::Binary, P::Bytes),
+            (T::varbinary(20), Id::Varbinary, P::Bytes),
+            (T::text(Id::TinyText, TEXT).unwrap(), Id::TinyText, P::Bytes),
+            (T::text(Id::Text, TEXT).unwrap(), Id::Text, P::Bytes),
+            (
+                T::text(Id::MediumText, TEXT).unwrap(),
+                Id::MediumText,
+                P::Bytes,
+            ),
+            (T::text(Id::LongText, TEXT).unwrap(), Id::LongText, P::Bytes),
+            (T::blob(Id::TinyBlob).unwrap(), Id::TinyBlob, P::Bytes),
+            (T::blob(Id::Blob).unwrap(), Id::Blob, P::Bytes),
+            (T::blob(Id::MediumBlob).unwrap(), Id::MediumBlob, P::Bytes),
+            (T::blob(Id::LongBlob).unwrap(), Id::LongBlob, P::Bytes),
+            (T::JSON, Id::Json, P::Bytes),
+            (T::GEOMETRY, Id::Geometry, P::Bytes),
+            (domain(Id::Enum, [b"a", b"b"], TEXT), Id::Enum, P::U16),
+            (domain(Id::Set, [b"a", b"b"], TEXT), Id::Set, P::U64),
+        ]
+    }
+
+    let by_declaration: HashMap<_, _> = declarations()
+        .into_iter()
+        .map(|(declaration, id, _)| (declaration, id))
+        .collect();
+    assert_eq!(by_declaration.len(), 38);
+    for (declaration, id, physical) in declarations() {
+        assert_eq!(declaration.id(), id);
+        assert_eq!(declaration.physical_type(), physical);
+        assert_eq!(by_declaration.get(&declaration), Some(&id));
+        assert_eq!(declaration.text_collation(), id.is_text().then_some(TEXT));
+        assert_eq!(declaration.labels().is_some(), id.is_enum_or_set());
+        assert_eq!(declaration.is_integer(), id.integer_bits().is_some());
+        assert_eq!(declaration.is_lob(), id.is_blob() || id.is_text_lob());
+    }
+    for other in [
+        T::varchar(21, TEXT),
+        T::time(0).unwrap(),
+        T::decimal(12, 3).unwrap(),
+        T::computed_floating(Id::F32, Some(0)).unwrap(),
+        domain(Id::Enum, [b"b", b"a"], TEXT),
+    ] {
+        assert!(!by_declaration.contains_key(&other));
+    }
+}
+
+#[test]
+fn invalid_declarations_preserve_diagnostic_priority() {
+    assert_eq!(
+        LogicalType::decimal(0, 0),
+        Err(DecimalDeclarationError::ZeroPrecision)
+    );
+    assert_eq!(
+        LogicalType::decimal(0, 31),
+        Err(DecimalDeclarationError::ZeroPrecision)
+    );
+    assert_eq!(
+        LogicalType::declare_decimal(0, 1),
+        Err(DecimalDeclarationError::ScaleExceedsPrecision)
+    );
+    use FloatingDeclarationError::*;
+    for (id, precision, scale, error) in [
+        (Id::I32, 256, Some(31), BinaryPrecision),
+        (Id::F64, 256, Some(31), ScaleTooLarge),
+        (Id::F32, 256, Some(2), DisplayWidth),
+        (Id::UnsignedF32, 2, Some(3), ScaleExceedsPrecision),
+    ] {
+        assert_eq!(
+            LogicalType::declare_floating(id, precision, scale),
+            Err(error)
+        );
+    }
+    for build in [
+        LogicalType::time,
+        LogicalType::datetime,
+        LogicalType::timestamp,
+    ] {
+        for precision in 0..=6 {
+            assert_eq!(
+                build(precision).unwrap().fractional_seconds_precision(),
+                Some(precision as u8)
+            );
+        }
+        assert!(build(7).is_none());
+    }
+    for build in [LogicalType::enumeration, LogicalType::set] {
+        assert!(build(vec![Arc::from(&b"ok"[..]), Arc::from(&b"\xff"[..])], TEXT).is_none());
+    }
+}

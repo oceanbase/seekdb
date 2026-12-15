@@ -1094,16 +1094,19 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
             assert_eq!(sample.type_id(), declared.id());
             assert_eq!(sample.physical_type(), declared.physical_type());
             assert_eq!(sample.to_logical_type(), declared);
-            let saved = {
+            let was_null = sample.is_null();
+            let owned = {
                 let column = Vector::constant(sample, 3);
                 let view = column.get(2).unwrap();
                 assert_eq!(column.logical_type(), &declared);
                 assert_eq!(view.type_id(), declared.id());
                 assert_eq!(view.physical_type(), declared.physical_type());
                 assert!(view.matches_declaration(&declared));
-                view.to_logical_type()
+                assert_eq!(view.to_logical_type(), declared);
+                view.into_owned()
             };
-            assert_eq!(saved, declared);
+            assert_eq!(owned.is_null(), was_null);
+            assert_eq!(owned.to_logical_type(), declared);
         }
     }
 
