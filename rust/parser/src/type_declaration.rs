@@ -19,7 +19,7 @@ use crate::{
     saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError, Node,
     NodeKind, TypeName, TypeSyntax,
 };
-use types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
+use types::cast::{CastDeclaration, StringCastKind};
 use types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
 
 impl<'a> TypeSyntax<'a> {
@@ -37,6 +37,16 @@ impl<'a> TypeSyntax<'a> {
             width,
             self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
         )
+    }
+
+    /// Only a declared boolean may use the one-byte boolean representation.
+    /// Other integer declarations require a matching catalog type.
+    pub fn integer_logical_type(&self) -> Option<types::LogicalType> {
+        if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
+            Some(types::LogicalType::BOOL)
+        } else {
+            types::LogicalType::integer(self.integer_type()?)
+        }
     }
 
     pub fn integer_declaration(
@@ -121,10 +131,13 @@ impl<'a> TypeSyntax<'a> {
     }
 
     fn scalar_cast_declaration(&self) -> Option<(CastDeclaration, &'a [u8])> {
-        if matches!(
-            self.name,
-            TypeName::Char | TypeName::Binary | TypeName::VarBinary
-        ) {
+        if self.is_unsigned
+            || self.zerofill
+            || (matches!(self.name, TypeName::Float | TypeName::Double) && self.has_scale)
+        {
+            return None;
+        }
+        if matches!(self.name, TypeName::Char | TypeName::VarBinary) {
             let length = match self.parameters {
                 [] => None,
                 [parameter]
@@ -150,7 +163,6 @@ impl<'a> TypeSyntax<'a> {
             };
             let kind = match self.name {
                 TypeName::Char => StringCastKind::Char,
-                TypeName::Binary => StringCastKind::Binary,
                 _ => StringCastKind::BinaryOperator,
             };
             return Some((CastDeclaration::String { length, kind }, self.charset));
@@ -162,10 +174,8 @@ impl<'a> TypeSyntax<'a> {
         {
             return None;
         }
-        let temporal = |kind, scale| CastDeclaration::Temporal { kind, scale };
         let target = match self.name {
             TypeName::Signed => CastDeclaration::Integer(types::IntegerWidth::I64),
-            TypeName::Unsigned => CastDeclaration::Integer(types::IntegerWidth::U64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),
@@ -174,11 +184,6 @@ impl<'a> TypeSyntax<'a> {
                 precision: self.precision,
             },
             TypeName::Double => CastDeclaration::Double,
-            TypeName::Json => CastDeclaration::Json,
-            TypeName::Date => temporal(TemporalCastKind::Date, self.length),
-            TypeName::DateTime => temporal(TemporalCastKind::DateTime, self.scale),
-            TypeName::Time => temporal(TemporalCastKind::Time, self.scale),
-            TypeName::Year => temporal(TemporalCastKind::Year, self.length),
             _ => return None,
         };
         Some((target, &[]))
@@ -208,7 +213,6 @@ mod tests {
         routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,
     };
-    use types::{declaration::TemporalDeclarationError};
 
     fn parse_declaration(source: &[u8]) -> crate::Parsed {
         parse(
@@ -251,55 +255,39 @@ mod tests {
     }
 
     #[test]
-    fn stored_sql_temporal_declarations_bind_logical_type_and_precision() {
-        let precision = |digits| types::LogicalType::check_fractional_seconds(digits).unwrap();
-        for (declaration, expected) in [
-            ("DATE", Ok(Some(types::LogicalType::DATE))),
-            ("YEAR(2)", Ok(Some(types::LogicalType::YEAR))),
-            (
-                "YEAR(18446744073709551616)",
-                Err(TemporalDeclarationError::InvalidParameter(
-                    IntegerDeclarationError::InvalidParameter(b"18446744073709551616"),
-                )),
-            ),
-            (
-                "TIME",
-                Ok(Some(
-                    types::LogicalType::time(u64::from(precision(0))).unwrap(),
-                )),
-            ),
-            (
-                "DATETIME(6)",
-                Ok(Some(
-                    types::LogicalType::datetime(u64::from(precision(6))).unwrap(),
-                )),
-            ),
-            (
-                "TIMESTAMP(3)",
-                Ok(Some(
-                    types::LogicalType::timestamp(u64::from(precision(3))).unwrap(),
-                )),
-            ),
-            (
-                "TIME(7)",
-                Err(TemporalDeclarationError::FractionalPrecisionTooLarge(7)),
-            ),
-            ("DECIMAL(7,3)", Ok(None)),
+    fn casts_without_catalog_types_have_no_scalar_target() {
+        for target in [
+            "DATE",
+            "YEAR",
+            "DATETIME(6)",
+            "TIMESTAMP",
+            "TIME",
+            "JSON",
+            "UNSIGNED",
+            "BINARY(2)",
+            "missing_type",
         ] {
-            let source = format!("BEGIN DECLARE v {declaration}; END");
-            let parsed = parse_declaration(source.as_bytes());
-            let type_node = declaration_type(&block_declarations(parsed.root())[0]);
-            let actual = crate::temporal_declaration(&type_syntax(type_node))
-                .map_err(TemporalDeclarationError::InvalidParameter)
-                .and_then(|declaration| {
-                    declaration
-                        .map(|item| {
-                            item.bind()
-                                .map_err(TemporalDeclarationError::FractionalPrecisionTooLarge)
-                        })
-                        .transpose()
-                });
-            assert_eq!(actual, expected);
+            let sql = format!("SELECT CAST(1 AS {target})");
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode::default(),
+                ParseMode::Sql,
+                StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .unwrap_or_else(|_| panic!("failed to parse {sql}"));
+            let cast = parsed
+                .root()
+                .as_query()
+                .unwrap()
+                .projections()
+                .next()
+                .unwrap()
+                .expression()
+                .0;
+            assert!(cast.scalar_cast_declaration().is_none(), "{sql}");
         }
     }
 }

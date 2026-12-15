@@ -866,7 +866,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "date" | "time" | "year" | "json")
+            "signed" | "unsigned" | "binary" | "datetime" | "timestamp" | "date" | "time" | "year" | "json")
         {
             return None;
         }
@@ -896,7 +896,6 @@ impl Node {
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
             TypeName::Signed => types::IntegerWidth::I64,
-            TypeName::Unsigned => types::IntegerWidth::U64,
             _ => return None,
         };
         Some((argument, integer))
@@ -905,15 +904,6 @@ impl Node {
     pub(crate) fn decimal_cast_argument(&self) -> Option<&Node> {
         let (argument, target) = self.cast_parts()?;
         (target.name == TypeName::Decimal).then_some(argument)
-    }
-
-    pub fn temporal_cast_syntax(&self) -> Option<(&Node, types::TemporalDeclaration)> {
-        let (argument, target) = self.cast_parts()?;
-        if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {
-            return None;
-        }
-        let declaration = crate::temporal_declaration(&target).ok().flatten()?;
-        Some((argument, declaration))
     }
 }
 
@@ -1008,6 +998,8 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "geometry" => TypeName::Geometry,
             "signed" => TypeName::Signed,
             "unsigned" => TypeName::Unsigned,
+            // A PostgreSQL cast may refer to an arbitrary catalog name.
+            _ if target.kind == Kind::CastType => TypeName::Named,
             _ => unreachable!(),
         },
     };

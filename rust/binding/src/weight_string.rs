@@ -134,10 +134,7 @@ impl WeightString {
         input: &Expr,
         connection_collation: charset::TextCollation,
     ) -> Option<::types::LogicalType> {
-        let source = input.operand_type();
-        let length = if let Some(length) = source.and_then(temporal_width) {
-            length
-        } else if self.result_length != 0 {
+        let length = if self.result_length != 0 {
             self.result_length
         } else if self.binary != 0 {
             self.weights
@@ -152,17 +149,6 @@ impl WeightString {
             None,
         )
     }
-}
-
-fn temporal_width(column_type: &::types::LogicalType) -> Option<u64> {
-    let base = match column_type {
-        _ if column_type.is_date() => return Some(10),
-        _ if column_type.is_datetime() || column_type.is_timestamp() => 19,
-        _ if column_type.is_time() => 10,
-        _ => return None,
-    };
-    let scale = u64::try_from(column_type.scale().max(0)).ok()?;
-    Some(base + if scale == 0 { 0 } else { scale + 1 })
 }
 
 #[test]

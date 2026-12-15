@@ -227,15 +227,7 @@ pub(crate) fn comparable_columns(left: &ColumnRef, right: &ColumnRef) -> bool {
         &left.descriptor().logical_type,
         &right.descriptor().logical_type,
     );
-    same_comparison_type(left, right) || enum_set_comparison(left, right)
-}
-
-fn enum_set_comparison(left: &LogicalType, right: &LogicalType) -> bool {
-    // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: &LogicalType| {
-        other.is_enum_or_set() || other.is_numeric() || other.is_char() || other.is_varchar()
-    };
-    (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
+    same_comparison_type(left, right)
 }
 
 fn comparable_expressions(left: &Expr, right: &Expr) -> bool {
@@ -247,11 +239,7 @@ fn comparable_expressions(left: &Expr, right: &Expr) -> bool {
         return compatible_text;
     }
     same_comparison_type(left, right)
-        || enum_set_comparison(left, right)
         || compatible_text
         || (left.is_numeric() && right.is_numeric())
-        || (left.is_time() && right.is_time())
-        || (left.is_datetime() && right.is_datetime())
-        || (left.is_timestamp() && right.is_timestamp())
         || (left.binary_width().is_some() && right.binary_width().is_some())
 }

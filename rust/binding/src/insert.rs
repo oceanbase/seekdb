@@ -544,7 +544,6 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     use crate::predicate::PredicateInput;
     match operand {
         OperandInput::Constant(_)
-        | OperandInput::TemporalLiteral(..)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
         | OperandInput::DefaultColumn(_)
@@ -554,7 +553,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
         | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
-        | OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
         | OperandInput::CharsetFunction { values: operands, .. } => operands
             .iter()

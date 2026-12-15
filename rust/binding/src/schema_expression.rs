@@ -69,17 +69,10 @@ pub(crate) enum Op {
     Is,
     IsNot,
     CastSigned,
-    CastUnsigned,
     CastDecimal,
     CastFloat,
     CastDouble,
-    CastJson,
-    CastDate,
-    CastTime,
-    CastDateTime,
-    CastYear,
     CastChar,
-    CastBinary,
     CastVarBinary,
 }
 

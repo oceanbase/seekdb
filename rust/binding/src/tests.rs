@@ -36,7 +36,11 @@ struct TestCatalog;
 fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
     struct FailingCatalog;
     impl CatalogSnapshot for FailingCatalog {
-        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+        fn resolve_comparison(
+            &self,
+            op: Comparison,
+            _: [::types::postgres::Oid; 2],
+        ) -> error::Result<Comparison> {
             Ok(op)
         }
 
@@ -83,8 +87,8 @@ fn round_binds_scientific_literals_and_floating_division() {
         else {
             panic!("expected ROUND expression");
         };
-        assert!(column_type.is_f64() && !column_type.is_unsigned_float());
-        assert_eq!((*precision, column_type.floating_scale()), (25, Some(8)));
+        assert_eq!(column_type, &::types::LogicalType::F64);
+        assert_eq!((*precision, column_type.typmod()), (25, -1));
     }
 }
 
@@ -107,7 +111,11 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
     struct Heap;
     impl CatalogSnapshot for Heap {
-        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+        fn resolve_comparison(
+            &self,
+            op: Comparison,
+            _: [::types::postgres::Oid; 2],
+        ) -> error::Result<Comparison> {
             Ok(op)
         }
 
@@ -282,37 +290,27 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
 
 #[test]
 fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
-    use ::types::LogicalType;
-    use charset::TextCollation;
+    use ::types::{LogicalType, Oid};
     let bind = |parameter_type| {
         Expr::Parameter(BoundParameter::Value {
             index: 0,
             parameter_type,
         })
     };
-    let labels = |first: &[u8], second: &[u8]| vec![first.into(), second.into()];
-    for kind in [true, false] {
-        let domain = |labels| {
-            (if kind {
-                LogicalType::enumeration
-            } else {
-                LogicalType::set
-            })(labels, TextCollation::C)
-            .unwrap()
-        };
-        let first = bind(domain(labels("大".as_bytes(), b"ok")))
-            .return_type()
-            .clone();
-        let other = bind(domain(labels(b"ok", "大".as_bytes())))
-            .return_type()
-            .clone();
-        assert!(!query::same_comparison_type(&first, &other));
-        assert!(query::same_comparison_type(&first, &first.clone()));
-        let strings = types::label_string(&first).unwrap();
-        assert!(strings.is_varchar());
-        assert_eq!(strings.max_chars().unwrap(), if kind { 2 } else { 4 });
-        assert_eq!(strings.text_collation().unwrap(), TextCollation::C);
-    }
+    let domain = |oid| LogicalType::named_enum(
+        oid, [(Oid(16401), "大".into()), (Oid(16402), "ok".into())],
+    ).unwrap();
+    let first = bind(domain(Oid(16400)));
+    let other = bind(domain(Oid(16403)));
+    assert_eq!(first.return_type(), &domain(Oid(16400)));
+    assert!(!query::same_comparison_type(
+        first.return_type(),
+        other.return_type()
+    ));
+    assert!(query::same_comparison_type(
+        first.return_type(),
+        first.return_type()
+    ));
     let null = bind(LogicalType::NULL);
     assert_eq!(null.return_type(), &LogicalType::NULL);
     assert!(null.nullable());
@@ -552,7 +550,7 @@ fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
 }
 
 #[test]
-fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
+fn load_set_rejects_unsigned_bitwise_results() {
     let statement =
         parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)");
     let (_, value) = statement
@@ -561,25 +559,11 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
         .unwrap()
         .next()
         .unwrap();
-    let Some(Expr::Bitwise {
-        operator: BitwiseOperator::ShiftRight,
-        operands,
-        return_type: None,
-        ..
-    }) = bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
-    else {
-        panic!("expected a deferred shift");
-    };
-    let [Expr::Bitwise {
-        operator: BitwiseOperator::Not,
-        operands: negated,
-        return_type: None,
-        ..
-    }, Expr::SignedInteger { value: 1, .. }] = operands.as_ref()
-    else {
-        panic!("expected complement and shift count");
-    };
-    assert!(matches!(negated.as_ref(), [Expr::UserVariable(name)] if name == b"field"));
+    assert!(
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -802,7 +786,11 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 
     impl CatalogSnapshot for ViewCatalog {
-        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+        fn resolve_comparison(
+            &self,
+            op: Comparison,
+            _: [::types::postgres::Oid; 2],
+        ) -> error::Result<Comparison> {
             Ok(op)
         }
 
@@ -1095,7 +1083,8 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
         tail_col INT PATH '$')) j";
     let parsed = parse_query(sql);
     let table = &parsed.root().as_query().unwrap().sources()[0];
-    let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
+    let columns =
+        crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case).unwrap();
     let layout: Vec<_> = columns
         .iter()
         .map(|column| {
@@ -1136,7 +1125,8 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
 fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space() {
     let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(`A` INT PATH '$', `bad ` INT PATH '$'))) j");
     let table = &parsed.root().as_query().unwrap().sources()[0];
-    let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
+    let columns =
+        crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case).unwrap();
     assert!(columns[2].name_quoted);
     assert!(matches!(columns[2].name_status, crate::sources::JsonTableName::Duplicate));
     assert!(matches!(columns[3].name_status, crate::sources::JsonTableName::TrailingSpace));
@@ -1167,6 +1157,18 @@ fn values_string_columns_expose_the_longest_character_length() {
         (column_type.max_chars(), column_type.collation()),
         (Some(5), Some(charset::TextCollation::DEFAULT))
     );
+}
+
+#[test]
+fn mixed_integer_values_widen_in_either_order_without_changing_small_columns() {
+    let sql = b"VALUES ROW(1,2147483648,2),ROW(9223372036854775807,2,3)";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let outputs = query.projection.iter()
+        .map(|col| (col.expression.return_type().oid(), col.expression.precision()))
+        .collect::<Vec<_>>();
+    assert_eq!(outputs, [(Oid::INT8, 20), (Oid::INT8, 20), (Oid::INT4, 20)]);
 }
 
 #[test]
@@ -1219,60 +1221,58 @@ fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width(
 }
 
 #[test]
-fn bind_temporal_literals_with_an_explicit_value_converter() {
-    struct Converter;
-
-    impl TemporalConverter for Converter {
-        fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
-            match (kind, text) {
-                (TemporalKind::Date, b"2024-02-29") => Ok(TemporalValue { value: 8825, scale: 0 }),
-                (TemporalKind::Time, b"02:03:04.12") => Ok(TemporalValue { value: 7384120000, scale: 2 }),
-                (TemporalKind::Date, b"2026-02-29") => Err(TemporalConversionError::OutOfRange),
-                _ => Err(TemporalConversionError::System(-4013)),
-            }
-        }
+fn unsupported_sql_types_are_not_inferred_as_another_type() {
+    for sql in [
+        "SELECT DATE '2024-02-29'",
+        "SELECT TIME '02:03:04.12'",
+        "SELECT TIMESTAMP '2024-02-29 02:03:04'",
+        "SELECT CURRENT_TIMESTAMP",
+        "SELECT FROM_UNIXTIME(5)",
+        "SELECT CAST('123' AS UNSIGNED)",
+        "SELECT CAST('2024-02-29' AS DATE)",
+        "SELECT CAST('abc' AS BINARY(3))",
+        "SELECT CAST('{}' AS JSON)",
+        "SELECT JSON_EXTRACT('{}', '$')",
+        "SELECT JSON_EXTRACT(NULL, '$')",
+        "SELECT 1 << 2",
+    ] {
+        let parsed = parse_query(sql.as_bytes());
+        assert!(
+            matches!(
+                bind_query(
+                    parsed.root(),
+                    sql.as_bytes(),
+                    BindingContext::default(),
+                    &TestCatalog
+                ),
+                Ok(None)
+            ),
+            "{sql}"
+        );
     }
+}
 
-    let sql = b"SELECT DATE '2024-02-29', CAST(TIME '02:03:04.12' AS CHAR)";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
-    ));
-    let context = BindingContext {
-        temporal_converter: Some(&Converter),
-        ..BindingContext::default()
-    };
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
-        .ok()
-        .flatten()
-        .expect("bind temporal values");
-    assert!(
-        matches!(query.projection[0].expression.try_return_type(), Some(column_type)
-        if column_type.is_date() && !query.projection[0].expression.nullable() && column_type.scale() == 0)
-    );
-    assert!(
-        matches!(query.projection[1].expression.try_return_type(), Some(column_type)
-        if column_type.is_varchar() && column_type.max_chars() == Some(11))
-    );
-
-    let sql = b"SELECT DATE '2026-02-29'";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::DATETIME_FIELD_OVERFLOW
-    ));
-
-    let sql = b"SELECT TIMESTAMP '2024-02-29'";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::INTERNAL_ERROR
-    ));
+#[test]
+fn unsupported_json_table_columns_are_not_null_placeholders() {
+    for ty in ["TINYINT", "INT UNSIGNED", "DATE", "JSON"] {
+        let sql = format!("SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(x {ty} PATH '$')) j");
+        let parsed = parse_query(sql.as_bytes());
+        assert!(
+            matches!(
+                bind_query(parsed.root(), sql.as_bytes(), BindingContext::default(), &TestCatalog),
+                Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
+            ),
+            "{sql}"
+        );
+    }
 }
 
 impl CatalogSnapshot for TestCatalog {
-    fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+    fn resolve_comparison(
+        &self,
+        op: Comparison,
+        _: [::types::postgres::Oid; 2],
+    ) -> error::Result<Comparison> {
         Ok(op)
     }
 
@@ -1306,10 +1306,9 @@ impl ParameterFacts for TestCatalog {
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.schema == b"db" && name.name == b"integer_types" {
         let types = [
-            ("tiny", ::types::IntegerWidth::I8, 4, false),
-            ("medium_unsigned", ::types::IntegerWidth::U24, 8, false),
+            ("small_signed", ::types::IntegerWidth::I16, 6, false),
+            ("regular", ::types::IntegerWidth::I32, 11, false),
             ("big_signed", ::types::IntegerWidth::I64, 20, true),
-            ("big_unsigned", ::types::IntegerWidth::U64, 20, false),
         ];
         RelationLookup::Table(Table {
             schema: Vec::new(),
@@ -1327,7 +1326,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     auto_increment: false,
                     generated: false,
                     column_type: ::types::ColumnDesc::new(
-                        ::types::LogicalType::integer(integer),
+                        ::types::LogicalType::integer(integer).unwrap(),
                         nullable,
                     ),
                     width: catalog_types::ColumnWidth::declared(precision, precision.into()),
@@ -1341,17 +1340,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         prefix.name = b"__substr2_19".to_vec();
         prefix.visibility = ColumnVisibility::Hidden;
         table.columns.push(prefix);
-        RelationLookup::Table(table)
-    } else if name.schema == b"db" && name.name == b"dates" {
-        let RelationLookup::Table(mut table) = test_table(TableName {
-            schema_explicit: true, schema: b"db",
-            name: b"tab",
-        }) else {
-            unreachable!()
-        };
-        table.columns[0].column_type =
-            ::types::ColumnDesc::new(::types::LogicalType::datetime(0).unwrap(), true);
-        table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
     } else if name.schema == b"db" && name.name == b"auto_id" {
         let RelationLookup::Table(mut table) = test_table(TableName { schema_explicit: true, schema: b"db", name: b"tab" }) else { unreachable!() };
@@ -1394,8 +1382,9 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
 }
 
 #[test]
-fn temporal_null_test_keeps_null_extended_rows() {
-    let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
+fn null_test_keeps_null_extended_rows() {
+    let sql =
+        b"SELECT r.id IS NULL FROM db.tab l LEFT JOIN db.tab r ON l.id=r.id WHERE r.id IS NULL";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(&bound.projection[0].expression, Expr::Predicate(test)
@@ -1422,19 +1411,19 @@ fn auto_increment_null_tests_use_the_session_option_only_in_where() {
 
 #[test]
 fn case_promotes_integer_results_without_changing_source_types() {
-    let sql = b"SELECT tiny, medium_unsigned, CASE WHEN 1 THEN tiny END,
-        CASE WHEN 1 THEN medium_unsigned ELSE medium_unsigned END,
-        CASE WHEN 1 THEN big_signed ELSE big_unsigned END FROM db.integer_types";
+    let sql = b"SELECT small_signed, regular, CASE WHEN 1 THEN small_signed END,
+        CASE WHEN 1 THEN regular ELSE regular END,
+        CASE WHEN 1 THEN big_signed ELSE regular END FROM db.integer_types";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let expected = [
-        (Some(IntegerWidth::I8), 4, false),
-        (Some(IntegerWidth::U24), 8, false),
-        (Some(IntegerWidth::I32), 4, true),
-        (Some(IntegerWidth::U32), 8, false),
-        (None, 20, true),
+        (Some(IntegerWidth::I16), 6, false),
+        (Some(IntegerWidth::I32), 11, false),
+        (Some(IntegerWidth::I32), 6, true),
+        (Some(IntegerWidth::I32), 11, false),
+        (Some(IntegerWidth::I64), 20, true),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (scalar, precision, nullable)) in query.projection.iter().zip(expected) {
@@ -1454,7 +1443,7 @@ fn case_promotes_integer_results_without_changing_source_types() {
 
 #[test]
 fn integer_cast_keeps_operand_display_precision_and_nullability() {
-    let sql = b"SELECT CAST(12 AS SIGNED), CAST('1234' AS UNSIGNED),
+    let sql = b"SELECT CAST(12 AS SIGNED), CAST('1234' AS SIGNED),
         CAST(NULL AS SIGNED), CAST(2.55 AS SIGNED)";
     let parsed = parse_query(sql);
     let context = BindingContext::default();
@@ -1463,7 +1452,7 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
         .unwrap();
     let expected = [
         (::types::IntegerWidth::I64, 2, false),
-        (::types::IntegerWidth::U64, 4, false),
+        (::types::IntegerWidth::I64, 4, false),
         (::types::IntegerWidth::I64, 0, true),
         (::types::IntegerWidth::I64, 5, false),
     ];
@@ -1520,7 +1509,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     ));
     assert!(matches!(
         window.return_type.as_ref(),
-        Some(result) if result.integer_width() == Some(IntegerWidth::U64) && !window.nullable
+        Some(result) if result.integer_width() == Some(IntegerWidth::I64) && !window.nullable
     ));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
@@ -1786,7 +1775,11 @@ fn multi_delete_uses_the_default_schema_for_physical_names_only() {
     struct MultiSchemaCatalog;
 
     impl CatalogSnapshot for MultiSchemaCatalog {
-        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+        fn resolve_comparison(
+            &self,
+            op: Comparison,
+            _: [::types::postgres::Oid; 2],
+        ) -> error::Result<Comparison> {
             Ok(op)
         }
 
@@ -2442,22 +2435,14 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
 }
 
 #[test]
-fn arithmetic_uses_unsigned_subtraction_mode() {
-    let sql = b"SELECT 1 - 9223372036854775808";
+fn literals_outside_bigint_range_are_numeric() {
+    let sql = b"SELECT 9223372036854775808, 18446744073709551615, 1 - 9223372036854775808";
     let parsed = parse_query(sql);
-    for (mode, expected) in [(false, IntegerWidth::U64), (true, IntegerWidth::I64)] {
-        let query = bind_query(
-            parsed.root(),
-            sql,
-            BindingContext {
-                no_unsigned_subtraction: mode,
-                ..BindingContext::default()
-            },
-            &TestCatalog,
-        )
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-        assert!(query.projection[0].expression.return_type().integer_width() == Some(expected));
+    for field in &query.projection {
+        assert_eq!(field.expression.return_type().oid(), ::types::Oid::NUMERIC);
     }
 }
 
@@ -2641,18 +2626,16 @@ fn checks_group_positions_and_having_visibility() {
 }
 
 #[test]
-fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
-    let unsigned = IntegerWidth::U64;
+fn bitwise_aggregates_reject_unsigned_results_in_groups_and_windows() {
     for sql in [
         &b"SELECT BIT_OR(Id), BIT_AND(Id), BIT_XOR(Id) FROM db.tab"[..],
         &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
     ] {
         let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
-        for output in &query.projection {
-            let column_type = output.expression.return_type();
-            assert!(column_type.integer_width() == Some(unsigned) && output.expression.nullable());
-        }
+        assert!(
+            matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
+            Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED)
+        );
     }
     let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
     let parsed = parse_query(sql);
@@ -2674,7 +2657,6 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
         let column_type = query.projection[0].expression.return_type();
         assert!(
             column_type.is_f64()
-                && !column_type.is_unsigned_float()
                 && query.projection[0].expression.nullable()
         );
     }
@@ -3129,7 +3111,7 @@ fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
         assert_eq!(at(index).return_type(), &LogicalType::NULL);
         assert!(at(index).nullable());
     }
-    assert_eq!(at(2).return_type(), &LogicalType::I64);
+    assert_eq!(at(2).return_type(), &LogicalType::I32);
     assert_eq!(at(3).return_type(), at(4).return_type());
     assert_eq!((at(3).length(), at(4).length()), (3, 1));
 }
@@ -3142,7 +3124,7 @@ fn identical_predicate_types_have_distinct_nullability() {
         .unwrap()
         .unwrap();
     for (field, nullable) in query.projection.iter().zip([true, false, false]) {
-        assert_eq!(field.expression.return_type(), &::types::LogicalType::I32);
+        assert_eq!(field.expression.return_type(), &::types::LogicalType::BOOL);
         assert_eq!(field.expression.nullable(), nullable);
     }
 }
@@ -3269,7 +3251,8 @@ fn encoded_result_widths_use_the_input_declaration() {
     use charset::TextCollation::C;
     for (input, sizes) in [
         ("CAST(id AS CHAR(4))", Some([32, 12, 64])),
-        ("CAST(id AS BINARY(4))", Some([8, 3, 4])),
+        ("CAST(id AS BINARY(4))", None),
+        ("0x01020304", Some([8, 3, 4])),
         ("42", Some([4, 1, 2])),
         ("NULL", None),
         ("?", None),

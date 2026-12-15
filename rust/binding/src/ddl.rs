@@ -18,7 +18,7 @@ use parser::{
     ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
     NodeKind, TypeName,
 };
-use ::types::{declaration::IntegerDeclarationInput, TemporalDeclaration};
+use ::types::{declaration::IntegerDeclarationInput, LogicalType};
 use charset::TextCollation;
 use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
@@ -216,21 +216,6 @@ fn bind_column_definitions<'a>(
             .integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
-        let temporal = match parser::temporal_declaration(&syntax)
-            .map_err(|_| ColumnError::Unsupported)?
-        {
-            Some(TemporalDeclaration::Timestamp(digits)) => Some((ColumnKind::Timestamp, digits)),
-            Some(TemporalDeclaration::DateTime(digits)) => {
-                Some((ColumnKind::MysqlDateTime, digits))
-            }
-            _ => None,
-        }
-        .map(|(kind, digits)| {
-            let precision = ::types::LogicalType::check_fractional_seconds(digits)
-                .ok_or(ColumnError::Unsupported)?;
-            Ok((kind, precision))
-        })
-        .transpose()?;
         // Validate every clause, including a type modifier followed by a
         // separate column attribute. A later C must not mask an old name.
         let mut declared = syntax.has_collation;
@@ -245,34 +230,29 @@ fn bind_column_definitions<'a>(
             ).ok_or(ColumnError::Unsupported)?;
             declared = true;
         }
-        if (integer.is_some() || temporal.is_some()) && (syntax.has_charset || declared) {
+        if integer.is_some() && (syntax.has_charset || declared) {
             return Err(ColumnError::Unsupported);
         }
         // BINARY on a text declaration requests byte ordering, already provided by C.
         let binary = !syntax.has_charset && !syntax.binary && !declared;
         let lob = allow_lobs.then(|| lob_kind(&syntax, text, binary)).flatten();
-        let (kind, size) = match (integer, temporal, lob) {
-            (Some(_), _, _) if syntax.name == TypeName::Boolean => (ColumnKind::Boolean, 1),
-            (Some(integer), _, _) => {
-                let width = integer.integer_type;
-                if !width.is_signed_integer() {
-                    return Err(ColumnError::Unsupported);
-                }
-                let kind = ColumnKind::Signed(width);
-                let size =
-                    catalog_types::integer_display_precision(integer.integer_type) as u32;
-                (
-                    kind,
-                    integer
-                        .declared_display_width
-                        .map_or(size, |width| width as u32),
-                )
+        let (kind, size) = match (integer, lob) {
+            (Some(integer), _) => {
+                let ty = syntax
+                    .integer_logical_type()
+                    .ok_or(ColumnError::Unsupported)?;
+                let kind = if ty == LogicalType::BOOL {
+                    ColumnKind::Boolean
+                } else {
+                    ColumnKind::Signed(integer.integer_type)
+                };
+                let size = integer.declared_display_width.unwrap_or_else(||
+                    catalog_types::integer_display_precision(integer.integer_type)
+                );
+                (kind, size as u32)
             }
-            (None, Some((kind, precision)), _) => {
-                (kind, 19 + u32::from(precision) + u32::from(precision > 0))
-            }
-            (None, None, Some(lob)) => lob,
-            (None, None, None) => {
+            (None, Some(lob)) => lob,
+            (None, None) => {
                 if !syntax.has_length
                     || syntax.argument_count != 1
                     || syntax.length == 0
@@ -345,9 +325,6 @@ fn bind_column_definitions<'a>(
                 _ => return Err(ColumnError::Unsupported),
             }
         }
-        if kind == ColumnKind::Timestamp && !allow_null {
-            return Err(ColumnError::Unsupported);
-        }
         explicit_nullable.push(allow_null);
         let mut definition = ColumnDefinition::for_create(
             FIRST_USER_COLUMN_ID + columns.len() as i64,
@@ -363,10 +340,6 @@ fn bind_column_definitions<'a>(
             definition.logical_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
         }
         definition.storage.autoincrement = autoincrement;
-        if let Some((_, precision)) = temporal {
-            definition.storage.scale = i16::from(precision);
-            definition.storage.precision = 19 + i16::from(precision);
-        }
         if let Some(bytes) = default.flatten() {
             definition.storage.has_current_default = true;
             definition.storage.has_original_default = true;
@@ -532,7 +505,7 @@ mod tests {
 
     #[test]
     fn create_binds_integer_defaults_as_catalog_bytes() {
-        let sql = b"CREATE TABLE sbtest1 (id INTEGER NOT NULL, k INTEGER DEFAULT '0' NOT NULL, n TINYINT DEFAULT -128, PRIMARY KEY (id))";
+        let sql = b"CREATE TABLE sbtest1 (id INTEGER NOT NULL, k INTEGER DEFAULT '0' NOT NULL, n SMALLINT DEFAULT -128, PRIMARY KEY (id))";
         let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
         let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
@@ -542,6 +515,72 @@ mod tests {
             assert!(column.storage.has_current_default);
             assert_eq!(column.storage.original_default, expected);
             assert_eq!(column.storage.current_default, expected);
+        }
+    }
+
+    #[test]
+    fn integer_columns_require_matching_catalog_types() {
+        use ::types::Oid;
+        for (name, oid) in [
+            ("SMALLINT", Oid::INT2),
+            ("INT", Oid::INT4),
+            ("BIGINT", Oid::INT8),
+            ("BOOLEAN", Oid::BOOL),
+        ] {
+            let sql = format!("CREATE TABLE t (id {name} PRIMARY KEY)");
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode::default(),
+                ParseMode::Sql,
+                StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .unwrap();
+            let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
+            assert_eq!(
+                columns[0].logical_type.as_ref().unwrap().oid(),
+                oid,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_column_types_never_acquire_a_substitute_oid() {
+        for name in [
+            "TINYINT",
+            "MEDIUMINT",
+            "SMALLINT UNSIGNED",
+            "BIGINT UNSIGNED",
+            "INT ZEROFILL",
+            "TIMESTAMP",
+            "TIMESTAMP(3)",
+            "DATETIME(6)",
+            "DATE",
+            "TIME",
+            "YEAR",
+            "JSON",
+            "BINARY(8)",
+            "BIT(7)",
+            "ENUM('yes','no')",
+            "SET('yes','no')",
+        ] {
+            let sql = format!("CREATE TABLE t (id INT PRIMARY KEY, x {name})");
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode::default(),
+                ParseMode::Sql,
+                StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .unwrap_or_else(|_| panic!("{sql}"));
+            let result =
+                bind_columns_with_lobs(parsed.root().create_table().unwrap().elements, true);
+            assert!(matches!(result, Err(ColumnError::Unsupported)), "{name}");
         }
     }
 

@@ -24,7 +24,7 @@ use crate::{
     BindingCatalog, Query, SetOperation, Column, Expr, TargetEntry,
     OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
-    output::{bind_target, variable_projection_type},
+    output::bind_target,
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
@@ -168,7 +168,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             // File destination validation can precede diagnostics in the outer query.
             frame.deferred_child_checks.set(true);
         }
-        if has_variable_projection_casts(&query)
+        if projects_into_variables(&query)
             && query
                 .projection
                 .iter()
@@ -189,7 +189,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     Ok(Some(definitions))
 }
 
-fn has_variable_projection_casts(query: &Query<'_>) -> bool {
+fn projects_into_variables(query: &Query<'_>) -> bool {
     matches!(query.output_target, Some(OutputTarget::Variables(_)))
         && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
 }
@@ -220,7 +220,6 @@ fn table_columns(
     });
     let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    let casts_into_variables = has_variable_projection_casts(query);
     for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
@@ -228,12 +227,9 @@ fn table_columns(
         if aliases.is_empty() && !implicit_names.insert(name) {
             return Err(crate::diagnostic::duplicate_column(name));
         }
-        let Some(mut column) = query_output_column(output, index, name, rollup) else {
+        let Some(column) = query_output_column(output, index, name, rollup) else {
             return Ok(None);
         };
-        if casts_into_variables {
-            column.column_type = variable_projection_type(column.column_type, context.connection_collation);
-        }
         columns.push(column);
     }
     Ok(Some(columns))

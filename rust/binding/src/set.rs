@@ -330,8 +330,7 @@ fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)
     }
     // Preserve the original operand for ordering inside its branch.
     let declaration = expression.operand_type()?;
-    let result = crate::types::label_string(declaration).unwrap_or_else(|| declaration.clone());
-    Some(Some((result, expression.width())))
+    Some(Some((declaration.clone(), expression.width())))
 }
 
 /// Widen a compatible string bound without changing the collation or the
@@ -339,7 +338,6 @@ fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)
 pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
     if ((left.is_char() && right.is_char())
         || (left.is_varchar() && right.is_varchar())
-        || (left.is_fixed_binary() && right.is_fixed_binary())
         || (left.is_varbinary() && right.is_varbinary()))
         && left.collation() == right.collation()
         && (right.max_chars() > left.max_chars() || right.binary_width() > left.binary_width())
@@ -352,14 +350,6 @@ pub(crate) fn merge_types(
     left: Option<(LogicalType, ColumnWidth)>,
     right: Option<(LogicalType, ColumnWidth)>,
 ) -> Option<Option<(LogicalType, ColumnWidth)>> {
-    if left
-        .iter()
-        .chain(&right)
-        .any(|(declaration, _)| declaration.is_enum_or_set())
-    {
-        // The caller decides whether to project ENUM and SET as label strings.
-        return None;
-    }
     let ((left, left_width), (right, right_width)) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some((mut declaration, width)), None) | (None, Some((mut declaration, width))) => {
@@ -372,11 +362,15 @@ pub(crate) fn merge_types(
         let width = left_width.widest(right_width, &left);
         return Some(Some((left, width)));
     }
-    if let (Some(a), Some(b)) = (left.integer_width(), right.integer_width()) {
+    if left.is_integer() && right.is_integer() {
         let precision = numeric_accuracy(&left, left_width)
             .0
             .max(numeric_accuracy(&right, right_width).0);
-        let merged = crate::types::number(merge_integers(a, b), precision, 0)?;
+        let merged = if left == LogicalType::I64 || right == LogicalType::I64 {
+            LogicalType::I64
+        } else {
+            LogicalType::I32
+        };
         return Some(Some((
             merged,
             ColumnWidth::declared(precision, precision.into()),
@@ -426,37 +420,7 @@ pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) ->
 }
 
 pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
-    use ::types::IntegerWidth::*;
-    match declaration.integer_width() {
-        Some(I8 | I16 | I24) => *declaration = LogicalType::I32,
-        Some(U8 | U16 | U24) => *declaration = LogicalType::U32,
-        _ => {}
-    }
-}
-
-fn merge_integers(left: ::types::IntegerWidth, right: ::types::IntegerWidth) -> LogicalType {
-    use ::types::IntegerWidth::*;
-    if left == right {
-        return LogicalType::integer(left);
-    }
-    let has = |id| left == id || right == id;
-    if left.is_signed_integer() && right.is_signed_integer() {
-        if has(I64) {
-            LogicalType::I64
-        } else {
-            LogicalType::I32
-        }
-    } else if left.is_unsigned_integer() && right.is_unsigned_integer() {
-        if has(U64) {
-            LogicalType::U64
-        } else {
-            LogicalType::U32
-        }
-    } else if has(U64) {
-        LogicalType::NUMERIC
-    } else if has(I64) || has(U32) {
-        LogicalType::I64
-    } else {
-        LogicalType::I32
+    if *declaration == LogicalType::I16 {
+        *declaration = LogicalType::I32;
     }
 }

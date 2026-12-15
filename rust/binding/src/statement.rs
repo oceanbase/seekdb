@@ -38,5 +38,3 @@ pub use query::{Query, ValuesColumn, RangeTableEntry, RelationRef};
 pub use query::TargetEntry;
 
 pub use query::ConcatSyntax;
-
-pub use query::BitwiseOperator;

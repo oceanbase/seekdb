@@ -18,7 +18,7 @@ use parser::{
     file_option, load_format_option,
 };
 
-use crate::{types::ColumnDesc, BindingContext};
+use crate::BindingContext;
 
 pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Option<error::Error> {
     if nested {
@@ -31,17 +31,6 @@ pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Optio
 }
 
 pub use query::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
-
-pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: charset::TextCollation) -> ColumnDesc {
-    if !column_type.logical_type.is_temporal() {
-        return column_type;
-    }
-    // Match the implicit temporal cast applied while materializing INTO.
-    column_type.logical_type =
-        crate::types::string(crate::types::StringShape::Varying, 64, Some(collation))
-            .expect("validated connection collation");
-    column_type
-}
 
 pub(crate) fn bind_target<'sql>(
     syntax: &'sql Node,

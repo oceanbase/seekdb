@@ -28,12 +28,6 @@ pub use query::LogicalOperator;
 
 pub use query::Predicate;
 
-// Temporal operands have a native comparison but no pg_type entry yet.
-// Passing them through overload resolution would coerce unknowns to text.
-fn temporal(expr: &Expr) -> bool {
-    expr.try_return_type().is_some_and(types::LogicalType::is_temporal)
-}
-
 pub(crate) fn comparison(operator: BinaryOperator) -> Option<Comparison> {
     Some(match operator {
         BinaryOperator::Equal => Comparison::Eq,
@@ -339,8 +333,7 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let (operator, comparison_type) = match parameters.builtins() {
-                    Some(catalog) if !row_comparison && *operator != Comparison::NullSafeEq
-                        && !temporal(&left) && !temporal(&right) => {
+                    Some(catalog) if !row_comparison && *operator != Comparison::NullSafeEq => {
                         let op = crate::overload::comparison(catalog, *operator, &mut left, &mut right)?;
                         (op, crate::type_rules::comparison_type(&left, &right))
                     }
@@ -375,7 +368,7 @@ impl<'sql> PredicateInput<'sql> {
                     values.push(value);
                 }
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
-                let catalog = parameters.builtins().filter(|_| !temporal(&subject) && !values.iter().any(temporal));
+                let catalog = parameters.builtins();
                 let operator = if let Some(catalog) = catalog {
                     let op = if *negated { Comparison::Ne } else { Comparison::Eq };
                     if let [item] = values.as_mut_slice() {
@@ -411,7 +404,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Between([subject, lower, upper], negated) => {
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
                 crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
-                let catalog = parameters.builtins().filter(|_| !temporal(&subject) && !temporal(&lower) && !temporal(&upper));
+                let catalog = parameters.builtins();
                 let (operators, comparison_types) = if let Some(catalog) = catalog {
                     let lo = crate::overload::comparison(catalog, Comparison::Ge, &mut subject, &mut lower)?;
                     let hi = crate::overload::comparison(catalog, Comparison::Le, &mut subject, &mut upper)?;

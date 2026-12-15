@@ -111,7 +111,6 @@ impl BindArithmetic for Arithmetic {
 #[derive(Clone, Copy)]
 struct ExactNumber {
     integer: bool,
-    signed: bool,
     precision: i16,
     scale: i16,
 }
@@ -126,22 +125,15 @@ fn exact_result(
     // PostgreSQL integer division truncates towards zero. Keep the original
     // operator in the bound expression so codegen can apply its zero policy.
     let operator = match operator {
-        Divide if left.integer && right.integer && left.signed && right.signed => IntegerDivide,
+        Divide if left.integer && right.integer => IntegerDivide,
         other => other,
     };
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
-    let signed = match operator {
-        IntegerDivide => left.signed && right.signed,
-        Modulo => left.signed,
-        Subtract if context.no_unsigned_subtraction => true,
-        _ if integer => left.signed && right.signed,
-        _ => left.signed || right.signed,
-    };
-    let scalar = match (integer, signed) {
-        (true, true) => LogicalType::I64,
-        (true, false) => LogicalType::U64,
-        (false, _) => LogicalType::NUMERIC,
+    let scalar = if integer {
+        LogicalType::I64
+    } else {
+        LogicalType::NUMERIC
     };
     let scale = match operator {
         IntegerDivide => 0,
@@ -190,17 +182,12 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = operand_type
-            .integer_width()
-            .map(|integer_type| integer_type.is_signed_integer());
-        let exact = integer
-            .or_else(|| operand_type.is_decimal().then_some(true))
-            .map(|signed| ExactNumber {
-                integer: integer.is_some(),
-                signed,
-                precision: expression.precision(),
-                scale: operand_type.scale(),
-            });
+        let integer = operand_type.is_integer();
+        let exact = (integer || operand_type.is_decimal()).then(|| ExactNumber {
+            integer,
+            precision: expression.precision(),
+            scale: operand_type.scale(),
+        });
         let floating = operand_type.is_floating();
         if exact.is_some()
             || floating

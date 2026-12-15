@@ -14,7 +14,7 @@
 
 use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
-use ::types::cast::{CastSyntax, StringCastKind, TemporalCastKind};
+use ::types::cast::{CastSyntax, StringCastKind};
 use parser::{Node, NodeKind};
 
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {
@@ -38,8 +38,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         };
         let Some(target) = declaration.bind() else { return Some(Err(Error::InvalidExpression)) };
         let operation = match target {
-            CastSyntax::Integer(id) if id.is_signed_integer() => Op::CastSigned,
-            CastSyntax::Integer(_) => Op::CastUnsigned,
+            CastSyntax::Integer(_) => Op::CastSigned,
             CastSyntax::Decimal {
                 precision, scale, ..
             } => {
@@ -57,16 +56,6 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 cast.scale = -1;
                 Op::CastDouble
             }
-            CastSyntax::Json => Op::CastJson,
-            CastSyntax::Temporal { kind, scale } => {
-                cast.scale = scale;
-                match kind {
-                    TemporalCastKind::Date => Op::CastDate,
-                    TemporalCastKind::Time => Op::CastTime,
-                    TemporalCastKind::DateTime => Op::CastDateTime,
-                    TemporalCastKind::Year => Op::CastYear,
-                }
-            }
             CastSyntax::String { length, kind } => {
                 cast.length = length;
                 charset = match std::str::from_utf8(encoding) {
@@ -75,7 +64,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 };
                 match kind {
                     StringCastKind::Char => Op::CastChar,
-                    StringCastKind::Binary => Op::CastBinary,
+                    StringCastKind::Binary => return Some(Err(Error::InvalidExpression)),
                     StringCastKind::BinaryOperator => Op::CastVarBinary,
                 }
             }

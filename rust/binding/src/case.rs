@@ -148,7 +148,7 @@ impl<'sql> CaseInput<'sql> {
         }
         let values = bound.arms.iter().map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
-        let Some(result) = result_type(values, context.connection_collation) else {
+        let Some(result) = result_type(values) else {
             return Ok(None);
         };
         if let Some((declaration, width, nullable)) = result {
@@ -169,13 +169,7 @@ impl<'sql> CaseInput<'sql> {
 
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a Expr> + Clone,
-    connection_collation: charset::TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
-    if let Some((declaration, nullable)) =
-        crate::scalar::conditional_label_type(values.clone(), connection_collation)
-    {
-        return Some(Some((declaration, ColumnWidth::Default, nullable)));
-    }
     let mut merged: Option<(LogicalType, ColumnWidth)> = None;
     let mut nullable = false;
     let mut integral = 0;

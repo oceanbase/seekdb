@@ -41,9 +41,18 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     let mut cells = Vec::new();
     for syntax in rows {
         for (index, cell) in row_elements(syntax).iter().enumerate() {
-            let Some(input @ (OperandInput::Constant(Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Null)
-                              | OperandInput::Parameter(_)))
-                = OperandInput::read(cell, context) else { return Ok(None) };
+            let input = match OperandInput::read(cell, context) {
+                Some(
+                    value @ (OperandInput::Constant(
+                        Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Null,
+                    )
+                    | OperandInput::Parameter(_)),
+                ) => value,
+                Some(
+                    value @ OperandInput::Constant(Expr::UnsignedInteger { .. } | Expr::Boolean(_)),
+                ) if context.catalog_types => value,
+                _ => return Ok(None),
+            };
             let Some(value) = input.bind(&scope, context, ColumnScope::From, catalog)? else { return Ok(None) };
             if context.catalog_types {
                 cells.push(value);
@@ -61,14 +70,25 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                     return Ok(None);
                 }
                 if let Some(output) = &mut column_types[index] {
-                    if !query::same_comparison_type(&output.column_type.logical_type, declaration)
-                        || output.column_type.nullable != value.nullable()
-                        || output.column_type.logical_type.collation() != declaration.collation()
+                    let current = &mut output.column_type.logical_type;
+                    if output.column_type.nullable != value.nullable()
+                        || current.collation() != declaration.collation()
                     {
                         return Ok(None);
                     }
-                    output.width = output.width.widest(value.width(), declaration);
-                    crate::set::widen_string(&mut output.column_type.logical_type, declaration);
+                    if !query::same_comparison_type(current, declaration) {
+                        if !current.is_signed_integer() || !declaration.is_signed_integer() {
+                            return Ok(None);
+                        }
+                        let Some(merged) = query::common_result_type(Some(current.clone()), Some(declaration.clone()))
+                        else { return Ok(None) };
+                        if merged != *current {
+                            output.type_cell = cells.len();
+                            *current = merged;
+                        }
+                    }
+                    output.width = output.width.widest(value.width(), current);
+                    crate::set::widen_string(current, declaration);
                 } else {
                     column_types[index] = Some(ValuesColumn {
                         type_cell: cells.len(),
@@ -104,7 +124,15 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             column.column_type.nullable |= nullable;
             if rows.len() > 1 && column.column_type.logical_type.is_integer() {
                 let declaration = &column.column_type.logical_type;
-                let precision = crate::set::numeric_accuracy(declaration, column.width).0;
+                // Literal VALUES rows without catalog inference use a full
+                // signed display width independently of the chosen SQL type.
+                let precision = if !context.catalog_types
+                    && matches!(cells[column.type_cell], Expr::SignedInteger { .. })
+                {
+                    crate::types::integer_display_precision(::types::IntegerWidth::I64)
+                } else {
+                    crate::set::numeric_accuracy(declaration, column.width).0
+                };
                 column.width =
                     catalog_types::ColumnWidth::declared(precision, column.width.length(declaration));
             }

@@ -16,7 +16,7 @@ use super::*;
 use crate::catalog::Builtins;
 use ::types::postgres::{
     routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
-    Builtin, Oid,
+    Oid,
 };
 use ::types::LogicalType;
 use std::cell::OnceCell;
@@ -42,7 +42,7 @@ impl CatalogSnapshot for Catalog {
         Some(self)
     }
 
-    fn resolve_comparison(&self, op: Comparison, _: [Builtin; 2]) -> error::Result<Comparison> {
+    fn resolve_comparison(&self, op: Comparison, _: [Oid; 2]) -> error::Result<Comparison> {
         Ok(op)
     }
 
@@ -74,7 +74,7 @@ impl Builtins for Catalog {
         if name == "order_state" {
             return Ok(Some(Oid(13070)));
         }
-        Ok(self.lookup_type(name)?.map(Builtin::oid))
+        self.lookup_type(name)
     }
 
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
@@ -89,27 +89,39 @@ impl Builtins for Catalog {
         Ok(Vec::new())
     }
 
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>> {
-        Ok(Builtin::ALL.iter().copied().find(|ty| ty.name() == name))
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
+        Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
     }
 
-    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
             .map(|c| c.context))
     }
 
-    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)> {
+    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
         Ok((ty.category().as_bytes()[0], ty.preferred()))
     }
 
-    fn candidates(
-        &self,
-        name: CallName<'_>,
-        args: &[Option<Builtin>],
-    ) -> error::Result<Vec<Routine>> {
+    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(match name {
+            CallName::Function("invalid_arg") => vec![Routine {
+                args: &[Oid(13070)],
+                ..FUNCTIONS
+                    .iter()
+                    .find(|p| p.name == "int4")
+                    .copied()
+                    .unwrap()
+            }],
+            CallName::Function("invalid_result") => vec![Routine {
+                result: Oid(13070),
+                ..FUNCTIONS
+                    .iter()
+                    .find(|p| p.name == "int4")
+                    .copied()
+                    .unwrap()
+            }],
             CallName::Function(name) => FUNCTIONS
                 .iter()
                 .copied()
@@ -163,7 +175,7 @@ fn a_shared_numeric_parameter_has_independent_cast_modifiers() {
     assert_eq!(result[0].typmod(), 589_830);
     assert_eq!(result[1], LogicalType::numeric(10, 3).unwrap());
     assert_eq!(result[2], result[0]);
-    assert_eq!(result[3], Builtin::Numeric.logical_type());
+    assert_eq!(result[3], Oid::NUMERIC.logical_type());
 }
 
 #[test]
@@ -189,7 +201,7 @@ fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
     )
     .unwrap();
     assert_eq!(result.len(), 4);
-    assert_eq!(result[0], Builtin::Varchar.declared(20).unwrap());
+    assert_eq!(result[0], Oid::VARCHAR.declared(20).unwrap());
     assert_eq!(result[0].collation_oid(), Oid::DEFAULT_COLLATION);
     let row = &result[1];
     assert_eq!(row.oid(), Oid::RECORD);
@@ -201,7 +213,7 @@ fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
         (Oid(1043), 24, Oid(950))
     );
     assert_eq!(row.bind_field("f3").unwrap().1.fields().unwrap().len(), 2);
-    assert_eq!(result[2], Builtin::Numeric.logical_type());
+    assert_eq!(result[2], Oid::NUMERIC.logical_type());
     assert_eq!(result[3].typmod(), 655_366);
 }
 
@@ -218,7 +230,7 @@ fn subquery_and_union_preserve_only_shared_modifiers() {
     );
     assert_eq!(
         declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(10,2)").unwrap(),
-        [Builtin::Numeric.logical_type()]
+        [Oid::NUMERIC.logical_type()]
     );
 }
 
@@ -255,6 +267,11 @@ fn unknown_names_and_unsupported_implementations_have_distinct_errors() {
             SqlState::FEATURE_NOT_SUPPORTED,
         ),
         ("SELECT 'queued'::missing_state", SqlState::UNDEFINED_OBJECT),
+        ("SELECT invalid_arg('a')", SqlState::FEATURE_NOT_SUPPORTED),
+        (
+            "SELECT invalid_result('a')",
+            SqlState::FEATURE_NOT_SUPPORTED,
+        ),
         ("SELECT 1::varchar(0)", SqlState::INVALID_PARAMETER_VALUE),
     ] {
         assert_eq!(
@@ -276,7 +293,7 @@ fn common_length_survives_collation_selection_and_nullif_uses_the_operator_type(
         (result[0].typmod(), result[0].collation_oid()),
         (24, Oid::C_COLLATION)
     );
-    assert_eq!(result[1], Builtin::Text.logical_type());
+    assert_eq!(result[1], Oid::TEXT.logical_type());
 }
 
 #[test]
@@ -285,7 +302,7 @@ fn union_of_collated_literals_retains_the_shared_varchar_length() {
         declarations(r#"SELECT 'x'::varchar(20) COLLATE "C" UNION ALL SELECT 'a'::varchar(20)"#)
             .unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0].builtin(), Some(Builtin::Varchar));
+    assert_eq!(result[0].builtin(), Some(Oid::VARCHAR));
     assert_eq!(
         (result[0].typmod(), result[0].collation_oid()),
         (24, Oid::C_COLLATION)
@@ -300,7 +317,27 @@ fn record_fields_keep_unknown_literals_and_distinguish_empty_rows() {
     assert_eq!(columns[1].bind_field("f1").unwrap().1.oid(), Oid(705));
     let fields = columns[2].fields().unwrap();
     assert_eq!(
-        fields.iter().map(|f| f.logical_type.oid()).collect::<Vec<_>>(),
+        fields
+            .iter()
+            .map(|f| f.logical_type.oid())
+            .collect::<Vec<_>>(),
         [Oid(705), Oid(25), Oid(23)]
+    );
+}
+
+#[test]
+fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
+    let types = declarations(
+        "VALUES ROW(1,2147483648,TRUE,18446744073709551615),ROW(9223372036854775807,3,FALSE,1)",
+    )
+    .unwrap();
+    assert_eq!(
+        types,
+        [
+            LogicalType::I64,
+            LogicalType::I64,
+            LogicalType::BOOL,
+            LogicalType::NUMERIC
+        ]
     );
 }

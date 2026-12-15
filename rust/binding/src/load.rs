@@ -14,7 +14,6 @@
 
 use crate::arithmetic::NumericSigns;
 use crate::arithmetic::BindArithmeticOperator;
-use crate::scalar::BindBitwise;
 use crate::case::BindCase;
 use crate::predicate::{comparison, logical_operands, BindPredicate};
 use std::{borrow::Cow, collections::HashSet};
@@ -23,7 +22,7 @@ use parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
     scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
-    Arithmetic, ArithmeticOperator, BitwiseOperator, CaseExpr, CastOutput, CatalogSnapshot,
+    Arithmetic, ArithmeticOperator, CaseExpr, CastOutput, CatalogSnapshot,
     ColumnScope, Comparison, Expr, Namespace, OperandInput, ParameterFacts,
     Predicate, BindingContext,
 };
@@ -206,6 +205,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 nullable: true,
                 precision: -1,
             },
+            ScalarFunction::StringInteger(parser::expression::StringIntegerFunction::FindInSet) => return Ok(None),
             ScalarFunction::StringInteger(function) => Expr::StringInteger {
                 function,
                 name: name.as_bytes().into(),
@@ -386,16 +386,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(operand.map(|value| value.with_numeric_signs(signs.negations)));
     }
-    if let Some(value) = input.bitwise_negation() {
-        return Ok(
-            bind_set_value(value, context, catalog, depth + 1)?.map(|operand| Expr::Bitwise {
-                operator: BitwiseOperator::Not,
-                operands: Box::new([operand]),
-                return_type: None,
-                nullable: true,
-            }),
-        );
-    }
     if let Some((operator, left, right)) = input.binary_expression() {
         if let Some((operator, inputs)) = logical_operands(operator, left, right) {
             let mut operands = Vec::new();
@@ -409,18 +399,15 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }
         enum Operator {
             Arithmetic(ArithmeticOperator),
-            Bitwise(BitwiseOperator),
             Comparison(Comparison),
             Concat,
         }
         let operator = match (
             ArithmeticOperator::from_syntax(operator),
-            BitwiseOperator::from_binary(operator),
             comparison(operator),
         ) {
-            (Some(operator), _, _) => Operator::Arithmetic(operator),
-            (_, Some(operator), _) => Operator::Bitwise(operator),
-            (_, _, Some(operator)) => Operator::Comparison(operator),
+            (Some(operator), _) => Operator::Arithmetic(operator),
+            (_, Some(operator)) => Operator::Comparison(operator),
             _ if operator == parser::BinaryOperator::Concat => Operator::Concat,
             _ => return Ok(None),
         };
@@ -439,12 +426,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 nullable: true,
                 precision: -1,
             })),
-            Operator::Bitwise(operator) => Expr::Bitwise {
-                operator,
-                operands: Box::new([left, right]),
-                return_type: None,
-                nullable: true,
-            },
             Operator::Comparison(operator) => {
                 let operator = crate::comparison::resolve(catalog, operator, &left, &right)?;
                 let comparison_type = crate::type_rules::comparison_type(&left, &right);
@@ -466,7 +447,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         return Ok(Some(value));
     }
     match OperandInput::read(input, context) {
-        Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value
+        Some(value @ OperandInput::Constant(_)) => value
             .bind(
                 &Namespace::from_tables(&[]),
                 context,

@@ -26,7 +26,7 @@ pub use query::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
-    fn check_distinct(self, distinct: bool) -> error::Result<()>;
+    fn check_supported(self, distinct: bool) -> error::Result<()>;
 }
 
 impl BindAggregate for AggregateFunction {
@@ -35,9 +35,11 @@ impl BindAggregate for AggregateFunction {
             | Self::Variance | Self::VarPop | Self::VarSamp)
     }
 
-    fn check_distinct(self, distinct: bool) -> error::Result<()> {
+    fn check_supported(self, distinct: bool) -> error::Result<()> {
         if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(sql_error::syntax())
+        } else if matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor) {
+            Err(sql_error::unsupported())
         } else {
             Ok(())
         }
@@ -126,7 +128,7 @@ impl<'sql> AggregateInput<'sql> {
         if !scope.query_aggregates {
             return Ok(None);
         }
-        self.function.check_distinct(self.distinct)?;
+        self.function.check_supported(self.distinct)?;
         // HAVING aggregate arguments can refer to any input column.
         let argument_scope = if location == ColumnScope::Having {
             ColumnScope::HavingAggregate
@@ -186,29 +188,20 @@ pub(crate) fn result_type(
     context: BindingContext<'_>,
 ) -> Option<(LogicalType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
-    let integer = match function {
-        Count => Some(::types::IntegerWidth::I64),
-        AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => {
-            Some(::types::IntegerWidth::U64)
-        }
-        _ => None,
-    };
-    if let Some(integer) = integer {
-        return Some((LogicalType::integer(integer), ColumnWidth::declared(20, 20)));
+    if function == Count {
+        return Some((LogicalType::I64, ColumnWidth::declared(20, 20)));
     }
     let argument = argument?;
     if context.catalog_types {
-        use ::types::postgres::Builtin;
+        use ::types::postgres::Oid;
         let source = argument.logical_type()?;
         let result = match function {
             Min | Max => source,
             Sum | Avg => match source.builtin()? {
-                Builtin::Int2 | Builtin::Int4 if function == Sum => Builtin::Int8.logical_type(),
-                Builtin::Int2 | Builtin::Int4 | Builtin::Int8 | Builtin::Numeric => {
-                    Builtin::Numeric.logical_type()
-                }
-                Builtin::Float4 if function == Sum => Builtin::Float4.logical_type(),
-                Builtin::Float4 | Builtin::Float8 => Builtin::Float8.logical_type(),
+                Oid::INT2 | Oid::INT4 if function == Sum => LogicalType::I64,
+                Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC => LogicalType::NUMERIC,
+                Oid::FLOAT4 if function == Sum => LogicalType::F32,
+                Oid::FLOAT4 | Oid::FLOAT8 => LogicalType::F64,
                 _ => return None,
             },
             _ => return Some((LogicalType::F64, ColumnWidth::Default)),
@@ -216,37 +209,18 @@ pub(crate) fn result_type(
         return Some((result, ColumnWidth::Default));
     }
     if function.is_statistical() {
-        let scalar = if argument
-            .operand_type()
-            .is_some_and(|input| input.is_f64() && input.is_unsigned_float())
-        {
-            LogicalType::UNSIGNED_F64
-        } else {
-            LogicalType::F64
-        };
-        return Some((crate::types::number(scalar, -1, -1)?, ColumnWidth::Default));
+        return Some((LogicalType::F64, ColumnWidth::Default));
     }
     let declaration = match argument.operand_type() {
         Some(argument_type) => argument_type,
         None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
-            return Some((
-                crate::types::number(
-                    ::types::LogicalType::F64,
-                    -1,
-                    if function == Avg {
-                        context.div_precision_increment
-                    } else {
-                        0
-                    },
-                )?,
-                ColumnWidth::Default,
-            ));
+            return Some((LogicalType::F64, ColumnWidth::Default));
         }
         None => return None,
     };
     match function {
         Min | Max => Some((
-            crate::types::label_string(declaration).unwrap_or_else(|| declaration.clone()),
+            declaration.clone(),
             argument.width(),
         )),
         Sum | Avg => numeric_result(
@@ -266,22 +240,7 @@ fn numeric_result(
     div_precision_increment: i16,
 ) -> Option<(LogicalType, ColumnWidth)> {
     let increment = if average { div_precision_increment } else { 0 };
-    if input.is_floating() {
-        let scale = input.scale().saturating_add(increment);
-        let precision = if average {
-            input_precision.saturating_add(increment)
-        } else {
-            f64::DIGITS as i16 + 2 + scale
-        };
-        if input.scale() < 0 || scale > 30 || precision > 255 {
-            return Some((LogicalType::F64, ColumnWidth::Default));
-        }
-        return Some((
-            crate::types::number(LogicalType::F64, precision, scale)?,
-            ColumnWidth::declared(precision, precision.into()),
-        ));
-    }
-    if input.text_collation().is_some() || input.is_binary_string() || input.is_json() {
+    if input.is_floating() || input.text_collation().is_some() || input.is_binary_string() {
         return Some((LogicalType::F64, ColumnWidth::Default));
     }
     let precision = if average {

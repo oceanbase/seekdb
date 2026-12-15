@@ -86,7 +86,7 @@ impl WindowResultType for WindowFunction {
     ) -> Option<(LogicalType, ColumnWidth)> {
         let logical_type = match self {
             Self::PercentRank | Self::CumeDist => LogicalType::F64,
-            Self::Ntile => LogicalType::I64,
+            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => LogicalType::I64,
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let input = arguments.first()?;
                 return Some((input.operand_type()?.clone(), input.width()));
@@ -94,7 +94,6 @@ impl WindowResultType for WindowFunction {
             Self::Aggregate(function) => {
                 return aggregate::result_type(function, arguments.first(), context);
             }
-            Self::RowNumber | Self::Rank | Self::DenseRank => LogicalType::U64,
         };
         Some((logical_type, ColumnWidth::Default))
     }
@@ -226,7 +225,7 @@ impl<'sql> WindowInput<'sql> {
         }
         let distinct = self.quantifier == AggregateQuantifier::Distinct;
         if let WindowFunction::Aggregate(function) = self.function {
-            function.check_distinct(distinct)?;
+            function.check_supported(distinct)?;
         }
         if distinct
             && matches!(
@@ -294,7 +293,7 @@ impl<'sql> WindowInput<'sql> {
         let result = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
         {
-            let Some(offset_type) = offset_value_type(&arguments, context.connection_collation) else {
+            let Some(offset_type) = offset_value_type(&arguments) else {
                 return Ok(None);
             };
             offset_type
@@ -330,16 +329,10 @@ impl<'sql> WindowInput<'sql> {
 
 fn offset_value_type(
     arguments: &[Expr],
-    connection_collation: charset::TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;
     };
-    if let Some((declaration, _)) =
-        crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
-    {
-        return Some(Some((declaration, ColumnWidth::Default)));
-    }
     let input = |value: &Expr| {
         if crate::set::is_null_output(value) {
             Some(None)

@@ -77,7 +77,7 @@ pub use query::{JsonTableName, JsonTableColumn, BoundJsonTable};
 pub(crate) fn bind_json_table_columns(
     table: &Node,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Vec<JsonTableColumn<'_>> {
+) -> Option<Vec<JsonTableColumn<'_>>> {
     use parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
     use parser::query::identifier_is_quoted;
     use parser::JsonColumnKind;
@@ -88,7 +88,7 @@ pub(crate) fn bind_json_table_columns(
         output: &mut usize,
         layout: &mut Vec<JsonTableColumn<'sql>>,
         names_equal: &impl Fn(&[u8], &[u8]) -> bool,
-    ) {
+    ) -> Option<()> {
         for syntax in nodes {
             let index = layout.len();
             let id = index as i32 + 1;
@@ -112,7 +112,7 @@ pub(crate) fn bind_json_table_columns(
             let (column_type, width) = if kind == JsonColumnKind::Nested {
                 (None, ColumnWidth::Default)
             } else {
-                let (descriptor, width) = json_table_column_type(kind, syntax);
+                let (descriptor, width) = json_table_column_type(kind, syntax)?;
                 (Some(descriptor), width)
             };
             layout.push(JsonTableColumn {
@@ -133,18 +133,25 @@ pub(crate) fn bind_json_table_columns(
                 name_status,
             });
             if kind == JsonColumnKind::Nested {
-                append(json_nested_columns(syntax), id, output, layout, names_equal);
+                append(json_nested_columns(syntax), id, output, layout, names_equal)?;
                 layout[index].end = layout.len();
             } else {
                 *output += 1;
             }
         }
+        Some(())
     }
 
     let mut layout = Vec::new();
     let mut next_output = 0;
-    append(json_table_columns(table), 0, &mut next_output, &mut layout, &names_equal);
-    layout
+    append(
+        json_table_columns(table),
+        0,
+        &mut next_output,
+        &mut layout,
+        &names_equal,
+    )?;
+    Some(layout)
 }
 
 fn coalesced_column_type(
@@ -154,15 +161,6 @@ fn coalesced_column_type(
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();
-    if output.logical_type.is_enum_or_set() || other.logical_type.is_enum_or_set() {
-        let values = [
-            Expr::Column(left.clone()),
-            Expr::Column(right.clone()),
-        ];
-        let (declaration, nullable) =
-            crate::scalar::conditional_label_type(values.iter(), context.connection_collation)?;
-        return Some((ColumnDesc::new(declaration, nullable), ColumnWidth::Default));
-    }
     let width = left.width().widest(right.width(), &output.logical_type);
     if context.catalog_types {
         output.logical_type = query::common_result_type(
@@ -980,7 +978,8 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     check_table_alias(scope, &[], name, context)?;
     let layout = bind_json_table_columns(table.syntax, |left, right| {
         catalog.identifier_names_equal(left, right)
-    });
+    })
+    .ok_or_else(sql_error::unsupported)?;
     let columns = layout
         .iter()
         .filter_map(|column| {
@@ -1007,44 +1006,29 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     }))
 }
 
-fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnDesc, ColumnWidth) {
-    use parser::{JsonColumnKind, TypeName};
-
-    if kind == JsonColumnKind::Ordinality {
-        let precision = crate::types::integer_display_precision(::types::IntegerWidth::I32);
-        return (
-            ColumnDesc::new(::types::LogicalType::I64, true),
-            ColumnWidth::declared(precision, precision.into()),
-        );
-    }
-    let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
-    let width = match syntax.name {
-        TypeName::TinyInteger | TypeName::Boolean => 8,
-        TypeName::SmallInteger => 16,
-        TypeName::MediumInteger => 24,
-        TypeName::Integer => 32,
-        TypeName::BigInteger => 64,
-        _ => {
-            return (
-                ColumnDesc::new(::types::LogicalType::NULL, true),
-                ColumnWidth::Default,
-            )
-        }
-    };
-    let integer =
-        ::types::IntegerWidth::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
-            .expect("SQL integer width");
-    let precision = if syntax.name == TypeName::Boolean {
-        1
-    } else if syntax.has_length && (1..=255).contains(&syntax.length) {
-        syntax.length as i16
+fn json_table_column_type(
+    kind: parser::JsonColumnKind,
+    node: &Node,
+) -> Option<(ColumnDesc, ColumnWidth)> {
+    use ::types::{IntegerWidth, LogicalType};
+    let (logical_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
+        (
+            LogicalType::I64,
+            crate::types::integer_display_precision(IntegerWidth::I32),
+        )
     } else {
-        crate::types::integer_display_precision(integer)
+        let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
+        let integer = syntax.integer_declaration().ok()??.bind().ok()?;
+        let logical_type = syntax.integer_logical_type()?;
+        let precision = integer
+            .declared_display_width
+            .unwrap_or_else(|| crate::types::integer_display_precision(integer.integer_type));
+        (logical_type, precision)
     };
-    (
-        ColumnDesc::new(::types::LogicalType::integer(integer), true),
+    Some((
+        ColumnDesc::new(logical_type, true),
         ColumnWidth::declared(precision, precision.into()),
-    )
+    ))
 }
 
 pub(crate) enum OutputNames<'a> {

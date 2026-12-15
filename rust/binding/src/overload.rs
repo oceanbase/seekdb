@@ -21,9 +21,9 @@ use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
 use ::types::{ColumnDesc, LogicalType};
 use ::types::postgres::routines::{CallName, Coercion, Implementation, Routine};
-use ::types::postgres::{Builtin, Oid};
+use ::types::postgres::Oid;
 
-fn input(expr: &Expr) -> error::Result<Option<Builtin>> {
+fn input(expr: &Expr) -> error::Result<Option<Oid>> {
     if matches!(expr, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
         return Ok(None);
     }
@@ -35,8 +35,8 @@ fn input(expr: &Expr) -> error::Result<Option<Builtin>> {
 
 fn allowed(
     catalog: &dyn Builtins,
-    from: Builtin,
-    to: Builtin,
+    from: Oid,
+    to: Oid,
     context: Coercion,
 ) -> error::Result<bool> {
     if from == to
@@ -57,7 +57,7 @@ fn allowed(
 fn select(
     catalog: &dyn Builtins,
     name: CallName<'_>,
-    inputs: &[Option<Builtin>],
+    inputs: &[Option<Oid>],
     candidates: Vec<Routine>,
 ) -> error::Result<Routine> {
     // The numeric subset alone cannot disambiguate two unknown operands.
@@ -69,10 +69,16 @@ fn select(
     let mut best = (0, 0);
     let mut matches = Vec::new();
     'candidate: for proc in candidates {
+        if proc.args.len() != inputs.len()
+            || !proc.result.is_builtin()
+            || proc.args.iter().any(|arg| !arg.is_builtin())
+        {
+            return Err(sql_error::unsupported());
+        }
         let mut score = (0, 0);
         for (&source, &target) in inputs.iter().zip(proc.args) {
             let Some(source) = source else { continue };
-            if target == Builtin::Any {
+            if target == Oid::ANY {
                 continue;
             }
             if source == target {
@@ -139,7 +145,7 @@ fn select(
     };
     let types = inputs
         .iter()
-        .map(|t| t.map_or("unknown", Builtin::name))
+        .map(|t| t.map_or("unknown", Oid::name))
         .collect::<Vec<_>>()
         .join(", ");
     let (state, reason) = if matches.is_empty() {
@@ -176,7 +182,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
     };
     let oid = catalog.collation_oid(name)?.ok_or_else(sql_error::unsupported)?;
     if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
-        value = coerce(catalog, value, &Builtin::Text.logical_type(), Coercion::Implicit)?;
+        value = coerce(catalog, value, &LogicalType::TEXT, Coercion::Implicit)?;
     }
     let target = value.logical_type().and_then(|ty| ty.with_collation_oid(oid))
         .ok_or_else(|| Diagnostic::error(
@@ -250,7 +256,7 @@ pub(crate) fn common<'a>(
             candidate = Some(next);
         }
     }
-    let target = candidate.unwrap_or(Builtin::Text);
+    let target = candidate.unwrap_or(Oid::TEXT);
     let first = values.first().and_then(|v| v.logical_type());
     // Collation is selected independently. Different input collations alone
     // do not discard a common varchar length.
@@ -285,7 +291,7 @@ pub(crate) fn coerce(
     context: Coercion,
 ) -> error::Result<Expr> {
     let to = target.builtin().ok_or_else(sql_error::unsupported)?;
-    if matches!(to, Builtin::Regtype | Builtin::Regproc) {
+    if matches!(to, Oid::REGTYPE | Oid::REGPROC) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             let number = Expr::SignedInteger {
                 value: oid.into(),
@@ -351,7 +357,7 @@ pub(crate) fn explicit(
             format!("type \"{name}\" does not exist"),
         )
     })?;
-    let builtin = Builtin::from_oid(oid).ok_or_else(sql_error::unsupported)?;
+    let builtin = oid.as_builtin().ok_or_else(sql_error::unsupported)?;
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
     }
@@ -366,12 +372,12 @@ pub(crate) fn explicit(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let target = match (builtin, sizes.as_slice()) {
-        (Builtin::Bpchar, []) if name == "char" => builtin.declared(1),
+        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
         (_, []) => Some(builtin.logical_type()),
-        (Builtin::Varchar | Builtin::Bpchar, [n]) => {
+        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
             builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
         }
-        (Builtin::Numeric, [p] | [p, _]) => {
+        (Oid::NUMERIC, [p] | [p, _]) => {
             let precision = u16::try_from(*p).map_err(|_| invalid())?;
             let scale = i16::try_from(sizes.get(1).copied().unwrap_or(0)).map_err(|_| invalid())?;
             LogicalType::numeric(precision, scale)
@@ -398,7 +404,6 @@ fn bind_comparison(
     right: &mut Expr,
     predicate: bool,
 ) -> error::Result<::types::postgres::Comparison> {
-    use Builtin::*;
     let signature = [input(left)?, input(right)?];
     let name = CallName::Operator(op.symbol());
     let proc = select(
@@ -410,8 +415,8 @@ fn bind_comparison(
     let Implementation::Compare(operation) = proc.implementation else {
         return Err(sql_error::unsupported());
     };
-    // Native VARCHAR BINARY shares its catalog encoding with VARCHAR.
-    // Direct stored-column comparisons preserve the original bytes.
+    // The catalog represents VARCHAR BINARY as VARCHAR. Keep the original
+    // bytes of direct column operands when comparing them with CHAR.
     let stored = |value: &Expr| matches!(value,
         Expr::Column(query::ColumnRef::Column(var)) if var.catalog_id().is_some()
     );
@@ -419,10 +424,10 @@ fn bind_comparison(
     for ((value, source), &ty) in [left, right].into_iter().zip(signature).zip(proc.args) {
         if predicate {
             match (source, ty) {
-                (Some(Varchar), Bpchar) if stored_pair => continue,
-                (Some(Varchar), Text) | (Some(Regproc), Oid) => continue,
-                (None, Name | Char) if matches!(value, Expr::Literal(_)) => continue,
-                (Some(Int4 | Int8), Oid)
+                (Some(Oid::VARCHAR), Oid::BPCHAR) if stored_pair => continue,
+                (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => continue,
+                (None, Oid::NAME | Oid::CHAR) if matches!(value, Expr::Literal(_)) => continue,
+                (Some(Oid::INT4 | Oid::INT8), Oid::OID)
                     if matches!(value, Expr::SignedInteger { value, .. }
                     if u32::try_from(*value).is_ok()) =>
                 {
@@ -483,9 +488,10 @@ fn bind(
     let candidates = catalog.candidates(name, &inputs)?;
     // Exact pg_proc signatures precede the type-name form of a cast.
     if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
-        let exact = candidates.iter().any(|p| Some(p.args[0]) == *input);
+        let exact = candidates.iter().any(|p| p.args.first().copied() == *input);
         if !exact {
             if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
+                let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
                 let target = result_collation(ty.logical_type(), values.iter())?;
                 return coerce(
                     catalog,
@@ -502,15 +508,15 @@ fn bind(
             Some(schema) => Expr::Literal(Box::new(query::Literal {
                 bytes: schema.as_bytes().into(),
                 form: LiteralForm::Text,
-                return_type: Builtin::Text.logical_type(),
+                return_type: LogicalType::TEXT,
             })),
             None => Expr::Null,
         };
         return Ok(call(Function::SessionSchema, vec![value], proc.result.logical_type()));
     }
     if proc.implementation == Implementation::TypeOf {
-        let source = inputs[0].unwrap_or(Builtin::Unknown);
-        if source == Builtin::Unknown && matches!(values[0], Expr::Parameter(_)) {
+        let source = inputs[0].unwrap_or(Oid::UNKNOWN);
+        if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
             return Err(Diagnostic::error(
                 SqlState::INDETERMINATE_DATATYPE,
                 "could not determine data type of parameter",
@@ -518,7 +524,7 @@ fn bind(
             .into());
         }
         return Ok(call(
-            Function::TypeOf(source.oid()),
+            Function::TypeOf(source),
             values,
             proc.result.logical_type(),
         ));

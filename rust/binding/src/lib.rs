@@ -44,7 +44,6 @@ mod schema_expression;
 mod set;
 mod sources;
 mod tail;
-mod temporal;
 mod type_rules;
 pub mod types;
 mod update;
@@ -68,9 +67,6 @@ pub use delete::BoundDelete;
 pub use cte::{CommonTableExpr, CommonTableRef};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
-pub use temporal::{
-    BoundTemporalLiteral, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
-};
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{decimal_calculation, Arithmetic, ArithmeticOperator};
@@ -99,7 +95,7 @@ pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use statement::BoundStatement;
 pub(crate) use statement::{
-    BitwiseOperator, Query, RangeTableEntry, RelationRef, ValuesColumn,
+    Query, RangeTableEntry, RelationRef, ValuesColumn,
     BoundWriteFrom, ConcatSyntax, TargetEntry, Source, Sources,
 };
 pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
@@ -124,11 +120,9 @@ pub struct BindingContext<'a> {
     catalog_types: bool,
     defer_predicate_rewrite: bool,
     pub sql_auto_is_null: bool,
-    pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub view_definitions: Option<&'a ViewDefinitions>,
     pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
-    pub no_unsigned_subtraction: bool,
     pub no_backslash_escapes: bool,
     pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
@@ -177,7 +171,7 @@ impl<'a> BindingContext<'a> {
     fn projection_type(self, expression: &Expr) -> Option<::types::LogicalType> {
         if self.catalog_types {
             expression.logical_type().or_else(|| {
-                set::is_null_output(expression).then(|| ::types::postgres::Builtin::Text.logical_type())
+                set::is_null_output(expression).then(|| ::types::LogicalType::TEXT)
             })
         } else {
             expression.projection_column().map(|column| column.logical_type)
@@ -196,11 +190,9 @@ impl Default for BindingContext<'_> {
             catalog_types: false,
             defer_predicate_rewrite: false,
             sql_auto_is_null: false,
-            temporal_converter: None,
             view_definitions: None,
             infer_decimal_integer: false,
             min_integer_precision: 0,
-            no_unsigned_subtraction: false,
             no_backslash_escapes: false,
             div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
@@ -342,7 +334,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
             if logical_type.is_none() {
                 // A bare output contributes text at its own use site. A later
                 // cast to another type must report the conflicting inference.
-                let text = ::types::postgres::Builtin::Text.logical_type();
+                let text = ::types::LogicalType::TEXT;
                 if let Some(builtins) = catalog.builtins() {
                     builtins.infer_parameter(*index, &text)?;
                 }
@@ -598,7 +590,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(TargetEntry {
-                    logical_type: Some(::types::postgres::Builtin::Int4.logical_type()),
+                    logical_type: Some(::types::LogicalType::I32),
                     expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,
