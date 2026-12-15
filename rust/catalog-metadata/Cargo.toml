@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
-types = { workspace = true, features = ["logical"] }
+types = { workspace = true }

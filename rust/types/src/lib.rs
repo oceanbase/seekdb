@@ -12,38 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The physical layout is always available. SQL declarations require logical.
-mod physical_type;
-pub use physical_type::PhysicalType;
+//! SQL type declarations and their physical layouts.
 
-#[cfg(feature = "logical")]
 pub mod cast;
-#[cfg(feature = "logical")]
 mod ddl_history;
-#[cfg(feature = "logical")]
 pub mod declaration;
-#[cfg(feature = "logical")]
 pub mod expression;
-#[cfg(feature = "logical")]
-pub mod substring;
-#[cfg(feature = "logical")]
 mod logical_type;
-#[cfg(feature = "logical")]
+mod physical_type;
 pub mod query;
-#[cfg(feature = "logical")]
 mod schema;
-#[cfg(feature = "logical")]
+pub mod substring;
+
 pub use ddl_history::is_table_ddl_operation;
-#[cfg(feature = "logical")]
 pub use declaration::{FloatingDeclarationError, TemporalDeclaration};
-#[cfg(feature = "logical")]
 pub use expression::CollationCoercibility;
-#[cfg(feature = "logical")]
 pub use logical_type::{DecimalDeclarationError, LogicalType, LogicalTypeId};
-#[cfg(feature = "logical")]
+pub use physical_type::PhysicalType;
 pub use schema::{ColumnDesc, RowLayout};
 
-#[cfg(all(test, feature = "logical"))]
+#[cfg(test)]
 mod enum_set_tests {
     use super::*;
     use charset::TextCollation;
@@ -63,7 +51,7 @@ mod enum_set_tests {
     }
 }
 
-#[cfg(all(test, feature = "logical"))]
+#[cfg(test)]
 mod lob_tests {
     use super::*;
     #[test]

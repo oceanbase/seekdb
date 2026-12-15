@@ -88,7 +88,6 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
 
 pub fn check(workspace: &Workspace) {
-    // The workspace can enable logical types through another consumer.
     // Keep storage-row imports limited to the physical representation.
     rule("storage-row imports only the physical layout")
         .modules(any_of(["storage_row::**"]))

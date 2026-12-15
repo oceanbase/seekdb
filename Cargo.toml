@@ -71,8 +71,8 @@ sql-error = { path = "rust/sql-error" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
 transaction = { path = "rust/transaction" }
-types = { path = "rust/types", default-features = false }
-values = { path = "rust/values", default-features = false }
+types = { path = "rust/types" }
+values = { path = "rust/values" }
 variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }
 

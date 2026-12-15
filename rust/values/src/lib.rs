@@ -12,43 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exact decimal arithmetic and, with runtime, SQL scalars, rows and data chunks.
-pub mod decimal;
-pub use decimal::{Decimal, DecimalError};
+//! Exact decimal arithmetic, SQL scalars, rows and data chunks.
 
-#[cfg(feature = "runtime")]
 mod data_chunk;
-#[cfg(feature = "runtime")]
+pub mod decimal;
 mod row;
-#[cfg(feature = "runtime")]
-mod temporal;
-#[cfg(feature = "runtime")]
 mod scalar_value;
-#[cfg(feature = "runtime")]
 mod scalar_value_view;
+mod temporal;
 
-#[cfg(feature = "runtime")]
-pub use data_chunk::arrow;
-#[cfg(feature = "runtime")]
 pub use arrow::field_coercibility;
-#[cfg(feature = "runtime")]
+pub use data_chunk::arrow;
 pub use data_chunk::{
     DataChunk, DataChunkWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
     NumericView, Vector, VectorWriter,
 };
-#[cfg(feature = "runtime")]
+pub use decimal::{Decimal, DecimalError};
 pub use row::{Row, RowAccess, RowView};
-#[cfg(feature = "runtime")]
-pub use temporal::{
-    Temporal, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS,
-    TemporalInputs, TimestampTimeZone,
-};
-#[cfg(feature = "runtime")]
-pub use scalar_value::{BinaryKind, TextKind, ScalarValue};
-#[cfg(feature = "runtime")]
+pub use scalar_value::{BinaryKind, ScalarValue, TextKind};
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
+pub use temporal::{
+    Temporal, TemporalInputs, TimestampTimeZone, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS,
+};
 
-#[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidRow,
@@ -61,7 +47,6 @@ pub enum Error {
     UnexpectedTimeZoneTransition,
 }
 
-#[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OverflowPolicy {
     Clamp,

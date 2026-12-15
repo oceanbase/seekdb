@@ -10,7 +10,7 @@ catalog-metadata = { path = "../../catalog-metadata" }
 cxx = "1"
 json = { path = "../../json" }
 charset = { path = "../../charset" }
-types = { path = "../../types", default-features = false, features = ["logical"] }
-values = { path = "../../values", default-features = false }
+types = { path = "../../types" }
+values = { path = "../../values" }
 table-scan = { path = "../table-scan" }
 transactions = { path = "../transactions" }

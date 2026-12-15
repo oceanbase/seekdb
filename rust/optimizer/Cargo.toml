@@ -8,4 +8,4 @@ publish = false
 sql-error = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
-types = { workspace = true, features = ["logical"] }
+types = { workspace = true }

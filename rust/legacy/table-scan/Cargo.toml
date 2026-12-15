@@ -5,4 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-values = { path = "../../values", default-features = false, features = ["runtime"] }
+values = { path = "../../values" }

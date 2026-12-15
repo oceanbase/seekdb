@@ -13,5 +13,5 @@ executor = { workspace = true }
 optimizer = { workspace = true }
 scalar = { workspace = true }
 charset = { workspace = true }
-types = { workspace = true, features = ["logical"] }
-values = { workspace = true, features = ["runtime"] }
+types = { workspace = true }
+values = { workspace = true }

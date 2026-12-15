@@ -12,4 +12,4 @@ catalog-metadata = { workspace = true }
 json = { workspace = true }
 parser = { workspace = true }
 charset = { workspace = true }
-types = { workspace = true, features = ["logical"] }
+types = { workspace = true }

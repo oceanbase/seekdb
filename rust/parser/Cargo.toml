@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 peg = "=0.8.6"
-types = { workspace = true, features = ["logical"] }
+types = { workspace = true }
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 psm = "=0.1.24"

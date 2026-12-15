@@ -17,8 +17,8 @@ native-catalog = { workspace = true }
 optimizer = { workspace = true }
 parser = { workspace = true }
 charset = { workspace = true }
-types = { workspace = true, features = ["logical"] }
-values = { workspace = true, features = ["runtime"] }
+types = { workspace = true }
+values = { workspace = true }
 rewrite = { workspace = true }
 scalar = { workspace = true }
 sql-error = { workspace = true }

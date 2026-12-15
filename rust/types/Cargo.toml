@@ -5,9 +5,5 @@ edition = "2021"
 publish = false
 description = "Physical layouts and logical SQL declarations"
 
-[features]
-default = ["logical"]
-logical = ["dep:charset"]
-
 [dependencies]
-charset = { workspace = true, optional = true }
+charset = { workspace = true }
