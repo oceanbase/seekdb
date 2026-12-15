@@ -16,12 +16,43 @@
 
 use crate::{FloatingDeclarationError, PhysicalType};
 use charset::{CharacterSet, TextCollation};
+use std::sync::Arc;
+use LogicalTypeId as Id;
 
-/// SQL identity, independent of a plan's type table and of the execution layout.
-/// For example, VARCHAR(10) and VARCHAR(20) have the same id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-#[repr(u8)]
-pub enum LogicalTypeId {
+/// A validated SQL declaration. Only ENUM and SET share an ordered label domain.
+/// All other parameters travel with the value, including lengths and collations.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct LogicalType(TypeRepr);
+
+// Declare each SQL kind once. The public ID omits the private declaration fields.
+macro_rules! define_logical_types {
+    ($(
+        $kind:ident $(($payload:ty))? $({ $($fields:tt)* })?
+    ),+ $(,)?) => {
+        /// SQL kind without declaration parameters. VARCHAR(10) and VARCHAR(20) share an ID.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+        #[repr(u8)]
+        pub enum LogicalTypeId {
+            $($kind,)+
+        }
+
+        #[derive(Clone, Debug, Eq, PartialEq, Hash)]
+        enum TypeRepr {
+            $($kind $(($payload))? $({ $($fields)* })?,)+
+        }
+
+        impl LogicalType {
+            #[inline]
+            pub const fn id(&self) -> LogicalTypeId {
+                match &self.0 {
+                    $(TypeRepr::$kind { .. } => LogicalTypeId::$kind,)+
+                }
+            }
+        }
+    };
+}
+
+define_logical_types! {
     Null,
     I8,
     I16,
@@ -33,39 +64,57 @@ pub enum LogicalTypeId {
     U24,
     U32,
     U64,
-    Bit,
-    Decimal,
-    F32,
-    F64,
-    UnsignedF32,
-    UnsignedF64,
+    Bit { width: u8 },
+    Decimal { precision: u8, scale: u8 },
+    F32(FloatSpec),
+    F64(FloatSpec),
+    UnsignedF32(FloatSpec),
+    UnsignedF64(FloatSpec),
     Date,
-    DateTime,
-    Time,
-    Timestamp,
+    DateTime { precision: u8 },
+    Time { precision: u8 },
+    Timestamp { precision: u8 },
     Year,
-    Char,
-    Varchar,
-    Binary,
-    Varbinary,
-    TinyText,
-    Text,
-    MediumText,
-    LongText,
+    Char { max_chars: u32, collation: TextCollation },
+    Varchar { max_chars: u32, collation: TextCollation },
+    Binary { max_bytes: u32 },
+    Varbinary { max_bytes: u32 },
+    TinyText(TextCollation),
+    Text(TextCollation),
+    MediumText(TextCollation),
+    LongText(TextCollation),
     TinyBlob,
     Blob,
     MediumBlob,
     LongBlob,
     Json,
     Geometry,
-    Enum,
-    Set,
+    Enum(Arc<LabelDomain>),
+    Set(Arc<LabelDomain>),
 }
 
-use std::sync::Arc;
-use LogicalTypeId as Id;
-
 impl LogicalTypeId {
+    /// The physical layout, if the SQL kind alone determines it.
+    /// DECIMAL returns None because its coefficient width depends on precision.
+    #[inline]
+    pub const fn physical_type(self) -> Option<PhysicalType> {
+        use LogicalTypeId::*;
+        Some(match self {
+            Null => PhysicalType::Null,
+            I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
+            U8 | U16 | U24 | U32 | U64 | Bit | Set => PhysicalType::U64,
+            F32 | UnsignedF32 => PhysicalType::F32,
+            F64 | UnsignedF64 => PhysicalType::F64,
+            Decimal => return None,
+            // Native date offsets count days, times and timestamps use microseconds.
+            Date => PhysicalType::I32,
+            DateTime | Time | Timestamp => PhysicalType::I64,
+            Year | Enum => PhysicalType::U16,
+            Char | Varchar | TinyText | Text | MediumText | LongText | Binary | Varbinary
+            | TinyBlob | Blob | MediumBlob | LongBlob | Json | Geometry => PhysicalType::Bytes,
+        })
+    }
+
     pub const fn is_text(self) -> bool {
         matches!(self, Id::Char | Id::Varchar) || self.is_text_lob()
     }
@@ -200,74 +249,6 @@ impl LogicalTypeId {
     }
 }
 
-/// A validated SQL declaration. Only ENUM and SET share an ordered label domain.
-/// All other parameters travel with the value, including lengths and collations.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub struct LogicalType(TypeRepr);
-
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-enum TypeRepr {
-    Null,
-    I8,
-    I16,
-    I24,
-    I32,
-    I64,
-    U8,
-    U16,
-    U24,
-    U32,
-    U64,
-    Bit {
-        width: u8,
-    },
-    Decimal {
-        precision: u8,
-        scale: u8,
-    },
-    F32(FloatSpec),
-    F64(FloatSpec),
-    UnsignedF32(FloatSpec),
-    UnsignedF64(FloatSpec),
-    Date,
-    DateTime {
-        precision: u8,
-    },
-    Time {
-        precision: u8,
-    },
-    Timestamp {
-        precision: u8,
-    },
-    Year,
-    Char {
-        max_chars: u32,
-        collation: TextCollation,
-    },
-    Varchar {
-        max_chars: u32,
-        collation: TextCollation,
-    },
-    Binary {
-        max_bytes: u32,
-    },
-    Varbinary {
-        max_bytes: u32,
-    },
-    TinyText(TextCollation),
-    Text(TextCollation),
-    MediumText(TextCollation),
-    LongText(TextCollation),
-    TinyBlob,
-    Blob,
-    MediumBlob,
-    LongBlob,
-    Json,
-    Geometry,
-    Enum(Arc<LabelDomain>),
-    Set(Arc<LabelDomain>),
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum FloatSpec {
     Unscaled,
@@ -326,50 +307,6 @@ impl LogicalType {
     pub const JSON: Self = Self(TypeRepr::Json);
     pub const GEOMETRY: Self = Self(TypeRepr::Geometry);
 
-    #[inline]
-    pub const fn id(&self) -> LogicalTypeId {
-        match &self.0 {
-            TypeRepr::Null => Id::Null,
-            TypeRepr::I8 => Id::I8,
-            TypeRepr::I16 => Id::I16,
-            TypeRepr::I24 => Id::I24,
-            TypeRepr::I32 => Id::I32,
-            TypeRepr::I64 => Id::I64,
-            TypeRepr::U8 => Id::U8,
-            TypeRepr::U16 => Id::U16,
-            TypeRepr::U24 => Id::U24,
-            TypeRepr::U32 => Id::U32,
-            TypeRepr::U64 => Id::U64,
-            TypeRepr::Bit { .. } => Id::Bit,
-            TypeRepr::Decimal { .. } => Id::Decimal,
-            TypeRepr::F32(..) => Id::F32,
-            TypeRepr::F64(..) => Id::F64,
-            TypeRepr::UnsignedF32(..) => Id::UnsignedF32,
-            TypeRepr::UnsignedF64(..) => Id::UnsignedF64,
-            TypeRepr::Date => Id::Date,
-            TypeRepr::DateTime { .. } => Id::DateTime,
-            TypeRepr::Time { .. } => Id::Time,
-            TypeRepr::Timestamp { .. } => Id::Timestamp,
-            TypeRepr::Year => Id::Year,
-            TypeRepr::Char { .. } => Id::Char,
-            TypeRepr::Varchar { .. } => Id::Varchar,
-            TypeRepr::Binary { .. } => Id::Binary,
-            TypeRepr::Varbinary { .. } => Id::Varbinary,
-            TypeRepr::TinyText(..) => Id::TinyText,
-            TypeRepr::Text(..) => Id::Text,
-            TypeRepr::MediumText(..) => Id::MediumText,
-            TypeRepr::LongText(..) => Id::LongText,
-            TypeRepr::TinyBlob => Id::TinyBlob,
-            TypeRepr::Blob => Id::Blob,
-            TypeRepr::MediumBlob => Id::MediumBlob,
-            TypeRepr::LongBlob => Id::LongBlob,
-            TypeRepr::Json => Id::Json,
-            TypeRepr::Geometry => Id::Geometry,
-            TypeRepr::Enum(..) => Id::Enum,
-            TypeRepr::Set(..) => Id::Set,
-        }
-    }
-
     /// Choose a signed coefficient that holds every value of this declaration.
     const fn decimal_physical_type(precision: u8) -> PhysicalType {
         match precision {
@@ -382,33 +319,12 @@ impl LogicalType {
 
     #[inline]
     pub const fn physical_type(&self) -> PhysicalType {
-        use TypeRepr::*;
         match &self.0 {
-            Null => PhysicalType::Null,
-            I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
-            U8 | U16 | U24 | U32 | U64 | Bit { .. } => PhysicalType::U64,
-            F32(_) | UnsignedF32(_) => PhysicalType::F32,
-            F64(_) | UnsignedF64(_) => PhysicalType::F64,
-            Decimal { precision, .. } => Self::decimal_physical_type(*precision),
-            // Native date offsets count days, times and timestamps use microseconds.
-            Date => PhysicalType::I32,
-            DateTime { .. } | Time { .. } | Timestamp { .. } => PhysicalType::I64,
-            Year | Enum(_) => PhysicalType::U16,
-            Set(_) => PhysicalType::U64,
-            Char { .. }
-            | Varchar { .. }
-            | TinyText(_)
-            | Text(_)
-            | MediumText(_)
-            | LongText(_)
-            | Binary { .. }
-            | Varbinary { .. }
-            | TinyBlob
-            | Blob
-            | MediumBlob
-            | LongBlob
-            | Json
-            | Geometry => PhysicalType::Bytes,
+            TypeRepr::Decimal { precision, .. } => Self::decimal_physical_type(*precision),
+            _ => self
+                .id()
+                .physical_type()
+                .expect("only DECIMAL needs precision"),
         }
     }
 

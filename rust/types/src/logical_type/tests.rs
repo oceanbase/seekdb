@@ -416,6 +416,7 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
     assert_eq!(by_declaration.len(), 38);
     for (declaration, id, physical) in declarations() {
         assert_eq!(declaration.id(), id);
+        assert_eq!(id.physical_type(), (id != Id::Decimal).then_some(physical));
         assert_eq!(declaration.physical_type(), physical);
         assert_eq!(by_declaration.get(&declaration), Some(&id));
         assert_eq!(declaration.text_collation(), id.is_text().then_some(TEXT));

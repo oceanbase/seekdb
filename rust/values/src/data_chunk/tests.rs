@@ -1173,15 +1173,17 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
         .view()
         .matches_declaration(&LogicalType::bit(4).unwrap()));
     check(LogicalType::bit(3).unwrap(), bits);
-    let small = LogicalType::decimal(18, 2).unwrap();
-    let wide = LogicalType::decimal(19, 2).unwrap();
-    let amount = ScalarValue::decimal_with_type(
-        &wide,
-        crate::decimal::Decimal::from_sql_text(b"1.23").unwrap(),
-    )
-    .unwrap();
-    assert!(!amount.view().matches_declaration(&small));
-    check(wide, amount);
+    for precision in [9, 10, 18, 19, 38, 39, 65] {
+        let declaration = LogicalType::decimal(precision, 2).unwrap();
+        let amount = ScalarValue::decimal_with_type(
+            &declaration,
+            crate::decimal::Decimal::from_sql_text(b"1.23").unwrap(),
+        )
+        .unwrap();
+        let other = LogicalType::decimal(precision - 1, 2).unwrap();
+        assert!(!amount.view().matches_declaration(&other));
+        check(declaration, amount);
+    }
     let a = Arc::<[u8]>::from(&b"a"[..]);
     let b = Arc::<[u8]>::from(&b"b"[..]);
     let domain = LogicalType::enumeration(vec![a.clone(), b.clone()], rule).unwrap();

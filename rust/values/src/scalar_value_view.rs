@@ -206,6 +206,7 @@ impl<'a> ScalarValueView<'a> {
     pub fn to_logical_type(self) -> LogicalType {
         match self {
             Self::Null(t)
+            | Self::Decimal { declaration: t, .. }
             | Self::Enum { declaration: t, .. }
             | Self::Set { declaration: t, .. } => t.clone(),
             Self::Signed { id: w, .. } => LogicalType::integer(w).expect("signed integer"),
@@ -224,7 +225,6 @@ impl<'a> ScalarValueView<'a> {
                 Id::Timestamp => LogicalType::timestamp(p.into()).expect("checked precision"),
                 _ => unreachable!(),
             },
-            Self::Decimal { declaration: t, .. } => t.clone(),
             Self::Bit { width: t, .. } => LogicalType::bit(t).expect("BIT width"),
             Self::Text {
                 collation: text,
@@ -266,6 +266,7 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
+    #[inline]
     pub fn type_id(self) -> Id {
         match self {
             Self::Null(t)
@@ -320,23 +321,15 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
+    #[inline]
     pub fn physical_type(self) -> PhysicalType {
         match self {
-            Self::Null(t) => t.physical_type(),
-            Self::Signed { .. } => PhysicalType::I64,
-            Self::Unsigned { .. } | Self::Bit { .. } | Self::Set { .. } => PhysicalType::U64,
-            Self::Float32 { .. } => PhysicalType::F32,
-            Self::Float64 { .. } => PhysicalType::F64,
-            Self::Enum { .. } => PhysicalType::U16,
-            Self::Temporal { value, .. } => match value.id() {
-                Id::Year => PhysicalType::U16,
-                Id::Date => PhysicalType::I32,
-                _ => PhysicalType::I64,
-            },
-            Self::Decimal { declaration: t, .. } => t.physical_type(),
-            Self::Binary { .. } | Self::Text { .. } | Self::Json(_) | Self::Geometry(_) => {
-                PhysicalType::Bytes
-            }
+            // A typed NULL can also refer to a precision-dependent DECIMAL.
+            Self::Null(t) | Self::Decimal { declaration: t, .. } => t.physical_type(),
+            _ => self
+                .type_id()
+                .physical_type()
+                .expect("only DECIMAL needs precision"),
         }
     }
 
