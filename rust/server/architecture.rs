@@ -66,7 +66,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("storage_row", 5, Storage, Shared),
     ("local", 10, Local, Entry),
     ("kv", 10, Local, Entry),
-    ("charset", 0, Data, Shared),
+    ("charset", 5, Data, Shared),
     ("types", 5, Data, Shared),
     ("values", 20, Data, Shared),
     ("query", 20, Data, Shared),
