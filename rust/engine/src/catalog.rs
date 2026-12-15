@@ -35,10 +35,12 @@ impl View for Snapshot {
         self.has_transaction_writes()
     }
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>> {
-        Ok(self.1.read_layout(METADATA_TABLET, tablet, &self.0)?)
+        Ok(self
+            .tablets
+            .read_layout(METADATA_TABLET, tablet, &self.view)?)
     }
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>> {
-        let read = self.1.pin_read(tablet, &self.0)?;
+        let read = self.tablets.pin_read(tablet, &self.view)?;
         Ok(read
             .get_many(&[key])?
             .pop()
@@ -50,7 +52,7 @@ impl View for Snapshot {
         tablet: TabletId,
         range: ScanRange<'_>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<ScannedRow>>>> {
-        let read = self.1.pin_read(tablet, &self.0)?;
+        let read = self.tablets.pin_read(tablet, &self.view)?;
         Ok(Box::new(RowRead::scan(&read, range)?))
     }
 }
@@ -93,6 +95,20 @@ impl StorageEngine {
 }
 
 impl CatalogTransaction<'_> {
+    fn run_statement<T>(
+        &self,
+        stage: impl FnOnce(&crate::Statement) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let statement = self.engine.begin_statement(self.tx)?;
+        let result = stage(&statement);
+        let end = self
+            .engine
+            .end_statement(self.tx, &statement, result.is_err());
+        let value = result?;
+        end?;
+        Ok(value)
+    }
+
     fn change_record(&self, tablet: TabletId, change: Mutation<'_>) -> Result<(), TabletError> {
         let tx = self.tx;
         let start = std::time::Instant::now();
@@ -189,14 +205,7 @@ impl SchemaChange for CatalogTransaction<'_> {
         &self,
         stage: impl FnOnce(&dyn StatementWrite) -> error::Result<T>,
     ) -> error::Result<T> {
-        let statement = self.engine.begin_statement(self.tx)?;
-        let result = stage(&self.engine.statement_writes(self.tx, &statement));
-        let end = self
-            .engine
-            .end_statement(self.tx, &statement, result.is_err());
-        let value = result?;
-        end?;
-        Ok(value)
+        self.run_statement(|statement| stage(&self.engine.statement_writes(self.tx, statement)))
     }
 
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead> {
@@ -205,10 +214,7 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
-        Ok(StagedIndex {
-            storage: self.engine,
-            target: self.engine.stage_root(self.tx, tablet)?,
-        })
+        Ok(self.engine.stage_root(self.tx, tablet)?)
     }
 
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {
@@ -222,12 +228,7 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
-pub struct StagedIndex<'a> {
-    storage: &'a StorageEngine,
-    target: StagedTablet<'a>,
-}
-
-impl NewIndex for StagedIndex<'_> {
+impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
         table: TabletId,
@@ -235,7 +236,7 @@ impl NewIndex for StagedIndex<'_> {
         unique: bool,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
     ) -> error::Result<()> {
-        let tx = self.target.transaction();
+        let tx = self.tx;
         // Fence stale writers before scanning the caller's latest private changes.
         self.storage
             .stage_tablet_write_revision(tx, table, revision)?;
@@ -247,24 +248,22 @@ impl NewIndex for StagedIndex<'_> {
             reverse: false,
             limit: usize::MAX,
         })?;
-        let statement = self.storage.begin_statement(tx)?;
-        let result = (|| -> error::Result<()> {
-            for row in rows {
-                let (primary, row) = row?;
-                if let Some(key) = project(&primary, &row.value)? {
-                    let mutation = if unique {
-                        Mutation::insert(&key, &primary)
-                    } else {
-                        Mutation::put(&key, &primary)
-                    };
-                    self.target.write(&statement, mutation)?;
-                    crate::catalog_step("backfill");
+        self.storage
+            .catalog_transaction(tx)
+            .run_statement(|statement| {
+                for row in rows {
+                    let (primary, row) = row?;
+                    if let Some(key) = project(&primary, &row.value)? {
+                        let mutation = if unique {
+                            Mutation::insert(&key, &primary)
+                        } else {
+                            Mutation::put(&key, &primary)
+                        };
+                        self.write(statement, mutation)?;
+                        crate::catalog_step("backfill");
+                    }
                 }
-            }
-            Ok(())
-        })();
-        let end = self.storage.end_statement(tx, &statement, result.is_err());
-        result?;
-        Ok(end?)
+                Ok(())
+            })
     }
 }

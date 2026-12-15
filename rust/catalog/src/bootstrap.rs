@@ -216,7 +216,7 @@ impl ClusterCatalog {
 impl Writer<'_> {
     fn create_roots(self) -> Result<()> {
         let db = self.read.db;
-        self.tx.stage_roots( &roots(db))?;
+        self.tx.stage_roots(&roots(db))?;
         for d in TABLES.iter().filter(|d| d.shared == (db == GLOBAL)) {
             let layout = row_store::RowCodec::physical_layout(&(d.schema)())
                 .map_err(|_| Error::InvalidCatalog)?;

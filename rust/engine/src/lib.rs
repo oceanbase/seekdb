@@ -22,7 +22,7 @@ pub fn catalog_step(label: &'static str) {
 
 mod access;
 mod catalog;
-pub use catalog::{CatalogTransaction, StagedIndex};
+pub use catalog::CatalogTransaction;
 pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError,

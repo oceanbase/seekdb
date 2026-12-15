@@ -16,8 +16,8 @@
 //! Object handlers use the same savepoint, snapshot and storage lifecycle.
 
 use catalog::{CatalogEdit, ClusterCatalog, ClusterEdit, DatabaseCatalog};
-use catalog_types::native_table::VersionedColumns;
 use catalog_storage::SchemaChange;
+use catalog_types::native_table::VersionedColumns;
 use storage_row::TabletId;
 
 mod columns;
@@ -60,8 +60,7 @@ impl<S: SchemaChange> Ddl<S> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.storage
-            .with_savepoint(|| self.with_catalog(stage))
+        self.storage.with_savepoint(|| self.with_catalog(stage))
     }
 
     fn with_catalog<T>(
@@ -87,8 +86,7 @@ impl<S: SchemaChange> Ddl<S> {
 
     fn stage_layout(&self, tablet: TabletId, schema: &VersionedColumns) -> error::Result<()> {
         let layout = row_store::RowCodec::physical_layout(schema)?;
-        self.storage
-            .stage_layout(tablet, Some(&layout))
+        self.storage.stage_layout(tablet, Some(&layout))
     }
 
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {

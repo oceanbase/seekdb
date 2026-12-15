@@ -33,12 +33,15 @@ impl Records<'_> {
         upper: Option<&[u8]>,
         mut decode: impl FnMut(&[u8], &[u8]) -> Result<T, E>,
     ) -> Result<Vec<T>, E> {
-        let rows = self.snapshot.scan(self.tablet, ScanRange {
-            lower: Included(lower),
-            upper: upper.map_or(Unbounded, Excluded),
-            reverse: false,
-            limit: usize::MAX,
-        })?;
+        let rows = self.snapshot.scan(
+            self.tablet,
+            ScanRange {
+                lower: Included(lower),
+                upper: upper.map_or(Unbounded, Excluded),
+                reverse: false,
+                limit: usize::MAX,
+            },
+        )?;
         rows.map(|row| {
             let (key, row) = row?;
             decode(&key, &row)

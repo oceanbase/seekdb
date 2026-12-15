@@ -59,6 +59,6 @@ impl StorageEngine {
         tablet: TabletId,
         snapshot: &Snapshot,
     ) -> Result<Option<Layout>, Error> {
-        self.tablets.read_layout(METADATA_TABLET, tablet, &snapshot.0).map_err(Error::Tablet)
+        self.tablets.read_layout(METADATA_TABLET, tablet, &snapshot.view).map_err(Error::Tablet)
     }
 }

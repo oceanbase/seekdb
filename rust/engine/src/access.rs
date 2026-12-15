@@ -103,26 +103,29 @@ impl LockRelease {
 
 /// Pin a read view without exposing the transaction reader or physical leases.
 #[derive(Clone)]
-pub struct Snapshot(pub(super) transaction::Snapshot, pub(super) Arc<crate::TabletStore>);
+pub struct Snapshot {
+    pub(super) view: transaction::Snapshot,
+    pub(super) tablets: Arc<crate::TabletStore>,
+}
 
 impl Snapshot {
     pub fn version(&self) -> u64 {
-        self.0.version()
+        self.view.version()
     }
 
     pub fn cache_generation(&self, slot: u16) -> Option<u64> {
-        self.0.cache_generation(slot)
+        self.view.cache_generation(slot)
     }
 
     pub fn has_transaction_writes(&self) -> bool {
-        self.0.has_transaction_writes()
+        self.view.has_transaction_writes()
     }
 
     pub fn try_statement_locks(
         &self,
         relations: Vec<NonZeroU64>,
     ) -> Result<Option<StatementLocks>, TransactionError> {
-        self.0
+        self.view
             .try_statement_locks(relations)
             .map(|locks| locks.map(|guard| StatementLocks { _guard: guard }))
             .map_err(TransactionError::classify)
@@ -295,7 +298,7 @@ impl StorageEngine {
     pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot, TransactionError> {
         self.engine
             .catalog_snapshot(&tx.0)
-            .map(|view| Snapshot(view, self.tablets.clone()))
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
             .map_err(TransactionError::classify)
     }
 
@@ -367,7 +370,7 @@ impl StorageEngine {
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
         self.engine
             .snapshot(tx.map(|tx| &tx.0))
-            .map(|view| Snapshot(view, self.tablets.clone()))
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
             .map_err(TransactionError::classify)
     }
 
@@ -389,8 +392,8 @@ impl StorageEngine {
         columns: Option<&[u32]>,
     ) -> Result<TabletRead, TabletError> {
         match columns {
-            Some(ids) => self.tablets.pin_columns(tablet, &snapshot.0, ids),
-            None => self.tablets.pin_read(tablet, &snapshot.0),
+            Some(ids) => self.tablets.pin_columns(tablet, &snapshot.view, ids),
+            None => self.tablets.pin_read(tablet, &snapshot.view),
         }
     }
 
@@ -404,7 +407,7 @@ impl StorageEngine {
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot, TransactionError> {
         self.engine
             .statement_snapshot(&statement.0)
-            .map(|view| Snapshot(view, self.tablets.clone()))
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
             .map_err(TransactionError::classify)
     }
 

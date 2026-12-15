@@ -28,18 +28,14 @@ pub const METADATA_TABLET: TabletId = TabletId(1);
 /// Only creation can issue this handle, so a caller cannot assume an existing
 /// tablet has an empty physical base.
 pub struct StagedTablet<'a> {
-    engine: &'a transaction::Engine,
-    tx: &'a Transaction,
+    pub(super) storage: &'a StorageEngine,
+    pub(super) tx: &'a Transaction,
     id: TabletId,
 }
 
 impl StagedTablet<'_> {
     pub fn id(&self) -> TabletId {
         self.id
-    }
-
-    pub fn transaction(&self) -> &Transaction {
-        self.tx
     }
 
     pub fn write(
@@ -49,7 +45,7 @@ impl StagedTablet<'_> {
     ) -> Result<(), TransactionError> {
         if mutation.is_insert() {
             // Check for duplicates among earlier writes in this transaction.
-            self.engine.insert_statement_batch(
+            self.storage.engine.insert_statement_batch(
                 &self.tx.0,
                 &statement.0,
                 self.id,
@@ -62,7 +58,7 @@ impl StagedTablet<'_> {
                 },
             )
         } else {
-            self.engine.write_statement_batch(&self.tx.0, &statement.0, self.id, &[mutation])
+            self.storage.engine.write_statement_batch(&self.tx.0, &statement.0, self.id, &[mutation])
         }.map_err(TransactionError::classify)
     }
 }
@@ -87,7 +83,7 @@ impl StorageEngine {
 
     pub fn stage_root<'a>(&'a self, tx: &'a Transaction, id: TabletId) -> Result<StagedTablet<'a>, Error> {
         self.stage_roots(tx, &[id])?;
-        Ok(StagedTablet { engine: &self.engine, tx, id })
+        Ok(StagedTablet { storage: self, tx, id })
     }
 
     /// Reserve the tablets against writes and retire them at the commit version.
