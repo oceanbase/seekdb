@@ -1477,7 +1477,7 @@ impl<T> PhysicalExprKind<T> {
                     }
                 }
             },
-            Null | I32 | I64 | U16 | U32 | I128 | I256 | Struct => return None,
+            Null | I32 | I64 | U16 | U32 | I128 | I256 => return None,
         })
     }
 }

@@ -206,10 +206,10 @@ impl Vector {
     pub fn logical_type(&self) -> &LogicalType {
         &self.logical_type
     }
-    pub fn physical_type(&self) -> PhysicalType {
-        self.logical_type
-            .physical_type()
-            .unwrap_or(PhysicalType::Null)
+
+    /// The scalar layout of this column. Record columns have a layout per field.
+    pub fn physical_type(&self) -> Option<PhysicalType> {
+        self.logical_type.physical_type()
     }
 
     /// COLLATE may change comparison identity while retaining the encoding,

@@ -22,7 +22,7 @@ use arrow_array::{
 };
 use arrow_buffer::{i256, BooleanBufferBuilder, NullBuffer};
 use std::sync::Arc;
-use types::{LogicalType, PhysicalType};
+use types::{LogicalType, PhysicalType, RecordField};
 
 // Allocate validity bits only after the first NULL.
 #[derive(Default)]
@@ -98,17 +98,16 @@ struct RecordWriter {
 
 impl RecordWriter {
     fn new(
-        declaration: &LogicalType,
+        record_fields: &[RecordField],
         row_count: usize,
         nulls: usize,
         capacity: usize,
     ) -> Result<Self, Error> {
-        let types = declaration.fields().ok_or(Error::TypeMismatch)?;
         let mut fields = DataChunkWriter::with_types(
             row_count,
-            types.iter().map(|field| Some(&field.logical_type)),
+            record_fields.iter().map(|field| Some(&field.logical_type)),
         );
-        for i in 0..types.len() {
+        for i in 0..record_fields.len() {
             fields.column(i)?.values = ColumnBuffer::Nulls(nulls);
         }
         Ok(Self {
@@ -153,15 +152,14 @@ impl ColumnBuffer {
                 Self::$width(data, Validity::with_nulls(nulls, capacity))
             }};
         }
+        if let Some(fields) = declaration.fields() {
+            return Ok(Self::Record(Box::new(RecordWriter::new(
+                fields, row_count, nulls, capacity,
+            )?)));
+        }
         Ok(
             match declaration.physical_type().ok_or(Error::TypeMismatch)? {
                 PhysicalType::Null => return Err(Error::TypeMismatch),
-                PhysicalType::Struct => Self::Record(Box::new(RecordWriter::new(
-                    declaration,
-                    row_count,
-                    nulls,
-                    capacity,
-                )?)),
                 PhysicalType::Bytes => {
                     let mut data = BinaryBuilder::with_capacity(capacity, 0);
                     data.append_nulls(nulls);

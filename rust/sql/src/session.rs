@@ -71,6 +71,9 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
     let mut row_bytes = size_of::<usize>();
     for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
         use types::PhysicalType::*;
+        if column.logical_type.is_record() {
+            return Ok(NonZeroUsize::MIN);
+        }
         let width = match column.logical_type.physical_type().ok_or_else(sql_error::unsupported)? {
             Null => 0,
             U16 => 2,
@@ -78,7 +81,6 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
             I64 | U64 | F64 => 8,
             I128 => 16,
             I256 => 32,
-            Struct => return Ok(NonZeroUsize::MIN),
             Bytes => {
                 let Some(payload) = column.logical_type.max_bytes() else {
                     return Ok(NonZeroUsize::MIN);

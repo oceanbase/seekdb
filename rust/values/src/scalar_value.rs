@@ -419,7 +419,9 @@ impl ScalarValue {
     pub fn to_logical_type(&self) -> LogicalType {
         self.view().to_logical_type()
     }
-    pub fn physical_type(&self) -> PhysicalType {
+
+    /// See [`ScalarValueView::physical_type`].
+    pub fn physical_type(&self) -> Option<PhysicalType> {
         self.view().physical_type()
     }
     pub fn as_i64(&self) -> Result<Option<i64>, Error> {

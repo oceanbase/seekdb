@@ -535,7 +535,10 @@ impl Vector {
             }};
         }
         let decimal = self.logical_type().is_decimal();
-        Ok(match self.physical_type() {
+        let layout = self
+            .physical_type()
+            .ok_or_else(|| invalid("unsupported selection layout"))?;
+        Ok(match layout {
             I32 if decimal => take!(Decimal32Array),
             I64 if decimal => take!(Decimal64Array),
             I128 => take!(Decimal128Array),
@@ -562,7 +565,7 @@ impl Vector {
                 }
                 Arc::new(output.finish())
             }
-            Null | Struct | U32 => return Err(invalid("unsupported selection layout")),
+            Null | U32 => return Err(invalid("unsupported selection layout")),
         })
     }
 

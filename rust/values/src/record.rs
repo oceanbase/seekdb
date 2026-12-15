@@ -17,7 +17,7 @@
 
 use crate::{DataChunk, Error, ScalarValue, ScalarValueView};
 use arrow_buffer::NullBuffer;
-use types::{LogicalType, PhysicalType};
+use types::LogicalType;
 
 #[derive(Debug)]
 pub(crate) enum RecordData {
@@ -31,7 +31,7 @@ pub(crate) enum RecordData {
 impl RecordData {
     pub(crate) fn values(t: &LogicalType, mut values: Vec<ScalarValue>) -> Result<Self, Error> {
         let fields = t.fields().ok_or(Error::TypeMismatch)?;
-        if fields.len() != values.len() || t.physical_type() != Some(PhysicalType::Struct) {
+        if fields.len() != values.len() || !t.has_value_layout() {
             return Err(Error::TypeMismatch);
         }
         for (v, field) in values.iter_mut().zip(fields) {
@@ -50,9 +50,7 @@ impl RecordData {
         validity: Option<NullBuffer>,
     ) -> Result<Self, Error> {
         let expected = t.fields().ok_or(Error::TypeMismatch)?;
-        if expected.len() != fields.column_count()
-            || t.physical_type() != Some(PhysicalType::Struct)
-        {
+        if expected.len() != fields.column_count() || !t.has_value_layout() {
             return Err(Error::TypeMismatch);
         }
         if validity

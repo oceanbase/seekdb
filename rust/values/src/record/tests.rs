@@ -24,6 +24,49 @@ fn column_batch(column: Vector) -> DataChunk {
 }
 
 #[test]
+fn record_layout_belongs_to_fields_even_for_a_null_parent() {
+    use types::PhysicalType;
+
+    let row = LogicalType::row([LogicalType::I32, LogicalType::row([])]);
+    let empty = ScalarValue::record(&LogicalType::row([]), vec![]).unwrap();
+    let record = ScalarValue::record(&row, vec![ScalarValue::integer(42), empty]).unwrap();
+    let absent = ScalarValue::null(row);
+    assert_eq!(record.physical_type(), None);
+    assert_eq!(absent.physical_type(), None);
+    assert_eq!(ScalarValue::NULL.physical_type(), Some(PhysicalType::Null));
+
+    let batch = DataChunk::from_rows(vec![vec![record], vec![absent]]).unwrap();
+    let column = batch.column(0).unwrap();
+    assert_eq!(column.physical_type(), None);
+    for index in 0..2 {
+        let value = column.get(index).unwrap();
+        assert_eq!(value.is_null(), index == 1);
+        assert_eq!(value.physical_type(), None);
+        let number = value.field(0).unwrap();
+        assert_eq!(number.physical_type(), Some(PhysicalType::I64));
+        assert_eq!(number.as_i64().unwrap(), (index == 0).then_some(42));
+        assert_eq!(value.field(1).unwrap().physical_type(), None);
+    }
+}
+
+#[test]
+fn opaque_fields_cannot_be_hidden_inside_a_present_record() {
+    let opaque = LogicalType::opaque(Oid(16001), -1, Oid::INVALID).unwrap();
+    let inner = LogicalType::row([opaque]);
+    let outer = LogicalType::row([inner.clone()]);
+    let child = ScalarValue::null(inner);
+    assert_eq!(
+        ScalarValue::record(&outer, vec![child.clone()]),
+        Err(Error::TypeMismatch)
+    );
+    let fields = column_batch(Vector::constant(child, 1));
+    assert!(matches!(
+        Vector::record(&outer, fields, None),
+        Err(Error::TypeMismatch)
+    ));
+}
+
+#[test]
 fn present_null_fields_and_null_parents_are_distinct_after_selection() {
     let t = LogicalType::row([LogicalType::I32]);
     let fields = DataChunk::from_rows(

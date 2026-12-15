@@ -661,13 +661,15 @@ fn anonymous_records_require_shape_even_when_oids_are_equal() {
     let other = LogicalType::row([LogicalType::row([LogicalType::DATE])]);
     assert_ne!(first, other);
     assert_eq!(first.oid(), other.oid());
-    assert_eq!(first.physical_type(), Some(PhysicalType::Struct));
+    assert_eq!(first.physical_type(), None);
+    assert!(first.has_value_layout());
     assert_eq!(
         first.bind_field("f1").unwrap().1.bind_field("f1"),
         Ok((0, &LogicalType::I32))
     );
     assert_eq!(first.bind_field("no"), Err(FieldError::Missing));
     assert_eq!(LogicalType::row([]).fields(), Some([].as_slice()));
+    assert!(LogicalType::row([]).has_value_layout());
     let duplicate = LogicalType::record([
         RecordField::new("x", LogicalType::I32),
         RecordField::new("x", LogicalType::I64),
@@ -679,7 +681,10 @@ fn anonymous_records_require_shape_even_when_oids_are_equal() {
         (Oid(40000), 12345, Oid(123))
     );
     assert_eq!(opaque.physical_type(), None);
-    assert_eq!(LogicalType::row([opaque]).physical_type(), None);
+    assert!(!opaque.has_value_layout());
+    let nested = LogicalType::row([LogicalType::I64, LogicalType::row([opaque])]);
+    assert_eq!(nested.physical_type(), None);
+    assert!(!nested.has_value_layout());
     for oid in [Oid::RECORD, Oid::INVALID, Oid(20)] {
         assert!(LogicalType::opaque(oid, -1, Oid::INVALID).is_none());
         assert!(LogicalType::named_enum(oid, []).is_none());

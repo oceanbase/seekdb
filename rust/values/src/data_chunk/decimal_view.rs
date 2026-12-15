@@ -133,7 +133,7 @@ pub enum DecimalView<'a> {
 impl Vector {
     pub fn decimal_view(&self) -> Option<DecimalView<'_>> {
         let scale = self.logical_type().decimal_scale()?;
-        Some(match self.physical_type() {
+        Some(match self.physical_type()? {
             PhysicalType::I32 => DecimalView::I32(
                 self.numeric_view(self.typed_array::<Decimal32Array>()?),
                 scale,

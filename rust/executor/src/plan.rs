@@ -126,7 +126,9 @@ impl Projection {
             .zip(columns)
             .map(|(expr, column)| {
                 let result_type = column.logical_type.clone();
-                result_type.physical_type().ok_or(scalar::Error::TypeMismatch)?;
+                if !result_type.has_value_layout() {
+                    return Err(scalar::Error::TypeMismatch);
+                }
                 Ok(match expr.kind() {
                     scalar::PhysicalExprKind::Input(slot) => {
                         ProjectionItem::Forward { slot: *slot, result_type }

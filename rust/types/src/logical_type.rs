@@ -132,8 +132,8 @@ impl LogicalType {
     pub const JSON: Self = Self::native(Native::Json, 0);
     pub const GEOMETRY: Self = Self::native(Native::Geometry, 0);
 
-    /// None means the catalog knows this declaration but this engine has
-    /// no representation for its values. Check once when building a plan.
+    /// Layout of one scalar payload. A record has a layout per field, and
+    /// an opaque declaration has no known layout. Both return None here.
     #[inline]
     pub fn physical_type(&self) -> Option<PhysicalType> {
         use PhysicalType as P;
@@ -172,13 +172,18 @@ impl LogicalType {
             Declaration::Enum(_) => Some(P::U16),
             Declaration::Set(_) => Some(P::U64),
             Declaration::Shared(TypeInfo::NamedEnum { .. }) => Some(P::U32),
-            Declaration::Shared(TypeInfo::Record { fields, .. }) => {
-                fields
-                    .iter()
-                    .try_for_each(|field| field.logical_type.physical_type().map(|_| ()))?;
-                Some(P::Struct)
-            }
             _ => None,
+        }
+    }
+
+    /// Check the whole declaration when building a value or projection.
+    /// An empty ROW() is valid. An opaque field at any depth is not.
+    pub fn has_value_layout(&self) -> bool {
+        match self.fields() {
+            Some(fields) => fields
+                .iter()
+                .all(|field| field.logical_type.has_value_layout()),
+            None => self.physical_type().is_some(),
         }
     }
 

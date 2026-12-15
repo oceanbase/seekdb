@@ -1081,7 +1081,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
     fn check(declared: LogicalType, value: ScalarValue) {
         for sample in [value, ScalarValue::null(declared.clone())] {
             assert_eq!(sample.to_logical_type(), declared);
-            assert_eq!(Some(sample.physical_type()), declared.physical_type());
+            assert_eq!(sample.physical_type(), declared.physical_type());
             assert_eq!(sample.to_logical_type(), declared);
             let was_null = sample.is_null();
             let owned = {
@@ -1089,7 +1089,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
                 let view = column.get(2).unwrap();
                 assert_eq!(column.logical_type(), &declared);
                 assert_eq!(view.to_logical_type(), declared);
-                assert_eq!(Some(view.physical_type()), declared.physical_type());
+                assert_eq!(view.physical_type(), declared.physical_type());
                 assert!(view.matches_declaration(&declared));
                 assert_eq!(view.to_logical_type(), declared);
                 view.into_owned()
@@ -1581,10 +1581,7 @@ fn typed_nulls_are_allowed_when_a_payload_is_unsupported_or_mismatched() {
         let col = batch.column(0).unwrap();
         assert_eq!(col.logical_type(), &t);
         assert_eq!(col.get_value(0).unwrap(), ScalarValue::null(t.clone()));
-        assert_eq!(
-            col.physical_type(),
-            t.physical_type().unwrap_or(types::PhysicalType::Null)
-        );
+        assert_eq!(col.physical_type(), t.physical_type());
     }
 }
 

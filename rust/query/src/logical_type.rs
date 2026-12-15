@@ -127,7 +127,7 @@ pub fn common(left: Option<LogicalType>, right: Option<LogicalType>) -> Option<L
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::types::{Oid, PhysicalType};
+    use ::types::Oid;
 
     #[test]
     fn stored_order_record_preserves_nested_declarations_and_member_order() {
@@ -148,7 +148,8 @@ mod tests {
         let encoded = serde_json::to_vec(&item).unwrap();
         let restored: LogicalType = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(restored, item);
-        assert_eq!(restored.physical_type(), Some(PhysicalType::Struct));
+        assert_eq!(restored.physical_type(), None);
+        assert!(restored.has_value_layout());
         let (index, label) = restored.bind_field("f2").unwrap();
         assert_eq!(
             (index, label.oid(), label.typmod(), label.collation_oid()),

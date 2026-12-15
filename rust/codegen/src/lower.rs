@@ -317,7 +317,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.logical_type {
         if matches!(item.expression, Expr::Row(_)) {
-            if declaration.physical_type() != Some(types::PhysicalType::Struct) {
+            if !declaration.is_record() {
                 return Err(LoweringError::Unsupported);
             }
             return Ok(ColumnDesc::new(declaration.clone(), false));
@@ -332,7 +332,6 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 // Reject it when constructing an executable plan, even for LIMIT 0.
 fn check_declaration(declaration: &LogicalType) -> Result<(), LoweringError> {
     if declaration.physical_type().is_none()
-        || declaration.is_record()
         || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
     {
         return Err(LoweringError::Unsupported);

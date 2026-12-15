@@ -15,7 +15,7 @@
 //! Payloads shared by execution buffers and physical rows. This crate has
 //! no dependency on SQL declarations, the storage engine or a wire format.
 
-/// Representation of one non-null value. A column's validity is separate.
+/// Representation of one scalar payload. A column's validity is separate.
 /// The discriminant has no on-disk meaning. Each codec supports a subset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PhysicalType {
@@ -32,8 +32,6 @@ pub enum PhysicalType {
     F64,
     /// Variable-length bytes. Encoding and collation are column properties.
     Bytes,
-    /// One child vector per field and a separate parent validity mask.
-    Struct,
 }
 
 impl PhysicalType {
@@ -49,7 +47,7 @@ impl PhysicalType {
             Self::I256 => Some(32),
             Self::F32 => Some(size_of::<f32>()),
             Self::F64 => Some(size_of::<f64>()),
-            Self::Bytes | Self::Struct => None,
+            Self::Bytes => None,
         }
     }
 }

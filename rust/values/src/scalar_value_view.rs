@@ -351,8 +351,10 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
+    /// The declared scalar layout, including for typed NULLs. Records and
+    /// opaque declarations have no single scalar layout.
     #[inline]
-    pub fn physical_type(self) -> PhysicalType {
+    pub fn physical_type(self) -> Option<PhysicalType> {
         match self {
             Self::Null(t)
             | Self::Decimal { declaration: t, .. }
@@ -363,7 +365,6 @@ impl<'a> ScalarValueView<'a> {
             | Self::Signed { declaration: t, .. } => t.physical_type(),
             _ => self.to_logical_type().physical_type(),
         }
-        .unwrap_or(PhysicalType::Null)
     }
 
     pub fn as_i64(self) -> Result<Option<i64>, Error> {
