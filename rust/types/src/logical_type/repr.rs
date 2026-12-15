@@ -60,6 +60,10 @@ const _: () = {
 pub(super) struct Repr(NonZeroU64, PhantomData<Arc<Declaration>>);
 
 impl Repr {
+    // Charge the shared declaration and both Arc counters once per owner
+    // allocation. The definition accounts for its own nested buffers.
+    pub(super) const SHARED_BYTES: usize = 2 * size_of::<usize>() + size_of::<Declaration>();
+
     pub(super) const fn builtin(builtin: Builtin) -> Self {
         let head =
             ((builtin.oid().0 as u64) << OID_SHIFT) | ((builtin.kind() as u64) << KIND_SHIFT);

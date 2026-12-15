@@ -40,9 +40,7 @@ impl CacheValue for Relation {
 impl CacheValue for ::types::LogicalType {
     fn heap_bytes(&self) -> usize {
         // Only named enums are cached by catalog index prefix.
-        self.enum_members().map_or(SLOT_BYTES, |members| {
-            2 * size_of::<usize>() + size_of::<::types::TypeInfo>() + members.heap_bytes()
-        })
+        self.named_enum_heap_bytes().unwrap_or(SLOT_BYTES)
     }
 }
 
@@ -140,8 +138,12 @@ impl Cache {
         snapshot: &Snapshot,
         name: TableName<'_>,
     ) -> Result<Option<Relation>> {
-        catalog.with_cache(self).resolver(snapshot)
-            .relation(name)?.map(|r| r.open()).transpose()
+        catalog
+            .with_cache(self)
+            .resolver(snapshot)
+            .relation(name)?
+            .map(|r| r.open())
+            .transpose()
     }
 }
 

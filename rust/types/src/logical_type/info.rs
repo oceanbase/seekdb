@@ -202,6 +202,11 @@ impl LogicalType {
         }))
     }
 
+    /// Heap retained when the catalog caches a named enum declaration.
+    pub fn named_enum_heap_bytes(&self) -> Option<usize> {
+        Some(Repr::SHARED_BYTES + self.enum_members()?.heap_bytes())
+    }
+
     pub fn enum_members(&self) -> Option<&EnumMembers> {
         match self.type_info()? {
             TypeInfo::NamedEnum { members, .. } => Some(members),

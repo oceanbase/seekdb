@@ -666,6 +666,19 @@ fn named_enums_distinguish_type_member_and_order() {
 }
 
 #[test]
+fn enum_cache_charge_includes_the_definition_and_label_bytes() {
+    let make =
+        |label: &str| LogicalType::named_enum(Oid(13070), [(Oid(13072), label.into())]).unwrap();
+    let short = make("a");
+    let bytes = short.named_enum_heap_bytes().unwrap();
+    assert!(bytes > short.enum_members().unwrap().heap_bytes());
+    assert_eq!(short.clone().named_enum_heap_bytes(), Some(bytes));
+    assert_eq!(make("中文").named_enum_heap_bytes(), Some(bytes + 5));
+    assert_eq!(LogicalType::I64.named_enum_heap_bytes(), None);
+    assert_eq!(LogicalType::row([short]).named_enum_heap_bytes(), None);
+}
+
+#[test]
 fn anonymous_records_require_shape_even_when_oids_are_equal() {
     assert!(LogicalType::from_catalog(Oid::RECORD, -1, Oid::INVALID).is_none());
     let first = LogicalType::row([LogicalType::row([LogicalType::I32])]);
