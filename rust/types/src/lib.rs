@@ -27,36 +27,16 @@ pub mod substring;
 mod width;
 
 pub use ddl_history::is_table_ddl_operation;
-pub use declaration::{FloatingDeclarationError, TemporalDeclaration};
+pub use declaration::FloatingDeclarationError;
 pub use expression::CollationCoercibility;
 pub use logical_type::{
     DecimalDeclarationError, EnumMembers, FieldError, LogicalType, NumericSpec,
     RecordField, TypeInfo,
 };
-pub use postgres::{Builtin, Oid};
+pub use postgres::Oid;
 pub use physical_type::PhysicalType;
 pub use schema::{ColumnDesc, RowLayout};
 pub use width::{IntegerWidth, LobSize};
-
-#[cfg(test)]
-mod enum_set_tests {
-    use super::*;
-    use charset::TextCollation;
-    use std::sync::Arc;
-
-    #[test]
-    fn enum_set_definition_includes_order_kind_and_collation() {
-        let a = Arc::<[u8]>::from(b"a".as_slice());
-        let b = Arc::<[u8]>::from(b"b".as_slice());
-        let en = |labels, collation| LogicalType::enumeration(labels, collation).unwrap();
-        let rule = TextCollation::C;
-        let original = en(vec![a.clone(), b.clone()], rule);
-        assert_eq!(original, original.clone());
-        assert_ne!(original, en(vec![b.clone(), a.clone()], rule));
-        assert_eq!(original.collation(), Some(TextCollation::C));
-        assert_ne!(original, LogicalType::set(vec![a, b], rule).unwrap());
-    }
-}
 
 #[cfg(test)]
 mod lob_tests {

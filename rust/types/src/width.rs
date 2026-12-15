@@ -82,17 +82,12 @@ impl IntegerWidth {
     }
 }
 
-/// Capacity of a native TEXT or BLOB declaration. Q3 stores the tier
-/// inside TEXT using its historical spelling. BLOB has its own Q3 tags.
+/// Optional capacity class for TEXT and BYTEA columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LobSize {
-    #[serde(rename = "TinyText")]
     Tiny,
-    #[serde(rename = "Text")]
     Normal,
-    #[serde(rename = "MediumText")]
     Medium,
-    #[serde(rename = "LongText")]
     Long,
 }
 

@@ -21,11 +21,9 @@
 pub enum PhysicalType {
     /// No payload for an untyped NULL.
     Null,
-    U16,
     U32,
     I32,
     I64,
-    U64,
     I128,
     I256,
     F32,
@@ -39,10 +37,8 @@ impl PhysicalType {
     pub const fn fixed_width(self) -> Option<usize> {
         match self {
             Self::Null => Some(0),
-            Self::U16 => Some(size_of::<u16>()),
             Self::I32 | Self::U32 => Some(size_of::<i32>()),
             Self::I64 => Some(size_of::<i64>()),
-            Self::U64 => Some(size_of::<u64>()),
             Self::I128 => Some(size_of::<i128>()),
             Self::I256 => Some(32),
             Self::F32 => Some(size_of::<f32>()),

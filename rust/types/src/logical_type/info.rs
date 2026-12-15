@@ -15,8 +15,8 @@
 //! Definitions shared by declarations within a catalog snapshot.
 //! The catalog owns database isolation and invalidation, not the type.
 
-use super::{Declaration, LogicalType, Repr};
-use crate::{Builtin, Oid};
+use super::{LogicalType, Repr};
+use crate::Oid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordField {
@@ -127,7 +127,7 @@ impl EnumMembers {
     }
 }
 
-#[derive(Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
     NamedEnum {
         oid: Oid,
@@ -144,29 +144,17 @@ pub enum TypeInfo {
     },
 }
 
-fn user_defined(oid: Oid) -> bool {
-    !matches!(oid, Oid::INVALID | Oid::RECORD) && Builtin::from_oid(oid).is_none()
-}
-
-impl TypeInfo {
-    pub(super) fn valid(&self) -> bool {
-        match self {
-            Self::NamedEnum { oid, .. } | Self::Opaque { oid, .. } => user_defined(*oid),
-            Self::Record { .. } => true,
-        }
-    }
+pub(super) fn user_defined(oid: Oid) -> bool {
+    !matches!(oid, Oid::INVALID | Oid::RECORD) && !oid.is_builtin()
 }
 
 impl LogicalType {
-    fn shared(info: TypeInfo) -> Self {
-        Self(Repr::shared(Declaration::Shared(info)))
+    pub(super) fn shared(info: TypeInfo) -> Self {
+        Self(Repr::shared(info))
     }
 
     pub fn type_info(&self) -> Option<&TypeInfo> {
-        match self.0.definition() {
-            Some(Declaration::Shared(info)) => Some(info),
-            _ => None,
-        }
+        self.0.definition()
     }
 
     pub fn opaque(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {

@@ -14,8 +14,8 @@
 
 //! Use-site modifiers. Only this module knows how a catalog typmod is packed.
 
-use super::{LogicalType, Native, Repr, TypeInfo};
-use crate::{Builtin, Oid};
+use super::{LogicalType, Repr, TypeInfo};
+use crate::Oid;
 use charset::TextCollation;
 
 const VAR_HEADER: i32 = 4;
@@ -59,78 +59,73 @@ impl NumericSpec {
     }
 }
 
-impl Builtin {
+impl Oid {
     pub fn declared(self, size: u32) -> Option<LogicalType> {
-        if matches!(self, Self::Varchar | Self::Bpchar) {
+        if matches!(self, Self::VARCHAR | Self::BPCHAR) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
-            LogicalType::from_catalog(self.oid(), typmod, self.default_collation())
+            LogicalType::from_catalog(self, typmod, self.default_collation())
         } else {
-            Some(self.logical_type())
+            self.as_builtin().map(Self::logical_type)
         }
     }
 }
 
 impl LogicalType {
-    pub(crate) const fn unmodified(builtin: Builtin) -> Self {
-        Self(Repr::builtin(builtin))
+    pub(crate) const fn unmodified(builtin: Oid) -> Self {
+        Self(Repr::catalog(builtin, -1, builtin.default_collation()))
     }
 
     /// Rebuild a known builtin exactly as declared. Non-builtin OIDs require
     /// catalog resolution, including the field list for an anonymous record.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
-        let builtin = Builtin::from_oid(oid)?;
-        let valid = match builtin {
-            Builtin::Numeric => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
-            Builtin::Varchar | Builtin::Bpchar => {
+        let valid = match oid {
+            Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
+            Oid::VARCHAR | Oid::BPCHAR => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + MAX_CHARACTERS).contains(&typmod)
             }
-            _ => typmod == -1,
+            _ => oid.is_builtin() && typmod == -1,
         };
         if !valid
             || collation != Oid::INVALID
-                && (builtin.default_collation() == Oid::INVALID
+                && (oid.default_collation() == Oid::INVALID
                     || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION))
         {
             return None;
         }
-        Some(Self(Repr::catalog(builtin, typmod, collation)))
+        Some(Self(Repr::catalog(oid, typmod, collation)))
     }
 
-    pub(super) fn character(
-        builtin: Builtin,
-        length: u32,
-        collation: TextCollation,
-    ) -> Option<Self> {
-        let oid = match collation {
+    pub(super) fn character(oid: Oid, length: u32, collation: TextCollation) -> Self {
+        let collation = match collation {
             TextCollation::C => Oid::C_COLLATION,
         };
-        Self::from_catalog(
-            builtin.oid(),
-            i32::try_from(length).ok()?.checked_add(VAR_HEADER)?,
-            oid,
-        )
+        if (1..=MAX_CHARACTERS as u32).contains(&length) {
+            Self(Repr::catalog(oid, length as i32 + VAR_HEADER, collation))
+        } else {
+            // An empty literal or an expression result may have a width
+            // outside the range of a declared PostgreSQL column.
+            Self(Repr::bounded(oid, collation, length))
+        }
     }
 
     #[inline]
     pub const fn max_chars(&self) -> Option<u32> {
-        if matches!(self.0.native_tag(), Some(Native::Char | Native::Varchar)) {
-            return Some(self.0.data());
-        }
         match self.builtin() {
-            Some(Builtin::Varchar | Builtin::Bpchar) if self.0.typmod() > VAR_HEADER => {
+            Some(Oid::VARCHAR | Oid::BPCHAR) if self.0.typmod() > VAR_HEADER => {
                 Some((self.0.typmod() - VAR_HEADER) as u32)
             }
+            Some(Oid::VARCHAR | Oid::BPCHAR) => self.0.width(),
             _ => None,
         }
     }
 
     pub fn numeric(precision: u16, scale: i16) -> Option<Self> {
         let typmod = NumericSpec { precision, scale }.typmod()?;
-        Some(Self(Repr::catalog(Builtin::Numeric, typmod, Oid::INVALID)))
+        Some(Self(Repr::catalog(Oid::NUMERIC, typmod, Oid::INVALID)))
     }
 
     pub const fn numeric_spec(&self) -> Option<NumericSpec> {
-        if self.0.is_modified() && self.is_decimal() {
+        if self.0.typmod() != -1 && self.is_decimal() {
             Some(NumericSpec::decode(self.0.typmod()))
         } else {
             None
@@ -138,34 +133,23 @@ impl LogicalType {
     }
 
     pub const fn is_dynamic_numeric(&self) -> bool {
-        matches!(self.0.builtin_oid(), Some(oid) if oid.0 == Builtin::Numeric as u32 && !self.0.is_modified())
+        self.is_decimal() && self.0.typmod() == -1
     }
 
-    /// Native narrow integers and bounded binary/LOB declarations retain
-    /// their own constraints even when using a wider catalog signature.
-    pub const fn builtin(&self) -> Option<Builtin> {
-        if let Some(oid) = self.0.builtin_oid() {
-            return Builtin::from_oid(oid);
-        }
-        use Native::*;
-        match self.0.native_tag() {
-            Some(I8) => Some(Builtin::Int2),
-            Some(I24) => Some(Builtin::Int4),
-            Some(Varbinary | TinyBlob | Blob | MediumBlob | LongBlob) => Some(Builtin::Bytea),
-            Some(TinyText | Text | MediumText | LongText) => Some(Builtin::Text),
-            _ => None,
+    /// Only inline declarations have a built-in type OID.
+    pub const fn builtin(&self) -> Option<Oid> {
+        match self.0.inline_oid() {
+            Some(Oid::INVALID) => None,
+            oid => oid,
         }
     }
 
     #[inline]
     pub fn oid(&self) -> Oid {
-        if let Some(oid) = self.0.builtin_oid() {
-            return oid;
-        }
         match self.type_info() {
             Some(TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             Some(TypeInfo::Record { .. }) => Oid::RECORD,
-            None => self.builtin().map_or(Oid::INVALID, Builtin::oid),
+            None => self.0.inline_oid().expect("inline type"),
         }
     }
 
@@ -179,43 +163,33 @@ impl LogicalType {
 
     #[inline]
     pub fn collation_oid(&self) -> Oid {
-        if let Some(kind) = self.0.native_tag() {
-            return match kind {
-                Native::Varchar | Native::Char => Oid::C_COLLATION,
-                _ if self.is_text_lob() => Oid(self.0.data()),
-                _ => Oid::INVALID,
-            };
-        }
-        if self.0.is_modified() {
-            return self.0.modified_collation();
-        }
-        if let Some(builtin) = self.builtin() {
-            return builtin.default_collation();
-        }
         match self.type_info() {
             Some(TypeInfo::Opaque { collation, .. }) => *collation,
-            _ if self.labels().is_some() => Oid::C_COLLATION,
-            _ => Oid::INVALID,
+            Some(_) => Oid::INVALID,
+            None => self.0.collation(),
         }
     }
 
     pub fn without_typmod(&self) -> Self {
-        if self.0.is_modified() {
-            let builtin = self.builtin().expect("modified builtin");
-            Self(Repr::catalog(builtin, -1, self.0.modified_collation()))
+        if self.0.typmod() != -1 {
+            Self(Repr::catalog(self.oid(), -1, self.0.collation()))
         } else {
             self.clone()
         }
     }
 
     pub fn with_collation_oid(&self, collation: Oid) -> Option<Self> {
-        if let Some(tier) = self.lob_size().filter(|_| self.is_text_lob()) {
-            return Self::text_with_collation(tier, collation);
-        }
-        let builtin = self.builtin()?;
-        if builtin.default_collation() == Oid::INVALID {
+        let oid = self.builtin()?;
+        if oid.default_collation() == Oid::INVALID {
             return None;
         }
-        Self::from_catalog(builtin.oid(), self.typmod(), collation)
+        let resolved = Self::from_catalog(oid, self.typmod(), collation)?;
+        Some(if let Some(size) = self.lob_size() {
+            Self(Repr::lob(oid, collation, size))
+        } else if let Some(width) = self.0.width() {
+            Self(Repr::bounded(oid, collation, width))
+        } else {
+            resolved
+        })
     }
 }

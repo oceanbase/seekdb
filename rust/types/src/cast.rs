@@ -43,11 +43,6 @@ pub enum CastSyntax {
         precision: u8,
     },
     Double,
-    Json,
-    Temporal {
-        kind: TemporalCastKind,
-        scale: i16,
-    },
     String {
         length: i32,
         kind: StringCastKind,
@@ -59,14 +54,6 @@ pub enum StringCastKind {
     Char,
     Binary,
     BinaryOperator,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum TemporalCastKind {
-    Date,
-    DateTime,
-    Time,
-    Year,
 }
 
 /// The explicitly supplied arguments of a scalar CAST target.
@@ -81,11 +68,6 @@ pub enum CastDeclaration {
         precision: u64,
     },
     Double,
-    Json,
-    Temporal {
-        kind: TemporalCastKind,
-        scale: u64,
-    },
     String {
         length: Option<u32>,
         kind: StringCastKind,
@@ -95,7 +77,10 @@ pub enum CastDeclaration {
 impl CastDeclaration {
     pub fn bind(self) -> Option<CastSyntax> {
         let target = match self {
-            Self::Integer(kind) => CastSyntax::Integer(kind),
+            Self::Integer(kind) => {
+                crate::LogicalType::integer(kind)?;
+                CastSyntax::Integer(kind)
+            }
             Self::Decimal { precision, scale } => {
                 let precision = precision.unwrap_or(10);
                 let scale = scale.unwrap_or(0);
@@ -122,17 +107,6 @@ impl CastDeclaration {
                 }
             }
             Self::Double => CastSyntax::Double,
-            Self::Json => CastSyntax::Json,
-            Self::Temporal { kind, scale } => {
-                if matches!(kind, TemporalCastKind::Time | TemporalCastKind::DateTime) && scale > 6
-                {
-                    return None;
-                }
-                CastSyntax::Temporal {
-                    kind,
-                    scale: scale.min(i16::MAX as u64) as i16,
-                }
-            }
             Self::String { length, kind } => {
                 // The descriptor uses -1 for an omitted length or one beyond its signed range.
                 let length = length

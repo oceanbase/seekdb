@@ -19,30 +19,7 @@ use crate::LogicalType;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingDeclarationError {
     BinaryPrecision,
-    DisplayWidth,
-    ScaleTooLarge,
-    ScaleExceedsPrecision,
-}
-
-/// The input to temporal declaration validation before precision has been checked.
-pub enum TemporalDeclaration {
-    Date,
-    DateTime(u64),
-    Time(u64),
-    Timestamp(u64),
-    Year,
-}
-
-impl TemporalDeclaration {
-    pub fn bind(self) -> Result<LogicalType, u64> {
-        match self {
-            Self::Date => Ok(LogicalType::DATE),
-            Self::Year => Ok(LogicalType::YEAR),
-            Self::DateTime(p) => LogicalType::datetime(p).ok_or(p),
-            Self::Time(p) => LogicalType::time(p).ok_or(p),
-            Self::Timestamp(p) => LogicalType::timestamp(p).ok_or(p),
-        }
-    }
+    UnsupportedModifier,
 }
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
@@ -51,12 +28,6 @@ pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
 pub enum IntegerDeclarationError<'a> {
     InvalidParameter(&'a [u8]),
     DisplayWidthTooLarge,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TemporalDeclarationError<'a> {
-    InvalidParameter(IntegerDeclarationError<'a>),
-    FractionalPrecisionTooLarge(u64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,6 +60,7 @@ impl IntegerDeclarationInput {
 #[derive(Clone)]
 pub struct FloatingDeclaration {
     pub base: LogicalType,
+    unsigned: bool,
     pub precision: u64,
     pub scale: Option<u64>,
 }
@@ -102,23 +74,17 @@ impl FloatingDeclaration {
         scale: Option<u64>,
     ) -> Self {
         Self {
-            base: if unsigned || zerofill {
-                if base.is_f32() {
-                    LogicalType::UNSIGNED_F32
-                } else if base.is_f64() {
-                    LogicalType::UNSIGNED_F64
-                } else {
-                    base
-                }
-            } else {
-                base
-            },
+            base,
+            unsigned: unsigned || zerofill,
             precision,
             scale,
         }
     }
 
     pub fn bind(self) -> Result<LogicalType, FloatingDeclarationError> {
+        if self.unsigned {
+            return Err(FloatingDeclarationError::UnsupportedModifier);
+        }
         LogicalType::declare_floating(self.base, self.precision, self.scale)
     }
 }
