@@ -57,8 +57,8 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
             (kind, BINARY)
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
-        ColumnKind::Utf8mb4(rule) => (VARCHAR, super::legacy_collation_id(rule)?),
-        ColumnKind::Utf8mb4Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
+        ColumnKind::Varchar(rule) => (VARCHAR, super::legacy_collation_id(rule)?),
+        ColumnKind::Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
         ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
@@ -189,7 +189,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let (data_type, collation) = catalog_type(column.data_type)?;
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
-            ColumnKind::Varbinary | ColumnKind::Utf8mb4(_) | ColumnKind::Utf8mb4Char(_) => i64::from(column.size),
+            ColumnKind::Varbinary | ColumnKind::Varchar(_) | ColumnKind::Char(_) => i64::from(column.size),
             ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);

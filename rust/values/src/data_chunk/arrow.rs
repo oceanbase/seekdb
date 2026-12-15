@@ -63,12 +63,13 @@ fn check_text_width(
     strings: &StringArray,
     declaration: (u32, TextCollation),
 ) -> Result<(), ArrowError> {
-    if strings
-        .iter()
-        .flatten()
-        .any(|s| s.chars().count() > declaration.0 as usize)
-    {
-        return Err(invalid("Arrow string exceeds SQL character length"));
+    let (max_chars, rule) = declaration;
+    let cs = rule.charset();
+    for s in strings.iter().flatten() {
+        let count = cs.char_count(s.as_bytes()).map_err(|_| invalid("invalid text encoding"))?;
+        if count > max_chars as usize {
+            return Err(invalid("Arrow string exceeds SQL character length"));
+        }
     }
     Ok(())
 }
@@ -76,6 +77,7 @@ fn check_text_width(
 fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
     let metadata = field.metadata();
     if metadata.contains_key("seekdb.sql.charset") || metadata.contains_key("seekdb.sql.collation")
+        || metadata.contains_key("seekdb.sql.max_chars")
     {
         return Err(invalid(
             "Arrow Binary cannot have a text encoding or collation",
@@ -213,7 +215,10 @@ fn make_arrow_schema(
                     DataType::Binary
                 }
                 Varchar | Char if let Some(c) = desc.logical_type.max_chars() => {
-                    let collation = desc.logical_type.collation().expect("character");
+                    let collation = desc.logical_type.text_collation().ok_or_else(|| invalid("missing text rule"))?;
+                    if collation.charset() != CharacterSet::Utf8mb4 {
+                        return Err(invalid("Arrow Utf8 requires a UTF-8 declaration"));
+                    }
                     let kind = if desc.logical_type.id() == Char {
                         "CHAR"
                     } else {
@@ -255,7 +260,7 @@ pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowE
 
 fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
     let m = field.metadata();
-    if m.get("seekdb.sql.charset")
+    if m.contains_key("seekdb.sql.max_bytes") || m.get("seekdb.sql.charset")
         .and_then(|s| CharacterSet::from_sql_name(s.as_bytes()))
         != Some(CharacterSet::Utf8mb4)
         || !matches!(
@@ -271,6 +276,9 @@ fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
         .get("seekdb.sql.collation")
         .and_then(|s| TextCollation::from_catalog_name(s.as_bytes()))
         .ok_or_else(|| invalid("invalid SQL collation"))?;
+    if collation.charset() != CharacterSet::Utf8mb4 {
+        return Err(invalid("SQL collation does not match Arrow Utf8"));
+    }
     let max_chars = m
         .get("seekdb.sql.max_chars")
         .and_then(|s| s.parse().ok())

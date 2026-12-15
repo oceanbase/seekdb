@@ -149,8 +149,8 @@ fn encode_columns<'a>(
         output.push(encode_kind(column.data_type)?);
         output.push(u8::try_from(column.key_position).map_err(|_| InvalidDefinition)?);
         output.push(u8::from(column.nullable));
-        if let ColumnKind::Utf8mb4(rule)
-        | ColumnKind::Utf8mb4Char(rule)
+        if let ColumnKind::Varchar(rule)
+        | ColumnKind::Char(rule)
         | ColumnKind::Text(_, rule) = column.data_type
         {
             if rule != default_collation {
@@ -246,8 +246,8 @@ fn encode_kind(kind: ColumnKind) -> Result<u8, DefinitionError> {
             .filter(|_| width.is_signed_integer())
             .ok_or(InvalidDefinition)?,
         ColumnKind::Varbinary => 1,
-        ColumnKind::Utf8mb4(_) => 2,
-        ColumnKind::Utf8mb4Char(_) => 3,
+        ColumnKind::Varchar(_) => 2,
+        ColumnKind::Char(_) => 3,
         ColumnKind::Text(tier, _) => lob_code(tier)
             .filter(|_| tier.is_text_lob())
             .ok_or(InvalidDefinition)?,
@@ -264,8 +264,8 @@ fn decode_kind(
 ) -> Result<ColumnKind, DefinitionError> {
     Ok(match code {
         1 => ColumnKind::Varbinary,
-        2 => ColumnKind::Utf8mb4(collation()?),
-        3 => ColumnKind::Utf8mb4Char(collation()?),
+        2 => ColumnKind::Varchar(collation()?),
+        3 => ColumnKind::Char(collation()?),
         40..=43 => ColumnKind::Text(lob_kind(code)?, collation()?),
         44..=47 => ColumnKind::Blob(lob_kind(code)?),
         _ => ColumnKind::Signed(
@@ -338,13 +338,13 @@ mod tests {
     #[test]
     fn text_rules_survive_a_schema_change_without_tagging_byte_columns() {
         let kinds = [
-            ColumnKind::Utf8mb4(C),
+            ColumnKind::Varchar(C),
             ColumnKind::Varbinary,
-            ColumnKind::Utf8mb4Char(C),
+            ColumnKind::Char(C),
             ColumnKind::Blob(types::LogicalTypeId::TinyBlob),
             ColumnKind::Text(types::LogicalTypeId::Text, C),
-            ColumnKind::Utf8mb4(C),
-            ColumnKind::Utf8mb4(C),
+            ColumnKind::Varchar(C),
+            ColumnKind::Varchar(C),
         ];
         let columns = kinds
             .iter()
@@ -396,6 +396,8 @@ mod tests {
         for bytes in [
             b"NTB3".as_slice(),
             b"NTB5\xe0\0",
+            b"NTB5\x3f\x00",
+            b"NTB6\x06binary",
             b"NTB6\x0butf8mb4_bin",
             b"NTB6\x02C ",
         ] {
@@ -411,7 +413,7 @@ mod tests {
         assert!(VersionedColumns::decode(b"NTB6\x0butf8mb4_bad").is_err());
         assert!(VersionedColumns::decode(b"NTB6\x0butf8mb4_bi").is_err());
         let column =
-            ColumnDefinition::for_create(16, b"c".to_vec(), ColumnKind::Utf8mb4(C), 4, 0, true);
+            ColumnDefinition::for_create(16, b"c".to_vec(), ColumnKind::Varchar(C), 4, 0, true);
         let mut bytes = VersionedColumns::initial(vec![column]).encode().unwrap();
         let slot = FORMAT.len() + 2 + 8 + 4 + 2 + 2 + 3;
         assert_eq!(bytes[slot], DEFAULT_SLOT);
@@ -424,12 +426,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn raw_byte_marker_is_not_a_table_text_default() {
-        let mut bytes = NUMERIC_FORMAT.to_vec();
-        bytes.extend_from_slice(&charset::compat::BINARY_COLLATION.to_le_bytes());
-        assert!(VersionedColumns::decode(&bytes).is_err());
-    }
 }
 
 #[cfg(test)]
@@ -439,8 +435,8 @@ fn native_column_codes_are_independent_of_logical_id_order() {
     let text = TextCollation::DEFAULT;
     for (code, kind) in [
         (1, ColumnKind::Varbinary),
-        (2, ColumnKind::Utf8mb4(text)),
-        (3, ColumnKind::Utf8mb4Char(text)),
+        (2, ColumnKind::Varchar(text)),
+        (3, ColumnKind::Char(text)),
         (8, ColumnKind::Signed(I8)),
         (16, ColumnKind::Signed(I16)),
         (24, ColumnKind::Signed(I24)),

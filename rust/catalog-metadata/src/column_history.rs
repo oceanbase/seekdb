@@ -17,8 +17,8 @@
 pub enum ColumnKind {
     Signed(types::LogicalTypeId),
     Varbinary,
-    Utf8mb4(charset::TextCollation),
-    Utf8mb4Char(charset::TextCollation),
+    Varchar(charset::TextCollation),
+    Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
     Text(types::LogicalTypeId, charset::TextCollation),
@@ -143,7 +143,7 @@ mod tests {
             assert!(column_kind(23, rule) == ColumnKind::Other);
         }
         assert!(column_kind(22, 63) == ColumnKind::Varbinary);
-        assert!(!ColumnKind::Utf8mb4(charset::TextCollation::C).supports_native_index_key());
+        assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
         assert!(!ColumnKind::Varbinary.supports_native_index_key());
         assert!(ColumnKind::Signed(types::LogicalTypeId::I64).supports_native_index_key());
     }

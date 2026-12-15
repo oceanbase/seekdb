@@ -270,6 +270,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
     );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
+        ("seekdb.sql.max_chars", "2"),
         ("seekdb.sql.charset", "utf8"),
         ("seekdb.sql.charset", "binary"),
         ("seekdb.sql.collation", "utf8_bin"),
@@ -313,6 +314,17 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
         DataChunk::from_arrow(&batch).unwrap().into_rows(),
         input.into_rows()
     );
+    for (key, value) in [
+        ("seekdb.sql.type", "VARBINARY"),
+        ("seekdb.sql.max_chars", "NaN"),
+        ("seekdb.sql.max_bytes", "8"),
+    ] {
+        let mut metadata = schema.field(0).metadata().clone();
+        metadata.insert(key, value);
+        let bad = Arc::new(Schema::new(vec![schema.field(0).clone().with_metadata(metadata)]));
+        let bad = RecordBatch::try_new(bad, batch.columns().to_vec()).unwrap();
+        assert!(DataChunk::from_arrow(&bad).is_err());
+    }
     let long = arrow_array::StringArray::from(vec!["你好啊"]);
     let batch = RecordBatch::try_new(schema, vec![Arc::new(long)]).unwrap();
     assert!(DataChunk::from_arrow(&batch).is_err());

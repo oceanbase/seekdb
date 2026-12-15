@@ -130,9 +130,9 @@ impl Table {
                 ColumnKind::Signed(id) if id.is_signed_integer() => {
                     LogicalType::integer(id).ok_or(Error::Unsupported)?
                 }
-                ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) if slot != 0 => {
+                ColumnKind::Varchar(rule) | ColumnKind::Char(rule) if slot != 0 => {
                     let max_chars = length.try_into().map_err(|_| Error::Unsupported)?;
-                    if matches!(c.data_type, ColumnKind::Utf8mb4Char(_)) {
+                    if matches!(c.data_type, ColumnKind::Char(_)) {
                         LogicalType::char(max_chars, rule)
                     } else {
                         LogicalType::varchar(max_chars, rule)
@@ -160,7 +160,6 @@ impl Table {
                         }
                     }
                     default_type if default_type.max_chars().is_some() => {
-                        std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
                         ScalarValue::from_bytes(default_type, raw).map_err(|_| Error::Unsupported)?
                     }
                     _ => return Err(Error::Unsupported),
@@ -298,31 +297,10 @@ impl Table {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (PhysicalType::Bytes, ScalarValueView::Text { bytes: value, .. })
-                    if let Some(max_chars) = logical_type.max_chars() =>
+                (PhysicalType::Bytes, ScalarValueView::Text { bytes, collation, .. })
+                    if logical_type.text_collation() == Some(collation) =>
                 {
-                    let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
-                    if text.chars().count() > max_chars as usize {
-                        return Err(Error::InvalidRow);
-                    }
-                    Some(
-                        if logical_type.id() == LogicalTypeId::Char {
-                            text.trim_end_matches(' ')
-                        } else {
-                            text
-                        }
-                        .as_bytes(),
-                    )
-                }
-                (PhysicalType::Bytes, ScalarValueView::Text { bytes: value, .. })
-                    if logical_type.id().is_text_lob() =>
-                {
-                    if value.len() > logical_type.max_bytes().ok_or(Error::InvalidRow)? as usize
-                        || std::str::from_utf8(value).is_err()
-                    {
-                        return Err(Error::InvalidRow);
-                    }
-                    Some(value)
+                    Some(stored_text(logical_type, bytes)?)
                 }
                 (PhysicalType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
                     let limit = logical_type
@@ -469,12 +447,8 @@ impl Table {
                             _ => return Err(Error::Unsupported),
                         }
                     }
-                    logical_type if logical_type.id() == LogicalTypeId::Char => {
-                        std::str::from_utf8(raw)
-                            .map_err(|_| Error::InvalidRow)?
-                            .trim_end_matches(' ')
-                            .as_bytes()
-                            .to_vec()
+                    logical_type if logical_type.text_collation().is_some() => {
+                        stored_text(logical_type, raw)?.to_vec()
                     }
                     _ => raw.clone(),
                 })
@@ -482,7 +456,10 @@ impl Table {
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
                 physical_type,
-                validate_utf8: descriptor.logical_type.text_collation().is_some(),
+                byte_constraint: match descriptor.logical_type.text_collation().map(|rule| rule.charset()) {
+                    None => storage_row::ByteConstraint::None,
+                    Some(charset::CharacterSet::Utf8mb4) => storage_row::ByteConstraint::Utf8,
+                },
                 nullable: descriptor.nullable,
                 added: column.lifetime.added,
                 dropped: column.lifetime.dropped,
@@ -529,6 +506,18 @@ impl Table {
             physical,
         ))
     }
+}
+
+/// Check the declared width before dropping CHAR storage padding. The
+/// original default of a column added later follows the identical rule.
+fn stored_text<'a>(declaration: &LogicalType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
+    let rule = declaration.text_collation().ok_or(Error::InvalidRow)?;
+    ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
+    Ok(if declaration.id() == LogicalTypeId::Char {
+        rule.charset().trim_end_spaces(bytes)
+    } else {
+        bytes
+    })
 }
 
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &'a ColumnDesc) -> Option<ScalarValueView<'a>> {

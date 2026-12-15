@@ -17,7 +17,7 @@ mod encode;
 mod layout;
 mod version;
 pub use version::{FrozenRowVersion, FrozenTabletData, TabletId, TxId};
-pub use layout::{Column, Layout};
+pub use layout::{ByteConstraint, Column, Layout};
 pub use types::PhysicalType;
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 

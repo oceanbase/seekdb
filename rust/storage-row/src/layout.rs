@@ -20,13 +20,21 @@ use types::PhysicalType;
 #[cfg(test)]
 mod tests;
 
+/// On-disk byte constraints only. SQL character counts and ordering belong
+/// to the adapter that constructed this layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ByteConstraint {
+    None,
+    Utf8,
+}
+
 // These tags are part of the persisted layout. New execution types require
 // an explicit codec before a layout can refer to them.
 fn storage_tag(column: &Column) -> Option<u8> {
-    match (column.physical_type, column.validate_utf8) {
-        (PhysicalType::Bytes, false) => Some(1),
-        (PhysicalType::I64, false) => Some(2),
-        (PhysicalType::Bytes, true) => Some(3),
+    match (column.physical_type, column.byte_constraint) {
+        (PhysicalType::Bytes, ByteConstraint::None) => Some(1),
+        (PhysicalType::I64, ByteConstraint::None) => Some(2),
+        (PhysicalType::Bytes, ByteConstraint::Utf8) => Some(3),
         _ => None,
     }
 }
@@ -36,7 +44,7 @@ pub struct Column {
     pub id: u32,
     pub physical_type: PhysicalType,
     /// Only byte columns can require valid UTF-8, including their missing value.
-    pub validate_utf8: bool,
+    pub byte_constraint: ByteConstraint,
     pub nullable: bool,
     pub added: u32,
     pub dropped: Option<u32>,
@@ -53,7 +61,10 @@ impl Column {
         match value {
             None => self.nullable,
             Some(bytes) => match self.physical_type {
-                PhysicalType::Bytes => !self.validate_utf8 || std::str::from_utf8(bytes).is_ok(),
+                PhysicalType::Bytes => match self.byte_constraint {
+                    ByteConstraint::None => true,
+                    ByteConstraint::Utf8 => std::str::from_utf8(bytes).is_ok(),
+                },
                 fixed => fixed.fixed_width() == Some(bytes.len()),
             },
         }
@@ -134,10 +145,10 @@ impl Layout {
         let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             let id = number(&mut bytes)?;
-            let (physical_type, validate_utf8) = match bytes.split_off_first()? {
-                1 => (PhysicalType::Bytes, false),
-                2 => (PhysicalType::I64, false),
-                3 => (PhysicalType::Bytes, true),
+            let (physical_type, byte_constraint) = match bytes.split_off_first()? {
+                1 => (PhysicalType::Bytes, ByteConstraint::None),
+                2 => (PhysicalType::I64, ByteConstraint::None),
+                3 => (PhysicalType::Bytes, ByteConstraint::Utf8),
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
@@ -154,7 +165,7 @@ impl Layout {
             columns.push(Column {
                 id,
                 physical_type,
-                validate_utf8,
+                byte_constraint,
                 nullable,
                 added,
                 dropped,

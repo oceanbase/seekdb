@@ -18,7 +18,7 @@ fn column(id: u32, physical_type: PhysicalType) -> Column {
     Column {
         id,
         physical_type,
-        validate_utf8: false,
+        byte_constraint: crate::ByteConstraint::None,
         nullable: id != 1,
         added: 0,
         dropped: None,
@@ -40,7 +40,7 @@ fn stored_layouts_keep_their_format_tags_and_reject_unknown_codecs() {
         &[
             column(1, PhysicalType::I64),
             column(2, PhysicalType::Bytes),
-            Column { validate_utf8: true, ..column(3, PhysicalType::Bytes) },
+            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, PhysicalType::Bytes) },
         ]
     );
     assert_eq!(layout.encode(), bytes);
@@ -48,7 +48,7 @@ fn stored_layouts_keep_their_format_tags_and_reject_unknown_codecs() {
     assert!(Layout::decode(&bytes).is_none());
     assert!(Layout::new(0, vec![column(1, PhysicalType::F64)]).is_none());
     let mut key = column(1, PhysicalType::I64);
-    key.validate_utf8 = true;
+    key.byte_constraint = crate::ByteConstraint::Utf8;
     assert!(Layout::new(0, vec![key]).is_none());
 }
 
@@ -59,7 +59,7 @@ fn rows_validate_fixed_width_and_utf8_but_allow_arbitrary_binary() {
         vec![
             column(1, PhysicalType::I64),
             column(2, PhysicalType::I64),
-            Column { validate_utf8: true, ..column(3, PhysicalType::Bytes) },
+            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, PhysicalType::Bytes) },
             column(4, PhysicalType::Bytes),
         ],
     )
@@ -85,4 +85,18 @@ fn rows_validate_fixed_width_and_utf8_but_allow_arbitrary_binary() {
     );
     assert!(read(&n[..4], text).is_none());
     assert!(read(&n, &[0xff]).is_none());
+}
+
+#[test]
+fn a_missing_payload_obeys_the_same_byte_constraint_as_a_live_row() {
+    let key = column(1, PhysicalType::I64);
+    let mut value = Column {
+        added: 1,
+        missing: Some(vec![0xff, 0]),
+        ..column(2, PhysicalType::Bytes)
+    };
+    let bytes = Layout::new(1, vec![key.clone(), value.clone()]).unwrap().encode();
+    assert_eq!(Layout::decode(&bytes).unwrap().encode(), bytes);
+    value.byte_constraint = crate::ByteConstraint::Utf8;
+    assert!(Layout::new(1, vec![key, value]).is_none());
 }
