@@ -207,14 +207,14 @@ fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
 
 #[test]
 fn subquery_and_union_preserve_only_shared_modifiers() {
-    let ty = LogicalType::numeric(9, 2).unwrap();
+    let expected = [LogicalType::numeric(9, 2).unwrap()];
     assert_eq!(
         declarations("SELECT (SELECT NULL::numeric(9,2))").unwrap(),
-        [ty.clone()]
+        expected
     );
     assert_eq!(
         declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(9,2)").unwrap(),
-        [ty]
+        expected
     );
     assert_eq!(
         declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(10,2)").unwrap(),
