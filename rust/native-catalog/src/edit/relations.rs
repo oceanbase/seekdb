@@ -259,3 +259,25 @@ impl RelationEdit {
         Ok(())
     }
 }
+
+impl CatalogEdit<'_> {
+    pub fn stage_rename_relation(
+        &self,
+        edit: RelationEdit,
+        replacement: TableName<'_>,
+    ) -> Result<(), Error> {
+        self.stage_record(&edit.key, Some(&edit.before), None)?;
+        self.stage_record(&replacement.key()?, None, Some(&edit.table.encode()))
+    }
+}
+
+impl RelationEdit {
+    pub fn advance_revision(&mut self) -> Result<(), Error> {
+        self.table.revision = self.table.next_revision()?;
+        Ok(())
+    }
+
+    pub fn clear_layout(&mut self) {
+        self.table.schema.clear();
+    }
+}

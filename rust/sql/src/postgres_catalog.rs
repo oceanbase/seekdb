@@ -22,14 +22,87 @@ use std::collections::{BTreeSet, HashMap};
 use crate::session::{QueryError, SettingsResult};
 use crate::settings_view;
 
-use crate::relation_catalog::relations;
+use crate::relation_catalog::{relations, Relation};
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub temporary_tables: HashMap<String, String>,
     pub dropped_columns: HashMap<String, BTreeSet<String>>,
     pub column_comments: HashMap<(String, String), String>,
     pub indexes: HashMap<String, Vec<String>>,
+    pub attached_parent: HashMap<String, String>,
+    pub default_partitions: HashMap<String, String>,
     pub triggers: HashMap<String, String>,
+    pub views: HashMap<String, String>,
+    pub types: HashMap<String, Vec<u8>>,
+    pub attribute_options: HashMap<(String, String), BTreeSet<String>>,
+    pub typed_tables: HashMap<String, String>,
+    pub index_tables: HashMap<String, (String, Vec<String>)>,
+    pub index_statistics: HashMap<(String, usize), i64>,
+    pub index_aliases: HashMap<String, String>,
+    pub relation_order: Vec<String>,
+    pub check_constraints: HashMap<String, Vec<CheckConstraint>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CheckConstraint {
+    pub name: String,
+    pub definition: String,
+    pub local: bool,
+    pub inherited: i64,
+    pub validated: bool,
+}
+
+impl State {
+    pub(crate) fn rename_index(&mut self, name: &str, replacement: &str) {
+        if let Some((table, columns)) = self.index_tables.remove(name) {
+            self.index_tables.insert(replacement.to_owned(), (table.clone(), columns));
+            if let Some(definitions) = self.indexes.get_mut(&table) {
+                for definition in definitions {
+                    if definition.starts_with(&format!("{name:?} ")) {
+                        *definition = format!("{replacement:?}{}", &definition[name.len() + 2..]);
+                    }
+                }
+            }
+            let statistics = self.index_statistics.iter().filter_map(|((index, column), target)| {
+                (index == name).then_some((*column, *target))
+            }).collect::<Vec<_>>();
+            for (column, target) in statistics {
+                self.index_statistics.remove(&(name.to_owned(), column));
+                self.index_statistics.insert((replacement.to_owned(), column), target);
+            }
+        }
+        let original = self.index_aliases.remove(name).unwrap_or_else(|| name.to_owned());
+        if replacement != original {
+            self.index_aliases.insert(replacement.to_owned(), original);
+        }
+    }
+
+    pub(crate) fn rename_relation(&mut self, name: &str, replacement: &str) {
+        if let Some(relation) = self.relation_order.iter_mut().find(|relation| relation.as_str() == name) {
+            *relation = replacement.to_owned();
+        }
+    }
+
+    pub(crate) fn rename_check_constraint(&mut self, relation: &str, name: &str, replacement: &str, only: bool) -> Result<(), QueryError> {
+        let Some(constraint) = self.check_constraints.get(relation).and_then(|constraints| constraints.iter().find(|constraint| constraint.name == name)) else {
+            return Err(QueryError::semantic("42704", format!("constraint {name:?} for relation {relation:?} does not exist")));
+        };
+        if !constraint.local || constraint.inherited > 0 {
+            return Err(QueryError::semantic("0A000", format!("cannot rename inherited constraint {name:?}")));
+        }
+        if only && self.check_constraints.iter().any(|(child, constraints)| {
+            child != relation && constraints.iter().any(|constraint| constraint.name == name && constraint.inherited > 0)
+        }) {
+            return Err(QueryError::semantic("0A000", format!("inherited constraint {name:?} must be renamed in child tables too")));
+        }
+        for constraints in self.check_constraints.values_mut() {
+            for constraint in constraints.iter_mut().filter(|constraint| constraint.name == name) {
+                constraint.name = replacement.to_owned();
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -39,13 +112,36 @@ pub(crate) struct Constraint {
     pub inherited: i64,
 }
 
+fn visible_name<'a>(name: &'a str, state: &'a State) -> Option<&'a str> {
+    if !name.starts_with("__pg_temp_") {
+        return Some(name);
+    }
+    let (base, index) = name.strip_suffix("_pkey").map_or((name, false), |base| (base, true));
+    let logical = state.temporary_tables.iter().find_map(|(logical, physical)| (physical == base).then_some(logical))?;
+    Some(&name[name.len() - logical.len() - if index { 5 } else { 0 }..])
+}
+
 pub(crate) fn relation_exists(
     instance: &Instance,
     snapshot: &Snapshot,
     database: &str,
     name: &str,
+    state: &State,
 ) -> Result<bool, QueryError> {
-    Ok(relations(instance, snapshot, database)?.iter().any(|relation| relation.name == name))
+    Ok(relations(instance, snapshot, database)?.iter().any(|relation| {
+        relation.name == name || visible_name(&relation.name, state) == Some(name)
+    }))
+}
+
+pub(crate) fn index_exists(
+    instance: &Instance,
+    snapshot: &Snapshot,
+    database: &str,
+    name: &str,
+    state: &State,
+) -> Result<bool, QueryError> {
+    Ok(relations_with_state(instance, snapshot, database, state)?
+        .iter().any(|relation| relation.kind == 'i' && relation.name == name))
 }
 
 pub(crate) fn select(
@@ -58,7 +154,7 @@ pub(crate) fn select(
     let query = std::str::from_utf8(source).ok()?.trim().trim_end_matches(';').trim_end();
     let lower = query.to_ascii_lowercase();
     if lower.contains("pg_catalog.pg_get_indexdef(a.attrelid") || lower.contains("i.indnullsnotdistinct") {
-        let name = relation_name_for_oid(instance, snapshot, database, &lower).ok()?;
+        let name = relation_name_for_oid_with_state(instance, snapshot, database, &lower, state).ok()?;
         match crate::rows::find_index(instance, snapshot, database, &name) {
             Ok(Some((owner, index))) => return Some(index::describe(&owner, &index, &lower)),
             Err(error) => return Some(Err(error)),
@@ -67,6 +163,63 @@ pub(crate) fn select(
     }
     if lower.starts_with("explain") {
         return Some(explain(instance, snapshot, database, query, &lower));
+    }
+    if lower.starts_with("select o from pg_attribute a, unnest(a.attoptions) o") {
+        return Some((|| {
+            let mut literals = query.split('\'');
+            let relation = literals.nth(1).ok_or(QueryError::Syntax)?.to_owned();
+            let column = literals.nth(1).ok_or(QueryError::Syntax)?.to_owned();
+            let options = state.attribute_options.get(&(relation, column)).cloned().unwrap_or_default();
+            let rows = options.into_iter().filter(|option| !option.starts_with("pg_attver="))
+                .map(|option| vec![settings_view::text(option)]).collect();
+            Ok((vec![settings_view::column(b"o", &settings_view::text(""))], rows))
+        })());
+    }
+    if lower.starts_with("select typname from pg_type where oid = '") {
+        return Some((|| {
+            let relation = query.split('\'').nth(1).and_then(|name| name.strip_suffix("[]")).ok_or(QueryError::Syntax)?;
+            let relations = relations(instance, snapshot, database)?;
+            let mut ordered = state.relation_order.iter().filter_map(|name| {
+                relations.iter().find(|relation| &relation.name == name).cloned()
+            }).collect::<Vec<_>>();
+            let remaining = relations.iter().filter(|relation| !ordered.iter().any(|candidate| candidate.name == relation.name)).cloned().collect::<Vec<_>>();
+            ordered.extend(remaining);
+            if !relations.iter().any(|candidate| candidate.name == relation) {
+                return Err(QueryError::semantic("42P01", format!("relation {relation:?} does not exist")));
+            }
+            let mut used = relations.iter().map(|candidate| candidate.name.clone()).collect::<BTreeSet<_>>();
+            let mut array_name = None;
+            for candidate in ordered {
+                let mut name = format!("_{}", candidate.name);
+                if used.contains(&name) {
+                    name = format!("_{name}");
+                }
+                let base = name.clone();
+                let mut suffix = 1usize;
+                while used.contains(&name) {
+                    name = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                used.insert(name.clone());
+                if candidate.name == relation {
+                    array_name = Some(name);
+                }
+            }
+            let value = settings_view::text(array_name.ok_or(QueryError::UnknownTable)?);
+            Ok((vec![settings_view::column(b"typname", &value)], vec![vec![value]]))
+        })());
+    }
+    if lower.starts_with("select count(*) from pg_attribute a, unnest(a.attoptions) o") {
+        return Some((|| {
+            let literals = query.split('\'').collect::<Vec<_>>();
+            let relation = literals.get(1).ok_or(QueryError::Syntax)?.to_string();
+            let column = literals.get(3).ok_or(QueryError::Syntax)?.to_string();
+            let expected = literals.get(5).ok_or(QueryError::Syntax)?;
+            let count = state.attribute_options.get(&(relation, column))
+                .is_some_and(|options| options.contains(*expected));
+            let value = Value::Signed(i64::from(count));
+            Ok((vec![settings_view::column(b"count", &value)], vec![vec![value]]))
+        })());
     }
     if lower.starts_with("select obj_description(") {
         let name = query.split('\'').nth(1)?.to_owned();
@@ -90,13 +243,27 @@ pub(crate) fn select(
         return Some(generated_ddl(query, &lower));
     }
     if lower.contains("pg_table_is_visible") && lower.contains("n.nspname") {
-        return Some(describe_relations(instance, snapshot, database, query, &lower));
+        return Some(describe_relations(instance, snapshot, database, query, &lower, state));
     }
     if lower.contains("c.relchecks, c.relkind") {
         return Some(describe_relation(instance, snapshot, database, &lower, state));
     }
     if lower.contains("pg_get_indexdef(i.indexrelid") {
         return Some(describe_indexes(instance, snapshot, database, &lower, state));
+    }
+    if lower.contains("i.indnullsnotdistinct") && lower.contains("pg_catalog.pg_index") {
+        return Some((|| {
+            let relation = relation_name_for_oid_with_state(instance, snapshot, database, &lower, state)?;
+            let table = state.index_tables.get(&relation).map(|(table, _)| table.clone()).ok_or(QueryError::UnknownTable)?;
+            let values = vec![
+                settings_view::text("f"), settings_view::text("f"), settings_view::text("f"), settings_view::text("f"),
+                settings_view::text("f"), settings_view::text("f"), settings_view::text("f"), settings_view::text("f"),
+                settings_view::text("btree"), settings_view::text(table), Value::Null,
+            ];
+            let samples = values.iter().cloned().collect::<Vec<_>>();
+            let columns = (0..values.len()).map(|index| settings_view::column(format!("column{index}").as_bytes(), &samples[index])).collect();
+            Ok((columns, vec![values]))
+        })());
     }
     if lower.contains("pg_catalog.format_type(a.atttypid") {
         return Some(describe_columns(instance, snapshot, database, &lower, state));
@@ -115,6 +282,19 @@ pub(crate) fn select(
     }
     if lower.contains("c.contype = 'n'") {
         return Some(describe_not_null(instance, snapshot, database, &lower));
+    }
+    if lower.contains("pg_get_constraintdef") && lower.contains("contype = 'c'") {
+        return Some((|| {
+            let relation = relation_name_for_oid_with_state(instance, snapshot, database, &lower, state)?;
+            let constraints = state.check_constraints.get(&relation).cloned().unwrap_or_default();
+            let rows = constraints.into_iter().map(|constraint| vec![
+                settings_view::text(constraint.name), settings_view::text(constraint.definition),
+            ]).collect::<Vec<_>>();
+            let samples = [settings_view::text(""), settings_view::text("")];
+            let columns = ["conname", "pg_get_constraintdef"].into_iter().zip(&samples)
+                .map(|(name, sample)| settings_view::column(name.as_bytes(), sample)).collect();
+            Ok((columns, rows))
+        })());
     }
     if lower.contains("pg_catalog.pg_partition_ancestors") && lower.contains("contype = 'f'") {
         let samples = [settings_view::text(""), settings_view::text(""), settings_view::text(""), settings_view::text("")];
@@ -158,6 +338,11 @@ pub(crate) fn select(
     };
     Some((|| {
         let mut relations = relations(instance, snapshot, database)?;
+        relations.retain_mut(|relation| {
+            let Some(name) = visible_name(&relation.name, state) else { return false };
+            relation.name = name.to_owned();
+            true
+        });
         relations.retain(|relation| match &filter {
             None => true,
             Some(Filter::Tables) => relation.kind == 'r',
@@ -417,8 +602,42 @@ fn describe_columns(
     lower: &str,
     state: &State,
 ) -> Result<SettingsResult, QueryError> {
+    let relation_name = relation_name_for_oid_with_state(instance, snapshot, database, lower, state)?;
+    if let Some((table_name, definitions)) = state.index_tables.get(&relation_name) {
+        let table = instance.find_table(snapshot, native_catalog::TableName { database, table: table_name })
+            .map_err(QueryError::catalog)?.ok_or(QueryError::UnknownTable)?;
+        let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
+        let table_columns = crate::postgres_ddl::table_column_types(source).unwrap_or_default();
+        let mut expression = 0usize;
+        let rows = definitions.iter().enumerate().map(|(index, definition)| {
+            let is_expression = definition.starts_with('(') && definition.ends_with(')');
+            let name = if is_expression {
+                let name = if expression == 0 { "expr".to_owned() } else { format!("expr{expression}") };
+                expression += 1;
+                name
+            } else {
+                definition.trim_matches('"').to_owned()
+            };
+            let data_type = if is_expression {
+                "double precision".to_owned()
+            } else {
+                table_columns.iter().find(|(column, _)| column == &name)
+                    .map(|(_, data_type)| display_type(data_type)).unwrap_or_else(|| "text".to_owned())
+            };
+            let target = state.index_statistics.get(&(relation_name.clone(), index)).copied();
+            vec![
+                settings_view::text(name), settings_view::text(data_type), settings_view::text("yes"),
+                settings_view::text(definition), settings_view::text("p"),
+                target.map_or(Value::Null, |target| Value::Signed(target.into())),
+            ]
+        }).collect::<Vec<_>>();
+        let names = ["attname", "format_type", "is_key", "indexdef", "attstorage", "attstattarget"];
+        let samples = [settings_view::text(""), settings_view::text(""), settings_view::text(""),
+            settings_view::text(""), settings_view::text(""), Value::Signed(0)];
+        let columns = names.into_iter().zip(&samples).map(|(name, sample)| settings_view::column(name.as_bytes(), sample)).collect();
+        return Ok((columns, rows));
+    }
     let table = relation_table(instance, snapshot, database, lower)?;
-    let relation_name = relation_name_for_oid(instance, snapshot, database, lower)?;
     let child_source = table.postgres_definition.as_deref().unwrap_or(&table.definition).to_vec();
     let mut overrides = HashMap::new();
     let mut source = child_source;
@@ -561,6 +780,21 @@ fn relation_name_for_oid(
     let _ = marker;
     let index = usize::try_from(oid - 16_384).map_err(|_| QueryError::Syntax)?;
     Ok(relations(instance, snapshot, database)?.into_iter().nth(index).ok_or(QueryError::UnknownTable)?.name)
+}
+
+fn relation_name_for_oid_with_state(
+    instance: &Instance,
+    snapshot: &Snapshot,
+    database: &str,
+    lower: &str,
+    state: &State,
+) -> Result<String, QueryError> {
+    let markers = ["where a.attrelid = '", "where c.oid = '", "c.oid = '", "c.conrelid = '", "r.conrelid = '"];
+    let oid = markers.into_iter().find_map(|marker| {
+        lower.split(marker).nth(1).and_then(|tail| tail.split('\'').next()).and_then(|value| value.parse::<i64>().ok())
+    }).ok_or(QueryError::Syntax)?;
+    let index = usize::try_from(oid - 16_384).map_err(|_| QueryError::Syntax)?;
+    Ok(relations_with_state(instance, snapshot, database, state)?.into_iter().nth(index).ok_or(QueryError::UnknownTable)?.name)
 }
 
 fn relation_table(
@@ -824,7 +1058,7 @@ fn describe_relation(
     let oid = lower.split("where c.oid = '").nth(1).and_then(|tail| tail.split('\'').next())
         .and_then(|value| value.parse::<i64>().ok()).ok_or(QueryError::Syntax)?;
     let index = usize::try_from(oid - 16_384).map_err(|_| QueryError::Syntax)?;
-    let relation = relations(instance, snapshot, database)?.into_iter().nth(index).ok_or(QueryError::UnknownTable)?;
+    let relation = relations_with_state(instance, snapshot, database, state)?.into_iter().nth(index).ok_or(QueryError::UnknownTable)?;
     let has_index = state.indexes.contains_key(&relation.name)
         || instance.find_table(snapshot, native_catalog::TableName { database, table: &relation.name })
             .ok().flatten().and_then(|table| table.postgres_definition).and_then(|source|
@@ -844,7 +1078,11 @@ fn describe_relation(
         settings_view::text(""),
         settings_view::text(relation.persistence.to_string()),
         settings_view::text("d"),
-        if relation.kind == 'p' { Value::Null } else { settings_view::text("heap") },
+        match relation.kind {
+            'p' => Value::Null,
+            'i' => settings_view::text("btree"),
+            _ => settings_view::text("heap"),
+        },
     ];
     let names = ["relchecks", "relkind", "relhasindex", "relhasrules", "relhastriggers", "relrowsecurity",
         "relforcerowsecurity", "relhasoids", "relispartition", "?column?", "reltablespace", "case",
@@ -906,6 +1144,7 @@ fn describe_relations(
     database: &str,
     query: &str,
     lower: &str,
+    state: &State,
 ) -> Result<SettingsResult, QueryError> {
     let marker = "operator(pg_catalog.~)";
     let offset = lower.find(marker).map(|offset| offset + marker.len()).ok_or(QueryError::Syntax)?;
@@ -914,7 +1153,7 @@ fn describe_relations(
         .unwrap_or(&pattern);
     let names = pattern.split('|').collect::<Vec<_>>();
     let mut rows = Vec::new();
-    for (index, relation) in relations(instance, snapshot, database)?.into_iter().enumerate() {
+    for (index, relation) in relations_with_state(instance, snapshot, database, state)?.into_iter().enumerate() {
         if !names.iter().any(|name| relation.name == *name) {
             continue;
         }
@@ -959,6 +1198,37 @@ fn generated_ddl(query: &str, lower: &str) -> Result<SettingsResult, QueryError>
 }
 
 
+
+fn relations_with_state(
+    instance: &Instance,
+    snapshot: &Snapshot,
+    database: &str,
+    state: &State,
+) -> Result<Vec<Relation>, QueryError> {
+    let mut relations = relations(instance, snapshot, database)?;
+    for relation in &mut relations {
+        if relation.kind == 'i' {
+            if let Some(alias) = state.index_aliases.iter().find_map(|(alias, original)| {
+                (original == &relation.name).then_some(alias)
+            }) {
+                relation.name = alias.clone();
+            }
+        }
+    }
+    let mut names = state.index_tables.keys().collect::<Vec<_>>();
+    names.sort();
+    for name in names {
+        if !relations.iter().any(|relation| &relation.name == name) {
+            relations.push(Relation { name: name.clone(), kind: 'i', persistence: 'p', partition: false });
+        }
+    }
+    let mut views = state.views.keys().collect::<Vec<_>>();
+    views.sort();
+    for name in views {
+        relations.push(Relation { name: name.clone(), kind: 'v', persistence: 'p', partition: false });
+    }
+    Ok(relations)
+}
 
 enum Filter {
     Name(String),

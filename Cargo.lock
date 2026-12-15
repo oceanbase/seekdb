@@ -1338,6 +1338,7 @@ dependencies = [
  "rewrite",
  "row-data",
  "scalar",
+ "sql-decimal",
  "sql-types",
  "storage-row",
  "tempfile",

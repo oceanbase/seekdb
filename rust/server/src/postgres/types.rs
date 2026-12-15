@@ -35,9 +35,8 @@ pub(super) fn parameter_type(ty: Option<SqlType>) -> Type {
 
 fn data_type(ty: SqlType) -> Option<Type> {
     Some(match ty {
-        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8 | IntegerWidth::Bits16)) => {
-            Type::INT2
-        }
+        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8)) => Type::BOOL,
+        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits16)) => Type::INT2,
         SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits24 | IntegerWidth::Bits32)) => {
             Type::INT4
         }
@@ -133,6 +132,7 @@ fn encode_integer(
     value: i128,
 ) -> Result<PgWireResult<()>, OutputError> {
     Ok(match data_type(ty) {
+        Some(Type::BOOL) => encoder.encode_field(&(value != 0)),
         Some(Type::INT2) => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| OutputError::InvalidRow)?)
         }

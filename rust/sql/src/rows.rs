@@ -32,7 +32,7 @@ use fulltext::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
+use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType, TextType};
 use engine::TabletScan;
 use engine::{ScanRange, Snapshot, TabletId, Transaction};
 
@@ -53,14 +53,21 @@ pub(crate) struct TableLayout {
 }
 
 impl TableLayout {
-    pub(crate) fn default(&self, slot: usize) -> Option<&Value> {
-        self.defaults.get(slot)?.as_ref()
-    }
-
     pub(crate) fn checks(&self, table: &crate::ddl::CreateTable<'_>) -> Result<Vec<crate::ddl::CheckConstraint>, QueryError> {
         table.bind_checks(&self.columns).map_err(QueryError::plan)
     }
 
+    pub(crate) fn default(&self, slot: usize) -> Option<&Value> {
+        self.defaults.get(slot)?.as_ref()
+    }
+
+    pub(crate) fn text_type(&self, slot: usize) -> Option<TextType> {
+        match self.layout.column(slot)?.ty {
+            SqlType::Varchar(ty) | SqlType::Char(ty) => Some(ty.text),
+            SqlType::Text(ty) => Some(ty.text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]

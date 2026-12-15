@@ -18,6 +18,14 @@ use native_catalog::relation::{CatalogTable, DefinitionKind, Table};
 use native_catalog::{Catalog, CatalogEdit, Error, TableName};
 use std::num::NonZeroU64;
 
+use engine::{Mutation, WriteTarget};
+pub(crate) struct RowRewrite {
+    pub tablet: TabletId,
+    pub key: Vec<u8>,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
 
 enum Change<'a> {
@@ -38,6 +46,12 @@ enum Change<'a> {
         key: &'a mut IndexKey<'a>,
     },
     DropIndex(&'a [u8]),
+    ReviseRows {
+        expected: NonZeroU64,
+        definition: &'a [u8],
+        postgres_definition: &'a [u8],
+        rows: &'a [RowRewrite],
+    },
     Revise {
         expected: NonZeroU64,
         definition: &'a [u8],
@@ -285,6 +299,87 @@ impl RowStore {
 
     /// Build from a pinned snapshot while the base table admits writes.
     /// Publish after reconciling the remaining changes under a write reservation.
+    pub(crate) fn revise_table_rows<'a>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        expected: NonZeroU64,
+        definition: &[u8],
+        postgres_definition: &[u8],
+        rows: &[RowRewrite],
+    ) -> Result<(), Error> {
+        self.change_table(
+            name.into(),
+            Change::ReviseRows {
+                expected,
+                definition,
+                postgres_definition,
+                rows,
+            },
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn revise_table_rows_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+        expected: NonZeroU64,
+        definition: &[u8],
+        postgres_definition: &[u8],
+        rows: &[RowRewrite],
+    ) -> Result<(), Error> {
+        self.change_table_with(
+            tx,
+            name.into(),
+            Change::ReviseRows {
+                expected,
+                definition,
+                postgres_definition,
+                rows,
+            },
+        )
+        .map(|_| ())
+    }
+
+    pub fn rename_table<'a>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        replacement: impl Into<TableName<'a>>,
+    ) -> Result<(), Error> {
+        let tx = self
+            .engine()
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged = self.rename_table_with(&tx, name.into(), replacement.into());
+        self.finish_catalog(&tx, staged)
+    }
+
+    pub fn rename_table_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+        replacement: impl Into<TableName<'a>>,
+    ) -> Result<(), Error> {
+        self.rename_table_with(tx, name.into(), replacement.into())
+    }
+
+    fn rename_table_with(
+        &self,
+        tx: &Transaction,
+        name: TableName<'_>,
+        replacement: TableName<'_>,
+    ) -> Result<(), Error> {
+        self.edit_catalog(Some(tx), |catalog, _| {
+            let mut edit = catalog.prepare_relation(name)?;
+            catalog.require_vacant_table(replacement)?;
+            edit.advance_revision()?;
+            self.stage_revision(tx, edit.table())?;
+            catalog.stage_rename_relation(edit, replacement)
+        })
+    }
+
+    /// Build from a pinned snapshot while the base table admits writes.
+    /// Publish after reconciling the remaining changes under a write reservation.
     pub(crate) fn create_index_with_definition<'a>(
         &self,
         table: impl Into<TableName<'a>>,
@@ -431,6 +526,52 @@ impl RowStore {
             } => {
                 edit.revise(expected, definition, postgres_definition)?;
                 self.stage_revision(tx, edit.table())?;
+            }
+            Change::ReviseRows {
+                expected,
+                definition,
+                postgres_definition,
+                rows,
+            } => {
+                edit.revise(expected, definition, Some(postgres_definition))?;
+                let table = edit.table();
+                let revision = table.revision;
+                let tablets = table.data_tablets().collect::<Vec<_>>();
+                for &tablet in &tablets {
+                    self.engine()
+                        .stage_tablet_write_revision(tx, tablet, revision)
+                        .map_err(Error::Storage)?;
+                    if table.has_layout() {
+                        self.engine()
+                            .stage_layout(tx, tablet, None)
+                            .map_err(Error::Storage)?;
+                    }
+                }
+                for row in rows {
+                    if !tablets.contains(&row.tablet) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    let statement = self
+                        .engine()
+                        .begin_statement(tx)
+                        .map_err(Error::Transaction)?;
+                    let write = self
+                        .engine()
+                        .write_in_statement(
+                            tx,
+                            &statement,
+                            WriteTarget {
+                                tablet: row.tablet,
+                                schema_version: Some(revision),
+                            },
+                            Mutation::update(&row.key, &row.after, &row.before),
+                        )
+                        .map_err(Error::Tablet);
+                    let end = self.engine().end_statement(tx, &statement, write.is_err());
+                    write?;
+                    end.map_err(Error::Transaction)?;
+                }
+                edit.clear_layout();
             }
 
             Change::AddIndex {
