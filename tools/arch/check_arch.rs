@@ -86,6 +86,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("query", 20, Data, Contract),
     ("sql_types", 20, Data, Contract),
     ("sql_decimal", 20, Data, Contract),
+    ("variable_types", 20, Settings, Contract),
     ("variables", 20, Settings, Library),
     ("fulltext", 20, Retrieval, Library),
     ("fulltext_analysis", 20, Retrieval, Library),

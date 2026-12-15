@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::instance::Snapshot;
+use crate::Snapshot;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -148,11 +148,11 @@ impl Key {
         }
     }
 
-    pub(crate) fn restart(self) -> bool {
+    pub fn restart(self) -> bool {
         matches!(self.definition().mode, Mode::Restart | Mode::Bootstrap)
     }
 
-    pub(crate) fn require_writable(self, startup: bool) -> io::Result<()> {
+    pub fn require_writable(self, startup: bool) -> io::Result<()> {
         if self.definition().mode == Mode::ReadOnly
             || (!startup && self.definition().mode == Mode::Bootstrap)
         {

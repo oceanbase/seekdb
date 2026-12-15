@@ -18,40 +18,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::variables::{Key, Settings, Value};
+use crate::{Key, Settings, Value};
+pub use variable_types::{Change, Configuration, FileSetting, Input, Snapshot};
 
 pub const PATH: &str = "etc/seekdb.conf";
 
 pub type Values = BTreeMap<Key, String>;
 type FileValues = BTreeMap<Key, Value>;
-
-pub struct Change {
-    pub key: Key,
-    pub value: Option<Input>,
-}
-
-impl Change {
-    pub fn new(key: Key, value: Option<Input>) -> Self {
-        Self { key, value }
-    }
-}
-
-pub enum Input {
-    Text(String),
-    Null,
-}
-
-impl Input {
-    pub fn parse(&self, key: Key) -> io::Result<Value> {
-        match self {
-            Self::Text(text) => key.parse(text),
-            Self::Null => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} does not accept NULL", key.name()),
-            )),
-        }
-    }
-}
 
 fn parse_inputs(values: &Values) -> io::Result<FileValues> {
     values
@@ -63,52 +36,7 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
         .collect()
 }
 
-#[derive(Clone, Default)]
-pub struct Snapshot {
-    pub effective: Settings,
-    file: FileValues,
-    overrides: FileValues,
-    startup_file: FileValues,
-}
-
-impl Snapshot {
-    pub fn file_value(&self, key: Key) -> Option<&Value> {
-        self.file.get(&key)
-    }
-
-    pub fn source(&self, key: Key) -> &'static str {
-        if self.overrides.contains_key(&key) {
-            return "command line";
-        }
-        let from_file = if key.restart() {
-            self.startup_file.contains_key(&key)
-        } else {
-            self.file.contains_key(&key)
-        };
-        if from_file {
-            "configuration file"
-        } else {
-            "default"
-        }
-    }
-
-    pub fn pending_restart(&self, key: Key) -> bool {
-        // A command-line override alone is not a pending file change.
-        key.restart()
-            && self.startup_file.get(&key) != self.file.get(&key)
-            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
-    }
-}
-
 type ChangeHandler = Box<dyn Fn(&Settings, &Settings) + Send + Sync>;
-
-pub struct FileSetting {
-    pub line: usize,
-    pub name: String,
-    pub setting: Option<String>,
-    pub applied: bool,
-    pub error: Option<String>,
-}
 
 pub struct Config {
     on_change: Option<ChangeHandler>,
@@ -153,25 +81,11 @@ impl Config {
                 ));
             }
         }
-        let mut effective = Settings::from_values(file.clone());
-        for (&key, value) in &overrides {
-            effective.set(key, value.clone());
-        }
-        let startup_file = file
-            .iter()
-            .filter(|(key, _)| key.restart())
-            .map(|(&key, value)| (key, value.clone()))
-            .collect();
         Ok(Self {
             on_change: None,
             path: path.to_owned(),
             writer: Mutex::new(()),
-            snapshot: RwLock::new(Arc::new(Snapshot {
-                effective,
-                file,
-                overrides,
-                startup_file,
-            })),
+            snapshot: RwLock::new(Arc::new(Snapshot::initial(file, overrides))),
         })
     }
 
@@ -223,7 +137,7 @@ impl Config {
     pub fn save_data_directory(&self) -> io::Result<()> {
         let current = self.snapshot();
         let key = Key::DataDirectory;
-        if current.overrides.contains_key(&key) && current.file_value(key).is_none() {
+        if current.has_override(key) && current.file_value(key).is_none() {
             let value = Input::Text(current.effective.text(key).to_owned());
             self.apply(&[Change::new(key, Some(value))], true)?;
         }
@@ -249,18 +163,8 @@ impl Config {
             }
         }
 
-        let mut effective = Settings::from_values(file.clone());
-        // Restart-only values and command-line overrides stay fixed until restart.
-        for key in Key::all().filter(|key| key.restart() || current.overrides.contains_key(key)) {
-            effective.set(key, current.effective.get(key).clone());
-        }
         let durability = persist(&self.path, &file)?;
-        *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(Snapshot {
-            effective,
-            file,
-            overrides: current.overrides.clone(),
-            startup_file: current.startup_file.clone(),
-        });
+        *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(current.updated(file));
         if let Some(on_change) = &self.on_change {
             on_change(&current.effective, &self.snapshot().effective);
         }
@@ -277,6 +181,20 @@ struct Entry<'a> {
     name: &'a str,
     setting: Option<String>,
     parsed: Result<(Key, Value), String>,
+}
+
+impl Configuration for Config {
+    fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot()
+    }
+
+    fn update(&self, changes: &[Change]) -> io::Result<()> {
+        self.update(changes)
+    }
+
+    fn file_settings(&self) -> io::Result<(PathBuf, Vec<FileSetting>)> {
+        self.file_settings()
+    }
 }
 
 fn entries(text: &str) -> impl Iterator<Item = Entry<'_>> {

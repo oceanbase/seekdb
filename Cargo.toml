@@ -44,6 +44,7 @@ members = [
     "rust/transaction",
     "rust/uuid-generator",
     "rust/variables",
+    "rust/variable-types",
     "rust/vector-kernels",
     "rust/wal",
     "rust/xml-parser",
@@ -88,6 +89,7 @@ storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
 transaction = { path = "rust/transaction" }
 variables = { path = "rust/variables" }
+variable-types = { path = "rust/variable-types" }
 wal = { path = "rust/wal" }
 
 [profile.release]

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::rows::Access;
-use variables::instance::{Config, Input, Change};
+use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
@@ -109,7 +109,7 @@ pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
-    config: Arc<Config>,
+    config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     settings: SessionSettings,
     next: TransactionOverrides,
@@ -132,7 +132,7 @@ impl RowStore {
 impl Session {
     pub fn new(
         instance: RowStore,
-        config: Arc<Config>,
+        config: Arc<dyn Configuration>,
         disconnected: impl Fn() -> bool + Send + Sync + 'static,
         client_id: u32,
     ) -> Self {
@@ -418,8 +418,8 @@ impl Session {
         let (types, parameters) = execution_parameters(prepared);
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
             let rows = match relation {
-                system_view::Relation::Settings => system_view::settings(&self.config, &self.settings),
-                system_view::Relation::FileSettings => system_view::file_settings(&self.config)?,
+                system_view::Relation::Settings => system_view::settings(self.config.as_ref(), &self.settings),
+                system_view::Relation::FileSettings => system_view::file_settings(self.config.as_ref())?,
             };
             let rows = system_view::select(&self.read_access()?, query, relation, rows, types, parameters)?;
             return self.emit_rows(rows, emit);

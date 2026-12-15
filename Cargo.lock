@@ -1809,10 +1809,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "variables"
+name = "variable-types"
 version = "0.1.0"
 dependencies = [
  "logger",
+]
+
+[[package]]
+name = "variables"
+version = "0.1.0"
+dependencies = [
+ "variable-types",
 ]
 
 [[package]]

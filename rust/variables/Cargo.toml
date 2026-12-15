@@ -9,4 +9,4 @@ description = "Instance and session variables for the Rust server"
 name = "variables"
 
 [dependencies]
-logger = { workspace = true }
+variable-types = { workspace = true }
