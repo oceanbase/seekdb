@@ -1,0 +1,13 @@
+[package]
+name = "row-format"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+thiserror = { workspace = true }
+error = { workspace = true }
+catalog-types = { workspace = true }
+row-data = { workspace = true }
+sql-types = { workspace = true }
+storage-row = { workspace = true }

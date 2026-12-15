@@ -101,7 +101,22 @@ impl RowCodec {
         &self.columns
     }
 
-    pub(super) fn reads_all_values(&self, slots: &[usize]) -> bool {
+    pub fn projection(&self, slots: &[usize]) -> Result<Option<Vec<u32>>, Error> {
+        if self.reads_all_values(slots) {
+            return Ok(None);
+        }
+        let ids = slots
+            .iter()
+            .filter(|&&slot| slot != self.primary_slot())
+            .map(|&slot| {
+                u32::try_from(self.columns().get(slot).ok_or(Error::InvalidRow)?.id)
+                    .map_err(|_| Error::InvalidRow)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Some(ids))
+    }
+
+    fn reads_all_values(&self, slots: &[usize]) -> bool {
         // The key travels separately. A dropped column may still own an LOB
         // in older images, so keep pruning when physical and live widths differ.
         let width = self.columns.len();
@@ -261,7 +276,7 @@ impl RowCodec {
         self.index_key(column, unique, primary, row.values())
     }
 
-    pub(super) fn index_key(
+    pub fn index_key(
         &self,
         column: u64,
         unique: bool,
@@ -287,7 +302,7 @@ impl RowCodec {
         }
     }
 
-    pub(super) fn encode(
+    pub fn encode(
         &self,
         values: &[Value],
         assigned: Option<&[u64]>,
@@ -353,7 +368,7 @@ impl RowCodec {
                 continue;
             }
             size += storage_row::field_size(bytes);
-            if size > engine::MAX_ROW_BYTES {
+            if size > storage_row::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
             }
             let id = self.columns[slot].id;
@@ -371,7 +386,7 @@ impl RowCodec {
         }
     }
 
-    pub(super) fn decode(
+    pub fn decode(
         &self,
         key: &[u8],
         row: &[u8],
@@ -555,7 +570,7 @@ pub fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-pub(super) fn row_key(table: &RowCodec, row: &[Value]) -> Result<[u8; 8], Error> {
+pub fn row_key(table: &RowCodec, row: &[Value]) -> Result<[u8; 8], Error> {
     match row.get(table.primary_slot) {
         Some(Value::Signed(value)) => Ok(key(*value)),
         Some(Value::Null) => Err(Error::NotNull {

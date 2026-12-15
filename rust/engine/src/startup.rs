@@ -64,6 +64,18 @@ impl StorageDirectory {
 }
 
 impl StorageEngine {
+    pub fn open_rows(
+        directory: StorageDirectory,
+        metadata: crate::kv::Store,
+    ) -> Result<Self, Error> {
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Standard,
+            table_layout: crate::TableLayout::default().with_root(crate::METADATA_TABLET, None),
+            directory_durability: DirectoryDurability::Required,
+        };
+        StorageEngine::open_directory(directory, options, metadata, &mut Default::default())
+    }
+
     pub fn open_directory(
         directory: StorageDirectory,
         options: StorageOptions,

@@ -20,6 +20,7 @@ members = [
     "rust/math",
     "rust/catalog",
     "rust/ddl",
+    "rust/row-format",
     "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
@@ -68,6 +69,7 @@ logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
 catalog = { path = "rust/catalog" }
 ddl = { path = "rust/ddl" }
+row-format = { path = "rust/row-format" }
 row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
 query = { path = "rust/query" }

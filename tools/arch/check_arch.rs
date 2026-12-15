@@ -71,6 +71,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("sql_error", 20, Sql, Contract),
     ("ddl", 40, Catalog, Entry),
     ("catalog", 30, Catalog, Entry),
+    ("row_format", 20, Catalog, Contract),
     ("row_store", 20, Catalog, Entry),
     ("catalog_types", 20, Catalog, Contract),
     ("engine", 10, Storage, Entry),

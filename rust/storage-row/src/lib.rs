@@ -218,3 +218,16 @@ pub fn project<'a>(
     row[4..8].copy_from_slice(&count.to_be_bytes());
     Some(row)
 }
+
+/// Maximum encoded row size supported by the storage format.
+pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
+
+pub type ScannedRow = (Vec<u8>, std::sync::Arc<[u8]>);
+
+/// A read view pinned to one tablet and one projection.
+pub trait RowRead {
+    type Rows: Iterator<Item = error::Result<ScannedRow>>;
+
+    fn columns(&self) -> Option<&[u32]>;
+    fn scan(&self, range: ScanRange<'_>) -> error::Result<Self::Rows>;
+}

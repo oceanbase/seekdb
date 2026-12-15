@@ -41,9 +41,9 @@ impl Ddl<'_> {
                 .storage
                 .read(table.leaf().base.tablet, &snapshot, None)?;
             match check {
-                NotNullCheck::Existing(column) => table.codec().require_non_null(&read, column)?,
+                NotNullCheck::Existing(column) => row_store::require_non_null(table.codec(), &read, column)?,
                 NotNullCheck::AddedWithoutDefault => {
-                    if table.codec().scan(&read, None, None)?.advance()?.is_some() {
+                    if row_store::scan(table.codec(), &read, None, None)?.advance()?.is_some() {
                         return Err(row_store::Error::NotNullViolation.into());
                     }
                 }

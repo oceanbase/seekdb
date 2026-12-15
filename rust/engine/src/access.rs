@@ -540,3 +540,29 @@ impl StorageEngine {
         }
     }
 }
+
+/// Row scans expose the encoded data without the engine's visibility metadata.
+pub struct ScannedRows(crate::TabletScan);
+
+impl Iterator for ScannedRows {
+    type Item = error::Result<storage_row::ScannedRow>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|row| {
+            let (key, row) = row?;
+            Ok((key, row.value))
+        })
+    }
+}
+
+impl storage_row::RowRead for TabletRead {
+    type Rows = ScannedRows;
+
+    fn columns(&self) -> Option<&[u32]> {
+        self.columns()
+    }
+
+    fn scan(&self, range: crate::ScanRange<'_>) -> error::Result<Self::Rows> {
+        Ok(ScannedRows(self.scan(range)?))
+    }
+}

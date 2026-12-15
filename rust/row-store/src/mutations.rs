@@ -14,7 +14,7 @@
 
 use storage_row::{Mutation, StatementWrite, TabletId, WriteFailure, WriteTarget};
 
-use super::codec::row_key;
+use row_format::row_key;
 use super::{Error, LeafStorage};
 use row_data::Value;
 
@@ -125,7 +125,7 @@ impl<W: StatementWrite> RowWriter<W> {
     pub fn rewrite_rows(
         &self,
         source: &super::RowCodec,
-        read: &engine::TabletRead,
+        read: &impl storage_row::RowRead,
         dest: &LeafStorage,
     ) -> Result<(), Error> {
         let columns = source.columns();
@@ -148,7 +148,7 @@ impl<W: StatementWrite> RowWriter<W> {
             .collect::<Result<Vec<_>, Error>>()?;
         let unchanged = slots.iter().copied().eq((0..columns.len()).map(Some));
         let mut values = Vec::new();
-        let mut cursor = source.scan(read, None, None)?;
+        let mut cursor = super::scan(source, read, None, None)?;
         while let Some(row) = cursor.advance()? {
             let projected = if unchanged {
                 row.values()

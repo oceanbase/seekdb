@@ -43,7 +43,7 @@ impl RowStore {
     ) -> Result<Self, engine::Error> {
         Ok(Self {
             cache: Default::default(),
-            engine: std::sync::Arc::new(row_store::open(directory, metadata)?),
+            engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
             directory: Default::default(),
             connection: None,
             environment: Default::default(),
@@ -71,7 +71,8 @@ pub use session::{PreparedMetadata, Reply, Session};
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
-use row_store::{Error as RowStoreError, RowCursor};
+use row_store::Error as RowStoreError;
+type RowCursor<'a> = row_store::RowCursor<'a, engine::ScannedRows>;
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
 #[cfg(test)]

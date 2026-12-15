@@ -1153,6 +1153,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "row-format"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "error",
+ "row-data",
+ "sql-types",
+ "storage-row",
+ "thiserror",
+]
+
+[[package]]
 name = "row-store"
 version = "0.1.0"
 dependencies = [
@@ -1160,9 +1172,8 @@ dependencies = [
  "engine",
  "error",
  "row-data",
- "sql-types",
+ "row-format",
  "storage-row",
- "thiserror",
 ]
 
 [[package]]
