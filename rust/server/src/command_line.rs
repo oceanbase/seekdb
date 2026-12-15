@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::{env, io};
 use variables::{instance::Values, Key, Settings};
 
-const VERSION: &str = include_str!("../../../VERSION");
 const REVISION: &str = match option_env!("BUILD_REVISION") {
     Some(revision) => revision,
     None => "1-unknown",
@@ -30,7 +29,9 @@ pub(crate) struct StartupOptions {
 
 /// Handle informational requests before opening the configuration or locking an instance.
 pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
-    let product_version = option_env!("PRODUCT_VERSION").unwrap_or_else(|| VERSION.trim());
+    let product_version = option_env!("PACKAGE_VERSION")
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     eprintln!("Starting seekdb (OceanBase seekdb {product_version}) source revision {REVISION}.");
     let mut base_dir = None;
     let mut values = Values::new();

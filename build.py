@@ -48,8 +48,8 @@ def build_metadata(arguments):
     parser.add_argument("--target")
     options, _ = parser.parse_known_args(arguments)
 
-    version = os.environ.get("PACKAGE_VERSION") or (ROOT / "VERSION").read_text().strip()
-    if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
+    version = os.environ.get("PACKAGE_VERSION")
+    if version and not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
         raise ValueError("invalid release version")
     revision = git("rev-parse", "--verify", "HEAD") or "unknown"
     branch = git("symbolic-ref", "--short", "-q", "HEAD") or os.environ.get("GITHUB_REF_NAME")
@@ -62,7 +62,6 @@ def build_metadata(arguments):
         except (ValueError, OverflowError, OSError) as error:
             raise ValueError("invalid SOURCE_DATE_EPOCH") from error
     return {
-        "PRODUCT_VERSION": version,
         "BUILD_REVISION": "1-" + revision,
         "BUILD_BRANCH": branch or ("HEAD" if revision != "unknown" else "unknown"),
         "BUILD_TIME": f"{now:%b} {now.day:2d} {now:%Y %H:%M:%S}",
