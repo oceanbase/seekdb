@@ -397,11 +397,14 @@ int ObAlterTableResolver::resolve_action_list(rust::Slice<const peg::Node> actio
                            "retrying a column that is not an AI column");
           } else {
             const auto &where_node = peg::ai_retry_predicate(*action_node);
-            if (where_node.kind() != peg::NodeKind::Missing) {
-              predicate = params_.syntax_->source(where_node);
+            ObString retry_column;
+            // The command can execute after the parser's storage is released.
+            OZ(ob_write_string(*allocator_, column_name, retry_column));
+            if (OB_SUCC(ret) && where_node.kind() != peg::NodeKind::Missing) {
+              OZ(ob_write_string(*allocator_, params_.syntax_->source(where_node), predicate));
             }
             if (OB_SUCC(ret)) {
-              alter_table_stmt->set_retry_ai_column(column_name, predicate);
+              alter_table_stmt->set_retry_ai_column(retry_column, predicate);
             }
           }
           break;
