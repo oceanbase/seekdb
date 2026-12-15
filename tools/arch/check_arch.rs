@@ -23,7 +23,7 @@ use cargo_metadata::{CargoOpt, DependencyKind, Metadata, MetadataCommand, Node, 
 use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
-const MAX_API_WORKERS: usize = 4;
+const MAX_API_WORKERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Domain {

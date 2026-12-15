@@ -67,7 +67,7 @@ in production code, including private and renamed imports.
 After the RefPact rules pass, `check-arch` runs `cargo-check-external-types`
 on every Entry and Shared library with all features enabled on the host.
 This covers libraries that can expose an Internal type through another
-crate's re-export. Up to four checks run in parallel, each with its own
+crate's re-export. Up to eight checks run in parallel, each with its own
 Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
 to run them serially.
 
