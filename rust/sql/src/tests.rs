@@ -269,7 +269,7 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
     let Statement::Select { query, .. } = parsed.classify().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("CTE binding failed"));
     plan.execute(&[], &PointReader::default(), Default::default(), Default::default(), |mut batches| {
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(7)]]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(7)]]));
         Ok(())
     }).unwrap();
 }
@@ -309,7 +309,15 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
         }
         Ok(())
     }).unwrap();
-    assert_eq!(values, [vec![ScalarValue::bigint(-32768), ScalarValue::bigint(-32768), ScalarValue::bigint(9)]]);
+    // The literal fits int4. Arithmetic in this plan uses an int8 result.
+    assert_eq!(
+        values,
+        [vec![
+            ScalarValue::integer(-32768),
+            ScalarValue::bigint(-32768),
+            ScalarValue::bigint(9),
+        ]]
+    );
 }
 
 #[test]
@@ -365,7 +373,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN ? AND ? ORDER BY v".to_vec());
     assert_eq!(
         run(&distinct, [ScalarValue::bigint(1), ScalarValue::bigint(4)]),
-        [vec![ScalarValue::integer(0)], vec![ScalarValue::integer(1)]],
+        [vec![ScalarValue::boolean(false)], vec![ScalarValue::boolean(true)]],
     );
 
     let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
@@ -409,8 +417,8 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     let first = compile(source, settings);
     settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
     let second = compile(source, settings);
-    assert_eq!(run(&second), [vec![ScalarValue::bigint(4), ScalarValue::integer(0)]]);
-    assert_eq!(run(&first), [vec![ScalarValue::bigint(3), ScalarValue::integer(0)]]);
+    assert_eq!(run(&second), [vec![ScalarValue::bigint(4), ScalarValue::boolean(false)]]);
+    assert_eq!(run(&first), [vec![ScalarValue::bigint(3), ScalarValue::boolean(false)]]);
 
     let bytes = b"SELECT LENGTH(X'FF'), CHAR_LENGTH(X'FF')";
     assert_eq!(run(&compile(bytes, settings)), [vec![ScalarValue::bigint(1), ScalarValue::bigint(1)]]);
@@ -514,7 +522,7 @@ fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
         .unwrap_or_else(|_| panic!("expected C ordering on both comparisons"));
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
-            ScalarValue::integer(0), ScalarValue::integer(0),
+            ScalarValue::boolean(false), ScalarValue::boolean(false),
         ]]));
         Ok(())
     }).unwrap();
@@ -559,13 +567,13 @@ fn membership_uses_three_valued_logic_for_lists() {
             assert_eq!(
                 batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![
-                    ScalarValue::integer(1),
-                    ScalarValue::null(LogicalType::I32),
-                    ScalarValue::integer(0),
-                    ScalarValue::integer(1),
-                    ScalarValue::null(LogicalType::I32),
-                    ScalarValue::integer(0),
-                    ScalarValue::integer(1),
+                    ScalarValue::boolean(true),
+                    ScalarValue::null(LogicalType::BOOL),
+                    ScalarValue::boolean(false),
+                    ScalarValue::boolean(true),
+                    ScalarValue::null(LogicalType::BOOL),
+                    ScalarValue::boolean(false),
+                    ScalarValue::boolean(true),
                 ]])
             );
             Ok(())
@@ -595,7 +603,7 @@ fn searched_case_converts_only_the_selected_result() {
                 batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
                 [vec![
                     ScalarValue::bigint(7),
-                    ScalarValue::null(LogicalType::I64)
+                    ScalarValue::null(LogicalType::I32)
                 ]]
             );
             Ok(())
@@ -641,7 +649,7 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
         1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
     unreachable.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![
-            vec![ScalarValue::bigint(7), ScalarValue::integer(0), ScalarValue::integer(1)],
+            vec![ScalarValue::bigint(7), ScalarValue::boolean(false), ScalarValue::boolean(true)],
         ]));
         Ok(())
     }).unwrap();
@@ -753,11 +761,11 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
     };
     assert_eq!(
         run(b"SELECT (SELECT 42)", false).unwrap(),
-        Some(vec![vec![ScalarValue::bigint(42)]])
+        Some(vec![vec![ScalarValue::integer(42)]])
     );
     assert_eq!(
         run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(),
-        Some(vec![vec![ScalarValue::null(LogicalType::I64)]])
+        Some(vec![vec![ScalarValue::null(LogicalType::I32)]])
     );
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true)
@@ -784,7 +792,7 @@ fn inline_queries_read_bound_output_ordinals() {
         output
     };
     assert_eq!(run(b"WITH c AS (SELECT 11 AS n UNION ALL SELECT 12) SELECT n + 1 FROM c WHERE n > 11"), [vec![ScalarValue::bigint(13)]]);
-    assert_eq!(run(b"SELECT d.b, d.a FROM (SELECT 7 AS a, 9 AS b) AS d"), [vec![ScalarValue::bigint(9), ScalarValue::bigint(7)]]);
+    assert_eq!(run(b"SELECT d.b, d.a FROM (SELECT 7 AS a, 9 AS b) AS d"), [vec![ScalarValue::integer(9), ScalarValue::integer(7)]]);
 }
 
 #[test]
@@ -815,14 +823,14 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
     assert_eq!(
         run(b"SELECT 7 AS n UNION ALL SELECT NULL UNION ALL SELECT 7 ORDER BY n DESC"),
         [
-            vec![ScalarValue::bigint(7)],
-            vec![ScalarValue::bigint(7)],
-            vec![ScalarValue::null(LogicalType::I64)],
+            vec![ScalarValue::integer(7)],
+            vec![ScalarValue::integer(7)],
+            vec![ScalarValue::null(LogicalType::I32)],
         ]
     );
     assert_eq!(
         run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 1"),
-        [vec![ScalarValue::bigint(1)]]
+        [vec![ScalarValue::integer(1)]]
     );
     assert_eq!(
         run(b"SELECT NULL UNION SELECT NULL"),
@@ -1116,7 +1124,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     assert!(row[4..7]
         .iter()
         .all(|v| v.is_null() && v.to_logical_type().max_chars().is_some()));
-    assert_eq!(&row[7..], [ScalarValue::integer(0), ScalarValue::integer(0)]);
+    assert_eq!(&row[7..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
 }
@@ -1192,7 +1200,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let logical_type = LogicalType::I32;
+    let logical_type = LogicalType::BOOL;
     let expected = [false, false, false, true].map(|nullable| ColumnDesc {
         logical_type: logical_type.clone(),
         nullable,
@@ -1217,10 +1225,10 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     assert_eq!(
         values,
         [vec![
-            ScalarValue::integer(1),
-            ScalarValue::integer(0),
-            ScalarValue::integer(0),
-            ScalarValue::null(LogicalType::I32)
+            ScalarValue::boolean(true),
+            ScalarValue::boolean(false),
+            ScalarValue::boolean(false),
+            ScalarValue::null(LogicalType::BOOL)
         ]]
     );
 }
