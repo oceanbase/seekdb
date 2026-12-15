@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "catalog-test")]
 use storage_row::catalog_step;
+
 mod change_stream;
 mod checkpoint;
 use storage_row as column_row;
