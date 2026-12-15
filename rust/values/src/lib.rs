@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exact decimal arithmetic and, with runtime, SQL scalars, rows and columnar batches.
+//! Exact decimal arithmetic and, with runtime, SQL scalars, rows and data chunks.
 pub mod decimal;
 pub use decimal::{Decimal, DecimalError};
 
 #[cfg(feature = "runtime")]
-mod batch;
+mod data_chunk;
 #[cfg(feature = "runtime")]
 mod row;
 #[cfg(feature = "runtime")]
@@ -28,12 +28,12 @@ mod scalar_value;
 mod scalar_value_view;
 
 #[cfg(feature = "runtime")]
-pub use batch::arrow;
+pub use data_chunk::arrow;
 #[cfg(feature = "runtime")]
 pub use arrow::field_coercibility;
 #[cfg(feature = "runtime")]
-pub use batch::{
-    ColumnarBatch, ColumnarBatchWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
+pub use data_chunk::{
+    DataChunk, DataChunkWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
     NumericView, Vector, VectorWriter,
 };
 #[cfg(feature = "runtime")]

@@ -27,8 +27,8 @@ fn one_column(declaration: &LogicalType) -> SchemaRef {
     .unwrap()
 }
 
-fn temporal_column(declaration: &LogicalType, rows: &[Option<Temporal>]) -> ColumnarBatch {
-    let mut out = ColumnarBatchWriter::with_types(rows.len(), std::iter::once(Some(declaration)));
+fn temporal_column(declaration: &LogicalType, rows: &[Option<Temporal>]) -> DataChunk {
+    let mut out = DataChunkWriter::with_types(rows.len(), std::iter::once(Some(declaration)));
     let writer = out.column(0).unwrap();
     for (row_index, time) in rows.iter().enumerate() {
         if let Some(time) = time {
@@ -40,8 +40,8 @@ fn temporal_column(declaration: &LogicalType, rows: &[Option<Temporal>]) -> Colu
     out.finish().unwrap()
 }
 
-fn import(array: ArrayRef, field: Field) -> Result<ColumnarBatch, ArrowError> {
-    ColumnarBatch::from_arrow(&RecordBatch::try_new(
+fn import(array: ArrayRef, field: Field) -> Result<DataChunk, ArrowError> {
+    DataChunk::from_arrow(&RecordBatch::try_new(
         Arc::new(Schema::new(vec![field])),
         vec![array],
     )?)
@@ -70,7 +70,7 @@ fn date32_round_trips_the_visible_range_and_preserves_bitmap_offsets() {
         [None, Some(0), Some(10957)]
     );
     assert_eq!(array.nulls().unwrap().offset(), 1);
-    let restored = ColumnarBatch::from_arrow(&batch).unwrap();
+    let restored = DataChunk::from_arrow(&batch).unwrap();
     assert_eq!(
         restored
             .column(0)
@@ -144,7 +144,7 @@ fn unix_conversion_checks_only_selected_non_null_timestamps() {
             ]
         );
         assert_eq!(
-            ColumnarBatch::from_arrow(&batch).unwrap().into_rows(),
+            DataChunk::from_arrow(&batch).unwrap().into_rows(),
             visible.into_rows()
         );
     }
@@ -164,7 +164,7 @@ fn temporal_metadata_and_unrepresentable_values_fail_closed() {
     let valid = temporal_column(&time, &[None, Some(Temporal::time(1000).unwrap())]);
     let external = valid.to_arrow(one_column(&time)).unwrap();
     assert_eq!(
-        ColumnarBatch::from_arrow(&external).unwrap().into_rows(),
+        DataChunk::from_arrow(&external).unwrap().into_rows(),
         valid.into_rows()
     );
     let end = temporal_column(&time, &[Some(Temporal::time(86_400_000_000).unwrap())]);
@@ -175,7 +175,7 @@ fn temporal_metadata_and_unrepresentable_values_fail_closed() {
     let null = temporal_column(&datetime, &[None]);
     assert!(null.to_arrow(one_column(&LogicalType::NULL)).is_err());
     let restored =
-        ColumnarBatch::from_arrow(&null.to_arrow(one_column(&datetime)).unwrap()).unwrap();
+        DataChunk::from_arrow(&null.to_arrow(one_column(&datetime)).unwrap()).unwrap();
     assert_eq!(restored.column(0).unwrap().logical_type(), &datetime);
     for value in [i64::MIN, UNIX_TO_PG_MICROS + 1] {
         assert!(import(
@@ -210,11 +210,11 @@ fn decimal_import_checks_coefficients_and_shares_valid_buffers() {
         )
         .unwrap();
         let input =
-            ColumnarBatch::from_rows(vec![vec![value.clone()], vec![ScalarValue::NULL]]).unwrap();
+            DataChunk::from_rows(vec![vec![value.clone()], vec![ScalarValue::NULL]]).unwrap();
         let selected = input.clone().select(vec![1, 0, 0]).unwrap();
         let gathered = selected.to_arrow(schema.clone()).unwrap();
         assert_eq!(
-            ColumnarBatch::from_arrow(&gathered).unwrap().into_rows(),
+            DataChunk::from_arrow(&gathered).unwrap().into_rows(),
             selected.into_rows()
         );
         let batch = input.to_arrow(schema.clone()).unwrap();
@@ -222,17 +222,17 @@ fn decimal_import_checks_coefficients_and_shares_valid_buffers() {
             input.column(0).unwrap().array().unwrap(),
             batch.column(0)
         ));
-        let restored = ColumnarBatch::from_arrow(&batch).unwrap();
+        let restored = DataChunk::from_arrow(&batch).unwrap();
         assert!(Arc::ptr_eq(
             restored.column(0).unwrap().array().unwrap(),
             batch.column(0)
         ));
         assert_eq!(restored.into_rows(), input.into_rows());
-        let mut writer = ColumnarBatchWriter::new(3, 1);
+        let mut writer = DataChunkWriter::new(3, 1);
         writer.attach(0, Vector::constant(value, 3)).unwrap();
         let expanded = writer.finish().unwrap().to_arrow(schema).unwrap();
         assert_eq!(expanded.num_rows(), 3);
-        let restored = ColumnarBatch::from_arrow(&expanded).unwrap();
+        let restored = DataChunk::from_arrow(&expanded).unwrap();
         assert!(matches!(
             restored.column(0).unwrap().get(2),
             Ok(ScalarValueView::Decimal { .. })

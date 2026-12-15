@@ -207,7 +207,7 @@ impl Cursor for QueryCursor<'_> {
 
     fn advance_into(
         &mut self,
-        output: &mut values::ColumnarBatchWriter,
+        output: &mut values::DataChunkWriter,
         row_index: usize,
     ) -> error::Result<bool> {
         Ok(self.0.advance_into(output, row_index)?)

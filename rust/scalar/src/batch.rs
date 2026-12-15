@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Typed kernels and row-ordered evaluation for a positional batch.
+//! Typed kernels and row-ordered evaluation for a [`DataChunk`].
 use crate::{
     BinaryOp, Error, EvalContext, IntegerOperation, PhysicalExpr, PhysicalExprKind, Truth,
     ScalarValue,
 };
-use values::{ColumnarBatch, ColumnarBatchWriter, I64View, Vector, VectorWriter};
+use values::{DataChunk, DataChunkWriter, I64View, Vector, VectorWriter};
 use std::sync::Arc;
 
 impl PhysicalExpr {
@@ -31,10 +31,10 @@ impl PhysicalExpr {
     pub fn evaluate_batch(
         expressions: &[(usize, &Self)],
         memo_slots: usize,
-        input: &ColumnarBatch,
+        input: &DataChunk,
         parameters: &[ScalarValue],
         eval: EvalContext<'_>,
-        out: &mut ColumnarBatchWriter,
+        out: &mut DataChunkWriter,
     ) -> Result<(), Error> {
         if expressions.is_empty() {
             return Ok(());
@@ -63,11 +63,11 @@ impl PhysicalExpr {
 
     /// Preserve logical row order and share the backing buffers when filtering.
     pub fn filter_batch(
-        input: ColumnarBatch,
+        input: DataChunk,
         predicates: &[Arc<PhysicalExpr>],
         params: &[ScalarValue],
         eval: EvalContext<'_>,
-    ) -> Result<ColumnarBatch, Error> {
+    ) -> Result<DataChunk, Error> {
         let mut selected: Option<Vec<usize>> = None;
         for row in 0..input.row_count() {
             eval.check_iteration(row)?;

@@ -22,7 +22,7 @@ use pgwire::api::portal::Format;
 use pgwire::api::results::DataRowEncoder;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
-use values::ColumnarBatch;
+use values::DataChunk;
 use sql::SelectColumn;
 
 
@@ -60,7 +60,7 @@ impl<'a> Rows<'a> {
     pub(super) fn write(
         &mut self,
         columns: &[SelectColumn],
-        batch: ColumnarBatch,
+        chunk: DataChunk,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
             let fields = types::fields(columns, self.format)?;
@@ -79,8 +79,8 @@ impl<'a> Rows<'a> {
             }
             self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
         }
-        for index in 0..batch.row_count() {
-            let row = batch.row(index).map_err(|_| sql_error::invalid_row())?;
+        for index in 0..chunk.row_count() {
+            let row = chunk.row(index).map_err(|_| sql_error::invalid_row())?;
             let frame = types::encode(self.encoder.as_mut().unwrap(), columns, row)?;
             self.send(&frame)?;
             self.count += 1;

@@ -15,7 +15,7 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{ColumnarBatch, ColumnarBatchWriter, Vector, VectorRepr};
+use super::{DataChunk, DataChunkWriter, Vector, VectorRepr};
 use crate::{ScalarValue, Temporal, UNIX_TO_PG_DAYS};
 use arrow_array::builder::BinaryBuilder;
 use arrow_array::types::{
@@ -279,7 +279,7 @@ fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
     Ok((max_chars, collation))
 }
 
-impl ColumnarBatch {
+impl DataChunk {
     pub fn to_arrow(&self, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
         if schema.fields.len() != self.column_count() {
             return Err(invalid("column count differs from Arrow schema"));
@@ -304,7 +304,7 @@ impl ColumnarBatch {
     /// Restore the SQL declaration per vector. Names and nullability belong
     /// to the result schema retained by the caller.
     pub fn from_arrow(input: &RecordBatch) -> Result<Self, ArrowError> {
-        let mut out = ColumnarBatchWriter::new(input.num_rows(), input.num_columns());
+        let mut out = DataChunkWriter::new(input.num_rows(), input.num_columns());
         for (slot, array) in input.columns().iter().enumerate() {
             check_declaration(input.schema_ref().field(slot), array)?;
             let column = Vector::from_arrow(array, input.schema_ref().field(slot))?;
@@ -414,11 +414,11 @@ impl Vector {
             }
             VectorRepr::Constant(value) => value.view(),
         };
-        let mut batch = ColumnarBatchWriter::with_types(
+        let mut output = DataChunkWriter::with_types(
             self.row_count,
             std::iter::once(Some(&self.logical_type)),
         );
-        let writer = batch
+        let writer = output
             .column(0)
             .map_err(|_| invalid("missing output column"))?;
         for row_index in 0..self.row_count {
@@ -426,10 +426,10 @@ impl Vector {
                 .set_view(row_index, value)
                 .map_err(|_| invalid("cannot materialize SQL constant"))?;
         }
-        let batch = batch
+        let chunk = output
             .finish()
             .map_err(|_| invalid("incomplete SQL column"))?;
-        batch.columns[0]
+        chunk.columns[0]
             .array()
             .cloned()
             .ok_or_else(|| invalid("missing constant values"))

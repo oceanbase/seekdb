@@ -16,7 +16,7 @@ use error::transaction::Failure as TxFailure;
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Change, Config, Input};
 use variables::{ Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use values::{ScalarValue,ColumnarBatch,ColumnarBatchWriter};
+use values::{DataChunk, DataChunkWriter, ScalarValue};
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{num::NonZeroUsize, sync::Arc};
@@ -45,9 +45,9 @@ pub enum Reply {
     Rows,
 }
 
-fn result_writer(columns: &[crate::SelectColumn], rows: usize) -> ColumnarBatchWriter {
-    ColumnarBatchWriter::with_types(
-        rows,
+fn result_writer(columns: &[crate::SelectColumn], row_count: usize) -> DataChunkWriter {
+    DataChunkWriter::with_types(
+        row_count,
         columns.iter().map(|c| Some(&c.descriptor.logical_type)),
     )
 }
@@ -279,7 +279,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
-            ColumnarBatch,
+            DataChunk,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
@@ -388,7 +388,7 @@ impl Session {
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            ColumnarBatch,
+            DataChunk,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
@@ -418,7 +418,7 @@ impl Session {
     fn execute_read(
         &mut self,
         database: &[u8],
-        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnarBatch) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], DataChunk) -> error::Result<()>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         let columns = self.with_read_access(database, |access, cache| {
@@ -434,8 +434,8 @@ impl Session {
                 crate::statement::evaluation_context(),
                 |mut batches| {
                     let limit = output_batch_size(plan);
-                    while let Some(batch) = batches.next_columns(limit)? {
-                        emit(columns, batch)?;
+                    while let Some(chunk) = batches.next_chunk(limit)? {
+                        emit(columns, chunk)?;
                     }
                     Ok(())
                 },
@@ -567,15 +567,15 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnarBatch) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], DataChunk) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let mut batch = result_writer(&columns, rows.len());
+        let mut writer = result_writer(&columns, rows.len());
         for (row_index, row) in rows.into_iter().enumerate() {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
             for (slot, value) in row.into_iter().enumerate() {
-                batch
+                writer
                     .column(slot)
                     .and_then(|column| column.set(row_index, value))
                     .map_err(|_| sql_error::invalid_row())?;
@@ -583,7 +583,7 @@ impl Session {
         }
         emit(
             &columns,
-            batch.finish().map_err(|_| sql_error::invalid_row())?,
+            writer.finish().map_err(|_| sql_error::invalid_row())?,
         )?;
         Ok(Reply::Rows)
     }

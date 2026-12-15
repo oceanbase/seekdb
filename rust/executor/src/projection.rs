@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use values::{ColumnarBatch, ColumnarBatchWriter, ScalarValue, Vector};
+use values::{DataChunk, DataChunkWriter, ScalarValue, Vector};
 use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
@@ -146,15 +146,15 @@ impl<'a> Project<'a> {
 
     pub(super) fn apply(
         &self,
-        input: ColumnarBatch,
+        input: DataChunk,
         params: &[ScalarValue],
         eval: EvalContext<'_>,
-    ) -> Result<ColumnarBatch, Error> {
+    ) -> Result<DataChunk, Error> {
         let (items, memo) = match self.projection {
             Projection::Prefix(width) => return Ok(input.prefix(*width)?),
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
-        let mut out = ColumnarBatchWriter::with_types(
+        let mut out = DataChunkWriter::with_types(
             input.row_count(),
             items.iter().map(|item| match item {
                 ProjectionItem::Compute { result_type, .. } => Some(result_type),
@@ -177,10 +177,10 @@ impl<'a> Project<'a> {
 }
 
 pub(super) fn filter(
-    input: ColumnarBatch,
+    input: DataChunk,
     predicates: &[Arc<PhysicalExpr>],
     params: &[ScalarValue],
     eval: EvalContext<'_>,
-) -> Result<ColumnarBatch, Error> {
+) -> Result<DataChunk, Error> {
     PhysicalExpr::filter_batch(input, predicates, params, eval)
 }

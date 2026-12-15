@@ -47,7 +47,7 @@ slot keeps LogicalType::I32. A parameter with an expected type can still
 lack a bound value. A row constructor has one output per member.
 
 For writing vectors, selections and Arrow ownership see
-[Values and columnar batches](../values/README.md).
+[Values and data chunks](../values/README.md).
 
 ## Package boundaries
 
@@ -57,4 +57,4 @@ For writing vectors, selections and Arrow ownership see
 - The logical feature adds SQL declarations and positional row layouts.
   [charset](../charset/README.md) defines the UTF-8 names and C ordering.
 - [values](../values/README.md) owns decimal arithmetic. Its runtime feature
-  adds scalar values, vectors, columnar batches and Arrow conversion.
+  adds scalar values, vectors, data chunks and Arrow conversion.

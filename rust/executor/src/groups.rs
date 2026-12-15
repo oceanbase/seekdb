@@ -12,23 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Ordered grouping and window operators compare bound slots in the incoming batch.
+//! Ordered grouping and window operators compare bound slots in the incoming chunk.
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
-use values::{ColumnarBatch, ColumnarBatchWriter, NullOrder, ScalarValueView, ScalarValue};
+use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView, ScalarValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
     previous: &[ScalarValue],
-    batch: &ColumnarBatch,
+    chunk: &DataChunk,
     row: usize,
     keys: &[SortKey],
 ) -> Result<bool, Error> {
     for (value, key) in previous.iter().zip(keys) {
-        let next = batch.column(key.slot.0)?.get(row)?;
+        let next = chunk.column(key.slot.0)?.get(row)?;
         if value.view().compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
@@ -36,9 +36,9 @@ fn same_group(
     Ok(true)
 }
 
-fn group_keys(batch: &ColumnarBatch, row: usize, keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
+fn group_keys(chunk: &DataChunk, row: usize, keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
     keys.iter()
-        .map(|k| Ok(batch.column(k.slot.0)?.get_value(row)?))
+        .map(|k| Ok(chunk.column(k.slot.0)?.get_value(row)?))
         .collect()
 }
 
@@ -51,26 +51,26 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| loop {
-        let Some(batch) = child(max)? else {
+        let Some(chunk) = child(max)? else {
             return Ok(None);
         };
         let mut keep = Vec::new();
-        for row in 0..batch.row_count() {
+        for row in 0..chunk.row_count() {
             if let Some(prior) = &previous {
-                if same_group(prior, &batch, row, keys)? {
+                if same_group(prior, &chunk, row, keys)? {
                     continue;
                 }
             }
-            let key = group_keys(&batch, row, keys)?;
+            let key = group_keys(&chunk, row, keys)?;
             memory.resize(row_bytes(&key))?;
             previous = Some(key);
             keep.push(row);
         }
-        if keep.len() == batch.row_count() {
-            return Ok(Some(batch));
+        if keep.len() == chunk.row_count() {
+            return Ok(Some(chunk));
         }
         if !keep.is_empty() {
-            return Ok(Some(batch.select(keep).map_err(Error::from)?));
+            return Ok(Some(chunk.select(keep).map_err(Error::from)?));
         }
     })
 }
@@ -86,25 +86,25 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
-        let Some(batch) = child(max)? else {
+        let Some(chunk) = child(max)? else {
             return Ok(None);
         };
-        let mut out = ColumnarBatchWriter::new(batch.row_count(), batch.column_count());
-        for slot in 0..batch.column_count() {
+        let mut out = DataChunkWriter::new(chunk.row_count(), chunk.column_count());
+        for slot in 0..chunk.column_count() {
             if slot != output.0 {
-                out.forward(slot, &batch, slot).map_err(Error::from)?;
+                out.forward(slot, &chunk, slot).map_err(Error::from)?;
             }
         }
         let column = out.column(output.0).map_err(Error::from)?;
-        for row in 0..batch.row_count() {
+        for row in 0..chunk.row_count() {
             if !keys.is_empty()
                 && !previous
                     .as_deref()
-                    .map(|p| same_group(p, &batch, row, keys))
+                    .map(|p| same_group(p, &chunk, row, keys))
                     .transpose()?
                     .unwrap_or(false)
             {
-                let key = group_keys(&batch, row, keys)?;
+                let key = group_keys(&chunk, row, keys)?;
                 memory.resize(row_bytes(&key))?;
                 previous = Some(key);
                 number = 0;
@@ -122,24 +122,24 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
 
 struct Group {
     key: Vec<ScalarValue>,
-    // Only GROUP BY outputs and accumulator states survive an input batch.
+    // Only GROUP BY outputs and accumulator states survive an input chunk.
     output_keys: Vec<ScalarValue>,
     states: Vec<Option<i128>>,
 }
 
 impl Group {
     fn new(
-        batch: &ColumnarBatch,
+        chunk: &DataChunk,
         row: usize,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
     ) -> Result<Self, Error> {
-        let key = group_keys(batch, row, keys)?;
+        let key = group_keys(chunk, row, keys)?;
         let output_keys = expressions
             .iter()
             .filter_map(|expr| match expr {
                 AggregateExpr::GroupKey(slot) => {
-                    Some(batch.column(slot.0).and_then(|c| c.get_value(row)))
+                    Some(chunk.column(slot.0).and_then(|c| c.get_value(row)))
                 }
                 _ => None,
             })
@@ -163,7 +163,7 @@ impl Group {
 
     fn accumulate(
         &mut self,
-        batch: &ColumnarBatch,
+        chunk: &DataChunk,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -171,11 +171,11 @@ impl Group {
             let value = match expr {
                 AggregateExpr::GroupKey(_) => continue,
                 AggregateExpr::CountAll => 1,
-                AggregateExpr::Count(slot) => match batch.column(slot.0)?.get(row)? {
+                AggregateExpr::Count(slot) => match chunk.column(slot.0)?.get(row)? {
                     ScalarValueView::Null(_) => continue,
                     _ => 1,
                 },
-                AggregateExpr::Sum { slot, .. } => match batch.column(slot.0)?.get(row)? {
+                AggregateExpr::Sum { slot, .. } => match chunk.column(slot.0)?.get(row)? {
                     ScalarValueView::Null(_) => continue,
                     ScalarValueView::Signed { value: x, .. } => i128::from(x),
                     ScalarValueView::Unsigned { value: x, .. } => i128::from(x),
@@ -194,7 +194,7 @@ impl Group {
 
     fn emit(
         self,
-        out: &mut ColumnarBatchWriter,
+        out: &mut DataChunkWriter,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -232,7 +232,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut pending = ColumnarBatch::empty_columns(0);
+    let mut pending = DataChunk::empty_columns(0);
     let mut next = 0;
     let mut group: Option<Group> = None;
     let mut end = false;
@@ -241,13 +241,13 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
         if end {
             return Ok(None);
         }
-        let mut out = ColumnarBatchWriter::new(max.get(), exprs.len());
+        let mut out = DataChunkWriter::new(max.get(), exprs.len());
         let mut count = 0;
         while count < max.get() {
             if next == pending.row_count() {
                 check()?;
-                if let Some(batch) = child(max)? {
-                    pending = batch;
+                if let Some(chunk) = child(max)? {
+                    pending = chunk;
                     next = 0;
                     continue;
                 }

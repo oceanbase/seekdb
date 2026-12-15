@@ -1,4 +1,4 @@
-# Values and columnar batches
+# Values and data chunks
 
 For the declaration API and migration table see [SQL declarations](../types/README.md).
 
@@ -9,36 +9,36 @@ For example, `ScalarValue::integer(7)` and `ScalarValue::bigint(7)` have differe
 declarations and share the same physical width. Use SQL comparison and
 assignment rules when coercion is required.
 
-A [`Vector`](src/batch.rs) holds one declaration and a logical sequence of
-values. A `ColumnarBatch` groups equally long vectors by position. Output names
-belong to the result descriptor. A batch can have rows even with zero columns.
+A [`Vector`](src/data_chunk.rs) holds one declaration and a logical sequence of
+values. A `DataChunk` groups equally long vectors by position. Output names
+belong to the result descriptor. A chunk can have rows even with zero columns.
 
-## Write and read a batch
+## Write and read a chunk
 
 ```rust
-use values::{ColumnarBatchWriter, Error, ScalarValue, Vector};
+use values::{DataChunkWriter, Error, ScalarValue, Vector};
 use types::LogicalType;
 
 fn main() -> Result<(), Error> {
     let declarations = [LogicalType::I64, LogicalType::I64];
-    let mut out = ColumnarBatchWriter::with_types(3, declarations.iter().map(Some));
+    let mut out = DataChunkWriter::with_types(3, declarations.iter().map(Some));
     let totals = out.column(0)?;
     totals.set_i64(0, 20)?;
     totals.set_null(1)?;
     totals.set_i64(2, 60)?;
     out.attach(1, Vector::constant(ScalarValue::bigint(100), 3))?;
 
-    let batch = out.finish()?.select(vec![2, 0, 2, 1])?;
-    assert_eq!(batch.column(0)?.read_i64(0)?, Some(60));
-    assert_eq!(batch.column(0)?.read_i64(3)?, None);
-    let kept = batch.row(1)?.to_owned_row()?;
-    drop(batch);
+    let chunk = out.finish()?.select(vec![2, 0, 2, 1])?;
+    assert_eq!(chunk.column(0)?.read_i64(0)?, Some(60));
+    assert_eq!(chunk.column(0)?.read_i64(3)?, None);
+    let kept = chunk.row(1)?.to_owned_row()?;
+    drop(chunk);
     assert_eq!(kept.values()[0].as_i64()?, Some(20));
     Ok(())
 }
 ```
 
-Choose one way to populate each [output slot](src/batch/writer.rs).
+Choose one way to populate each [output slot](src/data_chunk/writer.rs).
 
 - `forward(dst, &input, src)` shares a vector, including its selection.
 - `attach(dst, vector)` installs a result of the declared type and length.
@@ -52,10 +52,10 @@ Choose one way to populate each [output slot](src/batch/writer.rs).
 | --- | --- |
 | Inspect one value | `ScalarValue::view` or `Vector::get` returns a borrowed `ScalarValueView`. |
 | Keep a value | `Vector::get_value` returns a `ScalarValue` with the column declaration. |
-| Process a row before releasing the batch | `ColumnarBatch::row` returns a `RowView`. Call `value(column_index)` on it. |
+| Process a row before releasing the chunk | `DataChunk::row` returns a `RowView`. Call `value(column_index)` on it. |
 | Keep a row | `RowView::to_owned_row` makes a `Row`. `RowAccess` is the common reader trait. |
 | Read a numeric column | `i64_view` and the other typed views expose dense, indexed or constant input when available. |
-| Exchange Arrow data | [`ColumnarBatch::from_arrow` and `to_arrow`](src/batch/arrow.rs) check the supported SQL and Arrow declarations. |
+| Exchange Arrow data | [`DataChunk::from_arrow` and `to_arrow`](src/data_chunk/arrow.rs) convert between a `DataChunk` and an Arrow `RecordBatch` using a checked schema. |
 
 Each column resolves its own logical row index. For example, filtering can
 leave the source IDs indexed, the computed totals dense and a marker constant.
@@ -72,16 +72,16 @@ typed null with `ScalarValue::null(declaration)`. For bytes use
 `ScalarValue::from_bytes(&declaration, bytes)` after SQL assignment has applied
 padding or truncation. Replace `ValueRef` with `ScalarValueView`, `OwnedRow` with
 `Row`, `ColumnReader` with `Vector`, `ColumnWriter` with `VectorWriter`,
-`Batch` with `ColumnarBatch` and `BatchWriter` with `ColumnarBatchWriter`.
+`Batch` with `DataChunk` and `BatchWriter` with `DataChunkWriter`.
 
-Pull `QueryBatches::next_columns` when the consumer accepts a batch.
+Call `QueryBatches::next_chunk(max_rows)` to pull an immutable `DataChunk`.
 `next_batch` materializes owned rows. [The SQL session](../sql/src/session.rs)
-passes result descriptors and a batch to the callback. It sends a final
-zero-row batch carrying the output declarations, even for an empty result.
+passes result descriptors and a chunk to the callback. It sends a final
+zero-row chunk carrying the output declarations, even for an empty result.
 [The PostgreSQL encoder](../server/src/postgres/output.rs) reads borrowed
 rows and encodes each field for the wire.
 
-See the [buffer and type tests](src/batch/tests.rs), [batch expression
+See the [buffer and type tests](src/data_chunk/tests.rs), [batch expression
 evaluation](../scalar/src/batch.rs) and [session tests](../sql/src/session/tests.rs).
 
 ## Borrowing and retaining types
@@ -132,7 +132,7 @@ infinities. Invalid calendar fields produce SQLSTATE `22008` and malformed
 input produces `22007`. Timestamp precision rounds signed microseconds about
 the PG epoch, with half units rounded away from zero.
 
-| SQL type | Internal Arrow array | [Exchange format](src/batch/arrow.rs) |
+| SQL type | Internal Arrow array | [Exchange format](src/data_chunk/arrow.rs) |
 | --- | --- | --- |
 | DATE | Int32 | Date32, adding 10,957 days on export |
 | DATETIME(p) | Int64 | Timestamp in microseconds without a time zone |
@@ -164,7 +164,7 @@ unsupported.
 | PhysicalExprKind::CastDateTime | Use `PhysicalExprKind::AssignTemporal` with the target declaration. |
 | DecimalDisplay, with_display(), display() | Use `Decimal::scale()` and `to_sql_text()`. Keep presentation overrides in the formatter. |
 
-Rebuild transient plans and batches when upgrading. Only pass known PG
+Rebuild transient plans and chunks when upgrading. Only pass known PG
 encodings to `from_pg_encoded`. Reject legacy zero-date sentinels and
 unversioned external payloads. Explicitly convert recognized Unix values
 before constructing a SQL value. This change introduces no new on-disk row

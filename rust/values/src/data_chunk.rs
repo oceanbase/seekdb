@@ -27,15 +27,15 @@ mod array;
 mod decimal_view;
 pub use decimal_view::{DecimalRef, DecimalView};
 mod writer;
-pub use writer::{ColumnarBatchWriter, I64Output, NumericOutput, VectorWriter};
+pub use writer::{DataChunkWriter, I64Output, NumericOutput, VectorWriter};
 pub mod arrow;
 #[cfg(test)]
 mod tests;
 
 /// Immutable data in logical row order. Columns may reference different backing
-/// allocations and selections. A zero-column batch still has a cardinality.
+/// allocations and selections. A zero-column chunk still has a cardinality.
 #[derive(Clone, Debug)]
-pub struct ColumnarBatch {
+pub struct DataChunk {
     row_count: usize,
     columns: Vec<Vector>,
 }
@@ -271,7 +271,7 @@ impl Vector {
     }
 }
 
-impl ColumnarBatch {
+impl DataChunk {
     pub fn empty_columns(row_count: usize) -> Self {
         Self {
             row_count,
@@ -291,7 +291,7 @@ impl ColumnarBatch {
 
     pub fn from_rows(rows: Vec<Vec<ScalarValue>>) -> Result<Self, Error> {
         let width = rows.first().map_or(0, Vec::len);
-        let mut out = ColumnarBatchWriter::new(rows.len(), width);
+        let mut out = DataChunkWriter::new(rows.len(), width);
         for (i, row) in rows.into_iter().enumerate() {
             if row.len() != width {
                 return Err(Error::InvalidRow);
@@ -308,7 +308,7 @@ impl ColumnarBatch {
             return Err(Error::InvalidRow);
         }
         Ok(RowView {
-            batch: self,
+            chunk: self,
             row_index,
         })
     }
@@ -369,23 +369,23 @@ impl ColumnarBatch {
         Ok(self)
     }
 
-    pub fn concat(mut batches: Vec<Self>) -> Result<Self, Error> {
-        if batches.len() == 1 {
-            return Ok(batches.pop().unwrap());
+    pub fn concat(mut chunks: Vec<Self>) -> Result<Self, Error> {
+        if chunks.len() == 1 {
+            return Ok(chunks.pop().unwrap());
         }
-        let width = batches.first().map_or(0, Self::column_count);
-        let row_count = batches
+        let width = chunks.first().map_or(0, Self::column_count);
+        let row_count = chunks
             .iter()
             .try_fold(0usize, |n, b| n.checked_add(b.row_count))
             .ok_or(Error::InvalidRow)?;
-        let Some(first) = batches.first() else {
+        let Some(first) = chunks.first() else {
             return Ok(Self::empty_columns(0));
         };
-        for batch in &batches[1..] {
-            if batch.column_count() != width {
+        for chunk in &chunks[1..] {
+            if chunk.column_count() != width {
                 return Err(Error::InvalidRow);
             }
-            if batch
+            if chunk
                 .columns
                 .iter()
                 .zip(&first.columns)
@@ -394,14 +394,14 @@ impl ColumnarBatch {
                 return Err(Error::TypeMismatch);
             }
         }
-        let mut out = ColumnarBatchWriter::with_types(
+        let mut out = DataChunkWriter::with_types(
             row_count,
             first.columns.iter().map(|v| Some(v.logical_type())),
         );
         for (slot, column) in first.columns.iter().enumerate() {
             if let VectorRepr::Constant(value) = &column.repr {
-                if batches[1..].iter().all(|batch| {
-                    matches!(&batch.columns[slot].repr,
+                if chunks[1..].iter().all(|chunk| {
+                    matches!(&chunk.columns[slot].repr,
                     VectorRepr::Constant(other) if identical_constant(value,other))
                 }) {
                     out.attach(slot, Vector::constant(value.clone(), row_count))?;
@@ -410,12 +410,12 @@ impl ColumnarBatch {
             }
             let dst = out.column(slot)?;
             let mut offset = 0;
-            for batch in &batches {
-                let src = &batch.columns[slot];
-                for row in 0..batch.row_count() {
+            for chunk in &chunks {
+                let src = &chunk.columns[slot];
+                for row in 0..chunk.row_count() {
                     dst.set_view(offset + row, src.get(row)?)?;
                 }
-                offset += batch.row_count();
+                offset += chunk.row_count();
             }
         }
         out.finish()

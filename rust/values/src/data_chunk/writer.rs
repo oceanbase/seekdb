@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{ColumnarBatch, Vector};
+use super::{DataChunk, Vector};
 use crate::{Error, ScalarValue, ScalarValueView};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
 use arrow_array::types::{
@@ -55,8 +55,8 @@ impl Validity {
     }
 }
 
-/// A column is private until every logical row has a value and the batch is sealed.
-pub struct ColumnarBatchWriter {
+/// A column is private until every logical row has a value and the data chunk is sealed.
+pub struct DataChunkWriter {
     row_count: usize,
     columns: Vec<Output>,
 }
@@ -266,7 +266,7 @@ impl<T> NumericOutput<'_, T> {
     }
 }
 
-impl ColumnarBatchWriter {
+impl DataChunkWriter {
     pub fn new(row_count: usize, column_count: usize) -> Self {
         Self::with_types(row_count, std::iter::repeat_n(None, column_count))
     }
@@ -319,17 +319,17 @@ impl ColumnarBatchWriter {
         Ok(())
     }
 
-    pub fn forward(&mut self, out: usize, input: &ColumnarBatch, src: usize) -> Result<(), Error> {
+    pub fn forward(&mut self, out: usize, input: &DataChunk, src: usize) -> Result<(), Error> {
         self.attach(out, input.column(src)?.clone())
     }
 
-    pub fn finish(self) -> Result<ColumnarBatch, Error> {
+    pub fn finish(self) -> Result<DataChunk, Error> {
         let row_count = self.row_count;
         self.finish_rows(row_count)
     }
 
     /// Seal a short read when the cursor reaches EOF before the requested capacity.
-    pub fn finish_rows(self, row_count: usize) -> Result<ColumnarBatch, Error> {
+    pub fn finish_rows(self, row_count: usize) -> Result<DataChunk, Error> {
         if row_count > self.row_count {
             return Err(Error::InvalidRow);
         }
@@ -350,7 +350,7 @@ impl ColumnarBatchWriter {
                 Ok(column)
             })
             .collect::<Result<_, _>>()?;
-        Ok(ColumnarBatch { row_count, columns })
+        Ok(DataChunk { row_count, columns })
     }
 }
 

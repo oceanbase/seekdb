@@ -978,7 +978,7 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
     for requested in [1, 8] {
         let mut results = Vec::new();
         plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-            while let Some(batch) = batches.next_columns(NonZeroUsize::new(requested).unwrap())? {
+            while let Some(batch) = batches.next_chunk(NonZeroUsize::new(requested).unwrap())? {
                 let col = |slot| batch.column(slot).unwrap();
                 for row in 0..batch.row_count() {
                     results.push([0, 1, 2].map(|i| col(i).read_i64(row).unwrap().unwrap()));
@@ -1085,8 +1085,8 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidUtf8(b) = w { seen.borrow_mut().push(b.to_vec()); };
     let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
     let result = executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
-        let error = batches.next_columns(NonZeroUsize::new(8).unwrap()).unwrap_err();
-        assert!(batches.next_columns(NonZeroUsize::MIN)?.is_none());
+        let error = batches.next_chunk(NonZeroUsize::new(8).unwrap()).unwrap_err();
+        assert!(batches.next_chunk(NonZeroUsize::MIN)?.is_none());
         Err(error)
     });
     assert!(result.is_err());

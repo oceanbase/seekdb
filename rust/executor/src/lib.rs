@@ -84,16 +84,16 @@ mod tests {
 
     #[test]
     fn selective_limit_stops_after_the_last_qualifying_row() {
-        use values::{ColumnarBatch, ScalarValue};
+        use values::{DataChunk, ScalarValue};
         let mut reads = 0i64;
         {
-            let mut filtered = |max| execute::collect_batches(max, |request| {
+            let mut filtered = |max| execute::collect_chunks(max, |request| {
                 let mut rows = Vec::new();
                 for _ in 0..request.get() {
                     reads += 1;
                     if reads % 3 == 0 { rows.push(vec![ScalarValue::bigint(reads)]); }
                 }
-                Ok::<_, scalar::Error>(Some(ColumnarBatch::from_rows(rows)?))
+                Ok::<_, scalar::Error>(Some(DataChunk::from_rows(rows)?))
             });
             let mut remaining = 2;
             for expected in [3, 6] {

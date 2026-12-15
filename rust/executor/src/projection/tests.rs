@@ -40,7 +40,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
     let mut rows = vec![vec![ScalarValue::bigint(3)]; 1026];
     rows[1024][0] = ScalarValue::bigint(i64::MIN);
     rows[1025][0] = ScalarValue::bigint(i64::MAX);
-    let batch = ColumnarBatch::from_rows(rows).unwrap();
+    let batch = DataChunk::from_rows(rows).unwrap();
     for reversed in [false, true] {
         let projection = double(reversed);
         let p = Project::new(&projection);
@@ -65,7 +65,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
             vec![vec![ScalarValue::bigint(6)]; 3]
         );
         let nullable =
-            ColumnarBatch::from_rows(vec![vec![ScalarValue::bigint(-3)], vec![ScalarValue::NULL]])
+            DataChunk::from_rows(vec![vec![ScalarValue::bigint(-3)], vec![ScalarValue::NULL]])
                 .unwrap();
         assert_eq!(
             p.apply(nullable, &[], Default::default())
@@ -81,7 +81,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
 
 #[test]
 fn reselecting_mixed_projected_columns_preserves_logical_order() {
-    let input = ColumnarBatch::from_rows(vec![
+    let input = DataChunk::from_rows(vec![
         vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
         vec![ScalarValue::bigint(2), ScalarValue::bigint(i64::MAX)],
         vec![ScalarValue::bigint(3), ScalarValue::null(LogicalType::I64)],

@@ -85,7 +85,7 @@ pub trait Cursor {
     /// the output. Borrowing cursors need no intermediate owned row.
     fn advance_into(
         &mut self,
-        output: &mut values::ColumnarBatchWriter,
+        output: &mut values::DataChunkWriter,
         row_index: usize,
     ) -> Result<bool, Self::Error>
     where

@@ -123,23 +123,23 @@ impl RowAccess for Row {
     }
 }
 
-/// An index in a live batch. Each vector resolves its own selection.
+/// An index in a live chunk. Each vector resolves its own selection.
 #[derive(Clone, Copy, Debug)]
 pub struct RowView<'a> {
-    pub(crate) batch: &'a crate::ColumnarBatch,
+    pub(crate) chunk: &'a crate::DataChunk,
     pub(crate) row_index: usize,
 }
 
 impl<'a> RowView<'a> {
     pub fn column_count(self) -> usize {
-        self.batch.column_count()
+        self.chunk.column_count()
     }
     pub fn value(self, column_index: usize) -> Result<ScalarValueView<'a>, Error> {
-        self.batch.column(column_index)?.get(self.row_index)
+        self.chunk.column(column_index)?.get(self.row_index)
     }
     pub fn to_owned_row(self) -> Result<Row, Error> {
         let values = (0..self.column_count())
-            .map(|index| self.batch.column(index)?.get_value(self.row_index))
+            .map(|index| self.chunk.column(index)?.get_value(self.row_index))
             .collect::<Result<_, _>>()?;
         Ok(Row { values })
     }
@@ -147,7 +147,7 @@ impl<'a> RowView<'a> {
 
 impl RowAccess for RowView<'_> {
     fn column_count(&self) -> usize {
-        self.batch.column_count()
+        self.chunk.column_count()
     }
     fn value(&self, column_index: usize) -> Result<ScalarValueView<'_>, Error> {
         (*self).value(column_index)
