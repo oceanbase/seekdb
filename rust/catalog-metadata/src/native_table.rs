@@ -366,6 +366,17 @@ mod tests {
         };
         let bytes = initial.encode().unwrap();
         assert_eq!(bytes.iter().filter(|&&byte| byte == b'C').count(), 1);
+        // NTB6 stores the table rule once, then a slot for each text column.
+        let mut expected = b"NTB6\x01C".to_vec();
+        for (index, code) in [2, 1, 3, 44, 41, 2, 2].into_iter().enumerate() {
+            expected.extend_from_slice(&(16 + index as i64).to_le_bytes());
+            expected.extend_from_slice(&[4, 0, 0, 0, 255, 255, 255, 255, code, 0, 1]);
+            if matches!(code, 2 | 3 | 41) {
+                expected.push(0);
+            }
+            expected.extend_from_slice(&[2, 0, 0, 0, b'c', b'0' + index as u8, 0, 0]);
+        }
+        assert_eq!(bytes, expected);
         let mut schema = VersionedColumns::decode(&bytes).unwrap();
         schema.generation = 1;
         schema.columns[1].lifetime.dropped = Some(1);

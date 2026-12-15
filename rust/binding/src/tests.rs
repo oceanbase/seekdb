@@ -3251,3 +3251,32 @@ fn identifier_lookup_preserves_non_ascii_aliases_and_column_names() {
         assert_eq!(column.display_name.as_ref(), expected.as_bytes());
     }
 }
+
+#[test]
+fn encoded_result_widths_use_the_input_declaration() {
+    use ::types::LogicalType;
+    use charset::TextCollation::C;
+    for (input, sizes) in [
+        ("CAST(id AS CHAR(4))", Some([32, 12, 64])),
+        ("CAST(id AS BINARY(4))", Some([8, 3, 4])),
+        ("42", Some([4, 1, 2])),
+        ("NULL", None),
+        ("?", None),
+    ] {
+        for (i, function) in ["TO_BASE64", "FROM_BASE64", "WEIGHT_STRING"].iter().enumerate() {
+            let text = format!("SELECT {function}(x) FROM (SELECT {input} AS x FROM db.tab) d");
+            let sql = text.as_bytes();
+            let parsed = parse_query(sql);
+            let result = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
+                .ok().flatten().map(|q| q.projection[0].expression.return_type().clone());
+            assert_eq!(result, sizes.map(|w| match i {
+                0 => LogicalType::varchar(w[i], C),
+                _ => LogicalType::varbinary(w[i]),
+            }), "{text}");
+        }
+    }
+    use crate::scalar::base64_result_layout;
+    assert_eq!(base64_result_layout(16_383, 4, true), (65_532, false));
+    assert_eq!(base64_result_layout(16_384, 4, true), (65_536, true));
+    assert_eq!(base64_result_layout(i64::from(i32::MAX), 4, true), (16_777_216, true));
+}

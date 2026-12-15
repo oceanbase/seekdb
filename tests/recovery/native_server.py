@@ -380,6 +380,28 @@ def run_char_defaults(binary, work):
             connection.execute("DROP TABLE fixed_defaults")
 
 
+def run_text_restart(binary, work, reader=None):
+    password = secrets.token_hex(16)
+    directory = work / "text-restart"
+    log = work / "text-restart.log"
+    query = "SELECT id, s, c, b FROM texts ORDER BY id"
+    first = (1, "中😀", "好", b"\xff\x00")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BLOB)")
+            client.execute("INSERT INTO texts VALUES (1, '中😀', X'FF00')")
+            client.execute("ALTER TABLE texts ADD COLUMN c CHAR(3) DEFAULT '好 '")
+            expect_error(client, "INSERT INTO texts(id,s) VALUES (2,'x'), (3,'中😀é')", "22001")
+    # Verify the pre-ALTER row, then write a new row and force crash recovery.
+    with server(reader or binary, directory, password, log) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute(query, binary=True).fetchall() == [first]
+            client.execute("INSERT INTO texts(id,s) VALUES (2,'é ')")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute(query, binary=True).fetchall() == [first, (2, "é ", "好", None)]
+
+
 def run_utf8_collations(binary, work):
     password = secrets.token_hex(16)
     directory = work / "collations"
@@ -721,6 +743,7 @@ def main():
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
+        run_text_restart(binary, Path(directory))
         run_utf8_collations(binary, Path(directory))
         run_c_ordering(binary, Path(directory))
         run_unique_index_race(binary, Path(directory))
