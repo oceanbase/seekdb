@@ -660,6 +660,12 @@ def run_text_restart(binary, work, reader=None):
 
 
 def run_utf8_collations(binary, work):
+    help_text = subprocess.check_output([binary, "--help"], stderr=subprocess.STDOUT, text=True, timeout=10)
+    assert "--port" in help_text and "character-set" not in help_text and "collation" not in help_text
+    for option in ("--character-set-client=utf8mb4", "--collation_connection=C"):
+        result = subprocess.run([binary, option, "--help"], capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and "usage:" in result.stderr, result
+
     password = secrets.token_hex(16)
     directory = work / "collations"
     log = work / "collations.log"

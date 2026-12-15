@@ -22,6 +22,45 @@ const REVISION: &str = match option_env!("BUILD_REVISION") {
 };
 const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
+// Register startup options explicitly so adding a SQL variable does not expose a flag.
+const STARTUP_SETTINGS: &[(Key, &str)] = &[
+    (Key::Autocommit, "commit each statement automatically"),
+    (Key::DataDirectory, "data directory for the instance"),
+    (Key::Ipv6, "listen on IPv6 only (default IPv4)"),
+    (
+        Key::MaintenanceIntervalMs,
+        "storage maintenance interval in milliseconds",
+    ),
+    (
+        Key::MaintenanceWorkers,
+        "number of storage maintenance workers",
+    ),
+    (
+        Key::MaxSyslogFileCount,
+        "maximum number of server log files",
+    ),
+    (
+        Key::MaxSyslogFileSize,
+        "maximum server log file size in bytes",
+    ),
+    (Key::QueryTimeout, "query timeout in microseconds"),
+    (
+        Key::TransactionLockTimeout,
+        "transaction lock timeout in microseconds",
+    ),
+    (
+        Key::TransactionTimeout,
+        "transaction timeout in microseconds",
+    ),
+    (Key::Port, "PostgreSQL port"),
+    (Key::SyslogLevel, "server log level"),
+    (Key::TransactionIsolation, "transaction isolation level"),
+    (
+        Key::TransactionReadOnly,
+        "start transactions in read-only mode",
+    ),
+];
+
 pub(crate) struct StartupOptions {
     pub(crate) base_dir: Option<PathBuf>,
     pub(crate) values: Values,
@@ -65,10 +104,9 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
                     base_dir = Some(PathBuf::from(value));
                     continue;
                 }
-                let key = Key::named(name.replace('-', "_").as_bytes()).ok_or_else(usage)?;
-                if key == Key::Version {
-                    return Err(usage());
-                }
+                let key = Key::named(name.replace('-', "_").as_bytes())
+                    .filter(|key| STARTUP_SETTINGS.iter().any(|(option, _)| option == key))
+                    .ok_or_else(usage)?;
                 if values.insert(key, value).is_some() {
                     return Err(io::Error::other(format!("duplicate option --{name}")));
                 }
@@ -137,39 +175,11 @@ fn print_help(name: &str) {
         "--base-dir <path>"
     );
     let defaults = Settings::default();
-    for key in Key::all() {
-        let description = match key {
-            Key::Autocommit => "commit each statement automatically",
-            Key::CharacterSetClient => "client character set",
-            Key::CharacterSetConnection => "connection character set",
-            Key::CharacterSetDatabase => "database character set",
-            Key::CharacterSetFilesystem => "file name character set",
-            Key::CharacterSetResults => "result character set",
-            Key::CharacterSetServer => "server character set",
-            Key::CharacterSetSystem => continue,
-            Key::CollationConnection => "connection collation",
-            Key::CollationDatabase => "database collation",
-            Key::CollationServer => "server collation",
-            Key::DefaultCollationForUtf8mb4 => "default UTF-8 collation",
-            Key::NcharacterSetConnection => "national character set",
-            Key::DataDirectory => "data directory for the instance",
-            Key::Ipv6 => {
-                eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
-                continue;
-            }
-            Key::MaintenanceIntervalMs => "storage maintenance interval in milliseconds",
-            Key::MaintenanceWorkers => "number of storage maintenance workers",
-            Key::MaxSyslogFileCount => "maximum number of server log files",
-            Key::MaxSyslogFileSize => "maximum server log file size in bytes",
-            Key::QueryTimeout => "query timeout in microseconds",
-            Key::TransactionLockTimeout => "transaction lock timeout in microseconds",
-            Key::TransactionTimeout => "transaction timeout in microseconds",
-            Key::Port => "PostgreSQL port",
-            Key::SyslogLevel => "server log level",
-            Key::TransactionIsolation => "transaction isolation level",
-            Key::TransactionReadOnly => "start transactions in read-only mode",
-            Key::Version | Key::VersionComment => continue,
-        };
+    for &(key, description) in STARTUP_SETTINGS {
+        if key == Key::Ipv6 {
+            eprintln!("  {:<36}{description}", "--ipv6");
+            continue;
+        }
         let option = format!("--{} <value>", key.name().replace('_', "-"));
         eprintln!(
             "  {option:<36}{description} (default {})",
