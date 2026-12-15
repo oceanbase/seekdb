@@ -137,19 +137,7 @@ pub struct DatabaseCatalog<'a> {
 
 pub const DEFAULT_DATABASE: &str = "test";
 
-#[derive(Clone, Copy)]
-pub struct TableName<'a> {
-    pub schema: &'a str,
-    pub table: &'a str,
-}
-impl<'a> From<&'a str> for TableName<'a> {
-    fn from(table: &'a str) -> Self {
-        Self {
-            schema: "public",
-            table,
-        }
-    }
-}
+pub use catalog_types::change::TableName;
 
 fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
@@ -170,12 +158,7 @@ pub struct Table {
     pub indexes: Vec<Index>,
 }
 
-/// A plan may only use this version within the database that bound it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RelationVersion {
-    pub oid: Oid,
-    pub revision: NonZeroU64,
-}
+pub use catalog_types::change::RelationVersion;
 
 impl Table {
     pub fn version(&self) -> RelationVersion {

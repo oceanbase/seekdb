@@ -32,13 +32,13 @@ impl Ddl<'_> {
     pub fn rewrite_table(
         &self,
         name: TableName<'_>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         change: Rewrite<'_>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let mut edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             let primary = match change {
                 Rewrite::Columns => None,
                 Rewrite::DropColumn(behavior) => {

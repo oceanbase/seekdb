@@ -639,7 +639,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         assert!(matches!(
             run_ddl(&instance, |ddl| ddl.revise_table(
                 "events",
-                &old,
+                old.version(),
                 &schema(b"new metadata"),
                 None, &[]
             )),
@@ -648,7 +648,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         run_ddl(&instance, |ddl| {
-            ddl.revise_table("events", &old, &schema(b"new metadata"), None, &[])
+            ddl.revise_table("events", old.version(), &schema(b"new metadata"), None, &[])
         })
         .unwrap();
         let previous = database(&instance)
@@ -663,7 +663,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         assert!(matches!(
             run_ddl(&instance, |ddl| ddl.revise_table(
                 "events",
-                &old,
+                old.version(),
                 &schema(b"lost update"),
                 None, &[]
             )),

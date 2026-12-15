@@ -14,32 +14,7 @@
 
 use super::*;
 
-pub struct InlineIndex {
-    pub generated: bool,
-    pub name: Vec<u8>,
-    /// Zero-based position among the declared columns, excluding hidden keys.
-    pub slot: usize,
-    pub unique: bool,
-}
-
-/// Names are scoped to this definition, never to the transaction.
-pub struct TableDefinition<'a> {
-    pub schema: &'a VersionedColumns,
-    pub primary_name: Option<&'a str>,
-    pub indexes: &'a [InlineIndex],
-    pub not_null: &'a [NotNullName],
-}
-
-impl<'a> From<&'a VersionedColumns> for TableDefinition<'a> {
-    fn from(schema: &'a VersionedColumns) -> Self {
-        Self {
-            schema,
-            primary_name: None,
-            indexes: &[],
-            not_null: &[],
-        }
-    }
-}
+pub use catalog_types::change::{InlineIndex, TableDefinition};
 
 impl CatalogEdit<'_> {
     pub fn require_vacant_table(&self, name: TableName<'_>) -> Result<(), Error> {

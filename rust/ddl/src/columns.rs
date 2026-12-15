@@ -27,14 +27,14 @@ impl Ddl<'_> {
     pub fn set_not_null(
         &self,
         name: TableName<'_>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         check: NotNullCheck,
         names: &[NotNullName],
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             let table = edit.table().clone().into_descriptor()?;
             let snapshot = self.storage.catalog_snapshot(self.tx)?;
             let read = self
@@ -55,7 +55,7 @@ impl Ddl<'_> {
     pub fn revise_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         behavior: Option<super::DropBehavior>,
         names: &[NotNullName],
@@ -63,7 +63,7 @@ impl Ddl<'_> {
         self.execute(|catalog| {
             let name = name.into();
             let edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             self.apply_revision(catalog, edit, schema, behavior, names)
         })
     }

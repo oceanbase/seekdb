@@ -100,7 +100,7 @@ impl Session {
                 RowCodec::validate_columns(&schema)?;
                 return ddl.rewrite_table(
                     name,
-                    &table,
+                    table.version(),
                     &schema,
                     Rewrite::Primary {
                         name: constraint,
@@ -147,7 +147,7 @@ impl Session {
                 column.definition.change_type(kind, size);
                 schema.generation = generation;
                 RowCodec::validate_columns(&schema)?;
-                return ddl.rewrite_table(name, &table, &schema, Rewrite::Columns);
+                return ddl.rewrite_table(name, table.version(), &schema, Rewrite::Columns);
             }
             (ColumnChange::NotNull(_, enabled), Some(column)) => {
                 if !enabled && column.definition.key_position != 0 {
@@ -186,7 +186,7 @@ impl Session {
                     schema.use_row_id().map_err(|_| sql_error::invalid_row())?;
                     return ddl.rewrite_table(
                         name,
-                        &table,
+                        table.version(),
                         &schema,
                         Rewrite::DropColumn(behavior),
                     );
@@ -224,9 +224,9 @@ impl Session {
         RowCodec::validate_columns(&schema)?;
         match check {
             Some(check) => {
-                ddl.set_not_null(name, &table, &schema, check, &not_null)
+                ddl.set_not_null(name, table.version(), &schema, check, &not_null)
             }
-            None => ddl.revise_table(name, &table, &schema, drop_behavior, &not_null),
+            None => ddl.revise_table(name, table.version(), &schema, drop_behavior, &not_null),
         }
     }
 }
