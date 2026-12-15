@@ -23,7 +23,7 @@ pub fn catalog_step(label: &'static str) {
 mod access;
 pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, Snapshot,
-    Statement, StatementLocks, Transaction, WriteError,
+    Statement, StatementLocks, StatementWrites, Transaction, WriteError,
 };
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 

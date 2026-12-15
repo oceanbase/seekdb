@@ -163,7 +163,52 @@ pub enum WriteError {
     Tablet(TabletError),
 }
 
+/// Borrows a single statement without exposing the transaction or its lifecycle.
+pub struct StatementWrites<'a> {
+    storage: &'a StorageEngine,
+    tx: &'a Transaction,
+    statement: &'a Statement,
+}
+
+impl storage_row::StatementWrite for StatementWrites<'_> {
+    fn write(
+        &self,
+        target: WriteTarget,
+        mutation: Mutation<'_>,
+    ) -> Result<(), storage_row::WriteFailure> {
+        use storage_row::WriteFailure;
+
+        self.storage
+            .write_or_watch(self.tx, self.statement, target, mutation)
+            .map_err(|error| match error {
+                WriteError::Conflict(watch) => WriteFailure::Storage(RowConflict(watch).into()),
+                WriteError::Tablet(TabletError::Transaction(TransactionError::Outcome(
+                    TxFailure::DuplicateKey { .. },
+                ))) => WriteFailure::DuplicateKey,
+                WriteError::Tablet(error) => WriteFailure::Storage(error.into()),
+            })
+    }
+
+    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        let ids = self.storage.reserve_row_ids(
+            self.tx,
+            tablet,
+            NonZeroU64::MIN,
+            self.tx.deadline(),
+        )?;
+        Ok(ids.start)
+    }
+}
+
 impl StorageEngine {
+    pub fn statement_writes<'a>(
+        &'a self,
+        tx: &'a Transaction,
+        statement: &'a Statement,
+    ) -> StatementWrites<'a> {
+        StatementWrites { storage: self, tx, statement }
+    }
+
     pub fn begin(
         &self,
         isolation: Isolation,

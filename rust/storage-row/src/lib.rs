@@ -17,6 +17,8 @@ mod encode;
 mod layout;
 mod mutation;
 mod version;
+mod write;
+pub use write::{StatementWrite, WriteFailure};
 pub use mutation::{Dml, Mutation, RowData};
 pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
 pub use layout::{Column, Kind, Layout};

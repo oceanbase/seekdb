@@ -102,11 +102,7 @@ impl Ddl<'_> {
         edit.rewrite(&new, schema)?;
         let dest = edit.table().clone().into_descriptor()?;
         self.with_statement(|statement| {
-            let rows = row_store::RowWriter {
-                engine: self.storage,
-                tx: self.tx,
-                statement,
-            };
+            let rows = row_store::RowWriter::new(self.storage.statement_writes(self.tx, statement));
             Ok(rows.rewrite_rows(source.codec(), &read, dest.leaf())?)
         })?;
         self.retire(&old)?;
