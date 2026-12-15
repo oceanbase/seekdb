@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::{DataChunkWriter, Vector};
-use types::postgres::{Builtin, Oid};
+use types::postgres::Oid;
 use types::RecordField;
 
 fn column_batch(column: Vector) -> DataChunk {
@@ -119,7 +119,7 @@ fn present_null_fields_and_null_parents_are_distinct_after_selection() {
 #[test]
 fn nested_record_carries_numeric_text_and_enum_declarations() {
     let amount = LogicalType::numeric(9, 2).unwrap();
-    let label = Builtin::Varchar
+    let label = Oid::VARCHAR
         .declared(20)
         .unwrap()
         .with_collation_oid(Oid::C_COLLATION)

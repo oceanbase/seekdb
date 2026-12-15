@@ -144,16 +144,13 @@ fn column_truncation_is_reported_independently_of_range_failure() {
 #[test]
 fn decimal_operations_require_decimal_targets() {
     let x = Decimal::from_integer(12);
-    assert_eq!(x.cast(&LogicalType::DATE), Err(DecimalError::InvalidType));
-    assert_eq!(
-        x.add(&x, &LogicalType::DATE),
-        Err(DecimalError::InvalidType)
-    );
+    assert_eq!(x.cast(&LogicalType::I32), Err(DecimalError::InvalidType));
+    assert_eq!(x.add(&x, &LogicalType::I32), Err(DecimalError::InvalidType));
 }
 
 #[test]
 fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
-    let numeric = types::postgres::Builtin::Numeric.logical_type();
+    let numeric = types::postgres::Oid::NUMERIC.logical_type();
     let parse = |s: &str| Decimal::parse_literal(s.as_bytes(), &numeric).unwrap();
     let n = parse("-1.2350");
     let cents = LogicalType::numeric(9, 2).unwrap();

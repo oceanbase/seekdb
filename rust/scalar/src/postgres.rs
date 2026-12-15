@@ -16,7 +16,7 @@
 use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
 use types::postgres::routines::{Arithmetic, Implementation};
-use types::postgres::Builtin;
+use types::postgres::Oid;
 use types::LogicalType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
@@ -28,19 +28,18 @@ fn decimal_type(precision: u8, scale: u8) -> Result<LogicalType, Error> {
     LogicalType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
 }
 
-fn render(value: &ScalarValue, source: Builtin) -> Result<String, Error> {
+fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     Ok(match value.view() {
-        ScalarValueView::Signed { value: n, .. } if source == Builtin::Regproc => {
-            types::postgres::routines::procedure_label(types::postgres::Oid(n as u32)).into_owned()
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
+            types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
         }
-        ScalarValueView::Signed { value: 0, .. } if source == Builtin::Regtype => "-".into(),
-        ScalarValueView::Signed { value: n, .. } if source == Builtin::Regtype => {
-            Builtin::from_oid(types::postgres::Oid(n as u32))
+        ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => {
+            Oid(n as u32).as_builtin()
                 .map_or_else(|| n.to_string(), |ty| ty.display_name().into())
         }
-        ScalarValueView::Signed { value: n, .. } if source == Builtin::Bool => (n != 0).to_string(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => (n != 0).to_string(),
         ScalarValueView::Signed { value: n, .. } => n.to_string(),
-        ScalarValueView::Unsigned { value: n, .. } => n.to_string(),
         ScalarValueView::Float32 { value: n, .. } => n.to_string(),
         ScalarValueView::Float64 { value: n, .. } => n.to_string(),
         ScalarValueView::Decimal { value: n, .. } => n.as_decimal().to_sql_text(),
@@ -68,19 +67,18 @@ fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
         }
         _ => return Err(Error::TypeMismatch),
     };
-    Ok(ScalarValue::bigint(flag.into()))
+    Ok(ScalarValue::boolean(flag))
 }
 
 fn convert(
     value: ScalarValue,
-    source: Builtin,
+    source: Oid,
     result: &LogicalType,
 ) -> Result<ScalarValue, Error> {
-    use Builtin::*;
     let target = result.builtin().ok_or(Error::InvalidProgram)?;
     match target {
-        Bool => boolean(&value),
-        Int2 | Int4 | Int8 => {
+        Oid::BOOL => boolean(&value),
+        Oid::INT2 | Oid::INT4 | Oid::INT8 => {
             let integer = result.integer_width().ok_or(Error::InvalidProgram)?;
             let v = match value.view() {
                 ScalarValueView::Binary { bytes, .. } => {
@@ -90,17 +88,18 @@ fn convert(
                     let mut data = [0; 8];
                     data[8 - bytes.len()..].copy_from_slice(bytes);
                     ScalarValue::bigint(match target {
-                        Int2 => i64::from(i64::from_be_bytes(data) as i16),
-                        Int4 => i64::from(i64::from_be_bytes(data) as i32),
+                        Oid::INT2 => i64::from(i64::from_be_bytes(data) as i16),
+                        Oid::INT4 => i64::from(i64::from_be_bytes(data) as i32),
                         _ => i64::from_be_bytes(data),
                     })
                 }
                 ScalarValueView::Signed { value: n, .. }
-                    if matches!(source, Oid | Regproc | Regtype) && target == Int4 =>
+                    if matches!(source, Oid::OID | Oid::REGPROC | Oid::REGTYPE)
+                        && target == Oid::INT4 =>
                 {
                     ScalarValue::bigint(n as i32 as i64)
                 }
-                ScalarValueView::Text { bytes: s, .. } if source == Char => {
+                ScalarValueView::Text { bytes: s, .. } if source == Oid::CHAR => {
                     ScalarValue::bigint(i64::from(s.first().copied().unwrap_or(0) as i8))
                 }
                 ScalarValueView::Float32 { value: n, .. } => {
@@ -113,20 +112,20 @@ fn convert(
             };
             cast_integer(integer, &v, OverflowPolicy::Error)
         }
-        Oid | Regproc | Regtype => {
+        Oid::OID | Oid::REGPROC | Oid::REGTYPE => {
             if let ScalarValueView::Signed { value: n, .. } = value.view() {
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(Error::IntegerDomainOutOfRange);
                 }
                 return Ok(ScalarValue::bigint(i64::from(n as u32)));
             }
-            if target == Regtype {
+            if target == Oid::REGTYPE {
                 let name = render(&value, source)?;
-                if let Some(ty) = Builtin::ALL
+                if let Some(ty) = Oid::BUILTINS
                     .iter()
                     .find(|ty| ty.name() == name || ty.display_name() == name)
                 {
-                    return Ok(ScalarValue::bigint(ty.oid().into()));
+                    return Ok(ScalarValue::bigint((*ty).into()));
                 }
             }
             let n = render(&value, source)?
@@ -138,18 +137,18 @@ fn convert(
             }
             Ok(ScalarValue::bigint(i64::from(n as u32)))
         }
-        Text | Name | Varchar | Bpchar | Char => {
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::CHAR => {
             let mut s = render(&value, source)?;
-            if source == Bpchar && target != Bpchar {
+            if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
             }
-            if target == Name {
+            if target == Oid::NAME {
                 let mut end = s.len().min(63);
                 while !s.is_char_boundary(end) {
                     end -= 1;
                 }
                 s.truncate(end);
-            } else if target == Char {
+            } else if target == Oid::CHAR {
                 if let ScalarValueView::Signed { value: n, .. } = value.view() {
                     s = char::from(
                         i8::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)? as u8
@@ -163,14 +162,14 @@ fn convert(
                 if let Some((i, _)) = s.char_indices().nth(width) {
                     s.truncate(i);
                 }
-                if target == Bpchar {
+                if target == Oid::BPCHAR {
                     s.extend(std::iter::repeat_n(' ', width - s.chars().count()));
                 }
             }
             Ok(text(s))
         }
-        Bytea => match value.view() {
-            ScalarValueView::Signed { value: n, .. } if matches!(source, Int2 | Int4 | Int8) => Ok(
+        Oid::BYTEA => match value.view() {
+            ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::INT2 | Oid::INT4 | Oid::INT8) => Ok(
                 ScalarValue::binary(n.to_be_bytes()[8 - source.len_bytes() as usize..].into()),
             ),
             ScalarValueView::Text { bytes: b, .. } if b.starts_with(b"\\x") => {
@@ -194,11 +193,11 @@ fn convert(
             }
             _ => Err(Error::TypeMismatch),
         },
-        Numeric => {
+        Oid::NUMERIC => {
             // Same-OID casts may still round and check precision. A dynamic
             // result retains the input's scale, including trailing zeroes.
             let number = match value.view() {
-                ScalarValueView::Signed { .. } | ScalarValueView::Unsigned { .. }
+                ScalarValueView::Signed { .. }
                 | ScalarValueView::Decimal { .. } => super::decimal_operand(&value)?.cast(result),
                 _ => Decimal::parse_literal(render(&value, source)?.trim().as_bytes(), result),
             }.map_err(|e| match e {
@@ -207,13 +206,14 @@ fn convert(
             })?;
             Ok(ScalarValue::decimal_with_type(result, number)?)
         }
-        Float4 | Float8 => {
-            if let (ScalarValueView::Float32 { value: n, .. }, Float8) = (value.view(), target) {
+        Oid::FLOAT4 | Oid::FLOAT8 => {
+            if let (ScalarValueView::Float32 { value: n, .. }, Oid::FLOAT8) = (value.view(), target)
+            {
                 return Ok(ScalarValue::double(f64::from(n)));
             }
             let s = render(&value, source)?;
             let n = s.trim().parse::<f64>().map_err(|_| Error::InvalidText)?;
-            if target == Float4 {
+            if target == Oid::FLOAT4 {
                 if n.is_finite() && !(n as f32).is_finite() {
                     return Err(Error::FloatOutOfRange);
                 }
@@ -258,12 +258,12 @@ pub(super) fn quantize(op: Implementation, n: &Decimal, places: i64) -> Result<S
 
 pub(super) fn unary(
     function: Implementation,
-    source: Builtin,
+    source: Oid,
     result: &LogicalType,
     value: ScalarValue,
 ) -> Result<ScalarValue, Error> {
     if let Implementation::TypeOfValue(ty) = function {
-        return Ok(ScalarValue::bigint(ty.oid().into()).with_type(result)?);
+        return Ok(ScalarValue::bigint(ty.into()).with_type(result)?);
     }
     if value.is_null() {
         return Ok(ScalarValue::null(result.clone()));
@@ -325,7 +325,7 @@ pub(super) fn unary(
                 }
                 ScalarValueView::Text { bytes: b, .. } => {
                     let s = std::str::from_utf8(b).map_err(|_| Error::InvalidText)?;
-                    if source == Builtin::Bpchar {
+                    if source == Oid::BPCHAR {
                         s.trim_end_matches(' ')
                     } else {
                         s
@@ -363,7 +363,7 @@ pub(super) fn numeric(
         return Err(Error::DivisionByZero);
     }
     let target = match op {
-        Add | Subtract | Multiply => Builtin::Numeric.logical_type(),
+        Add | Subtract | Multiply => LogicalType::NUMERIC,
         Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of

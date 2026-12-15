@@ -134,7 +134,7 @@ pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<S
             if column.column_type.logical_type.is_signed_integer() =>
             ScalarValue::bigint(*value).with_type(&column.column_type.logical_type).ok(),
         Expr::Literal(literal)
-            if column.column_type.logical_type.builtin() == Some(types::postgres::Builtin::Name)
+            if column.column_type.logical_type.oid() == types::Oid::NAME
                 && matches!(literal.form, query::LiteralForm::Text) =>
         {
             ScalarValue::from_bytes(&column.column_type.logical_type, &literal.bytes).ok()

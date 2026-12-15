@@ -56,17 +56,12 @@ fn diagnostic(error: Eval) -> Diagnostic {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }
         Eval::Overflow { .. }
-        | Eval::UnsignedOverflow { .. }
-        | Eval::SignedSubtractOverflow { .. }
-        | Eval::MixedIntegerOverflow { .. }
         | Eval::FloatingOverflow { .. }
         | Eval::NegationOverflow
         | Eval::NumericFunctionOverflow
-        | Eval::BitDivisionOutOfRange
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
         | Eval::SignedOutOfRange { .. }
-        | Eval::UnsignedOutOfRange { .. }
         | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange)
         | Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::OutOfRange,
@@ -81,17 +76,6 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TooLong,
             ..
         }) => (SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
-        Eval::TemporalOutOfRange
-        | Eval::UnexpectedTimeZoneTransition
-        | Eval::Assignment(AssignmentDiagnostic {
-            issue: AssignmentIssue::DateTimeOutOfRange,
-            ..
-        }) => (SqlState::DATETIME_FIELD_OVERFLOW, "date or time field out of range"),
-        Eval::InvalidTemporal
-        | Eval::Assignment(AssignmentDiagnostic {
-            issue: AssignmentIssue::InvalidDateTime,
-            ..
-        }) => (SqlState::INVALID_DATETIME_FORMAT, "invalid date or time"),
         Eval::Decimal(DecimalError::InvalidLiteral) => (
             SqlState::INVALID_TEXT_REPRESENTATION,
             "invalid input syntax for type numeric",

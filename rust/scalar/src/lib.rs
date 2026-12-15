@@ -17,6 +17,7 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
+use types::Oid;
 
 mod postgres;
 mod diagnostic;
@@ -25,28 +26,18 @@ mod batch;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
-use values::TemporalInputs;
 
 mod control;
-mod enumset;
 pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use types::{
-    CollationCoercibility, FloatingDeclarationError, IntegerWidth, LogicalType, PhysicalType,
-};
+pub use types::{CollationCoercibility, IntegerWidth, LogicalType, PhysicalType};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
-pub use values::{
-    NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Temporal,
-    TimestampTimeZone, Truth,
-};
+pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
 
 /// The session semantics used by every scalar expression in one execution.
 #[derive(Clone, Copy, Default)]
 pub struct EvalContext<'a> {
-    pub time_zone: Option<&'a dyn TimestampTimeZone>,
-    /// Statement start in UTC microseconds since the Unix epoch.
-    pub statement_unix_micros: Option<i64>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
@@ -66,13 +57,6 @@ impl<'a> EvalContext<'a> {
         }
         Ok(())
     }
-
-    fn temporal(self) -> TemporalInputs<'a> {
-        TemporalInputs {
-            time_zone: self.time_zone,
-            statement_unix_micros: self.statement_unix_micros,
-        }
-    }
 }
 
 fn compare_with_collation(
@@ -90,13 +74,8 @@ fn compare_choice(
     left: ScalarValueView<'_>,
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
-    fixed_scale: Option<u8>,
-    zone: Option<&dyn TimestampTimeZone>,
 ) -> Result<Ordering, Error> {
-    if let Some(scale) = fixed_scale {
-        return compare_fixed_double(left, right, scale);
-    }
-    use ScalarValueView::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+    use ScalarValueView::{Decimal as DecimalValue, Float32, Float64, Signed};
     Ok(match (left, right) {
         (Float32 { .. } | Float64 { .. }, _) | (_, Float32 { .. } | Float64 { .. }) => {
             ScalarValue::double(left.to_double()?)
@@ -106,73 +85,9 @@ fn compare_choice(
         (Signed { value, .. }, DecimalValue { value: decimal, .. }) => {
             Decimal::from_integer(i128::from(value)).compare(&decimal.as_decimal())
         }
-        (Unsigned { value, .. } | Bit { value, .. }, DecimalValue { value: decimal, .. }) => {
-            Decimal::from_integer(i128::from(value)).compare(&decimal.as_decimal())
-        }
-        (DecimalValue { .. }, Signed { .. } | Unsigned { .. } | Bit { .. }) => {
-            compare_choice(right, left, collation, None, zone)?.reverse()
-        }
-        (ScalarValueView::Temporal { value: left, .. }, ScalarValueView::Temporal { value: right, .. }) => {
-            compare_temporal_in_choice(left, right, zone)?
-        }
+        (DecimalValue { .. }, Signed { .. }) => compare_choice(right, left, collation)?.reverse(),
         _ => compare_with_collation(left, right, collation)?,
     })
-}
-
-fn compare_fixed_double(left: ScalarValueView<'_>, right: ScalarValueView<'_>, scale: u8) -> Result<Ordering, Error> {
-    const POWERS: [f64; 31] = [
-        1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
-        1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25,
-        1e26, 1e27, 1e28, 1e29, 1e30, 1e31,
-    ];
-    let tolerance = 5.0 / POWERS.get(usize::from(scale)).ok_or(Error::TypeMismatch)?;
-    let left = left.to_double()?;
-    let right = right.to_double()?;
-    Ok(if (left - right).abs() < tolerance { Ordering::Equal } else { ScalarValue::double(left).view().compare(ScalarValue::double(right).view())? })
-}
-
-fn compare_bound(
-    left: ScalarValueView<'_>,
-    bound: ScalarValueView<'_>,
-    collation: Option<TextCollation>,
-    fixed_scale: Option<u8>,
-) -> Result<Ordering, Error> {
-    match fixed_scale {
-        Some(scale) => compare_fixed_double(left, bound, scale),
-        None => compare_with_collation(left, bound, collation),
-    }
-}
-
-fn compare_temporal_in_choice(
-    left: Temporal,
-    right: Temporal,
-    zone: Option<&dyn TimestampTimeZone>,
-) -> Result<Ordering, Error> {
-    // Two distinct UTC instants can have the same local time after a clock change.
-    if let Some(ordering) = left.compare(right) {
-        return Ok(ordering);
-    }
-    // Only a comparison involving an instant needs a time zone.
-    let target = if left.is_timestamp() || right.is_timestamp() {
-        LogicalType::timestamp(6)
-    } else {
-        LogicalType::datetime(6)
-    }
-    .expect("microsecond precision");
-    let convert = |value: Temporal| {
-        value
-            .assign(
-                &target,
-                TemporalInputs {
-                    time_zone: zone,
-                    ..Default::default()
-                },
-            )?
-            .ok_or(Error::TypeMismatch)
-    };
-    convert(left)?
-        .compare(convert(right)?)
-        .ok_or(Error::TypeMismatch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,29 +99,14 @@ pub enum Error {
     TypeMismatch,
     InvalidText,
     InvalidIntegerText,
-    InvalidTemporal,
-    TemporalOutOfRange,
     Assignment(AssignmentDiagnostic),
     SpillMemory,
     SpillLimit,
     SpillIo(std::io::ErrorKind),
-    UnexpectedTimeZoneTransition,
     Overflow {
         operation: IntegerOperation,
         left: i64,
         right: i64,
-    },
-    UnsignedOverflow {
-        operation: IntegerOperation,
-        left: u64,
-        right: u64,
-    },
-    SignedSubtractOverflow { left: i128, right: i128 },
-    MixedIntegerOverflow {
-        operation: IntegerOperation,
-        signed: i64,
-        unsigned: u64,
-        signed_left: bool,
     },
     FloatingOverflow {
         operation: FloatingOperation,
@@ -222,17 +122,12 @@ pub enum Error {
     Interrupted(ExecutionInterruption),
     NegationOverflow,
     NumericFunctionOverflow,
-    BitDivisionOutOfRange,
     FloatOutOfRange,
     IntegerDomainOutOfRange,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
         value: i64,
-    },
-    UnsignedOutOfRange {
-        width: IntegerWidth,
-        value: u64,
     },
 }
 
@@ -243,10 +138,6 @@ impl From<values::Error> for Error {
             values::Error::MissingInput => Self::MissingInput,
             values::Error::TypeMismatch => Self::TypeMismatch,
             values::Error::FloatOutOfRange => Self::FloatOutOfRange,
-            values::Error::TemporalOutOfRange => Self::TemporalOutOfRange,
-            values::Error::InvalidTemporal => Self::InvalidTemporal,
-            values::Error::MissingStatementTimestamp => Self::InvalidProgram,
-            values::Error::UnexpectedTimeZoneTransition => Self::UnexpectedTimeZoneTransition,
         }
     }
 }
@@ -256,8 +147,9 @@ pub fn cast_integer(
     value: &ScalarValue,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
+    let declaration = LogicalType::integer(target).ok_or(Error::TypeMismatch)?;
     match &value.view() {
-        ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
+        ScalarValueView::Null(_) => Ok(ScalarValue::null(declaration)),
         ScalarValueView::Text { bytes, .. } => {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidIntegerText)?.trim_ascii();
             let value = text.parse::<i128>().map_err(|e| match e.kind() {
@@ -267,25 +159,8 @@ pub fn cast_integer(
             exact_to_integer(target, value, overflow)
         }
         ScalarValueView::Signed { value, .. } => exact_to_integer(target, i128::from(*value), overflow),
-        ScalarValueView::Unsigned { value, .. } => {
-            exact_to_integer(target, i128::from(*value), overflow)
-        }
-        ScalarValueView::Bit { value, .. } => {
-            let value = match target {
-                id if id.is_signed_integer() => i128::from(*value as i64),
-                _ => i128::from(*value),
-            };
-            exact_to_integer(target, value, overflow)
-        }
         ScalarValueView::Decimal { value, .. } => {
-            let value = value.as_decimal();
-            let rounded = if target.is_unsigned_integer() && value.is_negative() {
-                // A negative DECIMAL is outside the unsigned domain even when it rounds to zero.
-                -1
-            } else {
-                value.round_to_i128_saturating()
-            };
-            exact_to_integer(target, rounded, overflow)
+            exact_to_integer(target, value.as_decimal().round_to_i128_saturating(), overflow)
         }
         ScalarValueView::Float32 { value, .. } => {
             floating_to_integer(target, f64::from(*value), overflow)
@@ -295,52 +170,24 @@ pub fn cast_integer(
     }
 }
 
-fn cast_bit(target: u8, value: &ScalarValue, overflow: OverflowPolicy) -> Result<ScalarValue, Error> {
-    let bits = match &value.view() {
-        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
-        ScalarValueView::Binary { bytes, .. } if bytes.len() <= 8 => bytes
-            .iter()
-            .fold(0, |bits, &byte| (bits << 8) | u64::from(byte)),
-        ScalarValueView::Decimal { .. } => cast_integer(IntegerWidth::U64, value, overflow)?
-            .view()
-            .integer_bits()?,
-        _ => value.view().integer_bits()?,
-    };
-    let max = LogicalType::bit_max(target).ok_or(Error::TypeMismatch)?;
-    if bits > max && overflow == OverflowPolicy::Error {
-        return Err(Error::ValueTooLong);
-    }
-    Ok(ScalarValue::bit_value(target,bits.min(max))?)
-}
-
 fn exact_to_integer(
     target: IntegerWidth,
     value: i128,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    match target {
-        width if width.is_signed_integer() => {
-            let (min, max) = width.bounds();
-            let clamped = value.clamp(min, max);
-            if clamped != value && overflow == OverflowPolicy::Error {
-                return Err(i64::try_from(value).map_or(
-                    Error::IntegerDomainOutOfRange,
-                    |value| Error::SignedOutOfRange { width, value },
-                ));
-            }
-            Ok(ScalarValue::bigint(clamped as i64))
-        }
-        width => {
-            let clamped = value.clamp(0, width.bounds().1);
-            if clamped != value && overflow == OverflowPolicy::Error {
-                return Err(u64::try_from(value).map_or(
-                    Error::IntegerDomainOutOfRange,
-                    |value| Error::UnsignedOutOfRange { width, value },
-                ));
-            }
-            Ok(ScalarValue::unsigned(clamped as u64))
-        }
+    let (min, max) = target.bounds();
+    let clamped = value.clamp(min, max);
+    if clamped != value && overflow == OverflowPolicy::Error {
+        return Err(
+            i64::try_from(value).map_or(Error::IntegerDomainOutOfRange, |value| {
+                Error::SignedOutOfRange {
+                    width: target,
+                    value,
+                }
+            }),
+        );
     }
+    Ok(ScalarValue::signed_integer(target, clamped as i64)?)
 }
 
 fn floating_to_integer(
@@ -349,25 +196,12 @@ fn floating_to_integer(
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     const I64_BOUND: f64 = 9_223_372_036_854_775_808.0;
-    const U64_BOUND: f64 = 18_446_744_073_709_551_616.0;
     let rounded = value.round_ties_even();
-    let (value, in_range) = match target {
-        id if id.is_signed_integer() => {
-            // A floating-point representation of INT64_MAX is exactly 2^63.
-            (
-                ScalarValue::bigint(rounded as i64),
-                (-I64_BOUND..=I64_BOUND).contains(&rounded),
-            )
-        }
-        _ => (
-            ScalarValue::unsigned(rounded as u64),
-            (0.0..U64_BOUND).contains(&rounded),
-        ),
-    };
-    if !in_range && overflow == OverflowPolicy::Error {
+    // A floating-point representation of INT64_MAX is exactly 2^63.
+    if !(-I64_BOUND..=I64_BOUND).contains(&rounded) && overflow == OverflowPolicy::Error {
         return Err(Error::FloatOutOfRange);
     }
-    cast_integer(target, &value, overflow)
+    exact_to_integer(target, i128::from(rounded as i64), overflow)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -400,32 +234,6 @@ impl IntegerOperation {
             Self::Mod => left.checked_rem(right),
         }
     }
-
-    pub fn checked_unsigned(self, left: u64, right: u64) -> Option<u64> {
-        match self {
-            Self::Add => left.checked_add(right),
-            Self::Sub => left.checked_sub(right),
-            Self::Mul => left.checked_mul(right),
-            Self::Div => left.checked_div(right),
-            Self::Mod => left.checked_rem(right),
-        }
-    }
-
-    pub fn checked_mixed_unsigned(self, signed: i64, unsigned: u64, signed_left: bool) -> Option<u64> {
-        let signed = i128::from(signed);
-        let unsigned = i128::from(unsigned);
-        let result = match self {
-            Self::Add => signed + unsigned,
-            Self::Sub if signed_left => signed - unsigned,
-            Self::Sub => unsigned - signed,
-            Self::Mul => signed * unsigned,
-            Self::Div if signed_left => signed.checked_div(unsigned)?,
-            Self::Div => unsigned.checked_div(signed)?,
-            Self::Mod if !signed_left => unsigned.checked_rem(signed)?,
-            Self::Mod => return None,
-        };
-        u64::try_from(result).ok()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -451,18 +259,14 @@ pub enum BinaryOp {
     MulSigned,
     DivSigned(DivisionByZero),
     ModSigned(DivisionByZero),
-    Unsigned(IntegerOperation, DivisionByZero),
-    BitDivision(DivisionByZero),
     Floating(FloatingOperation, DivisionByZero),
     RoundDecimal,
     TruncateDecimal,
     NullIf(Comparison),
     Numeric(types::postgres::routines::Arithmetic),
     Decimal(DecimalOp, LogicalType),
-    Bitwise(BitwiseOp),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
-    CompareFixedDouble(Comparison, u8),
 }
 
 pub use types::postgres::Comparison;
@@ -543,23 +347,11 @@ impl FloatingOperation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum BitwiseOp {
-    And,
-    Or,
-    Xor,
-    LeftShift,
-    RightShift,
-}
-
 fn decimal_operand(value: &ScalarValue) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
     use std::borrow::Cow;
     match &value.view() {
         ScalarValueView::Decimal { value, .. } => Ok(value.as_decimal()),
         ScalarValueView::Signed { value, .. } => {
-            Ok(Cow::Owned(Decimal::from_integer(i128::from(*value))))
-        }
-        ScalarValueView::Unsigned { value, .. } | ScalarValueView::Bit { value, .. } => {
             Ok(Cow::Owned(Decimal::from_integer(i128::from(*value))))
         }
         _ => Err(Error::TypeMismatch),
@@ -569,33 +361,29 @@ fn decimal_operand(value: &ScalarValue) -> Result<std::borrow::Cow<'_, Decimal>,
 impl BinaryOp {
     fn skips_null_right(&self) -> bool {
         match self {
-            Self::Compare(op) | Self::CompareText(op, _) | Self::CompareFixedDouble(op, _) => {
+            Self::Compare(op) | Self::CompareText(op, _) => {
                 *op != Comparison::NullSafeEq
             }
-            Self::Bitwise(_) => true,
             _ => false,
         }
     }
 
     fn compare(&self, left: ScalarValueView<'_>, right: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
         let operator = match *self {
-            Self::Compare(operator)
-            | Self::CompareText(operator, _)
-            | Self::CompareFixedDouble(operator, _) => operator,
+            Self::Compare(operator) | Self::CompareText(operator, _) => operator,
             _ => return Err(Error::TypeMismatch),
         };
         if left.is_null() || right.is_null() {
             return Ok(if operator == Comparison::NullSafeEq {
                 Truth::from(left.is_null() && right.is_null()).into()
             } else {
-                ScalarValue::NULL
+                Truth::Unknown.into()
             });
         }
         let order = match *self {
             Self::CompareText(_, collation) => {
                 compare_with_collation(left, right, Some(collation))?
             }
-            Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
             _ => left.compare(right)?,
         };
         Ok(Truth::from(operator.test(order)).into())
@@ -605,7 +393,7 @@ impl BinaryOp {
         use BinaryOp::*;
 
         match *self {
-            Compare(_) | CompareText(..) | CompareFixedDouble(..) => {
+            Compare(_) | CompareText(..) => {
                 self.compare(left.view(), right.view())
             }
             NullIf(op) => match Compare(op).apply(left, right)?.truth()? {
@@ -622,25 +410,6 @@ impl BinaryOp {
                 postgres::quantize(op, n, places)
             }
             Floating(operation, zero) => operation.apply(left, right, zero),
-            BitDivision(zero) => Unsigned(IntegerOperation::Div, zero)
-                .apply(left, right)
-                .map_err(|error| match error {
-                    Error::MixedIntegerOverflow { .. } => Error::BitDivisionOutOfRange,
-                    error => error,
-                }),
-            Bitwise(op) => {
-                let left = left.view().integer_bits()?;
-                let right = right.view().integer_bits()?;
-                let bits = match op {
-                    BitwiseOp::And => left & right,
-                    BitwiseOp::Or => left | right,
-                    BitwiseOp::Xor => left ^ right,
-                    BitwiseOp::LeftShift if right < 64 => left << right,
-                    BitwiseOp::RightShift if right < 64 => left >> right,
-                    BitwiseOp::LeftShift | BitwiseOp::RightShift => 0,
-                };
-                Ok(ScalarValue::unsigned(bits))
-            }
             Numeric(operation) => postgres::numeric(operation, left, right),
             Decimal(operation, ref result_type) => {
                 let left = decimal_operand(left)?;
@@ -661,35 +430,7 @@ impl BinaryOp {
                     Err(error) => Err(Error::Decimal(error)),
                 }
             }
-            SubSigned
-                if matches!(left.view(), ScalarValueView::Unsigned { .. })
-                    || matches!(right.view(), ScalarValueView::Unsigned { .. }) =>
-            {
-                let as_integer = |value: &ScalarValue| match &value.view() {
-                    ScalarValueView::Signed { value, .. } => Ok(i128::from(*value)),
-                    ScalarValueView::Unsigned { value, .. } => Ok(i128::from(*value)),
-                    _ => Err(Error::TypeMismatch),
-                };
-                let (left, right) = (as_integer(left)?, as_integer(right)?);
-                i64::try_from(left - right)
-                    .map(ScalarValue::bigint)
-                    .map_err(|_| Error::SignedSubtractOverflow { left, right })
-            }
             AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
-                if let (
-                    ModSigned(policy),
-                    ScalarValueView::Signed { value: left, .. },
-                    ScalarValueView::Unsigned { value: right, .. },
-                ) = (self, &left.view(), &right.view())
-                {
-                    return if *right == 0 {
-                        policy.result()
-                    } else {
-                        Ok(ScalarValue::bigint(
-                            (i128::from(*left) % i128::from(*right)) as i64,
-                        ))
-                    };
-                }
                 let (
                     ScalarValueView::Signed { value: left, .. },
                     ScalarValueView::Signed { value: right, .. },
@@ -712,57 +453,6 @@ impl BinaryOp {
                     .checked_signed(*left, *right)
                     .map(ScalarValue::bigint)
                     .ok_or(Error::Overflow { operation, left: *left, right: *right })
-            }
-            Unsigned(operation, policy) => {
-                let mixed = match (&left.view(), &right.view()) {
-                    (
-                        ScalarValueView::Signed { value: signed, .. },
-                        ScalarValueView::Unsigned {
-                            value: unsigned, ..
-                        },
-                    ) => Some((*signed, *unsigned, true)),
-                    (
-                        ScalarValueView::Unsigned {
-                            value: unsigned, ..
-                        },
-                        ScalarValueView::Signed { value: signed, .. },
-                    ) => Some((*signed, *unsigned, false)),
-                    _ => None,
-                };
-                if let Some((signed, unsigned, signed_left)) = mixed {
-                    if matches!(operation, IntegerOperation::Mod) && signed_left {
-                        return Err(Error::TypeMismatch);
-                    }
-                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod)
-                        && (if signed_left { unsigned == 0 } else { signed == 0 })
-                    {
-                        return policy.result();
-                    }
-                    return operation
-                        .checked_mixed_unsigned(signed, unsigned, signed_left)
-                        .map(ScalarValue::unsigned)
-                        .ok_or(Error::MixedIntegerOverflow {
-                            operation,
-                            signed,
-                            unsigned,
-                            signed_left,
-                        });
-                }
-                let (
-                    ScalarValueView::Unsigned { value: left, .. },
-                    ScalarValueView::Unsigned { value: right, .. },
-                ) = (&left.view(), &right.view())
-                else {
-                    return Err(Error::TypeMismatch);
-                };
-                if *right == 0 && matches!(operation, IntegerOperation::Div | IntegerOperation::Mod)
-                {
-                    return policy.result();
-                }
-                operation
-                    .checked_unsigned(*left, *right)
-                    .map(ScalarValue::unsigned)
-                    .ok_or(Error::UnsignedOverflow { operation, left: *left, right: *right })
             }
         }
     }
@@ -793,37 +483,13 @@ fn assign_floating(
         return Ok(ScalarValue::null(target.clone()));
     }
     let number = value.view().to_double()?;
-    let single = target.physical_type() == Some(PhysicalType::F32);
-    let at_target_width = |number: f64| {
-        if single {
-            f64::from(number as f32)
-        } else {
-            number
-        }
-    };
+    let single = target.oid() == Oid::FLOAT4;
     let max = if single {
         f64::from(f32::MAX)
     } else {
         f64::MAX
     };
-    let min = if target.is_unsigned_float() {
-        0.0
-    } else {
-        -max
-    };
-    let mut number = at_target_width(checked_floating_range(number, min, max, overflow)?);
-    if let Some((digits, scale)) = target.floating_fixed_digits().zip(target.floating_scale()) {
-        // Range and rounding use the value after conversion to the target's binary width.
-        let factor = at_target_width(10.0_f64.powf(f64::from(scale)));
-        let units = at_target_width(10.0_f64.powf(f64::from(digits - scale)));
-        let bound = at_target_width(units - at_target_width(1.0 / factor));
-        if number < -bound || number > bound {
-            number = checked_floating_range(number, -bound, bound, overflow)?;
-        } else {
-            let whole = number.floor();
-            number = ((number - whole) * factor).round_ties_even() / factor + whole;
-        }
-    }
+    let number = checked_floating_range(number, -max, max, overflow)?;
     let result = if single {
         ScalarValue::float(number as f32)
     } else {
@@ -850,30 +516,21 @@ fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64
         }
     };
     if value.is_null() {
-        return Ok(value);
+        return Ok(ScalarValue::null(result.clone()));
     }
-    // Exclude TIME, BIT and SET before selecting the numeric implementation.
-    if !result.is_numeric() {
-        return Err(Error::TypeMismatch);
-    }
-    match (result.physical_type(), value.view()) {
-        (Some(PhysicalType::I64), ScalarValueView::Signed { value, .. })
-            if result.is_signed_integer() =>
-        {
+    match (result.oid(), value.view()) {
+        (Oid::INT2 | Oid::INT4 | Oid::INT8, ScalarValueView::Signed { value, .. }) => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 {
                 -magnitude
             } else {
                 magnitude
             };
-            Ok(ScalarValue::bigint(
-                i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?,
-            ))
+            let width = result.integer_width().ok_or(Error::TypeMismatch)?;
+            exact_to_integer(width, value, OverflowPolicy::Error)
+                .map_err(|_| Error::NumericFunctionOverflow)
         }
-        (Some(PhysicalType::U64), ScalarValueView::Unsigned { value, .. }) => {
-            Ok(ScalarValue::unsigned(rounded(value)?))
-        }
-        (_, ScalarValueView::Decimal { value, .. }) => {
+        (Oid::NUMERIC, ScalarValueView::Decimal { value, .. }) => {
             let result_type = result;
             let value = value.as_decimal();
             let result = match places {
@@ -956,7 +613,6 @@ fn to_text(
     let bytes: Arc<[u8]> = match value.view() {
         ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
         ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
-        ScalarValueView::Unsigned { value, .. } => Arc::from(value.to_string().into_bytes()),
         ScalarValueView::Decimal { value, .. } => Arc::from(value.as_decimal().to_sql_text().into_bytes()),
         ScalarValueView::Text { collation, bytes, .. } => {
             let src = collation.charset();
@@ -1007,18 +663,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         slot: usize,
     },
     Constant(ScalarValue),
-    StatementTimestamp {
-        utc: bool,
-        precision: u8,
-    },
-    FromUnixTime {
-        seconds: T,
-        precision: u8,
-    },
-    UnixTimestamp {
-        local: Option<T>,
-        decimal: Option<LogicalType>,
-    },
     Binary(BinaryOp, T, T),
     And(Vec<T>),
     Or(Vec<T>),
@@ -1038,7 +682,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         lower: T,
         upper: T,
         collations: [Option<TextCollation>; 2],
-        fixed_scales: [Option<u8>; 2],
         negated: bool,
     },
     In {
@@ -1046,7 +689,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         members: Vec<T>,
         collation: Option<TextCollation>,
-        fixed_scales: Vec<Option<u8>>,
         /// NOT IN uses <> ALL, IN uses = ANY.
         all: bool,
     },
@@ -1057,7 +699,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Unary {
         input: T,
         function: types::postgres::routines::Implementation,
-        source: types::postgres::Builtin,
+        source: Oid,
         result: LogicalType,
     },
     Absolute { input: T, result: LogicalType },
@@ -1110,8 +752,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         max_bytes: u32,
         overflow: OverflowPolicy,
     },
-    AssignJson(T),
-    AssignGeometry(T),
     ToBinary(T),
     ToText {
         input: T,
@@ -1126,42 +766,20 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         target: IntegerWidth,
         overflow: OverflowPolicy,
     },
-    CastBit {
-        input: T,
-        target: u8,
-        overflow: OverflowPolicy,
-    },
-    AssignTemporal { input: T, target: LogicalType },
     AssignSqlValue { input: T, target: LogicalType },
     TryInteger(T),
-    ReinterpretInteger {
-        input: T,
-        signed: bool,
-    },
     NegateInteger(T),
-    InvertBits(T),
     IntegerToDecimal(T),
     AssignDecimal {
         input: T,
         target: LogicalType,
         overflow: OverflowPolicy,
     },
-    CastEnumSet {
-        input: T,
-        target: LogicalType,
-        overflow: OverflowPolicy,
-    },
-    EnumSetToText {
-        input: T,
-        source: LogicalType,
-        text_type: TextCollation,
-    },
     Case {
         selector: Option<CaseSelector<T>>,
         arms: Vec<(T, T)>,
         otherwise: Option<T>,
         text_type: Option<TextCollation>,
-        fixed_scales: Vec<Option<u8>>,
     },
 }
 
@@ -1176,14 +794,6 @@ impl<T> PhysicalExprKind<T> {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
-            Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
-            Self::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
-                seconds: map(seconds)?, precision,
-            },
-            Self::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
-                local: local.map(&mut map).transpose()?,
-                decimal,
-            },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::And(value) => PhysicalExprKind::And(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
             Self::Or(value) => PhysicalExprKind::Or(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
@@ -1197,21 +807,32 @@ impl<T> PhysicalExprKind<T> {
                 expected,
                 negated,
             },
-            Self::Between { operators, input, lower, upper, collations, fixed_scales, negated } => PhysicalExprKind::Between {
+            Self::Between {
+                operators,
+                input,
+                lower,
+                upper,
+                collations,
+                negated,
+            } => PhysicalExprKind::Between {
                 operators,
                 input: map(input)?,
                 lower: map(lower)?,
                 upper: map(upper)?,
                 collations,
-                fixed_scales,
                 negated,
             },
-            Self::In { operator, input, members, collation, fixed_scales, all } => PhysicalExprKind::In {
+            Self::In {
+                operator,
+                input,
+                members,
+                collation,
+                all,
+            } => PhysicalExprKind::In {
                 operator,
                 input: map(input)?,
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 collation,
-                fixed_scales,
                 all,
             },
             Self::FirstNonNull { inputs, text_type } => PhysicalExprKind::FirstNonNull {
@@ -1267,8 +888,6 @@ impl<T> PhysicalExprKind<T> {
                 max_bytes,
                 overflow,
             },
-            Self::AssignJson(value) => PhysicalExprKind::AssignJson(map(value)?),
-            Self::AssignGeometry(value) => PhysicalExprKind::AssignGeometry(map(value)?),
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
             Self::ToText { input, target } => PhysicalExprKind::ToText { input: map(input)?, target },
             Self::ConvertCharset { input, target } => PhysicalExprKind::ConvertCharset { input: map(input)?, target },
@@ -1277,56 +896,30 @@ impl<T> PhysicalExprKind<T> {
                 target,
                 overflow,
             },
-            Self::CastBit { input, target, overflow } => PhysicalExprKind::CastBit { input: map(input)?, target, overflow },
-            Self::AssignTemporal { input, target } => PhysicalExprKind::AssignTemporal {
-                input: map(input)?, target,
-            },
             Self::AssignSqlValue { input, target } => PhysicalExprKind::AssignSqlValue {
                 input: map(input)?, target,
             },
             Self::TryInteger(value) => PhysicalExprKind::TryInteger(map(value)?),
-            Self::ReinterpretInteger { input, signed } => PhysicalExprKind::ReinterpretInteger {
-                input: map(input)?,
-                signed,
-            },
             Self::NegateInteger(value) => PhysicalExprKind::NegateInteger(map(value)?),
-            Self::InvertBits(value) => PhysicalExprKind::InvertBits(map(value)?),
             Self::IntegerToDecimal(value) => PhysicalExprKind::IntegerToDecimal(map(value)?),
             Self::AssignDecimal { input, target, overflow } => PhysicalExprKind::AssignDecimal {
                 input: map(input)?,
                 target,
                 overflow,
             },
-            Self::CastEnumSet { input, target, overflow } => PhysicalExprKind::CastEnumSet {
-                input: map(input)?,
-                target,
-                overflow,
-            },
-            Self::EnumSetToText { input, source, text_type } => PhysicalExprKind::EnumSetToText {
-                input: map(input)?,
-                source,
-                text_type,
-            },
-            Self::Case { selector, arms, otherwise, text_type, fixed_scales } => PhysicalExprKind::Case {
+            Self::Case { selector, arms, otherwise, text_type } => PhysicalExprKind::Case {
                 selector: selector.map(|selector| Ok(CaseSelector { input: map(selector.input)?, collation: selector.collation })).transpose()?,
                 arms: arms.into_iter().map(|(condition, value)| Ok((map(condition)?, map(value)?))).collect::<Result<_, _>>()?,
                 otherwise: otherwise.map(&mut map).transpose()?,
                 text_type,
-                fixed_scales,
             },
         })
     }
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
-            Self::UnixTimestamp { local, .. } => {
-                if let Some(value) = local {
-                    visit(value);
-                }
-            }
             Self::Input(_)
             | Self::Parameter { .. }
-            | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
             Self::Binary(_, left, right) => {
                 visit(left);
@@ -1347,12 +940,9 @@ impl<T> PhysicalExprKind<T> {
             | Self::ToDouble(value)
             | Self::NegateDouble(value)
             | Self::Sqrt(value)
-            | Self::AssignJson(value)
-            | Self::AssignGeometry(value)
             | Self::ToBinary(value)
             | Self::TryInteger(value)
             | Self::NegateInteger(value)
-            | Self::InvertBits(value)
             | Self::IntegerToDecimal(value) => {
                 visit(value);
             }
@@ -1367,15 +957,9 @@ impl<T> PhysicalExprKind<T> {
             | Self::AssignBinary { input, .. }
             | Self::ToText { input, .. }
             | Self::ConvertCharset { input, .. }
-            | Self::FromUnixTime { seconds: input, .. }
             | Self::CastInteger { input, .. }
-            | Self::CastBit { input, .. }
-            | Self::AssignTemporal { input, .. }
             | Self::AssignSqlValue { input, .. }
-            | Self::ReinterpretInteger { input, .. }
-            | Self::AssignDecimal { input, .. }
-            | Self::CastEnumSet { input, .. }
-            | Self::EnumSetToText { input, .. } => {
+            | Self::AssignDecimal { input, .. } => {
                 visit(input);
             }
             Self::Between { input, lower, upper, .. } => {
@@ -1414,34 +998,25 @@ impl<T> PhysicalExprKind<T> {
     }
 
     pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
-        use PhysicalType::*;
-        Some(match target.physical_type()? {
-            I64 | U64 if let Some(target) = target.integer_width() => Self::CastInteger {
+        Some(match target.oid() {
+            Oid::INT2 | Oid::INT4 | Oid::INT8 => Self::CastInteger {
                 input,
-                target,
+                target: target.integer_width()?,
                 overflow,
             },
-            U64 => Self::CastBit {
-                input,
-                target: target.bit_width()?,
-                overflow,
-            },
-            I32 | I64 | I128 | I256 | Bytes
-                if target.decimal_parts().is_some() || target.is_dynamic_numeric() => Self::AssignDecimal {
+            Oid::NUMERIC if target.decimal_parts().is_some() || target.is_dynamic_numeric() => {
+                Self::AssignDecimal {
+                    input,
+                    target: target.clone(),
+                    overflow,
+                }
+            }
+            Oid::FLOAT4 | Oid::FLOAT8 => Self::AssignFloating {
                 input,
                 target: target.clone(),
                 overflow,
             },
-            I32 | I64 | U16 if target.is_temporal() => Self::AssignTemporal {
-                input,
-                target: target.clone(),
-            },
-            F32 | F64 => Self::AssignFloating {
-                input,
-                target: target.clone(),
-                overflow,
-            },
-            Bytes if target.max_chars().is_some() => Self::AssignCharacter {
+            Oid::BPCHAR | Oid::VARCHAR if target.max_chars().is_some() => Self::AssignCharacter {
                 input,
                 target: target.clone(),
                 overflow,
@@ -1451,33 +1026,27 @@ impl<T> PhysicalExprKind<T> {
                     CharacterAssignment::Varying
                 },
             },
-            Bytes if target.is_text_lob() => Self::AssignText {
+            Oid::TEXT if target.is_text_lob() => Self::AssignText {
                 input,
                 target: target.clone(),
                 overflow,
             },
-            Bytes
-                if target.max_bytes().is_none()
-                    && (target.is_varchar() || target.is_char() || target.is_varbinary()) =>
-            {
+            Oid::BYTEA if let Some(max_bytes) = target.max_bytes() => Self::AssignBinary {
+                input,
+                max_bytes,
+                overflow,
+            },
+            Oid::BOOL | Oid::OID | Oid::REGPROC | Oid::REGTYPE | Oid::BYTEA => {
                 Self::AssignSqlValue {
                     input,
                     target: target.clone(),
                 }
             }
-            Bytes => match target {
-                _ if target.is_json() => Self::AssignJson(input),
-                _ if target.is_geometry() => Self::AssignGeometry(input),
-                _ => {
-                    let max_bytes = target.max_bytes().filter(|_| target.is_binary_string())?;
-                    Self::AssignBinary {
-                        input,
-                        max_bytes,
-                        overflow,
-                    }
-                }
+            _ if target.is_text() => Self::AssignSqlValue {
+                input,
+                target: target.clone(),
             },
-            Null | I32 | I64 | U16 | U32 | I128 | I256 => return None,
+            _ => return None,
         })
     }
 }
@@ -1690,101 +1259,19 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
-            PhysicalExprKind::FromUnixTime { seconds, precision } => {
-                const MICROS_PER_SECOND: i64 = 1_000_000;
-                let seconds = operand(seconds)?;
-                let micros = match seconds.view() {
-                    ScalarValueView::Signed { value: seconds, .. } => {
-                        seconds.checked_mul(MICROS_PER_SECOND)
-                    }
-                    ScalarValueView::Unsigned { value: seconds, .. } => i64::try_from(seconds)
-                        .ok()
-                        .and_then(|seconds| seconds.checked_mul(MICROS_PER_SECOND)),
-                    ScalarValueView::Decimal { value: seconds, .. } => {
-                        seconds.as_decimal().truncated_coefficient_i64(6)
-                    }
-                    ScalarValueView::Null(_) => None,
-                    _ => return Err(Error::TypeMismatch),
-                };
-                let Some(micros) = micros.filter(|micros| *micros >= 0) else {
-                    return Ok(ScalarValue::NULL);
-                };
-                let local = Temporal::from_unix_micros(&LogicalType::TIMESTAMP, micros)?
-                    .assign(
-                        &LogicalType::datetime((*precision).into())
-                            .ok_or(Error::InvalidTemporal)?,
-                        context.temporal(),
-                    )?
-                    .ok_or(Error::InvalidTemporal)?;
-                Ok(ScalarValue::temporal_at(local, *precision)?)
-            }
-            PhysicalExprKind::UnixTimestamp { local, decimal } => {
-                const MICROS_PER_SECOND: i64 = 1_000_000;
-                let micros = if let Some(local) = local {
-                    let local = operand(local)?;
-                    let value = match local.view() {
-                        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
-                        ScalarValueView::Temporal { value, .. } => value,
-                        _ => return Err(Error::TypeMismatch),
-                    };
-                    let Some(instant) = value.assign(
-                        &LogicalType::timestamp(6).expect("microsecond precision"),
-                        context.temporal(),
-                    )?
-                    else {
-                        return Ok(ScalarValue::NULL);
-                    };
-                    instant.unix_micros()?
-                } else {
-                    context.statement_unix_micros.ok_or(Error::MissingInput)?
-                }
-                .max(0);
-                match decimal {
-                    Some(target) => {
-                        let scale = types::LogicalType::MAX_FRACTIONAL_SECONDS
-                            .checked_sub(target.decimal_scale().ok_or(Error::TypeMismatch)?)
-                            .ok_or(Error::TypeMismatch)?;
-                        let unit = 10_i64.pow(u32::from(scale));
-                        Decimal::from_coefficient((micros / unit).into(), target)
-                            .map_err(Error::Decimal)
-                            .and_then(|value| Ok(ScalarValue::decimal_with_type(target, value)?))
-                    }
-                    None => Ok(ScalarValue::bigint(micros / MICROS_PER_SECOND)),
-                }
-            }
-            PhysicalExprKind::StatementTimestamp { utc, precision } => {
-                let timestamp = context.statement_unix_micros.ok_or(Error::MissingInput)?;
-                let mut temporal = context.temporal();
-                if *utc {
-                    temporal.time_zone = None;
-                }
-                let local = Temporal::from_unix_micros(&LogicalType::TIMESTAMP, timestamp)?
-                    .assign(
-                        &LogicalType::datetime((*precision).into())
-                            .ok_or(Error::InvalidTemporal)?,
-                        temporal,
-                    )?
-                    .ok_or(Error::InvalidTemporal)?;
-                Ok(ScalarValue::temporal_at(local, *precision)?)
-            }
             PhysicalExprKind::Binary(
-                op @ (BinaryOp::Compare(_)
-                | BinaryOp::CompareText(..)
-                | BinaryOp::CompareFixedDouble(..)),
+                op @ (BinaryOp::Compare(_) | BinaryOp::CompareText(..)),
                 left,
                 right,
             ) => {
                 let left = operand(left)?;
                 if left.view().is_null() && op.skips_null_right() {
-                    return Ok(ScalarValue::NULL);
+                    return Ok(Truth::Unknown.into());
                 }
                 op.compare(left.view(), operand(right)?.view())
             }
             PhysicalExprKind::Binary(op, left, right) => {
                 let left = child(left)?;
-                if left.is_null() && op.skips_null_right() {
-                    return Ok(ScalarValue::NULL);
-                }
                 let operator = match (op, context.division_by_zero_is_error) {
                     (BinaryOp::DivSigned(DivisionByZero::Statement), true) => {
                         &BinaryOp::DivSigned(DivisionByZero::Error)
@@ -1820,7 +1307,7 @@ impl PhysicalExpr {
                 for (index, id) in children.iter().enumerate() {
                     context.check_iteration(index)?;
                     match operand(id)?.view().truth()? {
-                        Truth::Unknown => return Ok(ScalarValue::NULL),
+                        Truth::Unknown => return Ok(Truth::Unknown.into()),
                         Truth::True => parity = !parity,
                         Truth::False => {}
                     }
@@ -1835,11 +1322,18 @@ impl PhysicalExpr {
                 let matches = operand(input)?.view().truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
-            PhysicalExprKind::Between { operators, input, lower, upper, collations, fixed_scales, negated } => {
+            PhysicalExprKind::Between {
+                operators,
+                input,
+                lower,
+                upper,
+                collations,
+                negated,
+            } => {
                 let value = operand(input)?;
                 let value = value.view();
                 if value.is_null() {
-                    return Ok(ScalarValue::NULL);
+                    return Ok(Truth::Unknown.into());
                 }
                 // Both bounds are evaluated for a non-NULL value.
                 let lower = operand(lower)?;
@@ -1847,9 +1341,9 @@ impl PhysicalExpr {
                 let upper = operand(upper)?;
                 let upper = upper.view();
                 let result = if (!lower.is_null()
-                    && !operators[0].test(compare_bound(value, lower, collations[0], fixed_scales[0])?))
+                    && !operators[0].test(compare_with_collation(value, lower, collations[0])?))
                     || (!upper.is_null()
-                        && !operators[1].test(compare_bound(value, upper, collations[1], fixed_scales[1])?))
+                        && !operators[1].test(compare_with_collation(value, upper, collations[1])?))
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {
@@ -1859,11 +1353,17 @@ impl PhysicalExpr {
                 };
                 Ok(if *negated { result.negated() } else { result }.into())
             }
-            PhysicalExprKind::In { operator, input, members, collation, fixed_scales, all } => {
+            PhysicalExprKind::In {
+                operator,
+                input,
+                members,
+                collation,
+                all,
+            } => {
                 let value = operand(input)?;
                 let value = value.view();
                 if value.is_null() {
-                    return Ok(ScalarValue::NULL);
+                    return Ok(Truth::Unknown.into());
                 }
                 let mut contains_null = false;
                 for (index, id) in members.iter().enumerate() {
@@ -1873,9 +1373,7 @@ impl PhysicalExpr {
                     if member.is_null() {
                         contains_null = true;
                     } else {
-                        let ordering = compare_choice(
-                            value, member, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
-                        )?;
+                        let ordering = compare_choice(value, member, *collation)?;
                         let matched = operator.test(ordering);
                         if matched != *all {
                             return Ok(Truth::from(matched).into());
@@ -1906,11 +1404,8 @@ impl PhysicalExpr {
                 let value = child(input)?;
                 let places = match places.as_ref().map(child).transpose()?.as_ref().map(ScalarValue::view) {
                     None => 0,
-                    Some(ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
+                    Some(ScalarValueView::Null(_)) => return Ok(ScalarValue::null(result.clone())),
                     Some(ScalarValueView::Signed { value: places, .. }) => places,
-                    Some(ScalarValueView::Unsigned { value: places, .. }) => {
-                        i64::try_from(places).unwrap_or(i64::MAX)
-                    }
                     _ => return Err(Error::TypeMismatch),
                 };
                 numeric_function(value, result, Some(places))
@@ -1942,7 +1437,6 @@ impl PhysicalExpr {
                     ScalarValueView::Signed { value, .. } => {
                         digits(value.unsigned_abs()) + usize::from(value < 0)
                     }
-                    ScalarValueView::Unsigned { value, .. } => digits(value),
                     ScalarValueView::Decimal { value, .. } => value.as_decimal().to_sql_text().len(),
                     _ => return Err(Error::TypeMismatch),
                 };
@@ -2069,21 +1563,10 @@ impl PhysicalExpr {
                 }
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::AssignJson(input) => match child(input)?.view() {
-                value @ (ScalarValueView::Null(_) | ScalarValueView::Json(_)) => Ok(value.into_owned()),
-                _ => Err(Error::TypeMismatch),
-            },
-            PhysicalExprKind::AssignGeometry(input) => match child(input)?.view() {
-                value @ (ScalarValueView::Null(_) | ScalarValueView::Geometry(_)) => Ok(value.into_owned()),
-                _ => Err(Error::TypeMismatch),
-            },
             PhysicalExprKind::ToBinary(input) => match child(input)?.view() {
                 value @ (ScalarValueView::Null(_) | ScalarValueView::Binary { .. }) => Ok(value.into_owned()),
                 ScalarValueView::Text { bytes, .. } => Ok(ScalarValue::binary(bytes.into())),
                 ScalarValueView::Signed { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                    value.to_string().into_bytes(),
-                ))),
-                ScalarValueView::Unsigned { value, .. } => Ok(ScalarValue::binary(Arc::from(
                     value.to_string().into_bytes(),
                 ))),
                 ScalarValueView::Decimal { value, .. } => Ok(ScalarValue::binary(Arc::from(
@@ -2101,15 +1584,6 @@ impl PhysicalExpr {
                 target,
                 overflow,
             } => cast_integer(*target, &child(input)?, *overflow),
-            PhysicalExprKind::CastBit {
-                input,
-                target,
-                overflow,
-            } => cast_bit(*target, &child(input)?, *overflow),
-            PhysicalExprKind::AssignTemporal { input, target } => {
-                let input = operand(input)?;
-                assignment::assign_temporal(input.view(), target, context)
-            }
             PhysicalExprKind::AssignSqlValue { input, target } => {
                 assignment::apply(child(input)?, target, context)
             }
@@ -2117,43 +1591,19 @@ impl PhysicalExpr {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(ScalarValue::NULL),
                 result => result,
             },
-            PhysicalExprKind::ReinterpretInteger { input, signed } => {
-                let value = child(input)?;
-                if value.is_null() {
-                    return Ok(ScalarValue::NULL);
-                }
-                let bits = value.view().integer_bits()?;
-                Ok(if *signed { ScalarValue::bigint(bits as i64) } else { ScalarValue::unsigned(bits) })
-            }
             PhysicalExprKind::NegateInteger(input) => match child(input)?.view() {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Signed { value, .. } => value
                     .checked_neg()
                     .map(ScalarValue::bigint)
                     .ok_or(Error::NegationOverflow),
-                ScalarValueView::Unsigned { value, .. } | ScalarValueView::Bit { value, .. } => {
-                    i64::try_from(-i128::from(value))
-                        .map(ScalarValue::bigint)
-                        .map_err(|_| Error::NegationOverflow)
-                }
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::InvertBits(input) => {
-                let value = child(input)?;
-                if value.is_null() {
-                    Ok(ScalarValue::NULL)
-                } else {
-                    Ok(ScalarValue::unsigned(!value.view().integer_bits()?))
-                }
-            }
             PhysicalExprKind::IntegerToDecimal(input) => match child(input)?.view() {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Signed { value, .. } => Ok(ScalarValue::decimal(
                     Decimal::from_integer(i128::from(value)),
                 )?),
-                ScalarValueView::Unsigned { value, .. } | ScalarValueView::Bit { value, .. } => Ok(
-                    ScalarValue::decimal(Decimal::from_integer(i128::from(value)))?,
-                ),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignDecimal {
@@ -2170,8 +1620,8 @@ impl PhysicalExpr {
                     ScalarValueView::Null(_) => None,
                     ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
                     | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
-                        use types::postgres::{Builtin, routines::Implementation};
-                        return postgres::unary(Implementation::Convert, Builtin::Text, target, value);
+                        use types::postgres::routines::Implementation;
+                        return postgres::unary(Implementation::Convert, Oid::TEXT, target, value);
                     }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
                         return values::decimal::assign_floating_decimal(
@@ -2194,9 +1644,7 @@ impl PhysicalExpr {
                     None => Ok(ScalarValue::null(target.clone())),
                 }
             }
-            PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.view(), *overflow),
-            PhysicalExprKind::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(input)?.view(), *text_type),
-            PhysicalExprKind::Case { selector, arms, otherwise, text_type, fixed_scales } => {
+            PhysicalExprKind::Case { selector, arms, otherwise, text_type } => {
                 let selector = selector.as_ref().map(|selector| {
                     operand(&selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
@@ -2213,8 +1661,7 @@ impl PhysicalExpr {
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
-                        Some((selector, collation)) => compare_choice(
-                            selector.view(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?.is_eq(),
+                        Some((selector, collation)) => compare_choice(selector.view(), condition, *collation)?.is_eq(),
                     };
                     if matches {
                         selected = Some(value);

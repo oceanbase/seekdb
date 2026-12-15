@@ -121,7 +121,7 @@ pub(super) fn project_query<'sql, T, I>(
         };
         let slot = scalar::InputSlot(slots.len());
         group_keys.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
-        slots.push(lowering.projected_value(expression, &column.logical_type)?);
+        slots.push(lowering.expression(expression)?);
         slot_expressions.push(expression);
         columns.push(column);
     }
@@ -189,7 +189,7 @@ pub(super) fn project_query<'sql, T, I>(
             }
             expression => (expression, descriptor),
         };
-        slots.push(lowering.projected_value(expression, &column.logical_type)?);
+        slots.push(lowering.expression(expression)?);
         columns.push(column);
         slot_expressions.push(expression);
     }
@@ -317,7 +317,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.logical_type {
         if matches!(item.expression, Expr::Row(_)) {
-            if !declaration.is_record() {
+            if declaration.fields().is_none() || !declaration.has_value_layout() {
                 return Err(LoweringError::Unsupported);
             }
             return Ok(ColumnDesc::new(declaration.clone(), false));
@@ -370,10 +370,10 @@ mod tests {
     #[test]
     fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
         use query::{BoundParameter, Function};
-        use types::{Builtin, LogicalType};
+        use types::LogicalType;
         use values::decimal::{Decimal, DecimalError};
 
-        let parameter = Builtin::Numeric.logical_type();
+        let parameter = LogicalType::NUMERIC;
         let cast = |return_type| Expr::Call {
             function: Function::Cast,
             operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
@@ -422,14 +422,14 @@ mod tests {
     fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::PhysicalNode;
-        use types::{Builtin, LogicalType};
+        use types::{Oid, LogicalType};
 
         let targets = [
-            Builtin::Bool.logical_type(),
-            Builtin::Oid.logical_type(),
-            Builtin::Varchar.declared(20).unwrap(),
+            LogicalType::BOOL,
+            Oid::OID.logical_type(),
+            Oid::VARCHAR.declared(20).unwrap(),
             LogicalType::numeric(9, 2).unwrap(),
-            Builtin::Numeric.logical_type(),
+            LogicalType::NUMERIC,
         ];
         let projection = targets
             .iter()
@@ -449,10 +449,56 @@ mod tests {
     }
 
     #[test]
+    fn integer_token_boundaries_select_registered_types_before_projection() {
+        use types::LogicalType;
+        let eval = |expr| {
+            let value = Lowering::new(&[])
+                .expression(&expr)
+                .unwrap()
+                .evaluate(&[])
+                .unwrap();
+            assert_eq!(&value.to_logical_type(), expr.return_type());
+            value
+        };
+        let signed = |value| Expr::SignedInteger {
+            value,
+            length: 10,
+            precision: 10,
+        };
+        let unsigned = |value| Expr::UnsignedInteger {
+            value,
+            length: 19,
+            precision: 19,
+        };
+        let negate = |operand| Expr::Negate(Box::new(operand));
+        assert_eq!(
+            eval(signed(i32::MAX.into())),
+            ScalarValue::integer(i32::MAX)
+        );
+        assert_eq!(eval(signed(i64::MAX)), ScalarValue::bigint(i64::MAX));
+        let boundary = i64::MIN.unsigned_abs();
+        assert_eq!(
+            eval(negate(unsigned(boundary))),
+            ScalarValue::bigint(i64::MIN)
+        );
+        for (expr, expected) in [
+            (unsigned(boundary), "9223372036854775808"),
+            (negate(unsigned(boundary + 1)), "-9223372036854775809"),
+        ] {
+            let result = eval(expr);
+            assert_eq!(result.to_logical_type(), LogicalType::NUMERIC);
+            assert_eq!(
+                result.as_decimal().unwrap().unwrap().to_sql_text(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::Builtin;
+        use types::LogicalType;
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -460,7 +506,7 @@ mod tests {
             precision: 20,
         };
         let spec = ProjectionSpec {
-            projection: vec![target(number.clone(), Builtin::Numeric.logical_type())],
+            projection: vec![target(number.clone(), LogicalType::NUMERIC)],
             group_keys: vec![query::SortKey {
                 expression: number,
                 descending: false,
@@ -485,12 +531,14 @@ mod tests {
         else {
             panic!()
         };
-        let [ProjectionItem::Compute { expr, result_type }] = items.as_slice() else {
+        let [ProjectionItem::Constant(result)] = items.as_slice() else {
             panic!()
         };
-        let result = expr.evaluate_without_row(&[], Default::default()).unwrap();
-        assert_eq!(result_type, &plan.output.column(0).unwrap().logical_type);
-        assert_eq!(result.to_logical_type(), Builtin::Numeric.logical_type());
+        assert_eq!(
+            result.to_logical_type(),
+            plan.output.column(0).unwrap().logical_type
+        );
+        assert_eq!(result.to_logical_type(), LogicalType::NUMERIC);
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()
@@ -501,11 +549,11 @@ mod tests {
     fn row_constructors_preserve_field_declarations_and_reject_untyped_layouts() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::{Builtin, LogicalType};
+        use types::{Oid, LogicalType};
 
         let fields = vec![Expr::Row(vec![Expr::Null]), Expr::Row(vec![]), Expr::Null];
         let amount = LogicalType::numeric(9, 2).unwrap();
-        let unknown = Builtin::Unknown.logical_type();
+        let unknown = Oid::UNKNOWN.logical_type();
         let row = LogicalType::row([
             LogicalType::row([amount.clone()]),
             LogicalType::row([]),
@@ -581,7 +629,7 @@ mod tests {
                 )),
                 generated: false,
                 column_type: types::ColumnDesc::new(
-                    ::types::postgres::Builtin::Varchar.declared(20).unwrap(),
+                    ::types::postgres::Oid::VARCHAR.declared(20).unwrap(),
                     true,
                 ),
                 width: catalog_types::ColumnWidth::Default,

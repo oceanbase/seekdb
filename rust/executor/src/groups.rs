@@ -84,7 +84,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut number = 0_u64;
+    let mut number = 0_i64;
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
@@ -97,7 +97,6 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 out.forward(slot, &chunk, slot).map_err(Error::from)?;
             }
         }
-        let signed = chunk.column(output.0).map_err(Error::from)?.logical_type() == &LogicalType::I64;
         let column = out.column(output.0).map_err(Error::from)?;
         for row in 0..chunk.row_count() {
             if !keys.is_empty()
@@ -115,12 +114,9 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            let value = if signed {
-                ScalarValue::bigint(i64::try_from(number).map_err(|_| Error::IntegerDomainOutOfRange)?)
-            } else {
-                ScalarValue::unsigned(number)
-            };
-            column.set(row, value).map_err(Error::from)?;
+            column
+                .set(row, ScalarValue::bigint(number))
+                .map_err(Error::from)?;
         }
         Ok(Some(out.finish().map_err(Error::from)?))
     })
@@ -170,7 +166,6 @@ impl Group {
                 AggregateExpr::Sum { slot, .. } => match chunk.column(slot.0)?.get(row)? {
                     ScalarValueView::Null(_) => continue,
                     ScalarValueView::Signed { value: x, .. } => i128::from(x),
-                    ScalarValueView::Unsigned { value: x, .. } => i128::from(x),
                     _ => return Err(Error::TypeMismatch),
                 },
             };
@@ -295,7 +290,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ])
     .unwrap();
-    let numeric = types::Builtin::Numeric.logical_type();
+    let numeric = LogicalType::NUMERIC;
     let expressions = [
         AggregateExpr::Sum {
             slot: InputSlot(0),

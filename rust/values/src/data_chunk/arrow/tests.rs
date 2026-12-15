@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-use crate::{ScalarValueView, UNIX_TO_PG_MICROS};
 use types::ColumnDesc;
 
 fn one_column(declaration: &LogicalType) -> SchemaRef {
@@ -27,19 +26,6 @@ fn one_column(declaration: &LogicalType) -> SchemaRef {
     .unwrap()
 }
 
-fn temporal_column(declaration: &LogicalType, rows: &[Option<Temporal>]) -> DataChunk {
-    let mut out = DataChunkWriter::with_types(rows.len(), std::iter::once(Some(declaration)));
-    let writer = out.column(0).unwrap();
-    for (row_index, time) in rows.iter().enumerate() {
-        if let Some(time) = time {
-            writer.set(row_index, ScalarValue::temporal(*time)).unwrap();
-        } else {
-            writer.set_null(row_index).unwrap();
-        }
-    }
-    out.finish().unwrap()
-}
-
 fn import(array: ArrayRef, field: Field) -> Result<DataChunk, ArrowError> {
     DataChunk::from_arrow(&RecordBatch::try_new(
         Arc::new(Schema::new(vec![field])),
@@ -48,155 +34,41 @@ fn import(array: ArrayRef, field: Field) -> Result<DataChunk, ArrowError> {
 }
 
 #[test]
-fn date32_round_trips_the_visible_range_and_preserves_bitmap_offsets() {
-    let declaration = LogicalType::DATE;
-    let schema = one_column(&declaration);
-    let dates = temporal_column(
-        &declaration,
-        &[
-            Some(Temporal::infinity(&LogicalType::DATE, true).unwrap()),
-            None,
-            Some(Temporal::date(-10957).unwrap()),
-            Some(Temporal::date(0).unwrap()),
-            Some(Temporal::infinity(&LogicalType::DATE, false).unwrap()),
-        ],
-    );
-    assert!(dates.to_arrow(schema.clone()).is_err());
-    let visible = dates.select(vec![1, 2, 3]).unwrap();
-    let batch = visible.to_arrow(schema).unwrap();
-    let array = concrete::<Date32Array>(batch.column(0)).unwrap();
-    assert_eq!(
-        array.iter().collect::<Vec<_>>(),
-        [None, Some(0), Some(10957)]
-    );
-    assert_eq!(array.nulls().unwrap().offset(), 1);
-    let restored = DataChunk::from_arrow(&batch).unwrap();
-    assert_eq!(
-        restored
-            .column(0)
-            .unwrap()
-            .array()
-            .unwrap()
-            .nulls()
-            .unwrap()
-            .offset(),
-        1
-    );
-    assert_eq!(restored.into_rows(), visible.into_rows());
-    let invalid = Arc::new(Date32Array::from(vec![i32::MIN]));
-    assert!(import(invalid, Field::new("x", DataType::Date32, true)).is_err());
-}
-
-#[test]
-fn unix_conversion_checks_only_selected_non_null_timestamps() {
-    const LIMIT: i64 = 9_222_425_352_054_775_807;
-    assert_eq!(LIMIT + UNIX_TO_PG_MICROS, i64::MAX);
-    for declaration in [
-        LogicalType::datetime(6).unwrap(),
-        LogicalType::timestamp(6).unwrap(),
+fn import_rejects_unregistered_layouts_and_type_modifiers() {
+    for layout in [
+        DataType::Int8,
+        DataType::UInt8,
+        DataType::UInt16,
+        DataType::UInt32,
+        DataType::UInt64,
+        DataType::Date32,
+        DataType::Time64(arrow_schema::TimeUnit::Microsecond),
+        DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
     ] {
-        let schema = one_column(&declaration);
-        let kind = &declaration;
-        let zone = (kind.is_timestamp()).then(|| "UTC".into());
-        assert_eq!(
-            schema.field(0).data_type(),
-            &DataType::Timestamp(TimeUnit::Microsecond, zone)
-        );
-        let input = temporal_column(
-            &declaration,
-            &[
-                Some(Temporal::infinity(kind, false).unwrap()),
-                Some(Temporal::finite(kind, LIMIT + 1).unwrap()),
-                Some(Temporal::finite(kind, LIMIT).unwrap()),
-                None,
-                Some(Temporal::finite(kind, -1).unwrap()),
-            ],
-        );
-        for row in [0, 1] {
-            assert!(input
-                .clone()
-                .select(vec![row])
-                .unwrap()
-                .to_arrow(schema.clone())
-                .is_err());
-        }
-        let nulls = input
-            .clone()
-            .select(vec![3, 3])
-            .unwrap()
-            .to_arrow(schema.clone())
-            .unwrap();
-        assert_eq!(nulls.column(0).null_count(), 2);
-        let visible = input
-            .select(vec![0, 4, 2, 3, 4, 1])
-            .unwrap()
-            .select(vec![1, 2, 3, 4])
-            .unwrap();
-        let batch = visible.to_arrow(schema).unwrap();
-        let array = concrete::<TimestampMicrosecondArray>(batch.column(0)).unwrap();
-        assert_eq!(
-            array.iter().collect::<Vec<_>>(),
-            [
-                Some(UNIX_TO_PG_MICROS - 1),
-                Some(i64::MAX),
-                None,
-                Some(UNIX_TO_PG_MICROS - 1)
-            ]
-        );
-        assert_eq!(
-            DataChunk::from_arrow(&batch).unwrap().into_rows(),
-            visible.into_rows()
-        );
+        let field = Field::new("x", layout.clone(), true);
+        assert!(import(new_null_array(&layout, 1), field).is_err());
     }
-}
-
-#[test]
-fn temporal_metadata_and_unrepresentable_values_fail_closed() {
-    let time = LogicalType::time(3).unwrap();
-    let field = one_column(&time).field(0).clone();
-    for value in [-1, 1, 86_400_000_000] {
-        assert!(import(
-            Arc::new(Time64MicrosecondArray::from(vec![value])),
-            field.clone()
-        )
-        .is_err());
+    let field = Field::new("x", DataType::Int32, true);
+    let numbers = Arc::new(Int32Array::from(vec![1]));
+    for attribute in [
+        ("seekdb.sql.integer_bits", "24"),
+        ("seekdb.sql.type", "DATE"),
+    ] {
+        let invalid = field.clone().with_metadata([attribute]);
+        assert!(import(numbers.clone(), invalid).is_err());
     }
-    let valid = temporal_column(&time, &[None, Some(Temporal::time(1000).unwrap())]);
-    let external = valid.to_arrow(one_column(&time)).unwrap();
+    let other = field.with_metadata([("vendor.tag", "42")]);
     assert_eq!(
-        DataChunk::from_arrow(&external).unwrap().into_rows(),
-        valid.into_rows()
+        import(numbers, other).unwrap().into_rows(),
+        [[ScalarValue::integer(1)]]
     );
-    let end = temporal_column(&time, &[Some(Temporal::time(86_400_000_000).unwrap())]);
-    assert!(end.to_arrow(one_column(&time)).is_err());
-    assert!(end.to_arrow(one_column(&LogicalType::I64)).is_err());
-    let datetime = LogicalType::datetime(3).unwrap();
-    let field = one_column(&datetime).field(0).clone();
-    let null = temporal_column(&datetime, &[None]);
-    assert!(null.to_arrow(one_column(&LogicalType::NULL)).is_err());
-    let restored =
-        DataChunk::from_arrow(&null.to_arrow(one_column(&datetime)).unwrap()).unwrap();
-    assert_eq!(restored.column(0).unwrap().logical_type(), &datetime);
-    for value in [i64::MIN, UNIX_TO_PG_MICROS + 1] {
-        assert!(import(
-            Arc::new(TimestampMicrosecondArray::from(vec![value])),
-            field.clone()
-        )
-        .is_err());
-    }
-    let mut metadata = field.metadata().clone();
-    metadata.insert(FRACTIONAL_SECONDS, "7");
-    assert!(import(
-        Arc::new(TimestampMicrosecondArray::from(vec![0])),
-        field.with_metadata(metadata)
-    )
-    .is_err());
-    let bad_zone = TimestampMicrosecondArray::from(vec![0]).with_timezone("Asia/Shanghai");
-    let bad_unit = arrow_array::TimestampMillisecondArray::from(vec![0]);
-    for array in [Arc::new(bad_zone) as ArrayRef, Arc::new(bad_unit)] {
-        let field = Field::new("x", array.data_type().clone(), true);
-        assert!(import(array, field).is_err());
-    }
+
+    let bytes = Arc::new(BinaryArray::from(vec![b"abc".as_slice()]));
+    let field = Field::new("b", DataType::Binary, true);
+    let chunk = import(bytes.clone(), field.clone()).unwrap();
+    assert_eq!(chunk.column(0).unwrap().logical_type(), &LogicalType::BYTEA);
+    let field = field.with_metadata([("seekdb.sql.type", "BINARY"), ("seekdb.sql.max_bytes", "3")]);
+    assert!(import(bytes, field).is_err());
 }
 
 #[test]
@@ -261,20 +133,20 @@ fn decimal_import_rejects_negative_scale_and_noncanonical_width() {
 
 #[test]
 fn catalog_type_and_collation_survive_empty_all_null_and_populated_batches() {
-    let text = Builtin::Text.logical_type();
-    let varchar = Builtin::Varchar.declared(2).unwrap();
+    let text = Oid::TEXT.logical_type();
+    let varchar = Oid::VARCHAR.declared(2).unwrap();
     for t in [
         text.clone(),
         text.with_collation_oid(Oid::INVALID).unwrap(),
         text.with_collation_oid(Oid::C_COLLATION).unwrap(),
         varchar.clone(),
         varchar.with_collation_oid(Oid::C_COLLATION).unwrap(),
-        Builtin::Bpchar.declared(2).unwrap(),
-        Builtin::Bytea.logical_type(),
-        Builtin::Bool.logical_type(),
-        Builtin::Regproc.logical_type(),
-        Builtin::Regtype.logical_type(),
-        Builtin::Oid.logical_type(),
+        Oid::BPCHAR.declared(2).unwrap(),
+        Oid::BYTEA.logical_type(),
+        Oid::BOOL.logical_type(),
+        Oid::REGPROC.logical_type(),
+        Oid::REGTYPE.logical_type(),
+        Oid::OID.logical_type(),
         LogicalType::numeric(9, 2).unwrap(),
     ] {
         let schema = one_column(&t);
@@ -308,13 +180,15 @@ fn catalog_type_and_collation_survive_empty_all_null_and_populated_batches() {
 
 #[test]
 fn catalog_import_rejects_invalid_payloads_and_inconsistent_metadata() {
-    let field = one_column(&Builtin::Bool.logical_type()).field(0).clone();
+    let field = one_column(&Oid::BOOL.logical_type()).field(0).clone();
     assert!(import(Arc::new(Int8Array::from(vec![2])), field.clone()).is_err());
-    let native = DataChunk::from_rows(vec![vec![ScalarValue::bigint(1)]]).unwrap();
-    assert!(native.to_arrow(Arc::new(Schema::new(vec![field]))).is_err());
-    let oid = one_column(&Builtin::Oid.logical_type()).field(0).clone();
+    let integers = DataChunk::from_rows(vec![vec![ScalarValue::bigint(1)]]).unwrap();
+    assert!(integers
+        .to_arrow(Arc::new(Schema::new(vec![field])))
+        .is_err());
+    let oid = one_column(&Oid::OID.logical_type()).field(0).clone();
     assert!(import(Arc::new(Int64Array::from(vec![-1])), oid).is_err());
-    let field = one_column(&Builtin::Varchar.declared(2).unwrap())
+    let field = one_column(&Oid::VARCHAR.declared(2).unwrap())
         .field(0)
         .clone();
     assert!(import(Arc::new(StringArray::from(vec!["abc"])), field.clone()).is_err());
@@ -335,9 +209,12 @@ fn catalog_import_rejects_invalid_payloads_and_inconsistent_metadata() {
 #[test]
 fn arrow_rejects_declarations_without_a_lossless_mapping() {
     for logical_type in [
-        Builtin::Numeric.logical_type(),
+        Oid::NUMERIC.logical_type(),
         LogicalType::numeric(5, -1).unwrap(),
         LogicalType::numeric(90, 2).unwrap(),
+        LogicalType::varchar(0, TextCollation::C)
+            .with_collation_oid(Oid::DEFAULT_COLLATION)
+            .unwrap(),
         LogicalType::text(::types::LobSize::Tiny, TextCollation::C)
             .with_collation_oid(Oid::DEFAULT_COLLATION)
             .unwrap(),

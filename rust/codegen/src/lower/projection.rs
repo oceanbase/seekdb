@@ -28,7 +28,6 @@ enum Key {
     Parameter(usize),
     Null(LogicalType),
     Signed(i64, LogicalType),
-    Unsigned(u64, LogicalType),
     Bytes(Arc<[u8]>, LogicalType),
     Binary(BinaryOp, usize, usize),
     Absolute(usize, LogicalType),
@@ -50,7 +49,6 @@ impl Key {
             Constant(value) => match value.view() {
                 ScalarValueView::Null(t) => Self::Null(t.clone()),
                 ScalarValueView::Signed { value: n, .. } => Self::Signed(n, value.to_logical_type()),
-                ScalarValueView::Unsigned { value: n, .. } => Self::Unsigned(n, value.to_logical_type()),
                 ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
                     Self::Bytes(bytes.into(), value.to_logical_type())
                 }
@@ -148,25 +146,25 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec
 #[test]
 fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
     use executor::plan::ProjectionItem;
-    use types::{Builtin, ColumnDesc};
+    use types::{Oid, ColumnDesc};
     use values::{ScalarValue, Truth};
 
-    let literal = |kind: Builtin, bytes: &[u8]| {
+    let literal = |kind: Oid, bytes: &[u8]| {
         let ty = kind.declared(4).unwrap();
         PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap())
     };
-    let comparisons = [Builtin::Bpchar, Builtin::Varchar]
+    let comparisons = [Oid::BPCHAR, Oid::VARCHAR]
         .into_iter()
         .map(|kind| {
             PhysicalExpr::try_new(PhysicalExprKind::Binary(
                 BinaryOp::Compare(query::Comparison::Eq),
-                literal(Builtin::Bpchar, b"a"),
+                literal(Oid::BPCHAR, b"a"),
                 literal(kind, b"a "),
             ))
             .unwrap()
         })
         .collect();
-    let columns = vec![ColumnDesc::new(Builtin::Bool.logical_type(), false); 2];
+    let columns = vec![ColumnDesc::new(LogicalType::BOOL, false); 2];
     let Projection::Expressions { items, .. } = share_projection(comparisons, columns).unwrap()
     else {
         panic!("expected scalar expressions")

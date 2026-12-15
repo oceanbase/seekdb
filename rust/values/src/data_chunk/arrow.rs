@@ -16,22 +16,18 @@
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
 use super::{DataChunk, DataChunkWriter, Vector, VectorRepr};
-use crate::{ScalarValue, ScalarValueView, Temporal, UNIX_TO_PG_DAYS};
+use crate::{ScalarValue, ScalarValueView};
 use arrow_array::builder::BinaryBuilder;
-use arrow_array::types::{
-    Date32Type, Int16Type, Int32Type, Int64Type, Int8Type, Time64MicrosecondType,
-    TimestampMicrosecondType, UInt16Type, UInt32Type, UInt64Type, UInt8Type,
-};
+use arrow_array::types::{Int16Type, Int32Type, Int64Type, Int8Type};
 use arrow_array::{
-    new_null_array, Array, ArrayRef, BinaryArray, Date32Array, Decimal128Array, Decimal256Array,
-    Decimal32Array, Decimal64Array, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
-    Int8Array, NullArray, RecordBatch, RecordBatchOptions, StringArray, Time64MicrosecondArray,
-    TimestampMicrosecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    new_null_array, Array, ArrayRef, BinaryArray, Decimal128Array, Decimal256Array, Decimal32Array,
+    Decimal64Array, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
+    NullArray, RecordBatch, RecordBatchOptions, StringArray,
 };
-use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef, TimeUnit};
+use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use charset::{CharacterSet, TextCollation};
 use std::sync::Arc;
-use types::postgres::{Builtin, Oid};
+use types::postgres::Oid;
 use types::RowLayout;
 use types::{CollationCoercibility, LogicalType};
 
@@ -39,22 +35,19 @@ fn invalid(message: &str) -> ArrowError {
     ArrowError::InvalidArgumentError(message.into())
 }
 
-const FRACTIONAL_SECONDS: &str = "seekdb.sql.fractional_seconds";
 const TYPE_OID: &str = "seekdb.sql.type_oid";
 const TYPMOD: &str = "seekdb.sql.typmod";
 const COLLATION_OID: &str = "seekdb.sql.collation_oid";
 const COERCIBILITY: &str = "seekdb.sql.coercibility";
 
-/// Declarations for which the native Arrow mapping would conflate different
+/// Declarations for which the Arrow mapping would conflate different
 /// SQL types. Do not infer these from an integer width or a string buffer.
 fn catalog_mapping(t: &LogicalType) -> Option<DataType> {
-    match t.builtin()? {
-        Builtin::Bool => Some(DataType::Int8),
-        Builtin::Oid | Builtin::Regproc | Builtin::Regtype => Some(DataType::Int64),
-        Builtin::Bytea if ScalarValue::needs_byte_declaration(t) => Some(DataType::Binary),
-        _ if (t.is_char() || t.is_varchar()) && ScalarValue::needs_byte_declaration(t) => {
-            Some(DataType::Utf8)
-        }
+    match t.oid() {
+        Oid::BOOL => Some(DataType::Int8),
+        Oid::OID | Oid::REGPROC | Oid::REGTYPE => Some(DataType::Int64),
+        Oid::BYTEA if ScalarValue::needs_byte_declaration(t) => Some(DataType::Binary),
+        _ if t.is_text() && ScalarValue::needs_byte_declaration(t) => Some(DataType::Utf8),
         _ => None,
     }
 }
@@ -120,67 +113,17 @@ fn check_text_width(strings: &StringArray, declaration: &LogicalType) -> Result<
     Ok(())
 }
 
-fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
+fn binary(field: &Field) -> Result<LogicalType, ArrowError> {
     let metadata = field.metadata();
-    if metadata.contains_key("seekdb.sql.charset") || metadata.contains_key("seekdb.sql.collation")
-        || metadata.contains_key("seekdb.sql.max_chars")
-    {
-        return Err(invalid(
-            "Arrow Binary cannot have a text encoding or collation",
-        ));
-    }
-    let Some(kind) = metadata.get("seekdb.sql.type") else {
-        return if metadata.contains_key("seekdb.sql.max_bytes") {
-            Err(invalid("binary width requires a SQL binary declaration"))
-        } else {
-            Ok(())
-        };
-    };
-    let fixed = match kind.as_str() {
-        "BINARY" => true,
-        "VARBINARY" => false,
-        _ => return Err(invalid("invalid SQL declaration for Arrow Binary")),
-    };
-    let width = metadata
-        .get("seekdb.sql.max_bytes")
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or_else(|| invalid("invalid SQL binary length"))? as usize;
-    if array
-        .iter()
-        .flatten()
-        .any(|s| s.len() > width || (fixed && s.len() != width))
-    {
-        return Err(invalid("binary value does not fit the declared SQL width"));
-    }
-    Ok(())
-}
-
-fn check_declaration(field: &Field, array: &ArrayRef) -> Result<(), ArrowError> {
-    if let Some(bytes) = array.as_any().downcast_ref::<BinaryArray>() {
-        check_binary_declaration(field, bytes)?;
-    }
-    let Some(bits) = field.metadata().get("seekdb.sql.integer_bits") else {
-        return Ok(());
-    };
-    let in_range = match (bits.as_str(), array.data_type()) {
-        ("24", DataType::Int32) => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .is_some_and(|a| {
-                a.iter()
-                    .flatten()
-                    .all(|n| (-8_388_608..=8_388_607).contains(&n))
-            }),
-        ("24", DataType::UInt32) => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .is_some_and(|a| a.iter().flatten().all(|n| n <= 16_777_215)),
-        _ => false,
-    };
-    if in_range {
-        Ok(())
-    } else {
-        Err(invalid("array does not fit declared SQL integer width"))
+    field_coercibility(field)?;
+    let kind = metadata.get("seekdb.sql.type").map(String::as_str);
+    match (kind, metadata.get("seekdb.sql.max_bytes")) {
+        (None, None) => Ok(LogicalType::BYTEA),
+        (Some("VARBINARY"), Some(width)) => width
+            .parse()
+            .map(LogicalType::varbinary)
+            .map_err(|_| invalid("invalid SQL binary length")),
+        _ => Err(invalid("invalid SQL declaration for Arrow Binary")),
     }
 }
 
@@ -222,6 +165,15 @@ fn make_arrow_schema(
             let mut metadata = std::collections::HashMap::new();
             if let Some(arrow_type) = catalog_mapping(&desc.logical_type) {
                 let t = &desc.logical_type;
+                // Expression widths outside PostgreSQL's typmod range and LOB
+                // limits would be lost if reconstructed from catalog fields.
+                if LogicalType::from_catalog(t.oid(), t.typmod(), t.collation_oid()).as_ref()
+                    != Some(t)
+                {
+                    return Err(invalid(
+                        "Arrow catalog metadata cannot represent the SQL bound",
+                    ));
+                }
                 metadata.insert(TYPE_OID.into(), t.oid().to_string());
                 metadata.insert(TYPMOD.into(), t.typmod().to_string());
                 metadata.insert(COLLATION_OID.into(), t.collation_oid().to_string());
@@ -240,41 +192,17 @@ fn make_arrow_schema(
                     Field::new(name.as_ref(), arrow_type, desc.nullable).with_metadata(metadata)
                 );
             }
-            use types::IntegerWidth::*;
             let declaration = &desc.logical_type;
-            if declaration.integer_bits() == Some(24) {
-                metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
-            }
-            let arrow_type = match declaration.integer_width() {
+            let arrow_type = match declaration.oid() {
                 _ if declaration.is_null() => DataType::Null,
-                _ if declaration.is_decimal() => decimal_type(declaration)?,
-                _ if declaration.is_date() => DataType::Date32,
-                _ if let Some(precision) = declaration.fractional_seconds_precision() => {
-                    metadata.insert(FRACTIONAL_SECONDS.into(), precision.to_string());
-                    if declaration.is_time() {
-                        DataType::Time64(TimeUnit::Microsecond)
-                    } else {
-                        let zone = declaration.is_timestamp().then(|| "UTC".into());
-                        DataType::Timestamp(TimeUnit::Microsecond, zone)
-                    }
-                }
-                Some(I8) => DataType::Int8,
-                Some(I16) => DataType::Int16,
-                Some(I24 | I32) => DataType::Int32,
-                Some(I64) => DataType::Int64,
-                Some(U8) => DataType::UInt8,
-                Some(U16) => DataType::UInt16,
-                Some(U24 | U32) => DataType::UInt32,
-                Some(U64) => DataType::UInt64,
-                _ if desc.logical_type == LogicalType::F32 => DataType::Float32,
-                _ if desc.logical_type == LogicalType::F64 => DataType::Float64,
-                _ if let Some(b) = desc.logical_type.binary_width() => {
-                    let kind = if declaration.is_fixed_binary() {
-                        "BINARY"
-                    } else {
-                        "VARBINARY"
-                    };
-                    metadata.insert("seekdb.sql.type".into(), kind.into());
+                Oid::NUMERIC => decimal_type(declaration)?,
+                Oid::INT2 => DataType::Int16,
+                Oid::INT4 => DataType::Int32,
+                Oid::INT8 => DataType::Int64,
+                Oid::FLOAT4 => DataType::Float32,
+                Oid::FLOAT8 => DataType::Float64,
+                Oid::BYTEA if let Some(b) = declaration.binary_width() => {
+                    metadata.insert("seekdb.sql.type".into(), "VARBINARY".into());
                     metadata.insert("seekdb.sql.max_bytes".into(), b.to_string());
                     metadata.insert(
                         COERCIBILITY.into(),
@@ -283,8 +211,11 @@ fn make_arrow_schema(
                     );
                     DataType::Binary
                 }
-                _ if let Some(c) = desc.logical_type.max_chars() => {
-                    let collation = desc.logical_type.text_collation().ok_or_else(|| invalid("missing text rule"))?;
+                Oid::BPCHAR | Oid::VARCHAR if let Some(c) = declaration.max_chars() => {
+                    let collation = desc
+                        .logical_type
+                        .text_collation()
+                        .ok_or_else(|| invalid("missing text rule"))?;
                     if collation.charset() != CharacterSet::Utf8mb4 {
                         return Err(invalid("Arrow Utf8 requires a UTF-8 declaration"));
                     }
@@ -327,19 +258,13 @@ pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowE
     }
 }
 
-fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
+fn character(field: &Field) -> Result<LogicalType, ArrowError> {
     let m = field.metadata();
-    if m.contains_key("seekdb.sql.max_bytes") || m.get("seekdb.sql.charset")
+    if m.get("seekdb.sql.charset")
         .and_then(|s| CharacterSet::from_sql_name(s.as_bytes()))
         != Some(CharacterSet::Utf8mb4)
-        || !matches!(
-            m.get("seekdb.sql.type").map(String::as_str),
-            Some("VARCHAR" | "CHAR")
-        )
     {
-        return Err(invalid(
-            "Arrow UTF8 requires a bound SQL character declaration",
-        ));
+        return Err(invalid("Arrow Utf8 requires a UTF-8 declaration"));
     }
     let collation = m
         .get("seekdb.sql.collation")
@@ -353,7 +278,11 @@ fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| invalid("invalid SQL character length"))?;
     field_coercibility(field)?;
-    Ok((max_chars, collation))
+    match m.get("seekdb.sql.type").map(String::as_str) {
+        Some("CHAR") => Ok(LogicalType::char(max_chars, collation)),
+        Some("VARCHAR") => Ok(LogicalType::varchar(max_chars, collation)),
+        _ => Err(invalid("invalid SQL declaration for Arrow Utf8")),
+    }
 }
 
 impl DataChunk {
@@ -365,11 +294,7 @@ impl DataChunk {
             .columns
             .iter()
             .zip(schema.fields.iter())
-            .map(|(col, field)| {
-                let a = col.to_arrow(field)?;
-                check_declaration(field, &a)?;
-                Ok(a)
-            })
+            .map(|(col, field)| col.to_arrow(field))
             .collect::<Result<Vec<_>, ArrowError>>()?;
         RecordBatch::try_new_with_options(
             schema,
@@ -383,7 +308,6 @@ impl DataChunk {
     pub fn from_arrow(input: &RecordBatch) -> Result<Self, ArrowError> {
         let mut out = DataChunkWriter::new(input.num_rows(), input.num_columns());
         for (slot, array) in input.columns().iter().enumerate() {
-            check_declaration(input.schema_ref().field(slot), array)?;
             let column = Vector::from_arrow(array, input.schema_ref().field(slot))?;
             out.attach(slot, column)
                 .map_err(|_| invalid("invalid Arrow column length"))?;
@@ -402,33 +326,28 @@ fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
     {
         return catalog_declaration(field);
     }
-    let precision = || {
-        field.metadata().get(FRACTIONAL_SECONDS).map_or(Ok(6), |s| {
-            s.parse::<u64>()
-                .map_err(|_| invalid("invalid temporal precision"))
-        })
+    // Reserved SQL attributes must be understood before inferring a type
+    // from the Arrow layout. Other producers' metadata is independent.
+    let allowed: &[&str] = match field.data_type() {
+        DataType::Binary => &[COERCIBILITY, "seekdb.sql.type", "seekdb.sql.max_bytes"],
+        DataType::Utf8 => &[
+            COERCIBILITY,
+            "seekdb.sql.type",
+            "seekdb.sql.max_chars",
+            "seekdb.sql.charset",
+            "seekdb.sql.collation",
+        ],
+        _ => &[],
     };
-    if field.metadata().contains_key(FRACTIONAL_SECONDS)
-        && !matches!(
-            field.data_type(),
-            DataType::Timestamp(..) | DataType::Time64(_)
-        )
+    if field
+        .metadata()
+        .keys()
+        .any(|key| key.starts_with("seekdb.sql.") && !allowed.contains(&key.as_str()))
     {
-        return Err(invalid("unexpected temporal precision"));
+        return Err(invalid("unsupported SQL type modifier"));
     }
-    let medium = field.metadata().contains_key("seekdb.sql.integer_bits");
     let declaration = match field.data_type() {
         DataType::Null => LogicalType::NULL,
-        DataType::Date32 => LogicalType::DATE,
-        DataType::Time64(TimeUnit::Microsecond) => {
-            LogicalType::time(precision()?).ok_or_else(|| invalid("invalid TIME precision"))?
-        }
-        DataType::Timestamp(TimeUnit::Microsecond, zone) => match zone.as_deref() {
-            None => LogicalType::datetime(precision()?),
-            Some("UTC") => LogicalType::timestamp(precision()?),
-            Some(_) => return Err(invalid("SQL instants require the Arrow UTC time zone")),
-        }
-        .ok_or_else(|| invalid("invalid timestamp precision"))?,
         DataType::Decimal32(p, s)
         | DataType::Decimal64(p, s)
         | DataType::Decimal128(p, s)
@@ -443,43 +362,13 @@ fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
             }
             declared
         }
-        DataType::Int8 => LogicalType::I8,
         DataType::Int16 => LogicalType::I16,
-        DataType::Int32 if medium => LogicalType::I24,
         DataType::Int32 => LogicalType::I32,
         DataType::Int64 => LogicalType::I64,
-        DataType::UInt8 => LogicalType::U8,
-        DataType::UInt16 => LogicalType::U16,
-        DataType::UInt32 if medium => LogicalType::U24,
-        DataType::UInt32 => LogicalType::U32,
-        DataType::UInt64 => LogicalType::U64,
         DataType::Float32 => LogicalType::F32,
         DataType::Float64 => LogicalType::F64,
-        DataType::Binary => {
-            let metadata = field.metadata();
-            let max_bytes = metadata
-                .get("seekdb.sql.max_bytes")
-                .map_or(Ok(u32::MAX), |s| {
-                    s.parse().map_err(|_| invalid("invalid SQL binary length"))
-                })?;
-            field_coercibility(field)?;
-            if metadata
-                .get("seekdb.sql.type")
-                .is_some_and(|kind| kind == "BINARY")
-            {
-                LogicalType::binary(max_bytes)
-            } else {
-                LogicalType::varbinary(max_bytes)
-            }
-        }
-        DataType::Utf8 => {
-            let c = character(field)?;
-            if field.metadata()["seekdb.sql.type"] == "CHAR" {
-                LogicalType::char(c.0, c.1)
-            } else {
-                LogicalType::varchar(c.0, c.1)
-            }
-        }
+        DataType::Binary => binary(field)?,
+        DataType::Utf8 => character(field)?,
         _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
     };
     Ok(declaration)
@@ -539,14 +428,11 @@ impl Vector {
             .physical_type()
             .ok_or_else(|| invalid("unsupported selection layout"))?;
         Ok(match layout {
-            I32 if decimal => take!(Decimal32Array),
+            I32 => take!(Decimal32Array),
             I64 if decimal => take!(Decimal64Array),
             I128 => take!(Decimal128Array),
             I256 => take!(Decimal256Array),
-            I32 => take!(Int32Array),
             I64 => take!(Int64Array),
-            U64 => take!(UInt64Array),
-            U16 => take!(UInt16Array),
             F32 => take!(Float32Array),
             F64 => take!(Float64Array),
             Bytes => {
@@ -571,13 +457,8 @@ impl Vector {
 
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let expected = declaration(field)?;
-        let narrow_integer = expected.is_signed_integer()
-            && self.logical_type().is_signed_integer()
-            || expected.is_unsigned_integer() && self.logical_type().is_unsigned_integer();
-        if &expected != self.logical_type()
-            && !(narrow_integer
-                && catalog_mapping(&expected).is_none()
-                && catalog_mapping(self.logical_type()).is_none())
+        let integer = |t: &LogicalType| matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8);
+        if &expected != self.logical_type() && !(integer(&expected) && integer(self.logical_type()))
         {
             return Err(invalid("Arrow field does not match SQL declaration"));
         }
@@ -599,45 +480,11 @@ impl Vector {
             DataType::Int8 => narrow!(Int64Array, Int8Type),
             DataType::Int16 => narrow!(Int64Array, Int16Type),
             DataType::Int32 => narrow!(Int64Array, Int32Type),
-            DataType::UInt8 => narrow!(UInt64Array, UInt8Type),
-            DataType::UInt16 => narrow!(UInt64Array, UInt16Type),
-            DataType::UInt32 => narrow!(UInt64Array, UInt32Type),
             DataType::Utf8 => {
                 let strings =
                     StringArray::try_from_binary(concrete::<BinaryArray>(&array)?.clone())?;
                 check_text_width(&strings, &expected)?;
                 Arc::new(strings)
-            }
-            DataType::Date32 => Arc::new(
-                concrete::<Int32Array>(&array)?.try_unary::<_, Date32Type, _>(|days| {
-                    if days == i32::MIN || days == i32::MAX {
-                        return Err(invalid("Arrow Date32 cannot represent infinite dates"));
-                    }
-                    days.checked_add(UNIX_TO_PG_DAYS)
-                        .ok_or_else(|| invalid("Arrow date overflow"))
-                })?,
-            ),
-            DataType::Timestamp(_, zone) => {
-                let encoding = crate::temporal::Encoding::of(self.logical_type())
-                    .map_err(|_| invalid("expected timestamp"))?;
-                let times = concrete::<Int64Array>(&array)?
-                    .try_unary::<_, TimestampMicrosecondType, _>(|value| {
-                        let temporal = Temporal::validated(encoding, value);
-                        if temporal.is_infinite() {
-                            return Err(invalid("Arrow timestamps cannot represent infinity"));
-                        }
-                        temporal
-                            .unix_micros()
-                            .map_err(|_| invalid("Arrow Unix microseconds overflow"))
-                    })?;
-                Arc::new(times.with_timezone_opt(zone.clone()))
-            }
-            DataType::Time64(_) => {
-                let times = concrete::<Int64Array>(&array)?;
-                if times.iter().flatten().any(|v| v == 86_400_000_000) {
-                    return Err(invalid("Arrow Time64 cannot represent 24:00:00"));
-                }
-                Arc::new(times.reinterpret_cast::<Time64MicrosecondType>())
             }
             _ if array.data_type() == field.data_type() => array,
             _ => return Err(invalid("unsupported SQL to Arrow payload mapping")),
@@ -659,11 +506,6 @@ impl Vector {
                 )
             };
         }
-        let precision = declaration.fractional_seconds_precision().unwrap_or(0);
-        let check_precision = |time: Temporal| {
-            time.check_precision(precision)
-                .map_err(|_| invalid("time exceeds SQL fractional precision"))
-        };
         macro_rules! decimal {
             ($source:ty, $precision:expr) => {{
                 concrete::<$source>(array)?.validate_decimal_precision(*$precision)?;
@@ -678,44 +520,20 @@ impl Vector {
             DataType::Int8 => widen!(Int8Array, Int64Type),
             DataType::Int16 => widen!(Int16Array, Int64Type),
             DataType::Int32 => widen!(Int32Array, Int64Type),
-            DataType::UInt8 => widen!(UInt8Array, UInt64Type),
-            DataType::UInt16 => widen!(UInt16Array, UInt64Type),
-            DataType::UInt32 => widen!(UInt32Array, UInt64Type),
+            DataType::Binary => {
+                let bytes = concrete::<BinaryArray>(array)?;
+                if declaration
+                    .binary_width()
+                    .is_some_and(|width| bytes.iter().flatten().any(|s| s.len() > width as usize))
+                {
+                    return Err(invalid("binary value exceeds SQL width"));
+                }
+                array.clone()
+            }
             DataType::Utf8 => {
                 let strings = concrete::<StringArray>(array)?;
                 check_text_width(strings, &declaration)?;
                 Arc::new(BinaryArray::from(strings.clone()))
-            }
-            DataType::Date32 => Arc::new(
-                concrete::<Date32Array>(array)?.try_unary::<_, Int32Type, _>(|days| {
-                    let days = days
-                        .checked_sub(UNIX_TO_PG_DAYS)
-                        .ok_or_else(|| invalid("date offset overflow"))?;
-                    Temporal::date(days).map_err(|_| invalid("date outside SQL range"))?;
-                    Ok::<_, ArrowError>(days)
-                })?,
-            ),
-            DataType::Timestamp(..) => Arc::new(
-                concrete::<TimestampMicrosecondArray>(array)?.try_unary::<_, Int64Type, _>(
-                    |value| {
-                        let time = Temporal::from_unix_micros(&declaration, value)
-                            .map_err(|_| invalid("timestamp outside SQL range"))?;
-                        check_precision(time)?;
-                        Ok::<_, ArrowError>(time.encoded())
-                    },
-                )?,
-            ),
-            DataType::Time64(_) => {
-                let times = concrete::<Time64MicrosecondArray>(array)?;
-                for value in times.iter().flatten() {
-                    if value == 86_400_000_000 {
-                        return Err(invalid("Arrow Time64 outside one day"));
-                    }
-                    check_precision(
-                        Temporal::time(value).map_err(|_| invalid("invalid time of day"))?,
-                    )?;
-                }
-                Arc::new(times.reinterpret_cast::<Int64Type>())
             }
             DataType::Decimal32(p, _) => decimal!(Decimal32Array, p),
             DataType::Decimal64(p, _) => decimal!(Decimal64Array, p),

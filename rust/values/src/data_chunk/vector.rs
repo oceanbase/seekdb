@@ -12,15 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Internal arrays hold PG-relative dates and timestamps. Arrow exchange
-//! converts them to and from the Unix epoch.
-
 use std::sync::Arc;
 
 use arrow_array::{
     types::ArrowPrimitiveType, Array, ArrayRef, BinaryArray, Decimal128Array, Decimal256Array,
-    Decimal32Array, Decimal64Array, Float32Array, Float64Array, Int32Array, Int64Array,
-    PrimitiveArray, UInt16Array, UInt32Array, UInt64Array,
+    Decimal32Array, Decimal64Array, Float32Array, Float64Array, Int64Array, PrimitiveArray,
+    UInt32Array,
 };
 use arrow_buffer::NullBuffer;
 use types::{LogicalType, PhysicalType};
@@ -28,8 +25,7 @@ use types::{LogicalType, PhysicalType};
 use super::{DataChunk, DecimalRef};
 use crate::record::RecordData;
 use types::postgres::Oid;
-use crate::scalar_value_view::FloatFormat;
-use crate::{Error, ScalarValue, ScalarValueView, Temporal};
+use crate::{Error, ScalarValue, ScalarValueView};
 
 /// One typed column in logical row order. Its rows can share a constant,
 /// follow an Arrow array directly, or select positions in that array.
@@ -123,11 +119,8 @@ impl Vector {
             logical_type.is_dynamic_numeric() && data.is::<BinaryArray>()
         } else {
             match physical {
-                PhysicalType::I32 => data.is::<Int32Array>(),
                 PhysicalType::I64 => data.is::<Int64Array>(),
-                PhysicalType::U16 => data.is::<UInt16Array>(),
                 PhysicalType::U32 => data.is::<UInt32Array>(),
-                PhysicalType::U64 => data.is::<UInt64Array>(),
                 PhysicalType::F32 => data.is::<Float32Array>(),
                 PhysicalType::F64 => data.is::<Float64Array>(),
                 PhysicalType::Bytes => data.is::<BinaryArray>(),
@@ -333,13 +326,6 @@ impl Vector {
         Int64Array,
         LogicalType::is_signed_integer
     );
-    numeric_reader!(
-        u64_view,
-        u64,
-        Unsigned,
-        UInt64Array,
-        LogicalType::is_unsigned_integer
-    );
     numeric_reader!(f32_view, f32, Float32, Float32Array, LogicalType::is_f32);
     numeric_reader!(f64_view, f64, Float64, Float64Array, LogicalType::is_f64);
 
@@ -440,48 +426,16 @@ fn read_array_value<'a>(
                 value: data!(Int64Array).value(index),
                 declaration,
             },
-            PhysicalType::U64 if let Some(width) = declaration.integer_width() => {
-                ScalarValueView::Unsigned {
-                    value: data!(UInt64Array).value(index),
-                    width,
-                }
-            }
-            PhysicalType::U64 if declaration.is_bit() => ScalarValueView::Bit {
-                value: data!(UInt64Array).value(index),
-                width: declaration.bit_width().ok_or(Error::TypeMismatch)?,
-            },
             PhysicalType::U32 if declaration.is_named_enum() => ScalarValueView::NamedEnum {
                 member: Oid(data!(UInt32Array).value(index)),
                 declaration,
             },
-            PhysicalType::U16 if declaration.is_enum() => ScalarValueView::Enum {
-                index: data!(UInt16Array).value(index),
-                declaration,
-            },
-            PhysicalType::U64 if declaration.is_set() => ScalarValueView::Set {
-                mask: data!(UInt64Array).value(index),
-                declaration,
-            },
             PhysicalType::F32 => ScalarValueView::Float32 {
                 value: data!(Float32Array).value(index),
-                format: FloatFormat::from_type(declaration),
             },
             PhysicalType::F64 => ScalarValueView::Float64 {
                 value: data!(Float64Array).value(index),
-                format: FloatFormat::from_type(declaration),
             },
-            layout if declaration.is_temporal() => {
-                let encoding = crate::temporal::Encoding::of(declaration)?;
-                let encoded = match layout {
-                    PhysicalType::U16 => i64::from(data!(UInt16Array).value(index)),
-                    PhysicalType::I32 => i64::from(data!(Int32Array).value(index)),
-                    _ => data!(Int64Array).value(index),
-                };
-                ScalarValueView::Temporal {
-                    value: Temporal::validated(encoding, encoded),
-                    precision: declaration.fractional_seconds_precision().unwrap_or(0),
-                }
-            }
             PhysicalType::Bytes if declaration.is_dynamic_numeric() => {
                 let value = DecimalRef::decode_dynamic(data!(BinaryArray).value(index))
                     .ok_or(Error::TypeMismatch)?;

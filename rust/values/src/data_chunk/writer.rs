@@ -16,10 +16,7 @@ use super::{DataChunk, Vector};
 use crate::{Error, ScalarValue, ScalarValueView};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
 use arrow_array::types::{Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, DecimalType};
-use arrow_array::{
-    ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, PrimitiveArray, UInt16Array,
-    UInt32Array, UInt64Array,
-};
+use arrow_array::{ArrayRef, Float32Array, Float64Array, Int64Array, PrimitiveArray, UInt32Array};
 use arrow_buffer::{i256, BooleanBufferBuilder, NullBuffer};
 use std::sync::Arc;
 use types::{LogicalType, PhysicalType, RecordField};
@@ -81,9 +78,7 @@ enum ColumnBuffer {
     I64(Vec<i64>, Validity),
     I128(Vec<i128>, Validity),
     I256(Vec<i256>, Validity),
-    U16(Vec<u16>, Validity),
     U32(Vec<u32>, Validity),
-    U64(Vec<u64>, Validity),
     F32(Vec<f32>, Validity),
     F64(Vec<f64>, Validity),
 }
@@ -169,9 +164,7 @@ impl ColumnBuffer {
                 PhysicalType::I64 => allocate!(I64),
                 PhysicalType::I128 => allocate!(I128),
                 PhysicalType::I256 => allocate!(I256),
-                PhysicalType::U16 => allocate!(U16),
                 PhysicalType::U32 => allocate!(U32),
-                PhysicalType::U64 => allocate!(U64),
                 PhysicalType::F32 => allocate!(F32),
                 PhysicalType::F64 => allocate!(F64),
             },
@@ -227,7 +220,6 @@ impl ColumnBuffer {
                 data,
                 mask,
                 match value {
-                    View::Temporal { value, .. } => value.encoded() as i32,
                     View::Decimal { value, .. } =>
                         coefficient!(value, Decimal32Type, coefficient_128),
                     View::Null(_) => 0,
@@ -239,7 +231,6 @@ impl ColumnBuffer {
                 mask,
                 match value {
                     View::Signed { value, .. } => value,
-                    View::Temporal { value, .. } => value.encoded(),
                     View::Decimal { value, .. } =>
                         coefficient!(value, Decimal64Type, coefficient_128),
                     View::Null(_) => 0,
@@ -266,32 +257,11 @@ impl ColumnBuffer {
                     _ => return Err(Error::TypeMismatch),
                 }
             ),
-            Self::U16(data, mask) => push!(
-                data,
-                mask,
-                match value {
-                    View::Temporal { value, .. } => value.encoded() as u16,
-                    View::Enum { index, .. } => index,
-                    View::Null(_) => 0,
-                    _ => return Err(Error::TypeMismatch),
-                }
-            ),
             Self::U32(data, mask) => push!(
                 data,
                 mask,
                 match value {
                     View::NamedEnum { member, .. } => member.0,
-                    View::Null(_) => 0,
-                    _ => return Err(Error::TypeMismatch),
-                }
-            ),
-            Self::U64(data, mask) => push!(
-                data,
-                mask,
-                match value {
-                    View::Unsigned { value, .. }
-                    | View::Bit { value, .. }
-                    | View::Set { mask: value, .. } => value,
                     View::Null(_) => 0,
                     _ => return Err(Error::TypeMismatch),
                 }
@@ -324,10 +294,7 @@ impl ColumnBuffer {
                     }
                     data.append_value(bytes);
                 }
-                View::Binary { bytes, .. }
-                | View::Text { bytes, .. }
-                | View::Json(bytes)
-                | View::Geometry(bytes) => {
+                View::Binary { bytes, .. } | View::Text { bytes, .. } => {
                     ScalarValue::validate_bytes(declaration, bytes)?;
                     if bytes.len() > i32::MAX as usize - data.values_slice().len() {
                         return Err(Error::TypeMismatch);
@@ -458,8 +425,7 @@ macro_rules! numeric_output {
             if !matches!(self.values, ColumnBuffer::Nulls(0)) {
                 return None;
             }
-            // A raw slice cannot enforce a narrower integer or unsigned
-            // float declaration on each store. Use checked writes for those.
+            // Narrow integers and catalog domains need checked writes.
             let declaration = self.declaration.get_or_insert(LogicalType::$kind);
             if declaration != &LogicalType::$kind {
                 return None;
@@ -486,9 +452,7 @@ impl VectorWriter {
             ColumnBuffer::I64(data, _) => data.len(),
             ColumnBuffer::I128(data, _) => data.len(),
             ColumnBuffer::I256(data, _) => data.len(),
-            ColumnBuffer::U16(data, _) => data.len(),
             ColumnBuffer::U32(data, _) => data.len(),
-            ColumnBuffer::U64(data, _) => data.len(),
             ColumnBuffer::F32(data, _) => data.len(),
             ColumnBuffer::F64(data, _) => data.len(),
             ColumnBuffer::Single(_) => 1,
@@ -505,10 +469,7 @@ impl VectorWriter {
             && self.written() == 0
             && matches!(
                 value.view(),
-                ScalarValueView::Text { .. }
-                    | ScalarValueView::Binary { .. }
-                    | ScalarValueView::Json(_)
-                    | ScalarValueView::Geometry(_)
+                ScalarValueView::Text { .. } | ScalarValueView::Binary { .. }
             )
         {
             let t = self
@@ -591,7 +552,6 @@ impl VectorWriter {
     }
 
     numeric_output!(i64_output, i64, I64);
-    numeric_output!(u64_output, u64, U64);
     numeric_output!(f32_output, f32, F32);
     numeric_output!(f64_output, f64, F64);
 
@@ -616,19 +576,14 @@ impl VectorWriter {
             ColumnBuffer::Single(value) => return Ok(Vector::constant(value, row_count)),
             ColumnBuffer::Record(record) => return record.finish(&declaration),
             ColumnBuffer::Bytes(mut data) => Arc::new(data.finish()),
-            ColumnBuffer::I32(data, mask) if decimal.is_some() => {
-                decimal_array!(Decimal32Type, data, mask)
-            }
+            ColumnBuffer::I32(data, mask) => decimal_array!(Decimal32Type, data, mask),
             ColumnBuffer::I64(data, mask) if decimal.is_some() => {
                 decimal_array!(Decimal64Type, data, mask)
             }
             ColumnBuffer::I128(data, mask) => decimal_array!(Decimal128Type, data, mask),
             ColumnBuffer::I256(data, mask) => decimal_array!(Decimal256Type, data, mask),
-            ColumnBuffer::I32(data, mask) => Arc::new(Int32Array::new(data.into(), mask.build())),
             ColumnBuffer::I64(data, mask) => Arc::new(Int64Array::new(data.into(), mask.build())),
-            ColumnBuffer::U16(data, mask) => Arc::new(UInt16Array::new(data.into(), mask.build())),
             ColumnBuffer::U32(data, mask) => Arc::new(UInt32Array::new(data.into(), mask.build())),
-            ColumnBuffer::U64(data, mask) => Arc::new(UInt64Array::new(data.into(), mask.build())),
             ColumnBuffer::F32(data, mask) => Arc::new(Float32Array::new(data.into(), mask.build())),
             ColumnBuffer::F64(data, mask) => Arc::new(Float64Array::new(data.into(), mask.build())),
         };

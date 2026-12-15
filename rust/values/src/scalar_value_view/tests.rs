@@ -79,19 +79,16 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
-fn infinity_epoch_and_null_have_separate_ordering() {
-    let zero = ScalarValueView::Temporal {
-        value: Temporal::infinity(&::types::LogicalType::DATE, true).unwrap(),
-        precision: 0,
-    };
-    let before_epoch = ScalarValueView::Temporal {
-        value: Temporal::date(-1).unwrap(),
-        precision: 0,
-    };
-    assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
-    assert_eq!(
-        zero.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::First),
-        Ok(Ordering::Greater)
-    );
-    assert_eq!(Temporal::time(-1), Err(crate::Error::TemporalOutOfRange));
+fn truth_preserves_boolean_identity_and_rejects_other_i8_values() {
+    for truth in [Truth::True, Truth::False, Truth::Unknown] {
+        let value = ScalarValue::from(truth);
+        assert_eq!(value.to_logical_type(), LogicalType::BOOL);
+        assert_eq!(value.truth(), Ok(truth));
+    }
+    for n in [-1, 2, 127] {
+        assert_eq!(
+            ScalarValueView::signed_with_type(&LogicalType::BOOL, n),
+            Err(Error::TypeMismatch)
+        );
+    }
 }

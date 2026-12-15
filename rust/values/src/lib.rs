@@ -20,7 +20,6 @@ mod record;
 mod row;
 mod scalar_value;
 mod scalar_value_view;
-mod temporal;
 
 pub use arrow::field_coercibility;
 pub use data_chunk::arrow;
@@ -33,7 +32,6 @@ pub use record::RecordView;
 pub use row::{Row, RowAccess, RowView};
 pub use scalar_value::ScalarValue;
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
-pub use temporal::{Temporal, TemporalInputs, TimestampTimeZone, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -41,10 +39,6 @@ pub enum Error {
     MissingInput,
     TypeMismatch,
     FloatOutOfRange,
-    InvalidTemporal,
-    TemporalOutOfRange,
-    MissingStatementTimestamp,
-    UnexpectedTimeZoneTransition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

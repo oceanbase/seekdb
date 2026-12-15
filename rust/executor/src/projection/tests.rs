@@ -100,10 +100,10 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
     use scalar::Decimal;
     use types::postgres::{
         routines::{Arithmetic, Implementation},
-        Builtin,
+        Oid,
     };
 
-    let numeric = Builtin::Numeric.logical_type();
+    let numeric = LogicalType::NUMERIC;
     let total = LogicalType::numeric(10, 2).unwrap();
     let number = |text: &str| {
         ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
@@ -116,7 +116,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
     .unwrap();
     let cast = PhysicalExpr::try_new(PhysicalExprKind::Unary {
         function: Implementation::Convert,
-        source: Builtin::Numeric,
+        source: Oid::NUMERIC,
         result: total.clone(),
         input: product.clone(),
     })
@@ -170,8 +170,8 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
 
 #[test]
 fn collate_preserves_source_identity_and_selected_rows() {
-    use types::{Builtin, Oid};
-    let source = Builtin::Varchar.declared(20).unwrap();
+    use types::Oid;
+    let source = Oid::VARCHAR.declared(20).unwrap();
     let target = source.with_collation_oid(Oid::C_COLLATION).unwrap();
     let input = PhysicalExpr::input(InputSlot(0));
     let collate = PhysicalExpr::try_new(PhysicalExprKind::Collate {

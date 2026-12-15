@@ -20,9 +20,8 @@ use std::sync::Arc;
 use charset::TextCollation;
 use scalar::{
     BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
-    Truth,
 };
-use types::{IntegerWidth, LogicalType};
+use types::{IntegerWidth, LogicalType, Oid};
 
 use query::{
     ArithmeticOperator, Literal, BoundParameter,
@@ -119,53 +118,6 @@ impl<'a> Lowering<'a> {
         }
         let node = match expression {
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
-            Expr::StatementTimestamp { utc, return_type } => {
-                PhysicalExprKind::StatementTimestamp {
-                    utc: *utc,
-                    precision: return_type
-                        .fractional_seconds_precision()
-                        .ok_or(LoweringError::Unsupported)?,
-                }
-            }
-            Expr::FromUnixTime {
-                seconds,
-                return_type,
-            } => PhysicalExprKind::FromUnixTime {
-                seconds: self.expression(seconds)?,
-                precision: return_type
-                    .fractional_seconds_precision()
-                    .ok_or(LoweringError::Unsupported)?,
-            },
-            Expr::UnixTimestamp { local, return_type } => PhysicalExprKind::UnixTimestamp {
-                local: local
-                    .as_deref()
-                    .map(|value| self.expression(value))
-                    .transpose()?,
-                decimal: (return_type.is_decimal()).then(|| return_type.clone()),
-            },
-            Expr::TemporalLiteral(literal) => {
-                let value = scalar::Temporal::from_pg_encoded(&literal.return_type, literal.value)
-                    .map_err(|_| LoweringError::Unsupported)?;
-                PhysicalExprKind::Constant(
-                    ScalarValue::temporal_at(
-                        value,
-                        literal
-                            .return_type
-                            .fractional_seconds_precision()
-                            .unwrap_or(0),
-                    )
-                    .map_err(|_| LoweringError::Unsupported)?,
-                )
-            }
-            Expr::Cast {
-                value,
-                output: query::CastOutput::Known { return_type, .. },
-            } if return_type.is_datetime() || return_type.is_date() || return_type.is_time() => {
-                PhysicalExprKind::AssignTemporal {
-                    input: self.expression(value)?,
-                    target: return_type.clone(),
-                }
-            }
             Expr::Parameter(BoundParameter::Prepare { index, logical_type }) => {
                 if let Some(ty) = logical_type {
                     super::check_declaration(ty)?;
@@ -175,13 +127,22 @@ impl<'a> Lowering<'a> {
             }
             Expr::Parameter(BoundParameter::Value { index, .. }) =>
                 PhysicalExprKind::Parameter { slot: *index },
-            Expr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
+            Expr::Boolean(value) => PhysicalExprKind::Constant(ScalarValue::boolean(*value)),
             Expr::SignedInteger { value, .. } => {
-                PhysicalExprKind::Constant(ScalarValue::bigint(*value))
+                let width = expression
+                    .return_type()
+                    .integer_width()
+                    .ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::Constant(
+                    ScalarValue::signed_integer(width, *value).map_err(scalar::Error::from)?,
+                )
             }
-            Expr::UnsignedInteger { value, .. } => {
-                PhysicalExprKind::Constant(ScalarValue::unsigned(*value))
-            }
+            // The parser retains these digits as a u64. PostgreSQL assigns
+            // numeric to literals outside bigint range, even within arithmetic.
+            Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
+                ScalarValue::decimal(Decimal::from_integer(i128::from(*value)))
+                    .map_err(scalar::Error::from)?,
+            ),
             Expr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
@@ -210,18 +171,20 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             Expr::Call { function, operands, return_type, .. } => {
-                use ::types::postgres::{Builtin, routines::Implementation};
+                use ::types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
                         let mut rhs = self.expression(right)?;
-                        if ty == Builtin::Float8 {
+                        if ty == Oid::FLOAT8 {
                             for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
-                                if expr.logical_type().and_then(|t| t.builtin()) == Some(Builtin::Float4) {
+                                if expr.logical_type().and_then(|t| t.builtin())
+                                    == Some(Oid::FLOAT4)
+                                {
                                     *slot = self.build(PhysicalExprKind::Unary {
                                         input: slot.clone(), function: Implementation::Convert,
-                                        source: Builtin::Float4, result: return_type.clone(),
+                                        source: Oid::FLOAT4, result: return_type.clone(),
                                     })?;
                                 }
                             }
@@ -243,7 +206,7 @@ impl<'a> Lowering<'a> {
                         PhysicalExprKind::Binary(BinaryOp::Compare(op), self.expression(l)?, self.expression(r)?),
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?, function,
-                        source: input.logical_type().and_then(|ty| ty.builtin()).unwrap_or(Builtin::Text),
+                        source: input.logical_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
                         result: return_type.clone(),
                     },
                     _ => return Err(LoweringError::Unsupported),
@@ -263,6 +226,13 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Binary(operator, left, right)
             }
             Expr::Negate(operand) => match operand.as_ref() {
+                Expr::UnsignedInteger { value, .. } if *value == i64::MIN.unsigned_abs() => {
+                    PhysicalExprKind::Constant(ScalarValue::bigint(i64::MIN))
+                }
+                Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
+                    ScalarValue::decimal(Decimal::from_integer(-i128::from(*value)))
+                        .map_err(scalar::Error::from)?,
+                ),
                 Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                     decimal_literal(literal, true)?
                 }
@@ -292,11 +262,7 @@ impl<'a> Lowering<'a> {
                     .is_some_and(|source| source.charset() != collation.charset()) {
                     return Err(LoweringError::Unsupported);
                 }
-                if target.builtin().is_some() {
-                    PhysicalExprKind::Collate { input, target }
-                } else {
-                    PhysicalExprKind::ToText { input, target: collation }
-                }
+                PhysicalExprKind::Collate { input, target }
             }
             Expr::StringEdit {
                 function:
@@ -377,7 +343,6 @@ impl<'a> Lowering<'a> {
                     arms,
                     otherwise,
                     text_type: None,
-                    fixed_scales: Vec::new(),
                 }
             }
             Expr::StringLength { kind, operands, .. } => {
@@ -405,10 +370,9 @@ impl<'a> Lowering<'a> {
             || matches!(expression, Expr::Call { function, .. }
                 if matches!(function.implementation(), Some(::types::postgres::routines::Implementation::Arithmetic(_))))
         {
-            use ::types::postgres::Builtin;
             let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
-                Some(Builtin::Int2) => IntegerWidth::I16,
-                Some(Builtin::Int4) => IntegerWidth::I32,
+                Some(Oid::INT2) => IntegerWidth::I16,
+                Some(Oid::INT4) => IntegerWidth::I32,
                 _ => return Ok(value),
             };
             return self.build(PhysicalExprKind::CastInteger {
@@ -460,7 +424,6 @@ impl<'a> Lowering<'a> {
                 lower: self.expression(lower)?,
                 upper: self.expression(upper)?,
                 collations: comparison_types.map(ComparisonType::collation),
-                fixed_scales: [None, None],
                 negated: *negated,
             },
             Predicate::Membership { subject, values, comparison_type, operator, negated } => PhysicalExprKind::In {
@@ -468,7 +431,6 @@ impl<'a> Lowering<'a> {
                 input: self.expression(subject)?,
                 members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
                 collation: comparison_type.collation(),
-                fixed_scales: Vec::new(),
                 all: *negated,
             },
             Predicate::NullTest { operand, negated } => {
@@ -516,23 +478,10 @@ impl<'a> Lowering<'a> {
             }
         } else {
             super::check_declaration(declaration)?;
-            slots.push(self.projected_value(expression, declaration)?);
+            slots.push(self.expression(expression)?);
             columns.push(types::ColumnDesc::new(declaration.clone(), expression.nullable()));
         }
         Ok(())
-    }
-
-    pub(super) fn projected_value(
-        &mut self,
-        expression: &Expr,
-        declaration: &LogicalType,
-    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        // PG resolves literals outside the bigint range to numeric.
-        if declaration.is_dynamic_numeric() && matches!(expression, Expr::UnsignedInteger { .. }) {
-            self.assignment(expression, declaration.clone())
-        } else {
-            self.expression(expression)
-        }
     }
 
     pub fn assignment(
@@ -558,13 +507,7 @@ impl<'a> Lowering<'a> {
         if target.is_varbinary() {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
-        if target.is_integer()
-            || (target.is_varchar()
-                || target.is_char()
-                || target.is_varbinary()
-                || target.is_timestamp()
-                || target.is_datetime())
-        {
+        if target.is_integer() || target.is_varchar() || target.is_char() || target.is_varbinary() {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }
         let assignment = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error)
@@ -575,31 +518,31 @@ impl<'a> Lowering<'a> {
 
 fn arithmetic(
     op: ::types::postgres::routines::Arithmetic,
-    ty: ::types::postgres::Builtin,
+    ty: Oid,
 ) -> Result<BinaryOp, LoweringError> {
-    use ::types::postgres::{Builtin, routines::Arithmetic::*};
+    use ::types::postgres::routines::Arithmetic::*;
     use scalar::FloatingOperation;
     Ok(match ty {
-        Builtin::Int2 | Builtin::Int4 | Builtin::Int8 => match op {
+        Oid::INT2 | Oid::INT4 | Oid::INT8 => match op {
             Add => BinaryOp::AddSigned,
             Subtract => BinaryOp::SubSigned,
             Multiply => BinaryOp::MulSigned,
             Divide => BinaryOp::DivSigned(DivisionByZero::Error),
             Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
         },
-        Builtin::Float4 | Builtin::Float8 => BinaryOp::Floating(match op {
+        Oid::FLOAT4 | Oid::FLOAT8 => BinaryOp::Floating(match op {
             Add => FloatingOperation::Add,
             Subtract => FloatingOperation::Sub,
             Multiply => FloatingOperation::Mul,
             Divide => FloatingOperation::Div,
             Modulo => return Err(LoweringError::Unsupported),
         }, DivisionByZero::Error),
-        Builtin::Numeric => BinaryOp::Numeric(op),
+        Oid::NUMERIC => BinaryOp::Numeric(op),
         _ => return Err(LoweringError::Unsupported),
     })
 }
 
-// ABS and ROUND only implement exact arithmetic in the native evaluator.
+// ABS and ROUND use exact arithmetic for these expression forms.
 fn numeric_function_result(expression: &Expr) -> Result<LogicalType, LoweringError> {
     let result = resolved_type(expression)?;
     if result.is_integer() || result.decimal_parts().is_some() || result == LogicalType::NULL {
