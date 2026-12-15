@@ -731,7 +731,6 @@ int publish_ai_column_change(observer::ObInnerSQLConnection &conn, const AIColum
   } else if (OB_ISNULL(database)) {
     ret = OB_SCHEMA_ERROR;
   } else if (database->is_in_recyclebin()) {
-    // A recycled database is no longer an eligible target for writeback.
   } else if (OB_FAIL(configure_ai_session(conn, *database, *definition))) {
   } else if (OB_FAIL(prepare_ai_key_predicate(conn.get_session(), *table, *result.rowkey_, scratch, predicate))) {
   } else {
