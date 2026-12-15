@@ -1198,7 +1198,6 @@ name = "row-store"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
- "engine",
  "error",
  "row-data",
  "row-format",

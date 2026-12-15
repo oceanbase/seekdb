@@ -87,13 +87,13 @@ impl TableEdit {
 
 impl CatalogEdit<'_> {
     pub fn table(&self, name: TableName<'_>) -> Result<TableEdit, Error> {
-        self.lock_table(name, engine::ObjectLockMode::AccessExclusive)
+        self.lock_table(name, catalog_storage::ObjectLockMode::AccessExclusive)
     }
 
     pub fn lock_table(
         &self,
         name: TableName<'_>,
-        mode: engine::ObjectLockMode,
+        mode: catalog_storage::ObjectLockMode,
     ) -> Result<TableEdit, Error> {
         let before = self.lock_class(name, "r", mode)?;
         let table = self.writer().read.open(&before)?;
@@ -104,7 +104,7 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         expected: &str,
-        mode: engine::ObjectLockMode,
+        mode: catalog_storage::ObjectLockMode,
     ) -> Result<Class, Error> {
         let r = self.writer().read;
         let ns = self.lock_namespace(r, name.schema, false)?;
@@ -121,7 +121,7 @@ impl CatalogEdit<'_> {
             // Rebind after a lock wait if the deletion closure could change.
             let object = ObjectAddress::relation(before.oid);
             if current.class(name.table, ns.oid)?.as_ref() != Some(&before)
-                || (mode == engine::ObjectLockMode::AccessExclusive
+                || (mode == catalog_storage::ObjectLockMode::AccessExclusive
                     && r.incoming(object)? != current.incoming(object)?)
             {
                 return Err(Error::Transaction(error::transaction::Failure::StaleSchema));

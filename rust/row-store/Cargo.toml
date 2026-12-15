@@ -7,7 +7,6 @@ publish = false
 [dependencies]
 row-format = { workspace = true }
 error = { workspace = true }
-engine = { workspace = true }
 catalog-types = { workspace = true }
 row-data = { workspace = true }
 storage-row = { workspace = true }

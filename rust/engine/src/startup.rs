@@ -118,14 +118,14 @@ impl StorageEngine {
             }
             Err(error) => return Err(Error::wal(error)),
         };
-        match tablets.check_root(tablet_lifecycle::METADATA_TABLET) {
+        match tablets.check_root(crate::METADATA_TABLET) {
             Ok(_) => {}
             Err(crate::tablet::Error::UnregisteredTablet(_))
                 if allow_create
                     && stream.recovery_bounds().map_err(Error::wal)?.durable_end_lsn == 0
                     && tablets.is_empty().map_err(Error::Tablet)? =>
             {
-                tablets.register(tablet_lifecycle::METADATA_TABLET).map_err(Error::Tablet)?;
+                tablets.register(crate::METADATA_TABLET).map_err(Error::Tablet)?;
             }
             Err(error) => return Err(Error::Tablet(error)),
         }

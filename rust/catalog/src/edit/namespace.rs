@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use engine::ObjectLockMode;
+use catalog_storage::ObjectLockMode;
 
 impl CatalogEdit<'_> {
     pub(super) fn lock_namespace(
@@ -31,8 +31,8 @@ impl CatalogEdit<'_> {
             }
             return Ok(ns);
         }
-        let object = engine::LockObject {
-            kind: engine::ObjectLockKind::Namespace,
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Namespace,
             id: r.db.lock_key(ns.oid)?,
         };
         let mode = if exclusive {

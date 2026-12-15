@@ -15,8 +15,8 @@
 use crate::storage::Records;
 use sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
-use catalog_storage::Bootstrap;
-use engine::{ScanRange, METADATA_TABLET};
+use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
+use storage_row::ScanRange;
 #[cfg(test)]
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
@@ -108,11 +108,11 @@ impl ClusterCatalog {
                 rolsuper: 1,
                 rolcanlogin: 1,
             })?;
-            engine::catalog_step("shared");
+            storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
-            engine::catalog_step("local");
+            storage_row::catalog_step("local");
             marker.change(tx, MARKER, None, Some(FORMAT))?;
-            engine::catalog_step("marker");
+            storage_row::catalog_step("marker");
             Ok(())
         })
     }
@@ -193,11 +193,11 @@ impl ClusterCatalog {
             snapshot: &snapshot,
         }
         .range(
-            &[engine::LAYOUT_PREFIX],
+            &[LAYOUT_PREFIX],
             None,
             |key, _| -> Result<TabletId> {
                 let suffix = key
-                    .strip_prefix(&[engine::LAYOUT_PREFIX])
+                    .strip_prefix(&[LAYOUT_PREFIX])
                     .ok_or(Error::InvalidCatalog)?;
                 Ok(TabletId(u64::from_be_bytes(
                     suffix.try_into().map_err(|_| Error::InvalidCatalog)?,

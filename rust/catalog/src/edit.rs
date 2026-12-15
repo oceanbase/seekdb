@@ -24,7 +24,7 @@ use super::{
 };
 use catalog_types::change::NotNullName;
 use catalog_storage::{Edit, View};
-use engine::TabletId;
+use storage_row::TabletId;
 
 mod attributes;
 mod create;

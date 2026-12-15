@@ -161,10 +161,8 @@ impl Default for TableLayout {
     }
 }
 
-pub const LAYOUT_PREFIX: u8 = 3;
-
 pub(crate) fn layout_key(tablet: TabletId) -> [u8; 9] {
-    let mut key = [LAYOUT_PREFIX; 9];
+    let mut key = [catalog_storage::LAYOUT_PREFIX; 9];
     key[1..].copy_from_slice(&tablet.0.to_be_bytes());
     key
 }

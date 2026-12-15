@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use catalog_storage::{Edit, View};
-use engine::{Mutation, ScanRange, TabletId};
+use storage_row::{Mutation, ScanRange, TabletId};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 /// Reads and writes for a resolved primary or secondary key space.

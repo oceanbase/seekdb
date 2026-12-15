@@ -31,7 +31,7 @@ A bare `member("B")` grants no other crate access to B.
 For example, these two declarations keep general KV access out of Catalog and RowStore.
 
 ```rust
-member("engine").used_by(&["sql", "catalog", "row_store", "kv"])
+member("engine").used_by(&["sql", "kv"])
     .layers(&[
         &["storage", "transaction"],
         &["wal"],
@@ -53,11 +53,10 @@ be allowed to use B. A caller that wants to expose the type needs its own
 permission. Adding a caller can invalidate an existing public API even before
 the new caller adds a Cargo dependency.
 
-For example, SQL can expose a KV handle because Server can use KV. Adding
-Engine to the public list for `kv_api` alone would fail the caller check.
-Catalog and RowStore can use Engine and have no permission to use KV. Engine
-accepts a `tablet_metadata::Store` instead. The adapter uses the same backend
-and restricts reads, scans and writes to tablet metadata key families.
+Catalog uses `catalog_storage::View` and `catalog_storage::Edit` to read and
+write system tables in a transaction supplied by SQL. Engine implements
+these interfaces. RowStore works through the interfaces in `storage_row`.
+Neither needs Engine or KV as a production dependency.
 
 Two further rules apply to workspace dependencies. Universally available
 crates can depend only on other universally available crates. A crate that
@@ -95,7 +94,7 @@ to run them serially.
 
 Permission to depend on a crate does not grant permission to expose its types.
 For example, SQL can call DDL but cannot return `ddl::Ddl`. Catalog can expose
-`engine::TabletId` because `storage_row` defines it and grants that permission.
+`storage_row::TabletId` because `storage_row` defines it and grants that permission.
 This applies to arguments, return values, public fields, re-exports and trait
 implementations. Keep implementations private and share only the data and
 operations that consumers need.

@@ -162,7 +162,7 @@ impl<W: StatementWrite> RowWriter<W> {
                 &values
             };
             self.insert(dest, projected)?;
-            engine::catalog_step("rewrite");
+            storage_row::catalog_step("rewrite");
         }
         Ok(())
     }

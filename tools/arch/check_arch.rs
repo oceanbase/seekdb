@@ -44,7 +44,7 @@ const CRATES: &[Crate] = &[
     member("catalog").used_by(&["sql", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
-    member("engine").used_by(&["sql", "catalog", "row_store", "kv"])
+    member("engine").used_by(&["sql", "kv"])
         .layers(&[
             &["storage", "transaction"],
             &["wal"],
@@ -56,7 +56,7 @@ const CRATES: &[Crate] = &[
         .used_by(&["sql", "ddl", "storage", "transaction", "kv"])
         .used_and_exposed_by(&["catalog", "catalog_storage", "engine", "row_format", "row_store"]),
     member("tablet_metadata")
-        .used_by(&["server", "sql", "kv", "local", "catalog", "row_store"])
+        .used_by(&["server", "sql", "kv", "local"])
         .used_and_exposed_by(&["engine", "kv_api"]),
     member("kv_api")
         .used_by(&["server", "engine"])

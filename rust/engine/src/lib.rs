@@ -15,10 +15,7 @@
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-#[inline]
-pub fn catalog_step(label: &'static str) {
-    transaction::catalog_step(label);
-}
+use storage_row::catalog_step;
 
 mod access;
 mod catalog;
@@ -45,10 +42,11 @@ mod startup;
 pub use tablet::{
     BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, ManifestError,
     SstableError,
-    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
+    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, MAX_ROW_BYTES,
 };
 use tablet::TabletStore;
-pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
+pub use catalog_storage::METADATA_TABLET;
+pub use tablet_lifecycle::StagedTablet;
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::{StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;

@@ -21,8 +21,7 @@ use transaction::{
 
 use crate::{Error, Mutation, Statement, StorageEngine, Transaction, TransactionError};
 
-/// Fixed root for application metadata, provisioned before WAL recovery.
-pub const METADATA_TABLET: TabletId = TabletId(1);
+use catalog_storage::METADATA_TABLET;
 
 /// A new tablet is private to its creating transaction until commit.
 /// Only creation can issue this handle, so a caller cannot assume an existing

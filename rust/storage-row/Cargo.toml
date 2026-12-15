@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 error = { workspace = true }
+
+[features]
+catalog-test = []

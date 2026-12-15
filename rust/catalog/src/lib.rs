@@ -14,7 +14,7 @@
 
 use catalog_types::native_table::VersionedColumns;
 use catalog_storage::{Edit, View};
-use engine::TabletId;
+use storage_row::TabletId;
 use std::num::NonZeroU64;
 
 mod bootstrap;
@@ -156,8 +156,8 @@ impl Table {
     fn next_revision(&self) -> Result<NonZeroU64> {
         self.revision.checked_add(1).ok_or(Error::InvalidCatalog)
     }
-    pub fn write_target(&self) -> engine::WriteTarget {
-        engine::WriteTarget {
+    pub fn write_target(&self) -> storage_row::WriteTarget {
+        storage_row::WriteTarget {
             tablet: self.tablet,
             schema_version: Some(self.revision),
         }
@@ -240,11 +240,11 @@ impl<'a> DatabaseCatalog<'a> {
         &self,
         tx: &dyn Edit,
         oid: Oid,
-        mode: engine::ObjectLockMode,
+        mode: catalog_storage::ObjectLockMode,
         nowait: bool,
     ) -> Result<()> {
-        let object = engine::LockObject {
-            kind: engine::ObjectLockKind::Table,
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Table,
             id: self.db.relation_lock(oid)?,
         };
         Ok(tx.lock(object, mode, nowait)?)

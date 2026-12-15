@@ -14,7 +14,7 @@
 
 use crate::{records::*, Error, Oid, Result};
 use catalog_storage::{Edit, View};
-use engine::TabletId;
+use storage_row::TabletId;
 use row_store::key;
 use std::num::NonZeroU64;
 

@@ -14,6 +14,8 @@
 
 //! Borrowed access and transformations for rows ordered by physical column ID.
 mod encode;
+mod fault;
+pub use fault::catalog_step;
 mod layout;
 mod mutation;
 mod version;
