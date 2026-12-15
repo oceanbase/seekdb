@@ -52,7 +52,6 @@ pub enum CastSyntax {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StringCastKind {
     Char,
-    Binary,
     BinaryOperator,
 }
 

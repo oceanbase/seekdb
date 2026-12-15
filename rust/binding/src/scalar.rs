@@ -1630,7 +1630,7 @@ fn json_returning_target(syntax: &Node) -> Option<(CastSyntax, &[u8])> {
         | CastSyntax::Float { .. }
         | CastSyntax::Double => {}
         CastSyntax::String {
-            kind: StringCastKind::Char | StringCastKind::Binary,
+            kind: StringCastKind::Char,
             ..
         } => {}
         _ => return None,

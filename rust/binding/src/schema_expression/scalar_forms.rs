@@ -64,7 +64,6 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 };
                 match kind {
                     StringCastKind::Char => Op::CastChar,
-                    StringCastKind::Binary => return Some(Err(Error::InvalidExpression)),
                     StringCastKind::BinaryOperator => Op::CastVarBinary,
                 }
             }

@@ -191,6 +191,7 @@ mod tests {
     #[test]
     fn stored_declarations_use_flat_oid_fields_and_validate_before_use() {
         for (declaration, json) in [
+            (LogicalType::NULL, r#"{"oid":0,"typmod":-1,"collation":0}"#),
             (LogicalType::I64, r#"{"oid":20,"typmod":-1,"collation":0}"#),
             (
                 LogicalType::numeric(9, 2).unwrap(),
@@ -216,7 +217,13 @@ mod tests {
             );
         }
         for bad in [
+            r#"{"oid":0,"typmod":-1,"collation":100}"#,
             r#"{"oid":20,"typmod":24,"collation":0}"#,
+            // A bounded VARCHAR has one canonical representation.
+            r#"{"oid":1043,"typmod":-1,"collation":100,"width":20}"#,
+            r#"{"oid":17,"typmod":-1,"collation":0,"width":8,"lob_size":"Tiny"}"#,
+            r#"{"oid":13070,"typmod":-1,"collation":0,"members":[],"opaque":true}"#,
+            r#"{"oid":20,"typmod":-1,"collation":0,"native":1}"#,
             r#"{"oid":1043,"typmod":24,"collation":65536}"#,
             r#"{"oid":65556,"typmod":-1,"collation":0}"#,
             r#"{"oid":20,"typmod":-1,"collation":0,"opaque":true}"#,
