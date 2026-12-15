@@ -1,0 +1,62 @@
+show parameters like '%timeout%';
+show parameters where svr_type='observer' and 1 = 1;
+alter system set memory_budget='0M';
+alter system set memory_budget='900M';
+ERROR HY000: Invalid config
+alter system set memory_limit='0M';
+ERROR 42000: System config unknown
+alter system set memory_budget='1G';
+alter system set enable_record_trace_log=false;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='enable_record_trace_log';
+name	value	data_type
+enable_record_trace_log	False	BOOL
+alter system set max_syslog_file_count=300;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='max_syslog_file_count';
+name	value	data_type
+max_syslog_file_count	300	INT
+alter system set _enable_defensive_check=0;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_defensive_check';
+name	value	data_type
+_enable_defensive_check	0	INT
+alter system set _enable_newsort=false;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_newsort';
+name	value	data_type
+_enable_newsort	False	BOOL
+alter system set micro_block_merge_verify_level=0;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='micro_block_merge_verify_level';
+name	value	data_type
+micro_block_merge_verify_level	0	INT
+alter system set _lcl_op_interval='0ms';
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_lcl_op_interval';
+name	value	data_type
+_lcl_op_interval	0ms	TIME
+select name,data_type,value='True' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='enable_perf_event';
+name	data_type	value_preserved
+enable_perf_event	BOOL	1
+select name,data_type,value='500' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='max_string_print_length';
+name	data_type	value_preserved
+max_string_print_length	INT	1
+select name,data_type,value='dynamic' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='default_row_format';
+name	data_type	value_preserved
+default_row_format	STRING	1
+select name,data_type,value='2G' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='log_disk_size';
+name	data_type	value_preserved
+log_disk_size	CAPACITY	1
+select name,data_type,value='2s' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='rpc_timeout';
+name	data_type	value_preserved
+rpc_timeout	TIME	1
+select name,data_type,value='50' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='open_cursors';
+name	data_type	value_preserved
+open_cursors	INT	1
+select name,data_type,value='10' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='cpu_quota_concurrency';
+name	data_type	value_preserved
+cpu_quota_concurrency	DOUBLE	1
+select name,data_type,value='128M' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='range_optimizer_max_mem_size';
+name	data_type	value_preserved
+range_optimizer_max_mem_size	CAPACITY	1
+select name,data_type,value='10s' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='merger_check_interval';
+name	data_type	value_preserved
+merger_check_interval	TIME	1
+select name,data_type,value='02:00' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='major_freeze_duty_time';
+name	data_type	value_preserved
+major_freeze_duty_time	MOMENT	1

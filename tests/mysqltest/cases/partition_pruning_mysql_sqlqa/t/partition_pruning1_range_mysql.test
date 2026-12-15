@@ -1,0 +1,1859 @@
+--disable_query_log
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+let $ci_restore_explicit_defaults_for_timestamp = query_get_value(select @@session.explicit_defaults_for_timestamp as value, value, 1);
+--enable_query_log
+# owner: sean.yyj
+# owner group: sql-sql4
+# description: mysql分区裁剪-range分区
+# tags: ddl,dml,delete,group_by,order_by, optimizer
+# author: whh01047778
+
+
+purge recyclebin;
+let $char_charset = 'utf8';
+--disable_warnings
+drop database if exists whhtest;
+--enable_warnings
+create database whhtest;
+use whhtest;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+set @@session.explicit_defaults_for_timestamp=off;
+--result_format 4
+
+
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo ------------------------- 分区裁剪-分区类型-一级分区-range分区 --------------------------------------------------
+--echo ### 用例：range分区，数值数据类型，数学函数，分区裁剪sql语句，查询条件/一级分区场合，分区裁剪失效场景
+--echo ### 标签：partition_type-1-1，partition_key_type-1，partition_fn-2-1，partition_pruning_dml，partition_where-1，partition_pruning_invalid
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo # 公共表
+--disable_warnings
+drop table if exists t_testdata;
+--enable_warnings
+create table t_testdata (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real);
+
+insert into t_testdata values(1,true,true,4,5,6,7,8,9.0,10,11.100,12,13.123,14.456,15);
+
+--echo ######################## range分区 - abs(tinyint) ########################
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (abs(n0))
+(partition p0 values less than (1),
+ partition p1 values less than (2),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n0,n1,n2 from t_part_range where n0 = -10 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (12,2,3) order by n0;
+explain select n0,n1,n2 from t_part_range where n3 = -10 and n0 = n3;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20;
+explain select n0,n1,n2 from t_part_range where n0 = -10 group by n0 having n0 < 10;
+--echo # issue:39111439 bug10: 创建分区表达式是(abs(tinyint))的range分区表，范围查询时，mysql分区裁剪成功，ob分区裁剪失败
+explain select n0,n1,n2 from t_part_range where n0 > -10 and n0 < 10;
+explain select n0,n1,n2 from t_part_range where (n0 between 1 and 9) or (n0 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n3 = 20 and n0 = n3;
+explain update t_part_range set n1 = 1 where n0 = -2 or n0 = -8 or n0 = 9;
+explain update t_part_range set n1 = 1 where n0 in (-12,12,15);
+explain update t_part_range set n1 = 1 where abs(n0) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n0 >= 20;
+explain delete from t_part_range where n0 between 10 and 19;
+explain delete from t_part_range where n0+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 19);
+
+
+--echo ######################## range分区 - abs(smallint) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (abs(n3))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n3,n1,n2 from t_part_range where n3 = -10 limit 5;
+explain select n3,n1,n2 from t_part_range where n3 in (12,2,3) order by n3;
+explain select n0,n1,n2 from t_part_range where n0 = -10 and n3 = n0;
+explain select n3,n1,n2 from t_part_range group by n3 having n3=20;
+explain select n3,n1,n2 from t_part_range where n3 = -10 group by n3 having n3 < 10;
+--echo # issue:39111439 bug10: 创建分区表达式是(abs(tinyint))的range分区表，范围查询时，mysql分区裁剪成功，ob分区裁剪失败
+explain select n3,n1,n2 from t_part_range where n3 > -10 and n3 < 10;
+explain select n3,n1,n2 from t_part_range where n3 between 1 and 9;
+explain select n3,n1,n2 from t_part_range where (n3 between 1 and 9) or (n3 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n3 = -2 or n3 = -8 or n3 = 9;
+explain update t_part_range set n1 = 1 where n3 in (-12,12,15);
+explain update t_part_range set n1 = 1 where abs(n3) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n3 >= 20;
+explain delete from t_part_range where n3 between 10 and 19;
+explain delete from t_part_range where n3+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n3) values (NULL);
+explain insert into t_part_range(n3) values (52);
+explain insert into t_testdata(n3) select n3 from t_part_range where n3 = 0;
+explain insert into t_part_range(n3) select n3 from t_testdata where n3 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n3 > t2.n3 and t2.n3 = 19);
+
+
+--echo ######################## range分区 - ceiling(mediumint) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (ceiling(n4))
+(partition p0 values less than (10),
+ partition p1 values less than (30),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+--echo # issue:39137504 bug11: 创建分区表达式是(ceiling(tinyint)参数是整型的range分区表，等值查询时，数值是小数时，mysql分区裁剪成功，ob分区裁剪总是p0.
+explain select n9,n1,n2 from t_part_range where n4 = 10 limit 5;
+explain select n9,n1,n2 from t_part_range where n4 = 10.5 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 = 10 and n4 = n0;
+explain select n4,n1,n2 from t_part_range where n4 in (12,50) order by n4;
+explain select n4,n1,n2 from t_part_range group by n4 having n4 = 50;
+explain select n4,n1,n2 from t_part_range where n4 = -9 group by n4 having n4 < 10;
+--echo # issue:39138189 bug12: 创建分区表达式是(floor(tinyint)参数是整型的range分区表，范围查询时，mysql分区裁剪成功，ob分区裁剪失效。
+explain select n4,n1,n2 from t_part_range where n4 > 10 and n4 < 25;
+explain select n4,n1,n2 from t_part_range where n4 between 10 and 29;
+explain select n4,n1,n2 from t_part_range where (n4 between 1 and 9) or (n4 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n4 = -10 or n4 = -8 or n4 = 9;
+explain update t_part_range set n1 = 1 where n4 in (-12,12,15);
+explain update t_part_range set n1 = 1 where ceiling(n4) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n4 >= 30;
+explain delete from t_part_range where n4 between 49 and 60;
+explain delete from t_part_range where n4+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n4) values (NULL);
+explain insert into t_part_range(n4) values (19);
+explain insert into t_testdata(n4) select n4 from t_part_range where n4 = 10;
+explain insert into t_part_range(n4) select n4 from t_testdata where n4 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n4 > (select t2.n4 from t_part_range t2 where t1.n4 > t2.n4 and t2.n4 = 20);
+
+
+--echo ######################## range分区 - ceiling(decimal) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (CEILING(n8))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n8,n1,n2 from t_part_range where n8 = 19.4;
+explain select n8,n1,n2 from t_part_range where n8 = 19.5 limit 5;
+explain select n8,n1,n2 from t_part_range where n9 = 20 and n8 = n9;
+explain select n8,n1,n2 from t_part_range where n8 in (12.1,2.5,3.6) order by n8;
+explain select n8,n1,n2 from t_part_range group by n8 having n8 = 19.9;
+explain select n8,n1,n2 from t_part_range where n8 = -9.8 group by n8 having n8 < 10;
+--echo # Guarded predicate result 1
+select count(*) as guarded_rows_1 from (select n8,n1,n2 from t_part_range where n8 = -9.8 group by n8 having n8 < 10) guarded_result;
+select count(*) as reference_rows_1 from (select /*+ NO_REWRITE */ n8,n1,n2 from t_part_range where n8 = -9.8 group by n8 having n8 < 10) guarded_result;
+
+explain select n8,n1,n2 from t_part_range where n8 > 10.5 and n8 < 20;
+explain select n8,n1,n2 from t_part_range where n8 between 1.0 and 9.0;
+explain select n8,n1,n2 from t_part_range where (n8 between 1.1 and 8.5) or (n8 between 1.2 and 8.9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n8 = -12.2 or n8 = 18.1 or n8 = 9.3;
+explain update t_part_range set n1 = 1 where n8 in (-12,12,15);
+explain update t_part_range set n1 = 1 where abs(n8) = 15.556;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n8 >= 20;
+explain delete from t_part_range where n8 between 10 and 19;
+explain delete from t_part_range where n8+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n8) values (NULL);
+explain insert into t_part_range(n8) values (19.4);
+explain insert into t_part_range(n8) values (19.5);
+explain insert into t_testdata(n8) select n8 from t_part_range where n8 = 20.45;
+explain insert into t_part_range(n8) select n8 from t_testdata where n8 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n8 > t2.n8 and t2.n8 = 55);
+
+
+--echo ######################## range分区 - ceiling(dec) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (ceiling(n9))
+(partition p0 values less than (10),
+ partition p1 values less than (50),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n9,n1,n2 from t_part_range where n9 = -10.2 limit 5;
+explain select n8,n1,n2 from t_part_range where n8 = 20 and n9 = n8;
+explain select n9,n1,n2 from t_part_range where n9 in (12.5,50.1) order by n9;
+explain select n9,n1,n2 from t_part_range group by n9 having n9 = 50.1;
+explain select n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10;
+--echo # Guarded predicate result 2
+select count(*) as guarded_rows_2 from (select n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10) guarded_result;
+select count(*) as reference_rows_2 from (select /*+ NO_REWRITE */ n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10) guarded_result;
+
+explain select n9,n1,n2 from t_part_range where n9 > 10.1 and n9 < 15.2;
+explain select n9,n1,n2 from t_part_range where n9 between 10 and 29;
+explain select n9,n1,n2 from t_part_range where (n9 between 1 and 9) or (n9 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n9 = -10.2 or n9 = -8 or n9 = 9;
+explain update t_part_range set n1 = 1 where n9 in (-12,12,15);
+explain update t_part_range set n1 = 1 where ceiling(n9) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n9 >= 49.1;
+explain delete from t_part_range where n9 between 49.1 and 60.0;
+explain delete from t_part_range where n9+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n9) values (NULL);
+explain insert into t_part_range(n9) values (49.5);
+explain insert into t_testdata(n9) select n9 from t_part_range where n9 = 0;
+explain insert into t_part_range(n9) select n9 from t_testdata where n9 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n9 > (select t2.n9 from t_part_range t2 where t1.n9 > t2.n9 and t2.n9 = 20.0);
+
+
+--echo ######################## range分区 - floor(mediumint) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (floor(n4))
+(partition p0 values less than (10),
+ partition p1 values less than (30),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+--echo # issue:39137504 bug11: 创建分区表达式是(floor(tinyint)参数是整型的range分区表，等值查询时，数值是小数时，mysql分区裁剪成功，ob分区裁剪总是p0.
+explain select n9,n1,n2 from t_part_range where n4 = 10 limit 5;
+explain select n9,n1,n2 from t_part_range where n4 = 10.5 limit 5;
+explain select n8,n1,n2 from t_part_range where n3 = 20 and n4 = n3;
+explain select n4,n1,n2 from t_part_range where n4 in (12,50) order by n4;
+explain select n4,n1,n2 from t_part_range group by n4 having n4 = 50;
+explain select n4,n1,n2 from t_part_range where n4 = -9 group by n4 having n4 < 10;
+--echo # issue:39138189 bug12: 创建分区表达式是(floor(tinyint)参数是整型的range分区表，范围查询时，mysql分区裁剪成功，ob分区裁剪失效。
+explain select n4,n1,n2 from t_part_range where n4 > -10 and n4 < 10;
+explain select n4,n1,n2 from t_part_range where n4 between 10 and 29;
+explain select n4,n1,n2 from t_part_range where (n4 between 1 and 9) or (n4 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n4 = -10 or n4 = -8 or n4 = 9;
+explain update t_part_range set n1 = 1 where n4 in (-12,12,15);
+explain update t_part_range set n1 = 1 where floor(n4) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n4 >= 30;
+explain delete from t_part_range where n4 between 49 and 60;
+explain delete from t_part_range where n4+n2 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n4) values (NULL);
+explain insert into t_part_range(n4) values (19);
+explain insert into t_testdata(n4) select n4 from t_part_range where n4 = 10;
+explain insert into t_part_range(n4) select n4 from t_testdata where n4 in (-12,12,15);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n4 > (select t2.n4 from t_part_range t2 where t1.n4 > t2.n4 and t2.n4 = 20);
+
+
+--echo ######################## range分区 - mod(tinyint,smallint) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (mod(n0,n3))
+(partition p0 values less than (2),
+ partition p1 values less than (3),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n0,n1,n2 from t_part_range where n0 = 10 and n3 = 3 limit 5;
+explain select n8,n1,n2 from t_part_range where n3 = 20 and n0 = n3;
+explain select n8,n1,n2 from t_part_range where n0 = 20 and n3 = n0;
+--echo # bug16: 创建Rang/hash/list/key分区表，查询条件是等值传递，并且有算数运算，mysql进行分区裁剪，ob没有进行分区裁剪。
+explain select n8,n1,n2 from t_part_range where n3 = 5 and n0 = n3 + 8;
+explain select n0,n1,n2 from t_part_range where n0 in (10,11) and n3 in (2,3) order by n11;
+explain select n0,n1,n2 from t_part_range group by n0,n3 having n0 = 22 and n3 = 6;
+explain select n0,n1,n2 from t_part_range where n0 >= 10 and n0 <= 11 and n3 >= 2 and n3 <= 3;
+explain select n0,n1,n2 from t_part_range where n0 between 1 and 9 and n3 between 2 and 3;
+explain select n0,n1,n2 from t_part_range where mod(n0,n3) = 3;
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where (n0 = 10 and n3 = 3) or (n0 = 13 and n3 = 3);
+explain update t_part_range set n1 = 1 where n0 in (-12,13,17) and n3 in (2,3);
+explain update t_part_range set n1 = 1 where mod(n0,n3) = 2;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n0 <= 11 and n3 <= 3;
+explain delete from t_part_range where n0 between 7 and 9 and n3 between 2 and 3;
+explain delete from t_part_range where n0 + n3 = 8;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n0,n3) values (NULL,3);
+explain insert into t_part_range(n0,n3) values (3,NULL);
+explain insert into t_part_range(n0,n3) values (13,5);
+explain insert into t_testdata(n0,n3) select n0,n3 from t_part_range where n0 = 13 and n3 = 5;
+explain insert into t_part_range(n0,n3) select n0,n3 from t_testdata where n0 in (10,11) and n3 in (2,3);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n11 > (select t2.n11 from t_part_range t2 where t1.n11 > t2.n11 and t2.n0 = 17 and t2.n3 = 5);
+
+
+--echo ######################## range分区 - mod(bigint,int) ########################
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (mod(n7,n5))
+(partition p0 values less than (2),
+ partition p1 values less than (3),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n7,n1,n2 from t_part_range where n7 = 17 and n5 = 3 limit 5;
+explain select n8,n1,n2 from t_part_range where n7 = 20 and n5 = n7;
+explain select n8,n1,n2 from t_part_range where n5 = 20 and n7 = n5;
+explain select n7,n1,n2 from t_part_range where n7 in (17,19) and n5 in (2,3) order by n11;
+explain select n7,n1,n2 from t_part_range group by n7,n5 having n7 = 22 and n5 = 6;
+explain select n7,n1,n2 from t_part_range where n7 >= 10 and n7 <= 11 and n5 >= 2 and n5 <= 3;
+explain select n7,n1,n2 from t_part_range where n7 between 1 and 9 and n5 between 2 and 3;
+explain select n7,n1,n2 from t_part_range where mod(n7,n5) = 5;
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where (n7 = 11 and n5 = 3) or (n7 = 13 and n5 = 3);
+explain update t_part_range set n1 = 1 where n7 in (-12,13,17) and n5 in (2,3);
+explain update t_part_range set n1 = 1 where mod(n7,n5) = 2;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n7 <= 11 and n5 <= 3;
+explain delete from t_part_range where n7 between 7 and 9 and n5 between 2 and 3;
+explain delete from t_part_range where n7 + 1 = 8 and n5 = 3;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n7,n5) values (NULL,3);
+explain insert into t_part_range(n7,n5) values (3,NULL);
+explain insert into t_part_range(n7,n5) values (3,0);
+explain insert into t_part_range(n7,n5) values (19,5);
+explain insert into t_testdata(n7,n5) select n7,n5 from t_part_range where n7 = 13 and n5 = 5;
+explain insert into t_part_range(n7,n5) select n7,n5 from t_testdata where n7 in (10,11) and n5 in (2,3);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where n11 > (select t2.n11 from t_part_range t2 where t1.n11 > t2.n11 and t2.n7 = 17 and t2.n5 = 5);
+
+
+--echo ****** 标签partition_pruning_invalid（分区裁剪失效场景）
+--echo # 查询条件不包含分区键
+explain select n0,n1,n2 from t_part_range where n3 = 3;
+
+--echo # 查询条件包含部分分区键
+explain select n0,n1,n2 from t_part_range where n7 = 7;
+explain select n0,n1,n2 from t_part_range where n5 = 5;
+
+--echo # 没有查询条件
+explain select n0,n1,n2 from t_part_range limit 2;
+explain select n0,n1,n2 from t_part_range order by n7,n5;
+
+--echo # 查询范围大于分区数
+explain select n0,n1,n2 from t_part_range where n7 > 1 and n5 > 1;
+
+--echo # 查询条件(如 not in/!= )
+explain delete from t_part_range where n7 != 9 and n5 != 4;
+explain delete from t_part_range where n7 not in (19,29) and n5 not in (3,13);
+
+--echo # range分区，如果分区表达式是一个函数并且查询条件是一个范围
+explain select n0,n1,n2 from t_part_range where (n7 >= 7 and n7 <= 11) and (n5 >= 3 and n5 <= 4);
+
+--echo # 分区表达式 fn(col)形式 ,查询条件也是 fn(col) 形式指定范围
+explain select n0,n1,n2 from t_part_range where mod(n7,n5) < 0;
+
+
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo ------------------------- 分区裁剪-分区类型-一级分区-range分区 --------------------------------------------------
+--echo ### 用例：range分区，日期数据类型，日期时间函数，分区裁剪sql语句，查询条件/一级分区场合，分区裁剪失效场景
+--echo ### 标签：partition_type-1-1，partition_key_type-2，partition_fn-2-2，partition_pruning_dml，partition_where-1，partition_pruning_invalid
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo # 公共表
+drop table t_testdata;
+create table t_testdata (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp);
+
+insert into t_testdata values('2021-12-01','12:00:00.1000','2021','2021-12-01 12:00:00.1000','2021-12-01 12:00:00.1000');
+
+--echo ######################## range分区 - datediff(date,date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 date, c3 time, c4 year, c5 datetime, c6 timestamp) partition by range (datediff(c1,c2))
+(partition p0 values less than (0),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = c1;
+explain select c1,c2 from t_part_range where c5 = '2021-02-01' and c1 = c5 and c2 = c5;
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-03-01' limit 5;
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31';
+--echo # Guarded predicate result 3
+select count(*) as guarded_rows_3 from (select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31') guarded_result;
+select count(*) as reference_rows_3 from (select /*+ NO_REWRITE */ c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31') guarded_result;
+
+explain select c1,c2 from t_part_range where c1 in ('2021-01-10','2021-01-15') and c2 in ('2021-01-10','2021-01-11');
+
+--echo # 查询条件- fn(col) 简单形式等值比较的查询条件 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range where datediff(c1,c2) = -1;
+explain select c1,c2 from t_part_range where datediff(c1,c2) =19 order by c1;
+explain select c1,c2 from t_part_range where (c1 between '2021-02-10'and '2021-02-15') and (c2 between '2021-02-08'and '2021-02-10');
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') and (c2 >= '2021-02-12' and c2 <= '2021-02-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c1 = '2021-12-29' where c1 = '2021-02-01' and c2 = '2021-03-01';
+explain update t_part_range set c1 = '2021-12-29' where c1 in ('2021-01-10','2021-01-15') and c2 in ('2021-01-10','2021-01-11');
+explain update t_part_range set c1 = '2021-12-29' where (c1 between '2021-02-10'and '2021-02-15') and (c2 between '2021-02-08'and '2021-02-10');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where datediff(c1,c2) =29;
+explain delete from t_part_range where (c1 between '2021-02-10'and '2021-02-15') and (c2 between '2021-02-08'and '2021-02-10');
+explain delete from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') and (c2 >= '2021-02-12' and c2 <= '2021-02-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1,c2) values (NULL,NULL);
+explain insert into t_part_range(c1,c2) values ('2021-02-01',NULL);
+explain insert into t_part_range(c1,c2) values (NULL,'2021-03-01');
+explain insert into t_part_range(c1,c2) values ('2021-02-01','2021-01-01');
+explain insert into t_testdata(c1,c2) select c2,c3 from t_part_range where c1 = '2021-02-01' and c2 = '2021-03-01' limit 5;
+explain insert into t_part_range(c1,c2) select c1,'2021-02-01' from t_testdata where c1 = '2021-02-10';
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15' and t2.c2 = '2021-03-01');
+
+
+--echo ****** 标签partition_pruning_invalid（分区裁剪失效场景）
+--echo # 查询条件不包含分区键
+explain select c1,c2 from t_part_range where c3 = '2022-01-01';
+
+--echo # 查询条件包含部分分区键
+explain select c1,c2 from t_part_range where c1 = '2021-01-01';
+explain select c1,c2 from t_part_range where c2 = '2021-02-01';
+
+--echo # 没有查询条件
+explain select c1,c2 from t_part_range limit 2;
+explain select c1,c2 from t_part_range order by c1,c2;
+explain select c1,c2 from t_part_range group by c1,c2;
+
+--echo # 查询范围大于分区数
+explain select c1,c2 from t_part_range where c1 > '2021-01-01' and c2 > '2021-02-01';
+
+--echo # 查询条件(如 not in/!= )
+explain delete from t_part_range where c1 != '2021-02-01' and c2 != '2021-01-01';
+explain delete from t_part_range where c1 not in ('2021-01-10','2021-01-15') and c2 not in ('2021-01-10','2021-01-11');
+
+--echo # range分区，如果分区表达式是一个函数并且查询条件是一个范围
+explain select c1,c2 from t_part_range where (c1 > '2021-01-01' and c1 > '2021-02-01') and (c2 > '2021-01-01' and c2 > '2021-02-01');
+
+--echo # 分区表达式 fn(col)形式 ,查询条件也是 fn(col) 形式指定范围
+explain select c1,c2 from t_part_range where datediff(c1,c2) < 0;
+
+
+--echo ######################## range分区 - datediff(datetime,datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 date, c3 time, c4 year, c5 datetime, c6 datetime) partition by range (datediff(c5,c6))
+(partition p0 values less than (0),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c5 = '2021-02-01 12:00:00' and c6 = c5;
+explain select c1,c2 from t_part_range where c5 = '2021-02-01' and c6 = '2021-03-01';
+explain select c1,c2 from t_part_range where c5 in ('2021-01-10','2021-01-15') and c6 in ('2021-01-10','2021-01-11');
+explain select c1,c2 from t_part_range where datediff(c5,c6) = -1;
+explain select c1,c2 from t_part_range where (c5 between '2021-02-10'and '2021-02-15') and (c6 between '2021-02-08'and '2021-02-10');
+explain select c1,c2 from t_part_range where (c5 >= '2021-02-11' and c5 <= '2021-02-15') and (c6 >= '2021-02-12' and c6 <= '2021-02-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c1 = '2021-12-29' where c5 = '2021-02-12' and c6 = '2021-02-01';
+explain update t_part_range set c1 = '2021-12-29' where c5 in ('2021-01-10','2021-01-15') and c6 in ('2021-01-10','2021-01-11');
+explain update t_part_range set c1 = '2021-12-29' where datediff(c5,c6) =19;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where datediff(c5,c6) =29;
+explain delete from t_part_range where (c5 between '2021-02-10'and '2021-02-15') and (c6 between '2021-02-08'and '2021-02-10');
+explain delete from t_part_range where (c5 >= '2021-02-11' and c5 <= '2021-02-15') and (c6 >= '2021-02-12' and c6 <= '2021-02-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c5,c6) values (null,null);
+explain insert into t_part_range(c5,c6) values ('2021-02-01','2021-03-01');
+
+
+--echo ######################## range分区 - day(date) ########################
+--echo # issue: 38850540 bug1: 创建分区键是DAY(date/datetime)的Range分区表,mysql成功，ob(mysql)失败 ※mysql支持，ob(mysql)不支持该分区函数，报1064
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (day(c1))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+--echo # 查询条件-等值比较的查询条件(如 in/= )
+explain select c1,c2 from t_part_range where c1 = '2021-02-01';
+explain select c1,c2 from t_part_range where c1 in ('2021-01-10','2021-01-15');
+explain select c1,c2 from t_part_range where day(c1) = 10;
+explain select c1,c2 from t_part_range where c1 <= '2021-02-09';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-13' and c1 <= '2021-03-15');
+
+
+--echo ######################## range分区 - day(datetime) ########################
+--echo # issue: 38850540 bug1: 创建分区键是DAY(date/datetime)的Range分区表,mysql成功，ob(mysql)失败 ※mysql支持，ob(mysql)不支持该分区函数，报1064
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (day(c4))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-01';
+explain select c1,c2 from t_part_range where c4 in ('2021-01-10','2021-01-15');
+explain select c1,c2 from t_part_range where day(c1) = 10;
+explain select c1,c2 from t_part_range where c1 <= '2021-02-09';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-13' and c1 <= '2021-03-15');
+
+
+--echo ######################## range分区 - dayofmonth(date) ########################
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofmonth(c1))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-20' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' limit 2;
+explain select c1,c2 from t_part_range where c1 = '2021-02-20' group by c1 having c2 < '2022-02-20';
+explain select c1,c2 from t_part_range where c1 in ('2021-01-10','2021-01-19') order by c1;
+explain select c1,c2 from t_part_range where dayofmonth(c1) = 5;
+explain select c1,c2 from t_part_range group by c1 having c1 = '2022-01-15';
+explain select c1,c2 from t_part_range where c1 < '2021-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-01-19');
+explain update t_part_range set c1 = '2021-12-29' where dayofmonth(c1) =15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 < '2022-02-02';
+explain delete from t_part_range where c1 between '2021-02-10'and '2021-02-15';
+explain delete from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (NULL);
+explain insert into t_part_range(c1) values ('2022-02-01'),('2022-02-20');
+explain insert into t_part_range(c1) select c1 from t_testdata where c1 = '2021-02-10';
+explain insert into t_testdata(c1) select c1 from t_part_range where c1 = '2021-02-10';
+explain insert into t_part_range(c1) select '2021-02-10';
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15');
+
+
+--echo ######################## range分区 - dayofmonth(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofmonth(c4))
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2021-02-20' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00';
+explain select c1,c2 from t_part_range where c4 in ('2021-01-10 12:30:00','2021-01-19 12:30:00');
+explain select c1,c2 from t_part_range where dayofmonth(c4) = 5;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-02-15 12:30:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-02-15 12:30:00') or (c4 >= '2021-03-11 12:30:00' and c4 <= '2021-03-15 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-01-10 12:00:00','2021-01-19 12:00:00');
+explain update t_part_range set c1 = '2021-12-29' where dayofmonth(c4) =15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 < '2022-02-02 12:00:00';
+explain delete from t_part_range where c4 between '2021-02-10 12:00:00'and '2021-02-15 12:00:00';
+explain delete from t_part_range where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-02-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-03-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-02-01 12:00:00');
+explain insert into t_part_range(c4) values ('2022-02-12 12:00:00');
+
+
+--echo ######################## range分区 - dayofweek(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofweek(c1))
+(partition p0 values less than (3),
+ partition p1 values less than (6),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-20' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' order by c1 limit 3;
+explain select c1,c2 from t_part_range where c1 in ('2021-02-02','2021-01-05') group by c1;
+explain select c1,c2 from t_part_range where dayofweek(c1) = 5;
+explain select c1,c2 from t_part_range where c1 < '2021-02-10';
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-01-19');
+explain update t_part_range set c1 = '2021-12-29' where dayofweek(c1) =2;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where dayofweek(c1) = dayofweek('2022-02-03');
+explain delete from t_part_range where c1 < '2022-02-03';
+explain delete from t_part_range where c1 between '2021-02-10'and '2021-02-15';
+explain delete from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (NULL);
+explain insert into t_part_range(c1) values ('2022-02-01');
+explain insert into t_part_range(c1) values ('2022-02-12');
+explain insert into t_part_range(c1) select c1 from t_testdata where c1 = '2021-02-10';
+explain insert into t_testdata(c1) select c1 from t_part_range where c1 = '2021-02-10';
+
+
+--echo ######################## range分区 - dayofweek(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofweek(c4))
+(partition p0 values less than (3),
+ partition p1 values less than (6),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00';
+explain select c1,c2 from t_part_range where c1 = '2021-02-20' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 in ('2021-01-10 12:30:00','2021-01-11 12:30:00');
+explain select c1,c2 from t_part_range where dayofweek(c4) = 5;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-02-15 12:30:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-02-12 12:30:00');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-02-12 12:30:00') or (c4 >= '2021-03-11 12:30:00' and c4 <= '2021-03-12 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 < '2021-02-05 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 between '2021-02-10 12:00:00' and '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-02-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-03-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 = '2021-02-22 12:00:00';
+explain delete from t_part_range where c4 in ('2021-01-10 12:00:00','2021-01-12 12:00:00');
+explain delete from t_part_range where dayofweek(c4) =7;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-02-01 12:00:00');
+explain insert into t_part_range(c4) values ('2022-02-12 12:00:00');
+
+
+--echo ######################## range分区 - dayofyear(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofyear(c1))
+(partition p0 values less than (150),
+ partition p1 values less than (250),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2021-03-01';
+explain select c1,c2 from t_part_range where c4 = '2021-02-20' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('2021-05-30','2021-06-30');
+explain select c1,c2 from t_part_range where dayofyear(c1) = 100;
+explain select c1,c2 from t_part_range where c1 < '2021-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-03-15';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-03-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-09-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-02-19');
+explain update t_part_range set c1 = '2021-12-29' where dayofyear(c1) =200;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 <= '2022-01-01';
+explain delete from t_part_range where c1 between '2021-02-10'and '2021-03-15';
+explain delete from t_part_range where (c1 >= '2021-01-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (null);
+explain insert into t_part_range(c1) values ('2022-08-08');
+
+
+--echo ######################## range分区 - dayofyear(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (dayofyear(c4))
+(partition p0 values less than (100),
+ partition p1 values less than (200),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00';
+explain select c1,c2 from t_part_range where c1 = '2021-02-20' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:30:00','2021-11-11 12:30:00');
+explain select c1,c2 from t_part_range where dayofyear(c4) = 100;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-05-15 12:30:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00') or (c4 >= '2021-05-11 12:30:00' and c4 <= '2021-06-12 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-17 12:00:00','2021-05-18 12:00:00');
+explain update t_part_range set c1 = '2021-12-29' where dayofyear(c4) = 200;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 < '2022-01-02 12:00:00';
+explain delete from t_part_range where c4 between '2021-01-10 12:00:00'and '2021-02-10 12:00:00';
+explain delete from t_part_range where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-03-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-04-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-03-01 12:00:00');
+explain insert into t_part_range(c4) values ('2022-03-01 12:00:00');
+explain insert into t_part_range(c4) select c4 from t_testdata where c4 = '2021-07-22 12:00:00';
+explain insert into t_testdata(c4) select c4 from t_part_range where c4 = '2021-07-22 12:00:00';
+
+
+--echo ######################## range分区 - extract(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (extract(year from c1))
+(partition p0 values less than (1990),
+ partition p1 values less than (2000),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '1994-03-01';
+explain select c1,c2 from t_part_range where c4 = '2021-02-20' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('1990-05-30','2000-06-30');
+explain select c1,c2 from t_part_range where extract(year from c1) = 1994;
+explain select c1,c2 from t_part_range where c1 < '1990-02-10';
+explain select c1,c2 from t_part_range where c1 between '1991-02-10' and '2000-01-01';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-03-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '1999-09-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-02-19');
+explain update t_part_range set c1 = '2021-12-29' where extract(year from c1) = 2021;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 <= '2000-01-01';
+explain delete from t_part_range where c1 between '2021-02-10'and '2021-03-15';
+explain delete from t_part_range where (c1 >= '2021-01-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (NULL);
+explain insert into t_part_range(c1) values ('0000-00-00');
+explain insert into t_part_range(c1) values ('1995-03-03');
+explain insert into t_part_range(c1) values ('2022-08-08');
+
+
+--echo ######################## range分区 - extract(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (extract(day_minute from c4))
+(partition p0 values less than (10101),
+ partition p1 values less than (150101),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00';
+explain select c1,c2 from t_part_range where c1 = '2021-02-20' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:30:00','2021-11-11 12:30:00');
+explain select c1,c2 from t_part_range where extract(day_minute from c4) = 100101;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-05-15 12:30:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00') or (c4 >= '2021-05-11 12:30:00' and c4 <= '2021-06-12 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-30 12:00:00','2021-05-18 12:00:00');
+explain update t_part_range set c1 = '2021-12-29' where extract(day_minute from c4) = 200;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 < '2022-01-01 00:00:00';
+explain delete from t_part_range where c4 between '2021-01-10 12:00:00'and '2021-02-10 12:00:00';
+explain delete from t_part_range where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-03-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-04-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-01-01 00:00:00');
+explain insert into t_part_range(c4) values ('2022-06-01 12:00:00');
+
+
+--echo ######################## range分区 - hour(time) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (hour(c2))
+(partition p0 values less than (hour('12:00:00')),
+ partition p1 values less than (hour('23:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c2 = '12:00:00';
+explain select c1,c2 from t_part_range where c2 in ('12:00:00','15:00:00');
+explain select c1,c2 from t_part_range where hour(c2) = 10;
+explain select c1,c2 from t_part_range where c2 between '08:00:00' and '12:00:00';
+explain select c1,c2 from t_part_range where (c2 >= '08:00:00' and c2 < '12:00:00') or (c2 >= '23:00:00' and c2 <= '23:59:00');
+
+
+--echo ######################## range分区 - hour(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (hour(c4))
+(partition p0 values less than (hour('12:00:00')),
+ partition p1 values less than (hour('23:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-01-01 15:00:00';
+explain select c1,c2 from t_part_range where c4 in ('2021-01-01 22:00:00','2021-01-01 08:00:00');
+explain select c1,c2 from t_part_range where hour(c4) = 10;
+explain select c1,c2 from t_part_range where c4 between '2021-01-01 08:00:00' and '2021-01-01 12:00:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-01-01 08:00:00' and c4 < '2021-01-01 12:00:00') or (c4 >= '2021-01-01 23:00:00' and c4 <= '2021-01-01 23:59:00');
+
+
+--echo ######################## range分区 - microsecond(time) ########################
+drop table if exists t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (microsecond(c2))
+(partition p0 values less than (microsecond('12:00:00.10000')),
+ partition p1 values less than (microsecond('12:00:00.20000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c2 = '12:00:00.10000';
+explain select c1,c2 from t_part_range where c2 = '12:00:00.20000';
+explain select c1,c2 from t_part_range where c2 in ('12:00:00.10000','15:00:00.12000');
+explain select c1,c2 from t_part_range where microsecond(c2) = 10;
+explain select c1,c2 from t_part_range where c2 between '08:00:00.20000' and '12:00:00.30000';
+explain select c1,c2 from t_part_range where (c2 >= '08:00:00.200' and c2 < '12:00:00.900') or (c2 >= '23:00:00.10' and c2 <= '23:59:00.90');
+
+
+--echo ######################## range分区 - microsecond(datetime) ########################
+drop table if exists t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 datetime) partition by range (microsecond(c4))
+(partition p0 values less than (microsecond('2020-01-01 12:30:00.1000')),
+ partition p1 values less than (microsecond('2020-06-01 12:30:00.2000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00.1000';
+explain select c1,c2 from t_part_range where c5 = '2020-01-01 12:30:00.1000' and c4 = c5;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:30:30.200000','2021-11-11 12:30:50.223450');
+explain select c1,c2 from t_part_range where microsecond(c4) = 10000;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00.1000';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00.0000' and '2021-05-15 12:30:20.1000';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00.1000' and c4 <= '2021-04-12 12:30:30.10000');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00.1000' and c4 <= '2021-02-11 12:30:00.10000') or (c4 >= '2021-05-11 12:30:00.10000' and c4 <= '2021-06-12 12:30:00.15000');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00.0000';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-30 12:00:30.2000','2021-05-18 12:00:40.3000');
+explain update t_part_range set c1 = '2021-12-29' where microsecond(c4) = 100000;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 = '2021-07-22 12:00:00.000001';
+explain delete from t_part_range where c4 in ('2021-01-10 12:00:30.1000','2021-01-01 12:00:40.2000');
+explain delete from t_part_range where microsecond(c4) = 20000;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-01-01 00:00:20.100000');
+explain insert into t_part_range(c4) values ('2022-06-01 12:00:40.300000');
+
+
+--echo ######################## range分区 - minute(time) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (minute(c2))
+(partition p0 values less than (minute('12:30:00.10000')),
+ partition p1 values less than (minute('12:59:00.20000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c2 = '12:25:00.12340' order by c1;
+explain select c1,c2 from t_part_range where c2 = '12:35:00.30000';
+explain select c1,c2 from t_part_range where c2 in ('12:30:00.10000','15:59:00.12000');
+explain select c1,c2 from t_part_range where minute(c2) = 10;
+explain select c1,c2 from t_part_range where c2 between '08:10:00.20000' and '08:30:00.30000';
+explain select c1,c2 from t_part_range where (c2 >= '08:20:00.200' and c2 < '08:30:00.900') or (c2 >= '23:35:00.10' and c2 <= '23:59:00.90');
+
+
+--echo ######################## range分区 - minute(datetime) ########################
+drop table if exists t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 datetime) partition by range (minute(c4))
+(partition p0 values less than (20),
+ partition p1 values less than (40),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:00:10.1000';
+explain select c1,c2 from t_part_range where c5 = '2020-01-01 12:30:00.1000' and c4 = c5;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:20:20.200000','2021-11-11 12:30:40.223450');
+explain select c1,c2 from t_part_range where minute(c4) = 20;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:20:00.1000';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:10:00.0000' and '2021-05-15 12:15:20.1000';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00.1000' and c4 <= '2021-02-11 12:50:30.10000');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:10:00.1000' and c4 <= '2021-02-11 12:20:00.10000') or (c4 >= '2021-05-11 12:00:00.10000' and c4 <= '2021-06-12 12:20:00.15000');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:20:00.0000';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-30 12:30:30.2000','2021-05-18 12:59:40.3000');
+explain update t_part_range set c1 = '2021-12-29' where minute(c4) = 40;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 = '2021-07-22 12:00:00.000001';
+explain delete from t_part_range where c4 in ('2021-01-10 12:30:30.1000','2021-01-01 12:40:40.2000');
+explain delete from t_part_range where minute(c4) = 59;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-01-01 00:00:20.100000');
+explain insert into t_part_range(c4) values ('2022-06-01 12:35:40.300000');
+
+
+--echo ######################## range分区 - month(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (month(c1))
+(partition p0 values less than (month('1994-04-01')),
+ partition p1 values less than (month('1994-08-01')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '1994-03-01';
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('1990-05-30','2000-06-30');
+explain select c1,c2 from t_part_range where month(c1) = 5;
+explain select c1,c2 from t_part_range where c1 < '1990-02-10';
+explain select c1,c2 from t_part_range where c1 between '1991-02-10' and '1991-04-01';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-03-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '1999-09-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-02-19');
+explain update t_part_range set c1 = '2021-12-29' where month(c1) = 08;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 <= '2000-01-01';
+explain delete from t_part_range where c1 between '2021-02-10'and '2021-03-15';
+explain delete from t_part_range where (c1 >= '2021-01-11' and c1 <= '2021-02-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (NULL);
+explain insert into t_part_range(c1) values ('1995-03-03');
+explain insert into t_part_range(c1) values ('2022-08-08');
+
+
+--echo ######################## range分区 - month(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (month(c4))
+(partition p0 values less than (4),
+ partition p1 values less than (8),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00';
+explain select c1,c2 from t_part_range where c1 = '2020-01-01 12:30:00.1000' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:30:00','2021-11-11 12:30:00');
+explain select c1,c2 from t_part_range where month(c4) = 5;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-05-15 12:30:00';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00') or (c4 >= '2021-05-11 12:30:00' and c4 <= '2021-06-12 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-30 12:00:00','2021-05-18 12:00:00');
+explain update t_part_range set c1 = '2021-12-29' where month(c4) = month('2021-02-05 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 < '2022-01-01 00:00:00';
+explain delete from t_part_range where c4 between '2021-01-10 12:00:00'and '2021-02-10 12:00:00';
+explain delete from t_part_range where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-03-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-04-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-01-01 00:00:00');
+explain insert into t_part_range(c4) values ('2022-06-01 12:00:00');
+
+
+--echo ######################## range分区 - quarter(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (quarter(c1))
+(partition p0 values less than (2),
+ partition p1 values less than (3),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '1994-03-01';
+explain select c1,c2 from t_part_range where c1 in ('1990-05-30','2000-06-30');
+explain select c1,c2 from t_part_range where quarter(c1) = 4;
+explain select c1,c2 from t_part_range where c1 < '1990-02-10';
+explain select c1,c2 from t_part_range where c1 between '1991-02-10' and '1991-04-01';
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-03-15') or (c1 >= '2021-03-11' and c1 <= '2021-04-15');
+
+
+--echo ######################## range分区 - quarter(datetime) ########################
+drop table if exists t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (quarter(c4))
+(partition p0 values less than (2),
+ partition p1 values less than (3),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '1994-05-01';
+explain select c1,c2 from t_part_range where c4 in ('2022-01-30','2022-06-30');
+explain select c1,c2 from t_part_range where quarter(c4) = 2;
+explain select c1,c2 from t_part_range where c4 < '1990-02-10';
+explain select c1,c2 from t_part_range where c4 between '1991-02-10' and '1991-04-01';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-03-15') or (c4 >= '2021-03-11' and c4 <= '2021-04-15');
+
+
+--echo ######################## range分区 - second(time) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (second(c2))
+(partition p0 values less than (second('12:30:30.10000')),
+ partition p1 values less than (second('12:59:59.20000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c2 = '12:25:00.12340';
+explain select c1,c2 from t_part_range where c2 in ('12:30:30.10000','15:40:40.12000');
+explain select c1,c2 from t_part_range where second(c2) = 30;
+explain select c1,c2 from t_part_range where c2 between '08:10:00.20000' and '08:30:29.30000';
+explain select c1,c2 from t_part_range where (c2 >= '08:20:00.200' and c2 < '08:30:16.900') or (c2 >= '23:35:00.10' and c2 <= '23:59:25.90');
+
+
+--echo ######################## range分区 - second(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 datetime) partition by range (second(c4))
+(partition p0 values less than (second('12:30:30.10000')),
+ partition p1 values less than (second('12:59:50.20000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c5 = '2020-01-01 12:30:00.1000' and c4 = c5;
+explain select c1,c2 from t_part_range where c4 = '2021-02-05 12:30:00' group by c1 order by c2;
+explain select c1,c2 from t_part_range where c4 in ('2021-10-10 12:30:30','2021-11-11 12:30:50') limit 3;
+explain select c1,c4 from t_part_range having second(c4) = 30;
+explain select c1,c2 from t_part_range where c4 < '2021-02-10 12:30:00';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10 12:30:00' and '2021-05-15 12:30:20';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:30');
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11 12:30:00' and c4 <= '2021-04-12 12:30:00') or (c4 >= '2021-05-11 12:30:00' and c4 <= '2021-06-12 12:30:00');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15 12:00:00';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2021-04-30 12:00:30','2021-05-18 12:00:40');
+explain update t_part_range set c1 = '2021-12-29' where second(c4) = 50;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 < '2022-01-01 00:00:00';
+explain delete from t_part_range where c4 between '2021-01-10 12:00:00'and '2021-02-10 12:00:00';
+explain delete from t_part_range where (c4 >= '2021-02-11 12:00:00' and c4 <= '2021-03-15 12:00:00') or (c4 >= '2021-03-11 12:00:00' and c4 <= '2021-04-15 12:00:00');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2022-01-01 00:00:20');
+explain insert into t_part_range(c4) values ('2022-06-01 12:00:40');
+
+
+--echo ######################## range分区 - time_to_sec(time) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (time_to_sec(c2))
+(partition p0 values less than (time_to_sec('08:30:30.10000')),
+ partition p1 values less than (time_to_sec('16:59:59.20000')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c2 = '06:25:00.12340';
+explain select c1,c2 from t_part_range where c2 in ('12:30:30.10000','15:40:40.12000');
+explain select c1,c2 from t_part_range where time_to_sec(c2) = time_to_sec('08:30:30.10000');
+explain select c1,c2 from t_part_range where c2 between '08:10:00.20000' and '08:30:29.30000';
+explain select c1,c2 from t_part_range where (c2 >= '08:20:00.200' and c2 < '08:30:16.900') or (c2 >= '23:35:00.10' and c2 <= '23:59:25.90');
+
+
+--echo ######################## range分区 - to_days(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (to_days(c1))
+(partition p0 values less than (to_days('2000-06-01')),
+ partition p1 values less than (to_days('2020-01-01')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-01';
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('1995-01-10','2000-01-19') order by c1;
+explain select c1,c2 from t_part_range where to_days(c1) = 730637;
+explain select c1,c2 from t_part_range where c1 < '2000-02-10';
+explain select c1,c2 from t_part_range where c1 between '2019-02-10' and '2019-02-28';
+explain select * from t_part_range where c1 >= '1999-04-04' and c1 <= '2000-04-08';
+explain select c1,c2 from t_part_range where (c1 >= '2019-02-11' and c1 <= '2020-01-01') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15';
+explain update t_part_range set c2 = '2021-12-29' where c1 in ('2021-01-10','2021-01-19');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 = '1999-02-22';
+explain delete from t_part_range where c1 in ('2021-01-10','2021-01-15') or c1 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values (NULL);
+explain insert into t_part_range(c1) values ('2009-02-01');
+explain insert into t_part_range(c1) values ('2021-02-12');
+
+
+--echo ######################## range分区 - to_days(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (to_days(c4))
+(partition p0 values less than (to_days('2000-06-01')),
+ partition p1 values less than (to_days('2020-01-01')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c4 = '2021-02-01' limit 5;
+explain select c1,c2 from t_part_range where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c2 from t_part_range where c4 in ('1995-01-10','2000-01-19') order by c1;
+explain select c1,c2 from t_part_range where to_days(c4) = to_days('2000-06-01');
+explain select c1,c2 from t_part_range where c4 < '2000-02-10' group by c2;
+explain select c1,c2 from t_part_range where c4 between '2020-02-10' and '2021-03-15';
+explain select c1,c2 from t_part_range where c4 >= '2001-04-04 04:04:04' and c4 <= '2019-08-08 08:08:08';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-02-15') or (c4 >= '2021-03-11' and c4 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2010-02-15';
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2009-01-10','2021-01-19');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 = '1999-02-22';
+explain delete from t_part_range where c4 in ('2021-01-10','2021-01-15') or c4 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2009-02-01');
+explain insert into t_part_range(c4) values ('2021-02-12');
+
+
+--echo ######################## range分区 - to_seconds(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (to_seconds(c1))
+(partition p0 values less than (to_seconds('2000-06-01')),
+ partition p1 values less than (to_seconds('2020-01-01')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2000-06-01' group by c1;
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('2000-05-31','2020-01-01') order by c2;
+
+--echo # [FIXED]issue: 38928535 bug2: 创建分区键是to_seconds(date)的range分区表,where条件是to_seconds(date)形式等值比较的查询,mysql成功，ob(mysql)失败.
+explain select c1,c2 from t_part_range where to_seconds(c1) = to_seconds('2000-06-01');
+
+--echo # 查询条件- 查询条件是having，进行等值比较的查询 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-01';
+explain select c1,c2 from t_part_range group by c1 having c1 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c1 < '2000-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+explain select * from t_part_range where c1 >= '2021-04-04' and c1 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c1 >= '2000-06-01' and c1 < '2020-01-01') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c1 between '2021-02-10' and '2021-02-15';
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+--echo # [FIXED]issue: 38928535 bug2: 创建分区键是to_seconds(date)的range分区表,where条件是to_seconds(date)形式等值比较的查询,mysql成功，ob(mysql)失败.
+explain delete from t_part_range where to_seconds(c1) = to_seconds('2000-06-01');
+explain delete from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values ('2009-02-01');
+explain insert into t_part_range(c1) values ('2021-02-12');
+explain insert into t_part_range(c1) values (NULL);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 between '2001-02-10' and '2002-02-15');
+
+
+--echo ######################## range分区 - to_seconds(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (to_seconds(c4))
+(partition p0 values less than (to_seconds('2000-06-01')),
+ partition p1 values less than (to_seconds('2020-01-01')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+--echo # [FIXED]issue: 38928535 bug2: 创建分区键是to_seconds(date)的range分区表,where条件是to_seconds(date)形式等值比较的查询,mysql成功，ob(mysql)失败.
+explain select c1,c4 from t_part_range where to_seconds(c4) = to_seconds('2000-06-01');
+explain select c1,c4 from t_part_range group by c4 having c4 = '2021-02-01';
+explain select c1,c2 from t_part_range where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c4 from t_part_range group by c4 having c4 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c4 from t_part_range where c4 < '2000-02-10';
+explain select c1,c4 from t_part_range where c4 between '2021-02-10' and '2021-02-15';
+explain select * from t_part_range where c4 >= '2021-04-04' and c4 <= '2021-04-08';
+explain select c1,c4 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-02-15') or (c4 >= '2021-03-11' and c4 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2020-01-01';
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 = '1999-02-22' order by c2;
+explain delete from t_part_range where c4 in ('2021-01-10','2021-01-15') or c4 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2009-02-01');
+explain insert into t_part_range(c4) values ('2021-02-12');
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 between '2021-02-10' and '2021-02-15');
+
+
+--echo ######################## range分区 - unix_timestamp(timestamp) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (unix_timestamp(c5))
+(partition p0 values less than (unix_timestamp('2000-06-01 12:00:00')),
+ partition p1 values less than (unix_timestamp('2020-01-01 12:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where unix_timestamp(c5) = unix_timestamp('2020-01-01');
+explain select c1,c5 from t_part_range having c5 = '2021-01-01';
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c5 = c4;
+explain select c1,c5 from t_part_range group by c5 having c5 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c5 < '2000-02-10';
+explain select c1,c2 from t_part_range where c5 between '2021-02-10' and '2021-02-15';
+explain select * from t_part_range where c5 >= '2021-04-04' and c5 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c5 >= '2021-02-11' and c5 <= '2021-02-15') or (c5 >= '2021-03-11' and c5 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c5 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c5 in ('2000-01-19');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c5 between '2000-06-01' and '2019-01-01';
+explain delete from t_part_range where c5 in ('2021-01-10','2021-01-15') or c5 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c5) values (NULL);
+explain insert into t_part_range(c5) values ('2000-06-01');
+explain insert into t_part_range(c5) values ('2020-01-01');
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c5 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c5 between '2021-02-10' and '2021-02-15');
+
+
+--echo ######################## range分区 - weekday(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (weekday(c1))
+(partition p0 values less than (3),
+ partition p1 values less than (5),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2000-06-01' group by c1;
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('2000-05-31','2020-01-01') order by c2;
+explain select c1,c2 from t_part_range where weekday(c1) = weekday('2000-06-01');
+
+--echo # 查询条件- 查询条件是having，进行等值比较的查询 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-01';
+explain select c1,c2 from t_part_range group by c1 having c1 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c1 < '2000-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-11';
+explain select * from t_part_range where c1 >= '2021-04-04' and c1 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c1 >= '2000-06-01' and c1 < '2020-01-01') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c1 between '2021-02-10' and '2021-02-11';
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where weekday(c1) = 2;
+explain delete from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values ('2009-02-01');
+explain insert into t_part_range(c1) values ('2021-02-12');
+explain insert into t_part_range(c1) values (NULL);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 between '2001-02-10' and '2002-02-15');
+
+
+--echo ######################## range分区 - weekday(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (weekday(c4))
+(partition p0 values less than (weekday('2022-01-04 12:00:00')),
+ partition p1 values less than (weekday('2022-01-07 12:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where weekday(c4) = weekday('2020-01-01') limit 5;
+explain select c1,c5 from t_part_range group by c4 having c4 = '2021-01-01';
+explain select c1,c2 from t_part_range where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c5 from t_part_range group by c4 having c4 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c4 < '2000-02-10';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10' and '2021-02-15';
+explain select * from t_part_range where c4 >= '2021-04-04' and c4 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-02-15') or (c4 >= '2021-03-11' and c4 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2000-01-19');
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2000-01-19');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 between '2000-06-01' and '2019-01-01';
+explain delete from t_part_range where c4 in ('2021-01-10','2021-01-15') or c4 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2000-06-01');
+explain insert into t_part_range(c4) values ('2020-01-01');
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2021-02-15');
+
+
+--echo ######################## range分区 - year(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (year(c1))
+(partition p0 values less than (2000),
+ partition p1 values less than (2010),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2000-06-01' group by c1;
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('2000-05-31','2020-01-01') order by c2;
+explain select c1,c2 from t_part_range where year(c1) = year('2000-06-01');
+
+--echo # 查询条件- 查询条件是having，进行等值比较的查询 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-01';
+explain select c1,c2 from t_part_range group by c1 having c1 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c1 < '2000-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-11';
+explain select * from t_part_range where c1 >= '2021-04-04' and c1 <= '2022-04-08';
+explain select c1,c2 from t_part_range where (c1 >= '2000-06-01' and c1 < '2020-01-01') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c1 between '2021-02-10' and '2021-02-11';
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where year(c1) = 2000;
+explain delete from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values ('2009-02-01');
+explain insert into t_part_range(c1) values ('2021-02-12');
+explain insert into t_part_range(c1) values (NULL);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 between '2001-02-10' and '2002-02-15');
+
+
+--echo ######################## range分区 - year(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (year(c4))
+(partition p0 values less than (year('2000-01-04 12:00:00')),
+ partition p1 values less than (year('2020-01-07 12:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where year(c4) = year('2020-01-01') limit 5;
+explain select c1,c2 from t_part_range where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c4 from t_part_range group by c4 having c4 = '2021-01-01';
+explain select c1,c4 from t_part_range group by c4 having c4 in ('2000-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c4 < '2000-02-10';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10' and '2021-02-15';
+explain select * from t_part_range where c4 >= '2021-04-04' and c4 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-02-15') or (c4 >= '2021-03-11' and c4 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2000-01-19');
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15' limit 2;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 between '2000-06-01' and '2019-01-01';
+explain delete from t_part_range where c4 in ('2021-01-10','2021-01-15') or c4 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2000-06-01');
+explain insert into t_part_range(c4) values ('2020-01-01');
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2021-02-15');
+
+
+--echo ######################## range分区 - yearweek(date) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (yearweek(c1))
+(partition p0 values less than (200001),
+ partition p1 values less than (202001),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2000-06-01' group by c1;
+explain select c1,c2 from t_part_range where c4 = '2020-01-01' and c1 = c4;
+explain select c1,c2 from t_part_range where c1 in ('2021-05-31','2021-01-01') order by c2;
+explain select c1,c2 from t_part_range where yearweek(c1) = yearweek('2000-01-01');
+
+--echo # 查询条件- 查询条件是having，进行等值比较的查询 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range group by c1 having c1 = '2021-02-01';
+explain select c1,c2 from t_part_range group by c1 having c1 in ('1995-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c1 < '2000-02-10';
+explain select c1,c2 from t_part_range where c1 between '2021-02-10' and '2021-02-11';
+explain select * from t_part_range where c1 >= '2021-04-04' and c1 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c1 >= '2000-06-01' and c1 < '2020-01-01') or (c1 >= '2021-03-11' and c1 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c1 = '2021-02-15' limit 2;
+explain update t_part_range set c2 = '2021-12-29' where c1 between '2021-02-10' and '2021-02-11';
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where yearweek(c1) = 200001;
+explain delete from t_part_range where c1 between '2021-02-10' and '2021-02-15';
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1) values ('2009-02-01');
+explain insert into t_part_range(c1) values ('2021-02-12');
+explain insert into t_part_range(c1) values (NULL);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 between '2001-02-10' and '2002-02-15');
+
+
+--echo ######################## range分区 - yearweek(datetime) ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range (yearweek(c4))
+(partition p0 values less than (yearweek('2000-01-04 12:00:00')),
+ partition p1 values less than (yearweek('2020-01-07 12:00:00')),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where yearweek(c4) = yearweek('2020-01-01') limit 5;
+explain select c1,c4 from t_part_range group by c4 having c4 = '2021-01-01';
+explain select c1,c2 from t_part_range where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c4 from t_part_range group by c4 having c4 in ('2000-01-10','2000-01-19') order by c2;
+explain select c1,c2 from t_part_range where c4 < '2000-02-10';
+explain select c1,c2 from t_part_range where c4 between '2021-02-10' and '2021-03-15';
+explain select * from t_part_range where c4 >= '2021-04-04' and c4 <= '2021-04-08';
+explain select c1,c2 from t_part_range where (c4 >= '2021-02-11' and c4 <= '2021-02-15') or (c4 >= '2021-03-11' and c4 <= '2021-03-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c2 = '2021-12-29' where c4 in ('2000-03-30');
+explain update t_part_range set c2 = '2021-12-29' where c4 = '2021-02-15' limit 2;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c4 between '2021-02-10' and '2021-02-15';
+explain delete from t_part_range where c4 in ('2021-01-10','2021-01-15') or c4 in ('2021-01-10','2021-01-11');
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c4) values (NULL);
+explain insert into t_part_range(c4) values ('2000-06-01');
+explain insert into t_part_range(c4) values ('2020-01-01');
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2022-01-15');
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c4 = '2021-02-15');
+
+
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo ------------------------- 分区裁剪-分区类型-一级分区-range分区 --------------------------------------------------
+--echo ### 用例：range分区，数值/日期数据类型，自定义表达式，分区裁剪sql语句，查询条件/一级分区场合，分区裁剪失效场景
+--echo ### 标签：partition_type-1-1，partition_key_type-1/2，partition_fn-3，partition_pruning_dml，partition_where-1，partition_pruning_invalid
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo # 公共表
+drop table t_testdata;
+create table t_testdata (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp);
+
+insert into t_testdata values('2021-12-01','12:00:00.1000','2021','2021-12-01 12:00:00.1000','2021-12-01 12:00:00.1000');
+
+--echo ######################## 分区键是表列间表达式 c1-c2 ########################
+drop table t_part_range;
+create table t_part_range (c1 date, c2 date, c3 time, c4 year, c5 datetime, c6 datetime) 
+partition by range (c1 - c2)
+(partition p0 values less than (15),
+ partition p1 values less than (60),
+ partition p2 values less than maxvalue);
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select c1,c2 from t_part_range where c1 = '2021-06-01' and c2 = c1;
+explain select c1,c2 from t_part_range where c1 = '2021-06-01' and c2 = '2021-04-01' limit 5;
+explain select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31';
+--echo # Guarded predicate result 4
+select count(*) as guarded_rows_4 from (select c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31') guarded_result;
+select count(*) as reference_rows_4 from (select /*+ NO_REWRITE */ c1,c2 from t_part_range where c1 = '2021-02-01' and c2 = '2021-01-01' group by c1 having c1 < '2021-12-31') guarded_result;
+
+explain select c1,c2 from t_part_range where c1 in ('2021-02-10','2021-01-15') and c2 in ('2021-01-10','2021-01-11');
+
+--echo # 查询条件- fn(col) 简单形式等值比较的查询条件 (mysql分区裁剪失效,ob(mysql)分区裁剪成功)
+explain select c1,c2 from t_part_range where c1 - c2 = 15;
+explain select c1,c2 from t_part_range where (c1 - c2) * 2 =30 order by c1;
+explain select c1,c2 from t_part_range where (c1 between '2021-02-10'and '2021-02-15') and (c2 between '2021-02-08'and '2021-02-10');
+explain select c1,c2 from t_part_range where (c1 >= '2021-02-11' and c1 <= '2021-02-15') and (c2 >= '2021-02-12' and c2 <= '2021-02-15');
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set c1 = '2021-12-29' where c1 = '2021-02-01' and c2 = '2021-03-01';
+explain update t_part_range set c1 = '2021-12-29' where abs(c1 - c2) = 15;
+explain update t_part_range set c1 = '2021-12-29' where (c1 between '2021-02-10'and '2021-02-15') and (c2 between '2021-02-08'and '2021-02-10');
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where c1 = '2021-02-12' and c2 = '2021-02-12';
+explain delete from t_part_range where c1 in ('2021-01-10','2021-01-15') and c2 in ('2021-01-10','2021-01-11');
+explain delete from t_part_range where datediff(c1,c2) =29;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(c1,c2) values (NULL,NULL);
+explain insert into t_part_range(c1,c2) values ('2021-02-01',NULL);
+explain insert into t_part_range(c1,c2) values (NULL,'2021-03-01');
+explain insert into t_part_range(c1,c2) values ('2021-03-01','2021-01-01');
+explain insert into t_testdata(c1,c2) select c2,c3 from t_part_range where c1 = '2021-02-01' and c2 = '2021-03-01' limit 5;
+explain insert into t_part_range(c1,c2) select c1,'2021-02-01' from t_testdata where c1 = '2021-02-10';
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_part_range t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15' and t2.c2 = '2021-03-01');
+explain select * from (select t2.c3 from t_part_range t2 where t2.c1 = '2022-01-15' and t2.c2 = '2021-03-01') t1;
+
+
+--echo ######################## 分区键是自定义分区表达式 2 * n0 ########################
+--echo # 公共表
+drop table t_testdata;
+create table t_testdata (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real);
+
+insert into t_testdata values(1,true,true,4,5,6,7,8,9.0,10,11.100,12,13.123,14.456,15);
+
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (2 * n0)
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n0,n1,n2 from t_part_range where n3 = 5 and n0 = n3;
+explain select n0,n1,n2 from t_part_range where n0 = -10 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (12,2,3) order by n0;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20;
+explain select n0,n1,n2 from t_part_range where n0 = -10 group by n0 having n0 < 10;
+--echo # issue:39138189 bug12: 创建分区表达式是(floor(tinyint)参数是整型的range分区表，范围查询时，mysql分区裁剪成功，ob分区裁剪失效。
+explain select n0,n1,n2 from t_part_range where n0 > -10 and n0 < 10;
+explain select n0,n1,n2 from t_part_range where n0 between 1 and 9;
+explain select n0,n1,n2 from t_part_range where (n0 between 1 and 9) or (n0 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n0 = -2 or n0 = -8 or n0 = 9;
+explain update t_part_range set n1 = 1 where n0 in (-12,12,15);
+explain update t_part_range set n1 = 1 where abs(n0) = 15;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n0 >= 20;
+explain delete from t_part_range where n0 between 10 and 19;
+explain delete from t_part_range where n0+n2 = 8;
+explain delete from t_part_range where 2 * n0 = 20;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12,12,15);
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select t1.n0,t1.n1 from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 19);
+
+
+--echo ######################## 分区键是非单调表达式 (n0 * n0 - n3) ########################
+--echo # 公共表
+drop table t_testdata;
+create table t_testdata (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real);
+
+insert into t_testdata values(1,true,true,4,5,6,7,8,9.0,10,11.100,12,13.123,14.456,15);
+
+drop table t_part_range;
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range (n0 * n0 - n3)
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+
+
+--echo ****** 标签partition_pruning_dml-1（select语句）
+explain select n0,n1,n2 from t_part_range where n0 = 5 and n3 = n0;
+explain select n0,n1,n2 from t_part_range where n0 = -10 and n3 = 80 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (10,9) and n3 in (10,20) order by n0;
+explain select n0,n1,n2 from t_part_range group by n0,n3 having n0 = 5 and n3 = 5;
+explain select n0,n1,n2 from t_part_range where n0 >= -10 and n0 <= 10 and n3 >= 80 and n3 <= 90;
+explain select n0,n1,n2 from t_part_range where n0 between 1 and 9 and n3 between 61 and 65;
+explain select n0,n1,n2 from t_part_range where (n0 between 1 and 9) or (n0 between -1 and -9);
+
+
+--echo ****** 标签partition_pruning_dml-2（update语句）
+explain update t_part_range set n1 = 1 where n0 = -2 and n3 = 1;
+explain update t_part_range set n1 = 1 where n0 in (-4,5,3) and n3 in (10,20);
+explain update t_part_range set n1 = 1 where n0 * n0 = 100 and n3 = 81;
+
+
+--echo ****** 标签partition_pruning_dml-3（delete语句）
+explain delete from t_part_range where n0 <= 5 and n3<= 15;
+explain delete from t_part_range where n0 between 1 and 9 and n3 between 61 and 65;
+explain delete from t_part_range where (n0 * n0 - n3) = 20;
+explain delete from t_part_range where (n0 * n0 + n3) = 20;
+
+
+--echo ****** 标签partition_pruning_dml-4（insert语句）
+explain insert into t_part_range(n0,n3) values (NULL,NULL);
+explain insert into t_part_range(n0,n3) values (5,10);
+explain insert into t_testdata(n0,n3) select n0,n3 from t_part_range where n0 = 4 and n3 in (10,20);
+explain insert into t_part_range(n0,n3) select n0,n3 from t_testdata where n0 in (-5,5,3) and n3 in (10);
+
+
+--echo ****** 标签partition_pruning_dml-5（子查询中使用到分区表）
+explain select t1.n0,t1.n1 from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 10 and t2.n3 = 50);
+
+
+--echo ######## 清空回收站，删除测试数据，表等 ########
+--disable_warnings
+--error 0,1051
+drop table t_testdata;
+--error 0,1051
+drop table t_part_range;
+drop database if exists whhtest;
+--enable_warnings
+purge recyclebin;
+
+
+use test;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_range(n8 decimal,n9 dec,n1 bool,n2 boolean) partition by range(ceiling(n8)) (partition p0 values less than (0),partition p1 values less than (maxvalue));
+insert into guarded_range values (-10,-10,1,1),(-9,-9,1,1),(-9,-9,1,1),(NULL,NULL,1,1);
+select count(*) as guarded_rows from (select n8,n1,n2 from guarded_range where n8=-9.8 group by n8 having n8<10) guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ n8,n1,n2 from guarded_range where n8=-9.8 group by n8 having n8<10) guarded_result;
+select count(*) as guarded_rows from (select n9,n1,n2 from guarded_range where n9=-9.52 group by n9 having n9<10) guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ n9,n1,n2 from guarded_range where n9=-9.52 group by n9 having n9<10) guarded_result;
+select count(*) as guarded_rows from (select n8,n1,n2 from guarded_range where n8=-9 group by n8 having n8<10) guarded_result;
+drop table guarded_range;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_range_date(c1 date,c2 date) partition by range(datediff(c1,c2)) (partition p0 values less than (10),partition p1 values less than (maxvalue));
+insert into guarded_range_date values ('2021-02-01','2021-01-01'),('2021-02-01','2021-01-01'),(NULL,NULL);
+select count(*) as guarded_rows from (select c1,c2 from guarded_range_date where c1='2021-02-01' and c2='2021-01-01' group by c1 having c1<'2021-12-31') guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ c1,c2 from guarded_range_date where c1='2021-02-01' and c2='2021-01-01' group by c1 having c1<'2021-12-31') guarded_result;
+select count(*) as guarded_rows from (select c1,c2 from guarded_range_date where c1='2021-02-01' group by c1 having c1<'2021-02-01') guarded_result;
+drop table guarded_range_date;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_range_date(c1 date,c2 date) partition by range(c1-c2) (partition p0 values less than (10),partition p1 values less than (maxvalue));
+insert into guarded_range_date values ('2021-02-01','2021-01-01'),('2021-02-01','2021-01-01'),(NULL,NULL);
+select count(*) as guarded_rows from (select c1,c2 from guarded_range_date where c1='2021-02-01' and c2='2021-01-01' group by c1 having c1<'2021-12-31') guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ c1,c2 from guarded_range_date where c1='2021-02-01' and c2='2021-01-01' group by c1 having c1<'2021-12-31') guarded_result;
+select count(*) as guarded_rows from (select c1,c2 from guarded_range_date where c1='2021-02-01' group by c1 having c1<'2021-02-01') guarded_result;
+drop table guarded_range_date;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+if ($ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=ON;
+}
+if (!$ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=OFF;
+}
+--enable_query_log

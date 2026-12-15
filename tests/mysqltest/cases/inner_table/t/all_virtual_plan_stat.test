@@ -1,0 +1,61 @@
+# Runtime counters are not covered by an internal-table schema snapshot.
+--disable_query_log
+let $ci_plan_cache = query_get_value(select @@session.ob_enable_plan_cache as value, value, 1);
+set ob_enable_plan_cache=1;
+--enable_query_log
+--disable_warnings
+drop database if exists ci_plan_stats;
+--enable_warnings
+create database ci_plan_stats;
+use ci_plan_stats;
+create table ci_plan_stat(c1 int primary key,c2 int);
+desc oceanbase.__all_virtual_plan_stat;
+--disable_query_log
+let $ci_db_id = query_get_value(select database_id from oceanbase.__all_database where database_name='ci_plan_stats', database_id, 1);
+--enable_query_log
+select 1+1 as ci_plan_sum;
+select statement from oceanbase.V$OB_PLAN_CACHE_PLAN_STAT where statement='select ?+? as ci_plan_sum';
+select * from ci_plan_stat;
+--disable_query_log
+let $ci_plan_hits = query_get_value(select hit_count from oceanbase.__all_virtual_plan_stat where statement='select * from ci_plan_stat' and db_id=$ci_db_id, hit_count, 1);
+--enable_query_log
+--echo First execution has no cache hit.
+select statement,hit_count from oceanbase.V$OB_PLAN_CACHE_PLAN_STAT where statement='select * from ci_plan_stat';
+select * from ci_plan_stat;
+--disable_query_log
+let $ci_plan_hits_after = query_get_value(select hit_count from oceanbase.__all_virtual_plan_stat where statement='select * from ci_plan_stat' and db_id=$ci_db_id, hit_count, 1);
+if ($ci_plan_hits_after <= $ci_plan_hits)
+{
+  --die Repeated execution did not increment plan-cache hit_count.
+}
+--enable_query_log
+select statement,hit_count from oceanbase.V$OB_PLAN_CACHE_PLAN_STAT where statement='select * from ci_plan_stat';
+--error 4012
+select /*+query_timeout(1000000)*/ sleep(20) from dual;
+--disable_query_log
+let $ci_wait = 30;
+let $ci_timeout_recorded = 0;
+while ($ci_wait > 0)
+{
+  let $ci_timeout_recorded = query_get_value(select count(*) as cnt from oceanbase.__all_virtual_plan_stat where query_sql='select /*+query_timeout(1000000)*/ sleep(20) from dual' and executions=1 and timeout_count=1, cnt, 1);
+  if ($ci_timeout_recorded == 1)
+  {
+    let $ci_wait = 0;
+  }
+  if ($ci_timeout_recorded != 1)
+  {
+    sleep 0.1;
+    dec $ci_wait;
+  }
+}
+if ($ci_timeout_recorded != 1)
+{
+  --die Timed-out SQL did not update executions/timeout_count.
+}
+--enable_query_log
+select query_sql,executions,timeout_count from oceanbase.__all_virtual_plan_stat where query_sql='select /*+query_timeout(1000000)*/ sleep(20) from dual';
+use test;
+drop database ci_plan_stats;
+--disable_query_log
+eval set ob_enable_plan_cache=$ci_plan_cache;
+--enable_query_log

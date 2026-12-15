@@ -1,0 +1,268 @@
+DROP TABLE if exists table1000,t1;
+result_format: 4
+CREATE TABLE table1000 (
+pk int not null,
+col_double double,
+col_float float,
+col_smallint smallint,
+col_bigint bigint,
+col_int int,
+/*Indices*/
+primary key (pk) )    ;
+create index idx62 on table1000 (col_int);
+INSERT INTO table1000 VALUES  (1, 1, NULL, NULL, NULL, 7) ,  (2, 6, 8, NULL, NULL, 3) ,  (3, 5, 2, 5, 0, 4) ,  (4, 6, 1, 1, NULL, 5) ,  (5, 6, 2, 0, 6, NULL) ,  (6, 3, NULL, 2, NULL, 3) ,  (7, 0, NULL, 9, 4, 8) ,  (8, 5, NULL, 6, 9, 7) ,  (9, 2, 3, NULL, NULL, 5) ,  (10, 8, 1, 3, 5, NULL) ,  (11, 9, NULL, 3, 1, 1) ,  (12, 3, 2, 1, 1, 8) ,  (13, NULL, 7, NULL, NULL, 4) ,  (14, 8, 1, 7, 2, 2) ,  (15, 2, 5, 8, 5, 7) ,  (16, 7, 3, 0, 7, NULL) ,  (17, 3, 2, NULL, NULL, 0) ,  (18, 1, NULL, 0, 3, 4) ,  (19, 5, NULL, 6, 2, 0) ,  (20, 2, 9, 2, 5, 1) ,  (21, 5, 7, 7, NULL, 9) ,  (22, 0, 7, 7, 8, 1) ,  (23, 7, 7, NULL, 5, NULL) ,  (24, 2, 6, NULL, 1, NULL) ,  (25, NULL, NULL, NULL, 1, 5) ,  (26, 8, 7, 1, 0, 9) ,  (27, 4, 0, 0, 0, NULL) ,  (28, 7, 4, NULL, 0, 9) ,  (29, 4, 1, 8, NULL, 5) ,  (30, 2, 6, 3, 1, 8) ,  (31, 8, 1, 3, NULL, 8) ,  (32, 9, NULL, 8, NULL, 4) ,  (33, NULL, 8, NULL, 2, NULL) ,  (34, 5, 2, NULL, 7, 5) ,  (35, 8, 6, 7, 9, 4) ,  (36, 6, 0, 3, 8, NULL) ,  (37, 8, NULL, 2, 7, 5) ,  (38, 6, 4, 3, 1, 3) ,  (39, 2, NULL, 7, NULL, 9) ,  (40, 9, 3, 8, 3, 9) ,  (41, 2, 3, 0, NULL, 5) ,  (42, 2, NULL, 7, 3, 5) ,  (43, 3, 8, 1, 9, 6) ,  (44, 4, NULL, 4, 7, 4) ,  (45, 2, 9, 3, 2, NULL) ,  (46, 1, 7, 4, NULL, 7) ,  (47, 9, 1, NULL, NULL, 3) ,  (48, NULL, NULL, 3, 8, 2) ,  (49, 1, 4, 3, 8, 4) ,  (50, 3, 5, 4, NULL, 9) ;
+
+create table t1 (c1 int, c2 int, c3 int, primary key(c1));
+insert into t1 value (1,1,1),(2,2,2),(3,3,3),(4,4,4),(5,5,5),(6,6,6),(7,7,7),(8,8,8),(9,9,9),(10,10,10);
+
+explain_protocol: 2
+set ob_enable_plan_cache = false;
+EXPLAIN select * from table1000 where col_int in (5,9) or col_int in ('jthp',7,2,6,5,NULL) and col_int not in (7,8,5,4,6) order by 1,2,3,4,5,6;
+Query Plan
+==============================================================
+|ID|OPERATOR          |NAME            |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------
+|0 |SORT              |                |23      |99          |
+|1 |└─TABLE RANGE SCAN|table1000(idx62)|23      |93          |
+==============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([table1000.pk], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint], [table1000.col_int]), filter(nil), rowset=256
+      sort_keys([table1000.pk, ASC])
+  1 - output([table1000.pk], [table1000.col_int], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint]), filter([table1000.col_int
+      IN (5, 9) OR cast(table1000.col_int, DECIMAL(11, 0)) = cast('jthp', DECIMAL(1, -1)) OR table1000.col_int IN (7, 2, 6, 5) OR table1000.col_int = NULL AND
+      (T_OP_NOT_IN, table1000.col_int, (7, 8, 5, 4, 6))]), rowset=256
+      access([table1000.pk], [table1000.col_int], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[true],
+      range_key([table1000.col_int], [table1000.pk]), range(5,MIN ; 5,MAX), (9,MIN ; 9,MAX), (0,MIN ; 0,MAX), (7,MIN ; 7,MAX), (2,MIN ; 2,MAX), (6,MIN ;
+      6,MAX),
+      range_cond([(T_OP_OR, table1000.col_int IN (5, 9), cast(table1000.col_int, DECIMAL(11, 0)) = cast('jthp', DECIMAL(1, -1)), table1000.col_int IN (7,
+       2, 6, 5), table1000.col_int = NULL)])
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+select * from table1000 where col_int in (5,9) or col_int in ('jthp',7,2,6,5,NULL) and col_int not in (7,8,5,4,6) order by 1,2,3,4,5,6;
++----+------------+-----------+--------------+------------+---------+
+| pk | col_double | col_float | col_smallint | col_bigint | col_int |
++----+------------+-----------+--------------+------------+---------+
+|  4 |          6 |         1 |            1 |       NULL |       5 |
+|  9 |          2 |         3 |         NULL |       NULL |       5 |
+| 14 |          8 |         1 |            7 |          2 |       2 |
+| 17 |          3 |         2 |         NULL |       NULL |       0 |
+| 19 |          5 |      NULL |            6 |          2 |       0 |
+| 21 |          5 |         7 |            7 |       NULL |       9 |
+| 25 |       NULL |      NULL |         NULL |          1 |       5 |
+| 26 |          8 |         7 |            1 |          0 |       9 |
+| 28 |          7 |         4 |         NULL |          0 |       9 |
+| 29 |          4 |         1 |            8 |       NULL |       5 |
+| 34 |          5 |         2 |         NULL |          7 |       5 |
+| 37 |          8 |      NULL |            2 |          7 |       5 |
+| 39 |          2 |      NULL |            7 |       NULL |       9 |
+| 40 |          9 |         3 |            8 |          3 |       9 |
+| 41 |          2 |         3 |            0 |       NULL |       5 |
+| 42 |          2 |      NULL |            7 |          3 |       5 |
+| 48 |       NULL |      NULL |            3 |          8 |       2 |
+| 50 |          3 |         5 |            4 |       NULL |       9 |
++----+------------+-----------+--------------+------------+---------+
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+EXPLAIN select * from t1 where (c1 in (5,6,7) and c1 < '7') or (c1 = '1' and c1 in (1,2,3));
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |3       |14          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[5 ; 5], [6 ; 6], [1 ; 1],
+      range_cond([t1.c1 IN (5, 6, 7) AND t1.c1 < demote_cast('7', INT(11, 0)) OR t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 IN (1, 2, 3)])
+select * from t1 where (c1 in (5,6,7) and c1 < '7') or (c1 = '1' and c1 in (1,2,3));
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
++----+------+------+
+EXPLAIN select * from t1 where c1 in (5,6,7) or (c1 = '1' and c1 < 10);
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |4       |19          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[5 ; 5], [6 ; 6], [7 ; 7], [1 ; 1],
+      range_cond([t1.c1 IN (5, 6, 7) OR t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 < 10])
+select * from t1 where c1 in (5,6,7) or (c1 = '1' and c1 < 10);
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
+|  7 |    7 |    7 |
++----+------+------+
+EXPLAIN select * from t1 where (c1 = '1' and c1 < 10) or c1 in (5,6,7);
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |4       |19          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[1 ; 1], [5 ; 5], [6 ; 6], [7 ; 7],
+      range_cond([t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 < 10 OR t1.c1 IN (5, 6, 7)])
+select * from t1 where (c1 = '1' and c1 < 10) or c1 in (5,6,7);
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
+|  7 |    7 |    7 |
++----+------+------+
+
+set ob_enable_plan_cache = true;
+EXPLAIN select * from table1000 where col_int in (5,9) or col_int in ('jthp',7,2,6,5,NULL) and col_int not in (7,8,5,4,6) order by 1,2,3,4,5,6;
+Query Plan
+==============================================================
+|ID|OPERATOR          |NAME            |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------
+|0 |SORT              |                |23      |99          |
+|1 |└─TABLE RANGE SCAN|table1000(idx62)|23      |93          |
+==============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([table1000.pk], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint], [table1000.col_int]), filter(nil), rowset=256
+      sort_keys([table1000.pk, ASC])
+  1 - output([table1000.pk], [table1000.col_int], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint]), filter([table1000.col_int
+      IN (5, 9) OR cast(table1000.col_int, DECIMAL(11, 0)) = cast('jthp', DECIMAL(1, -1)) OR table1000.col_int IN (7, 2, 6, 5) OR table1000.col_int = NULL AND
+      (T_OP_NOT_IN, table1000.col_int, (7, 8, 5, 4, 6))]), rowset=256
+      access([table1000.pk], [table1000.col_int], [table1000.col_double], [table1000.col_float], [table1000.col_smallint], [table1000.col_bigint]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[true],
+      range_key([table1000.col_int], [table1000.pk]), range(5,MIN ; 5,MAX), (9,MIN ; 9,MAX), (0,MIN ; 0,MAX), (7,MIN ; 7,MAX), (2,MIN ; 2,MAX), (6,MIN ;
+      6,MAX),
+      range_cond([(T_OP_OR, table1000.col_int IN (5, 9), cast(table1000.col_int, DECIMAL(11, 0)) = cast('jthp', DECIMAL(1, -1)), table1000.col_int IN (7,
+       2, 6, 5), table1000.col_int = NULL)])
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+select * from table1000 where col_int in (5,9) or col_int in ('jthp',7,2,6,5,NULL) and col_int not in (7,8,5,4,6) order by 1,2,3,4,5,6;
++----+------------+-----------+--------------+------------+---------+
+| pk | col_double | col_float | col_smallint | col_bigint | col_int |
++----+------------+-----------+--------------+------------+---------+
+|  4 |          6 |         1 |            1 |       NULL |       5 |
+|  9 |          2 |         3 |         NULL |       NULL |       5 |
+| 14 |          8 |         1 |            7 |          2 |       2 |
+| 17 |          3 |         2 |         NULL |       NULL |       0 |
+| 19 |          5 |      NULL |            6 |          2 |       0 |
+| 21 |          5 |         7 |            7 |       NULL |       9 |
+| 25 |       NULL |      NULL |         NULL |          1 |       5 |
+| 26 |          8 |         7 |            1 |          0 |       9 |
+| 28 |          7 |         4 |         NULL |          0 |       9 |
+| 29 |          4 |         1 |            8 |       NULL |       5 |
+| 34 |          5 |         2 |         NULL |          7 |       5 |
+| 37 |          8 |      NULL |            2 |          7 |       5 |
+| 39 |          2 |      NULL |            7 |       NULL |       9 |
+| 40 |          9 |         3 |            8 |          3 |       9 |
+| 41 |          2 |         3 |            0 |       NULL |       5 |
+| 42 |          2 |      NULL |            7 |          3 |       5 |
+| 48 |       NULL |      NULL |            3 |          8 |       2 |
+| 50 |          3 |         5 |            4 |       NULL |       9 |
++----+------------+-----------+--------------+------------+---------+
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+Warning	1292	Truncated incorrect DECIMAL value: 'jthp'
+EXPLAIN select * from t1 where (c1 in (5,6,7) and c1 < '7') or (c1 = '1' and c1 in (1,2,3));
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |3       |14          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[5 ; 5], [6 ; 6], [1 ; 1],
+      range_cond([t1.c1 IN (5, 6, 7) AND t1.c1 < demote_cast('7', INT(11, 0)) OR t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 IN (1, 2, 3)])
+select * from t1 where (c1 in (5,6,7) and c1 < '7') or (c1 = '1' and c1 in (1,2,3));
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
++----+------+------+
+EXPLAIN select * from t1 where c1 in (5,6,7) or (c1 = '1' and c1 < 10);
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |4       |19          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[5 ; 5], [6 ; 6], [7 ; 7], [1 ; 1],
+      range_cond([t1.c1 IN (5, 6, 7) OR t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 < 10])
+select * from t1 where c1 in (5,6,7) or (c1 = '1' and c1 < 10);
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
+|  7 |    7 |    7 |
++----+------+------+
+EXPLAIN select * from t1 where (c1 = '1' and c1 < 10) or c1 in (5,6,7);
+Query Plan
+=========================================
+|ID|OPERATOR |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------
+|0 |TABLE GET|t1  |4       |19          |
+=========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2], [t1.c3]), filter(nil), rowset=16
+      access([t1.c1], [t1.c2], [t1.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.c1]), range[1 ; 1], [5 ; 5], [6 ; 6], [7 ; 7],
+      range_cond([t1.c1 = demote_cast('1', INT(11, 0)) AND t1.c1 < 10 OR t1.c1 IN (5, 6, 7)])
+select * from t1 where (c1 = '1' and c1 < 10) or c1 in (5,6,7);
++----+------+------+
+| c1 | c2   | c3   |
++----+------+------+
+|  1 |    1 |    1 |
+|  5 |    5 |    5 |
+|  6 |    6 |    6 |
+|  7 |    7 |    7 |
++----+------+------+
+
+DROP TABLE table1000,t1;
+

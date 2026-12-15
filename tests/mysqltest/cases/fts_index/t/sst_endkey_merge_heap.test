@@ -1,0 +1,133 @@
+# owner: yht146439
+# owner group: storage
+# description: fix bug
+
+--disable_warnings
+drop table if exists t1,t2,t3;
+--enable_warnings
+
+create table t1(c1 int primary key, c2 varchar(65535), fulltext index i1(c2));
+create table t2(c1 int primary key, c2 varchar(65535), fulltext index i1(c2) block_size = 1024);
+create table t3(c1 int, c2 varchar(65535), fulltext index i1(c2) block_size = 1024);
+
+insert into t1 values(1,'check before observer');
+insert into t1 values(2,'check after observer');
+insert into t1 values(3,'check observer');
+
+insert into t2 values
+  (1, 'apple banana cat observer extra'),
+  (2, 'observer found an issue and the'),
+  (3, 'alert: check observer logs for the'),
+  (4, 'observer successfully started and initialization sequence complete observer status normal all subsystems online observer monitoring state established updated observer logs synced observer ready'),
+  (5, 'observer process finished execution observer reported final statistics including detected events observer logs backup observer summary provided and communication established observer'),
+  (6, 'observer detected changes in monitored data observer tracking system triggers tasks observer flags new activity and reports status observer prolonged checkup started history updated observer'),
+  (7, 'please restart observer after status investigation observer guidelines require regular observer reboot observer configuration will reload and observer will update after startup sequence observer'),
+  (8, 'observer status okay no alerts observer system health green all monitored parameters stable observer logs remain clear of warning messages observer system automated tests passed observer'),
+  (9, 'waiting for observer updates while main process continues observer expected to report within timeout if not observer will be checked manually observer timeout log will be created observer'),
+  (10, 'observer update complete observer now handles latest configuration observer update log created performing additional syncs observer advanced monitoring enabled observer all clear'),
+  (11, 'primary observer node active secondary observer nodes standing by failover logic initialized observer system redundancy check complete observer monitoring state synchronous observer'),
+  (12, 'observer connectivity restored observer and main process handshake confirmed successful observer session reinitiated observer channel status healthy observer log entry created observer'),
+  (13, 'observer error detected and automatically escalated alert observer handle error routine invoked logs fetched observer temporary suspension until error resolved observer'),
+  (14, 'observer data cache refreshed observer reloaded all indexes initiated observer full rescan process to update cache observer statistics observer state persistent observer'),
+  (15, 'observer downtime recorded observer system auto-recovery mode entered observer attempted reboot observer logs indicate recovery in progress observer operations pending observer'),
+  (16, 'observer configuration changed observer effect immediate observer session notification observer logging configuration diff for rollback observer event monitored observer'),
+  (17, 'observer performance testing started observer will run stress test scenario observer monitor timeouts and stability observer collect metrics observer analyze performance observer'),
+  (18, 'observer critical threshold reached observer issued warning to main system observer state entered high alert observer trigger actions to resolve observer function degrade'),
+  (19, 'observer synchronization lag detected observer will attempt forced resync with main source observer lag details logged for further review observer event observed observer'),
+  (20, 'observer log size exceeded threshold observer will rotate logs and notify monitoring observer clean up successful observer resumes normal logging cycle observer updating state observer'),
+  (21, 'observer startup delayed due to pending dependency observer details logged observer schedules retry observer initializing dependency watch observer will report later observer'),
+  (22, 'observer session timeout observer ends session and cleans state observer session archived observer new session issued and cached observer monitoring reactivated observer'),
+  (23, 'observer health check failed observer generated incident report observer escalates issue to support observer steps taken towards recovery and restoration observer logging'),
+  (24, 'observer state transition from initializing to active observer state change event emitted observer logs, system ready for monitoring tasks as assigned observer listening observer'),
+  (25, 'observer received configuration reload command observer responds by updating in-memory settings observer will confirm configuration applied observer logs for audit observer'),
+  (26, 'observer resource usage high observer sample data provided observer status monitored closely with CPU and memory observer logging extended resource snapshot observer'),
+  (27, 'observer linked with new service targets observer cross-referencing targets and synchronizing observer external integration test report observer status observer updated'),
+  (28, 'observer received shutdown signal observer began graceful termination process observer ensuring all logs flushed observer halted monitoring safely observer stopped'),
+  (29, 'observer locked state detected observer avoids update or state change observer logs warning and waits for release observer continues passive monitoring observer'),
+  (30, 'observer license about to expire observer warning issued observer logs details observer reminders scheduled observer remains functional until renewal observer'),
+  (31, 'observer API endpoint updated observer tests connectivity observer confirms all services reachable observer issues resolved observer returns to regular monitoring observer'),
+  (32, 'observer handler module failed observer automatically reroutes through failover handler observer discrepancy logged observer main observer resumes observer report observer'),
+  (33, 'observer migration started observer component distributed across new nodes observer parallel monitoring initiated observer logs all results observer migration progress tracked observer'),
+  (34, 'observer fallback routine called observer notifies system observer main process continues observer logs fallback event observer recovery procedures scheduled observer'),
+  (35, 'observer metrics collection started observer updates annals observer historical data prepared for analytics observer periodic reporting observer health visualized observer'),
+  (36, 'observer time drift detected observer adjusting clock observer will resync with main server observer logs NTP event observer logs precise timing observer stability resumed observer'),
+  (37, 'observer excessive event rate detected observer activates debouncing logic observer logs and rate limit actions observer takes precautions observer waits for event drain observer'),
+  (38, 'observer security audit started observer reviewing access logs observer searching for anomalies observer logs each review cycle observer security score calculated observer'),
+  (39, 'observer reached memory limit observer logs detail and attempts cleanup observer flags memory warning observer internal garbage collector invoked observer watch status observer'),
+  (40, 'observer completed routine maintenance observer summary generated observer maintenance history archived observer ready for new queries observer resumes operations observer'),
+  (41, 'observer threshold level normal observer prepared for disaster recovery routine if triggered observer details available in observer logs observer passive mode idling observer'),
+  (42, 'observer role changed to leader observer system acknowledged observer logs event observer distributes notice to peers observer leader routine started observer running'),
+  (43, 'observer server upgrade scheduled observer will pause monitoring observer schedule created observer upgrade window announced observer resumes after maintenance observer'),
+  (44, 'observer temporary log buffer full observer rotating log output observer ensures logs intact observer temporary holding pattern engaged observer continues observing observer'),
+  (45, 'observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer observer'),
+  (46, 'observer multi-phase sync completed successfully observer logs validation observer reports successful transaction observer system updated observer observer observer operational observer'),
+  (47, 'observer started memory snapshot routine observer captures block data observer writes to snapshot log observer completes and resumes monitoring process observer logging observer'),
+  (48, 'observer reset command issued observer resets internal states observer logs reset with timestamps observer confirms to system ready state observer tracking restoration complete observer'),
+  (49, 'observer privilege modification detected observer logs change observer audits access observer escalates if necessary observer continues tracking observer notifications enabled observer'),
+  (50, 'observer new endpoint registered observer logs all metadata observer begins monitoring endpoint metrics observer state up to date observer following scheduling routine observer');
+insert into t3 select * from t2;
+
+alter system minor freeze;
+--source cases/fts_index/include/wait_minor_merge.inc
+
+insert into t1 values(501,'observer');
+delete from t2 where c1 > 3;
+
+--replace_numeric_round 15
+select match(c2) against ('observer') as score,* from t1 where match(c2) against ('observer') limit 3;
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t2 where match(c2) against ('observer') limit 2;
+--replace_numeric_round 16
+select match(c2) against ('observer successful') as score,* from t2 where match(c2) against ('observer successful') limit 2;
+
+alter system minor freeze;
+--source cases/fts_index/include/wait_minor_merge.inc
+
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t2 where match(c2) against ('observer') limit 2;
+--replace_numeric_round 16
+select match(c2) against ('observer successful') as score,* from t2 where match(c2) against ('observer successful') limit 2;
+
+insert into t1 values(401,'init observer');
+--replace_numeric_round 15
+select match(c2) against ('observer') as score,* from t1 where match(c2) against ('observer') limit 3;
+
+alter system major freeze;
+--source cases/fts_index/include/wait_daily_merge.inc
+
+insert into t2 values (51, 'observer maintenance scheduled'), (52, 'observer audit passed');
+delete from t1 where c1 >= 400;
+
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t1 where match(c2) against ('observer') limit 2;
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t2 where match(c2) against ('observer') limit 2;
+
+insert into t3 select * from t3;
+
+alter system minor freeze;
+--source cases/fts_index/include/wait_minor_merge.inc
+
+insert into t1 values (601, 'observer reboot after freeze');
+insert into t2 values (53, 'observer post-freeze test');
+
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t1 where match(c2) against ('observer') limit 2;
+--replace_numeric_round 16
+select match(c2) against ('observer') as score,* from t2 where match(c2) against ('observer') limit 2;
+
+insert into t3 select * from t3 limit 50;
+
+alter system minor freeze;
+--source cases/fts_index/include/wait_minor_merge.inc
+
+select/*+opt_param('rowsets_max_rows', 1)*/ c1 from t3 where match(c2) against ('new endpoint registered observer logs all metadata observer begins monitoring endpoint metrics observer state up to date observer following scheduling routine observer') limit 1;
+select/*+opt_param('rowsets_max_rows', 2)*/ c1 from t3 where match(c2) against ('observer data cache refreshed') limit 2;
+
+drop table t1,t2,t3;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log

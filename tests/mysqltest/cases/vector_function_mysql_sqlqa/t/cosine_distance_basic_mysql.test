@@ -1,0 +1,990 @@
+--disable_query_log
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+--enable_query_log
+#owner: gehao.wh
+#owner group: 多模
+#description: vector_basic
+#tags:vector
+#author: wb-ljh01399065
+purge recyclebin;
+--disable_warnings
+drop database IF EXISTS obljh;
+--enable_warnings
+create database obljh ;
+use obljh;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+set ob_default_lob_inrow_threshold = 0;
+
+
+--echo ##参数个数验证
+--echo ##单个参数
+--error 1582
+select cosine_distance(null) from dual;
+--error 1582
+select cosine_distance() from dual;
+--error 1582
+select cosine_distance('') from dual;
+--error 1582
+select cosine_distance("_") from dual;
+--error 1582
+select cosine_distance(               ) from dual;
+--error 1582
+select cosine_distance(999999999999999999999999999) from dual;
+--error 1582
+select cosine_distance(中文) from dual;
+--error 1582
+select cosine_distance(true) from dual;
+--error 1582
+select cosine_distance(false) from dual;
+--error 1582
+select cosine_distance('1111') from dual;
+--error 1582
+select cosine_distance(+10) from dual;
+--error 1582
+select cosine_distance(-10) from dual;
+--error 1582
+select cosine_distance(1.111) from dual;
+
+--echo ##关于数组中存在null值，错误码需优化，记录issue，##58105571
+--error 4152
+select cosine_distance([1],[null]) from dual;
+select cosine_distance([1],null) from dual;
+
+--echo ##不同维度值为入参
+--error 7600
+select cosine_distance([1],[1,2]) from dual;
+--error 7600
+select cosine_distance([2,1],[2]) from dual;
+--error 7600
+select cosine_distance([1,2,3],[1,2]) from dual;
+--error 7600
+select cosine_distance([2,1,3,4],[2]) from dual;
+--error 7600
+select cosine_distance([2,1,null,4],[2]) from dual;
+
+select cosine_distance([2,1,false,4],[2,3,4,5]) from dual;
+--error 4152
+select cosine_distance([2,1,abs(null),4],[2,3,4,5]) from dual;
+
+select cosine_distance([2,1,abs(''),4],[2,3,4,5]) from dual;
+
+select cosine_distance([2,1,abs('-100'),4],[2,3,4,5]) from dual;
+--error 4152
+select cosine_distance([2,1,1/0,4],[2,3,4,5]) from dual;
+--error 4152
+select cosine_distance([2,1,null,4],[2,3,4,5]) from dual;
+
+select cosine_distance([0.1],[99999]) from dual;
+select cosine_distance([0.001],[99999]) from dual;
+
+--echo ##v1,v2都是一维数组
+select cosine_distance([1,1],[1.11,0]) from dual;
+select cosine_distance(['1000000.1'],['1']) from dual;
+select cosine_distance([1],[ 1]) from dual;
+select cosine_distance([ 1                                        ],[ 1]) from dual;
+select cosine_distance([+1],[1.11]) from dual;
+select cosine_distance([-1.1],[1.11]) from dual;
+select cosine_distance([0],[1.11]) from dual;
+select cosine_distance([0],[0]) from dual;
+select cosine_distance([0],['']) from dual;
+select cosine_distance([''],['']) from dual;
+
+--error 1064
+select cosine_distance(?,?) from dual;
+--error 3140
+select cosine_distance('[?,?,?,?,?????????????]','[?,?,?,?,?]') from dual;
+--error 1064
+select cosine_distance([???????????????????????????????????????????????????????????????????????????????????????????????????],[????????????????????????????????????????????????????????????????????????????????????????????]) from dual;
+--error 3140
+select cosine_distance('[#$%%%%%%%]','[!#$!@#!@$]') from dual;
+--error 3140
+select cosine_distance('0x5461626c65','0x5461626c65') from dual;
+--error 3140
+select cosine_distance(CHARSET(0x5461626c65),CHARSET(0x5461626c65)) from dual;
+--error 1210
+select cosine_distance('1',X'01AF') from dual;
+--error 1210
+select cosine_distance('101','101') from dual;
+--error 1210
+select cosine_distance('1','0x48656C6C6F20576F726C64') from dual;
+--error 1235 
+select cosine_distance(b'11',b'11') from dual;
+--error 1064
+select cosine_distance(0B11,0B11) from dual;
+--error 3140
+select cosine_distance('[0B11]','[0B11]') from dual;
+--error 1210
+select cosine_distance('1','abscaa') from dual;
+--error 3140
+select cosine_distance('中文','中文') from dual;
+--error 3140
+select cosine_distance('中文ing23','中文ing2') from dual;
+--error 1210
+select cosine_distance(1,10) from dual;
+--error 1210
+select cosine_distance('-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770','-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770') from dual;
+--error 4152
+select cosine_distance('','') from dual;
+--error 4152
+select cosine_distance('',null) from dual;
+select cosine_distance(null,null) from dual;
+--error 1210
+select cosine_distance(1,2) from dual;
+--error 1210
+select cosine_distance(null,1) from dual;
+--error 1210
+select cosine_distance(1,null) from dual;
+select cosine_distance(null,[1]) from dual;
+select cosine_distance(null,[null]) from dual;
+select cosine_distance([1],null) from dual;
+--error 1210
+select cosine_distance(false,false) from dual;
+--error 1210
+select cosine_distance(false,true) from dual;
+--error 1210
+select cosine_distance(true,false) from dual;
+--error 1210
+select cosine_distance(true,true) from dual;
+--error 3140
+select cosine_distance(' ',' ') from dual;
+--error 1210
+select cosine_distance(1.11,2.02) from dual;
+select cosine_distance(['1'],['-10001']) from dual;
+
+select cosine_distance([1],[1/1]) from dual;
+
+set @a=999;
+--error 1210
+select cosine_distance(@a,@a) from dual;
+select cosine_distance([@a],[@a]) from dual;
+
+set @a='[999,99,21]';
+set @b='[999,9,21]';
+select cosine_distance(@a,[1,23,4]) from dual;
+select cosine_distance(@a,@b) from dual;
+select cosine_distance(@b,@a) from dual;
+
+
+--echo ##v1,v2都是二维数组
+select cosine_distance([1,1],[1.11,2]) from dual;
+select cosine_distance(['1000000.1',''],['1','2']) from dual;
+select cosine_distance('[1,100]','[ 1,100]') from dual;
+select cosine_distance([ 1                               ,1         ],[ 2    , 1]) from dual;
+select cosine_distance([+1,-1],[1.11,0]) from dual;
+select cosine_distance([-1.1,-1],[1.11,+10]) from dual;
+select cosine_distance([0,0],[1.11,0]) from dual;
+--error 4152
+select cosine_distance([0,1],[0,null]) from dual;
+select cosine_distance([0,false],['',false]) from dual;
+select cosine_distance(['',''],['','']) from dual;
+--error 1241
+select cosine_distance(('',''),('','')) from dual;
+
+--error 3140
+select cosine_distance('?,?','??,??') from dual;
+--error 3140
+select cosine_distance('[#$%%%%%%%,11]','[!#$!@#!@$,22]') from dual;
+--error 3140
+select cosine_distance('[0x5461626c65,1]','[1,0x5461626c65]') from dual;
+--error 1235
+select cosine_distance(['1',X'01AF'],['1',X'01AF']) from dual;
+select cosine_distance(array('101','100'),['101','100']) from dual;
+--error 3140
+select cosine_distance('1,1','0x48656C6C6F20576F726C64,100') from dual;
+--error 1235
+select cosine_distance(array(b'11',1),[b'11',100]) from dual;
+--error 1064
+select cosine_distance([0B11,100],[0B11,10]) from dual;
+--error 3140
+select cosine_distance('[0B11,100]','[0B11,1]') from dual;
+--error 3140
+select cosine_distance('1,[1]','abscaa,[2]') from dual;
+--error 3140
+select cosine_distance('中文,zhongwen','中文,zhongwen1') from dual;
+--error 1241
+select cosine_distance((1,10),(100,1)) from dual;
+--error 4152
+select cosine_distance('[null,100]','[null,10.1]') as a from dual;
+--error 3140
+select cosine_distance('['',100]','['',10.1]') as a from dual;
+--error 1264
+select cosine_distance('[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]','[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]') as a from dual;
+
+select cosine_distance([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,100],[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,0]) as a from dual;
+--error 5083
+select cast([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770] as float);
+
+select cosine_distance(['',''],['','']) from dual;
+select cosine_distance(['',''],[100,'']) from dual;
+--error 4152
+select cosine_distance(['',null],[null,'']) from dual;
+--error 4152
+select cosine_distance([null,1],[1,1]) from dual;
+--error 4152
+select cosine_distance([1,null],[1,null]) from dual;
+--error 7602
+select cosine_distance([null,[1]],[null,[1]]) from dual;
+--error 7602
+select cosine_distance([null,[null]],[null,[null]]) from dual;
+--error 7602
+select cosine_distance([[1],null],[[1],null]) from dual;
+--error 1064
+select cosine_distance({false,false},{false,false}) from dual;
+select cosine_distance([false,false],[false,false]) from dual;
+
+select cosine_distance('[false,false]','[false,false]') from dual;
+--error 3140
+select cosine_distance(' ,',' ,') from dual;
+--error 7602
+select cosine_distance([['中问ings'],['1']],[['中问ings'],['1']]) from dual;
+--error 7602
+select cosine_distance([['1'],['-10001']],[['1'],['-10001']]) from dual;
+
+select cosine_distance([1,1/1],[1,1/1]) from dual;
+
+
+
+--echo ##v1,v2都是三维数组
+select cosine_distance([1,1,3],[1.11,2,2]) from dual;
+select cosine_distance(['1000000.1','',''],['1','2','']) from dual;
+--error 3140
+select cosine_distance('[1,100,'']','[ 1,100,'']') from dual;
+select cosine_distance([ 1                               ,1         ,   1],[ 2    , 1,3   ]) from dual;
+select cosine_distance([+1,-1,1.021],[1.11,0,999]) from dual;
+select cosine_distance([-1.1,-1,-100],[1.11,+10,1]) from dual;
+select cosine_distance([0,0,0],[1.11,0,0]) from dual;
+--error 4152
+select cosine_distance([0,1,1],[0,null,2]) from dual;
+select cosine_distance([0,false,false],['',false,1]) from dual;
+select cosine_distance(['','',''],['','','']) from dual;
+--error 1241
+select cosine_distance(('','',''),('','','')) from dual;
+
+--error 3140
+select cosine_distance('?,?,?','??,??,??') from dual;
+--error 3140
+select cosine_distance('[#$%%%%%%%,11,ss]','[!#$!@#!@$,22,sada]') from dual;
+--error 3140
+select cosine_distance('[0x5461626c65,1,0x54]','[1,0x5461626c65,0x54]') from dual;
+--error 1235
+select cosine_distance(['1',X'01AF','2'],['1',X'01AF','3']) from dual;
+select cosine_distance(array('101','100','99'),['101','100','99']) from dual;
+--error 3140
+select cosine_distance('1,1,1','0x48656C6C6F20576F726C64,100,2') from dual;
+--error 1235
+select cosine_distance(array(b'11',1,''),[b'11',100,null]) from dual;
+--error 1064
+select cosine_distance([0B11,100,0B11],[0B11,10,0B11]) from dual;
+--error 3140
+select cosine_distance('[0B11,100,'']','[0B11,1,'']') from dual;
+--error 3140
+select cosine_distance('1,[1],[]','abscaa,[2],[]') from dual;
+--error 3140
+select cosine_distance('中文,zhongwen,123','中文,zhongwen1,222') from dual;
+--error 1241
+select cosine_distance((1,10,1),(100,1,100)) from dual;
+--error 4152
+select cosine_distance('[null,100,1]','[null,10.1,23]') as a from dual;
+--error 3140
+select cosine_distance('['',100,'']','['',10.1,'']') as a from dual;
+--error 1264
+select cosine_distance('[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]','[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]') as a from dual;
+
+select cosine_distance([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,100],[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,0]) as a from dual;
+
+select cosine_distance(['','',''],['','','']) from dual;
+select cosine_distance(['','',''],[100,'','']) from dual;
+--error 4152
+select cosine_distance(['',null,''],[null,'','']) from dual;
+--error 4152
+select cosine_distance([null,1,1],[1,1,1]) from dual;
+--error 4152
+select cosine_distance([1,null,null],[1,null,1]) from dual;
+--error 7602
+select cosine_distance([null,[1],[1]],[null,[1],[2]]) from dual;
+
+--error 7602
+select cosine_distance([null,[null],['']],[null,[null],['']]) from dual;
+--error 5083
+select cosine_distance([[1],null,''],[[1],null,'']) from dual;
+--error 1064
+select cosine_distance({false,false,false},{false,false,false}) from dual;
+select cosine_distance([false,false,false],[false,false,false]) from dual;
+
+select cosine_distance('[false,false,true]','[false,false,true]') from dual;
+--error 3140
+select cosine_distance(' , ,',' , ,') from dual;
+--error 7602
+select cosine_distance([['中问ings'],['1'],[22]],[['中问ings'],['1'],[22]]) from dual;
+--error 7602
+select cosine_distance([['1'],['-10001'],['-10001']],[['1'],['-10001'],['-10001']]) from dual;
+
+select cosine_distance([1,1/1,1*1],[1,1/1,1+1]) from dual;
+
+--echo ##超过三维
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) from dual;
+--replace_numeric_round 7
+select cosine_distance([1,1,3,100,100],[1.11,2,2,1000,100]) from dual;
+--replace_numeric_round 7
+select cosine_distance([1,1,3,100,100,1,100,1],[1.11,2,2,1000,100,1,100,1]) from dual;
+--replace_numeric_round 8
+select cosine_distance([1,1,3,100,100,1,3,100,100,1],[1.11,2,2,1000,100,1,3,100,100,1]) from dual;
+--replace_numeric_round 7
+select cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1],[1.11,2,2,1000,100,1,1,1,3,100,100,1]) from dual;
+--replace_numeric_round 9
+select cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1,10000],[1.11,2,2,1000,100,1,1,1,3,100,100,1,10000]) from dual;
+--replace_numeric_round 6
+select cosine_distance([1,1,2,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000],[1.11,3,2,1000,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000]) from dual;
+
+
+--echo ##运算符
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) * cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) / cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) + cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) - cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+
+--echo ##数据类型验证
+--echo ##数值类型(INTEGER、SMALLINT、DECIMAL 和 NUMERIC)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+CREATE TABLE t1 (c1 int PRIMARY KEY,c2 INTEGER,c3 SMALLINT,c4 DECIMAL(10,2),c5 NUMERIC(10,2));
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (1, 100, 20, 3.14, NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (2, 200, 40, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (3, 300, 60, 6.28, 7.89);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (4, 400, NULL, 8.56, 9.12);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (5, NULL, 100, NULL, 11.22);
+
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+--error 4152
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+--error 4152
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+--error 4152
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c5,c5),c5,* from t1 where c5 is not null order by c1;
+select cosine_distance([c5],[1]),c5,* from t1 where c5 is not null order by c1;
+--error 4152
+select cosine_distance([c5],[null]),c5,* from t1 where c5 is not null order by c1;
+select cosine_distance([c5],null),c5,* from t1 where c5 is not null order by c1 ;
+select cosine_distance([1],[c5]),c5,* from t1 where c5 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c5]),c5,* from t1 where c5 is not null order by c1;
+select cosine_distance(null,[c5]),c5,* from t1 where c5 is not null order by c1 ;
+
+select cosine_distance([c2],[c3]),* from t1 where c2 is not null and c3 is not null order by c1;
+select cosine_distance([c3],[c4]),* from t1 where c3 is not null and c4 is not null order by c1;
+select cosine_distance([c4],[c5]),* from t1 where c4 is not null and c5 is not null order by c1;
+select cosine_distance([c5],[c2]),* from t1 where c5 is not null and c2 is not null order by c1;
+select cosine_distance([c5],[c3]),* from t1 where c5 is not null and c3 is not null order by c1;
+select cosine_distance([c2],[c4]),* from t1 where c2 is not null and c4 is not null order by c1;
+
+
+
+--echo ##浮点类型(float,double)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 float,c3 double);
+INSERT INTO t1 (c1, c2, c3) VALUES (1, 1.1, 1.11);
+INSERT INTO t1 (c1, c2, c3) VALUES (2, 2.2, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (3, NULL, 3.33);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, 5.5, NULL);
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+--error 1210
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+select cosine_distance([c2],[c3]),* from t1 where c2 is not null and c3 is not null order by c1;
+select cosine_distance([c2],[1]),* from t1 where c2 is not null and c3 is not null order by c1;
+select cosine_distance([c3],[1]),* from t1 where c2 is not null and c3 is not null order by c1;
+
+
+--echo ##bit类型
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 bit(10));
+INSERT INTO t1 (c1, c2) VALUES (1, b'1');
+INSERT INTO t1 (c1, c2) VALUES (2, b'0');
+INSERT INTO t1 (c1, c2) VALUES (3, b'10');
+INSERT INTO t1 (c1, c2) VALUES (4, 1);
+INSERT INTO t1 (c1, c2) VALUES (5, null);
+INSERT INTO t1 (c1, c2) VALUES (6, b'0111');
+
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance([c2],[c2]),* from t1 where c2 is not null  order by c1;
+--error 1235 
+select cosine_distance([c2],[1]),* from t1 where c2 is not null  order by c1;
+
+--echo ##bool
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 bool);
+INSERT INTO t1 (c1, c2) VALUES (1, 1);
+INSERT INTO t1 (c1, c2) VALUES (2, 0);
+INSERT INTO t1 (c1, c2) VALUES (3,false);
+INSERT INTO t1 (c1, c2) VALUES (4, 100);
+INSERT INTO t1 (c1, c2) VALUES (5, null);
+INSERT INTO t1 (c1, c2) VALUES (6, true);
+
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance([c2],[c2]),* from t1 where c2 is not null  order by c1;
+select cosine_distance([c2],[1]),* from t1 where c2 is not null  order by c1;
+
+
+
+
+
+--echo ##扩展类型(TINYINT、MEDIUMINT 和 BIGINT)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYINT,c3 MEDIUMINT,c4 BIGINT);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (1, 10, 100, 1000);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (2, 20, 200, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (3, 30, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (4, 40, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (5, 127, 8388607, 9223372036854775807);
+
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+--error 4152
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+--error 4152
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+--error 4152
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+
+
+--echo ##日期时间类型(DATE、TIME、DATETIME、TIMESTAMP 、YEAR) --预期不支持
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 DATE,c3 TIME,c4 DATETIME(6),c5 TIMESTAMP,c6 YEAR);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (1, '2023-04-01', '12:34:56', '2023-04-01 12:34:56', '2023-04-01 12:34:56', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (2, '2023-04-02', '13:45:00', NULL, '2023-04-02 13:45:00', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (3, NULL, NULL, '2023-04-03 01:23:45', '2023-04-03 01:23:45', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (4, NULL, NULL, NULL, '2023-04-04 00:00:00', NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (5, '2023-04-05', '02:30:00', '2023-04-05 02:30:00', '2023-04-05 02:30:00', NULL);
+
+--error 1210
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+--error 1235
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+--error 1235
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+--error 1235
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+
+
+--error 1210
+select cosine_distance(c5,c5),c5,* from t1 where c5 is not null order by c1;
+--error 1235
+select cosine_distance([c5],[1]),c5,* from t1 where c5 is not null order by c1;
+--error 1235
+select cosine_distance([c5],[null]),c5,* from t1 where c5 is not null order by c1;
+--error 1235
+select cosine_distance([c5],null),c5,* from t1 where c5 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c5]),c5,* from t1 where c5 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c5]),c5,* from t1 where c5 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c5]),c5,* from t1 where c5 is not null order by c1 ;
+
+--error 1210
+select cosine_distance(c6,c6),c6,* from t1 where c6 is not null order by c1;
+--error 1235
+select cosine_distance([c6],[1]),c6,* from t1 where c6 is not null order by c1;
+--error 1235
+select cosine_distance([c6],[null]),c6,* from t1 where c6 is not null order by c1;
+--error 1235
+select cosine_distance([c6],null),c6,* from t1 where c6 is not null order by c1 ;
+--error 1235
+select cosine_distance([1],[c6]),c6,* from t1 where c6 is not null order by c1;
+--error 1235
+select cosine_distance([null],[c6]),c6,* from t1 where c6 is not null order by c1;
+--error 1235
+select cosine_distance(null,[c6]),c6,* from t1 where c6 is not null order by c1 ;
+
+--echo ##CHAR
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 char(30),c3 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select cosine_distance(c3,c2) from t1;
+
+select l1_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select l1_distance(c3,c2) from t1;
+
+--echo ##VARCAHR
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 VARCHAR(30),c3 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1 order by c1;
+select cosine_distance(c3,c2) from t1 order by c1;
+select l1_distance([1.1001,1.2001,3.1001],c2) from t1 order by c1;
+select l1_distance(c3,c2) from t1 order by c1;
+
+
+--echo ##binary
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 binary(32),c3 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 7600
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+--echo ##VARBINARY
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 VARBINARY(32),c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 1235
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+--echo ##TINYBLOB
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 1235
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+--echo ##BLOB
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 BLOB,c3 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 1235
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+
+--echo ##MEDIUMBLOB
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 MEDIUMBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 1235
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+--echo ##LONGBLOB
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 LONGBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+--error 1235
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+--error 1210
+select cosine_distance(c3,c2) from t1;
+
+--echo ##TINYTEXT
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select cosine_distance(c3,c2) from t1;
+
+--echo ##TEXT
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select cosine_distance(c3,c2) from t1;
+
+--echo ##MEDIUMTEXT
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 MEDIUMTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select cosine_distance(c3,c2) from t1;
+
+--echo ##LONGTEXT
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 LONGTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+
+select cosine_distance(c3,c2) from t1;
+
+--echo ##枚举类型
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 ENUM('A','1','W','12','999','NULL'),c3 vector(1));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, '999', '[1]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, '12', '[4]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, 'W', NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, '12', '[9]');
+--error 1235
+select cosine_distance([c2],c3) from t1 where c1 = 1;
+--error 1210
+select cosine_distance(c2,c3) from t1 where c2 is null;
+select cosine_distance(null,null) from dual ;
+
+--echo ##集合类型
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 SET('A','1','W','12','999','NULL'),c3 vector(1),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, '999', '[1]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, '12', '[4]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, 'W', NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, '12', '[9]');
+--error 1235
+select cosine_distance([c2],c3) from t1 where c1 = 1;
+--error 1210
+select cosine_distance(c2,c3) from t1 where c2 is null;
+select cosine_distance(null,null) from dual ;
+
+
+##gis类型  
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 INT PRIMARY KEY, c2 GEOMETRY ,c3 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, ST_GeomFromText('POINT(1 1)'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, ST_GeomFromText('LINESTRING(0 0, 1 1, 2 2)'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, ST_GeomFromText('POLYGON((0 0, 0 1, 1 1, 1 0, 0 0))'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL,'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (5, ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1),'[2,2,3]');
+--error 1235
+select cosine_distance([c2],[1]) from t1 where c1 = 1 ;
+
+##json类型
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 INT PRIMARY KEY, c2 json);
+INSERT INTO t1 (c1, c2) VALUES (1, '{"name": "Alice", "age": 30}');
+INSERT INTO t1 (c1, c2) VALUES (2, '[{"item": "apple"}, {"item": "banana"}]');
+INSERT INTO t1 (c1, c2) VALUES (3, '{"person": {"name": "Bob", "details": {"age": 25, "city": "New York"}}}');
+INSERT INTO t1 (c1, c2) VALUES (4, NULL);
+INSERT INTO t1 (c1, c2) VALUES (5, '{}');
+--error 1235
+select cosine_distance([c2],[1]) from t1 where c2 is null;
+--error 1210
+select cosine_distance(c2,[1]) from t1 where c2 is null;
+--error 1235
+select cosine_distance([c2],[1]) from t1 ;
+
+
+--echo ##函数嵌套
+--echo ##字符函数嵌套
+select ASCII(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [ASCII('oceanbase')],[ASCII('Oceanbase')]) from dual;
+
+select BIN(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [BIN(12)],[BIN(23)]) from dual;
+
+select BIT_LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [BIT_LENGTH('oceanbase')],[BIT_LENGTH('mysql')]) from dual;
+
+select CHAR(cosine_distance([1,1],[1.11,2])) from dual;
+--error 1235
+select cosine_distance([CHAR(100)],[CHAR(99)]) from dual;
+
+select CHAR_LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [CHAR_LENGTH('中国'),CHAR_LENGTH('俄罗斯')],[CHAR_LENGTH('中国'),CHAR_LENGTH('哥伦比亚')]) from dual;
+
+select CONCAT(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [CONCAT(1,2,3,5)],[CONCAT(1,2,3)]) from dual;
+
+select FIND_IN_SET(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1,2])) from dual;
+select cosine_distance( [FIND_IN_SET('a','null,b,c,d')],[FIND_IN_SET('d','a,b,c,d')]) from dual;
+
+select LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance( [LENGTH('a,b,c,d')],[LENGTH('a,b,c,d,e')]) from dual;
+
+--echo ##数学函数嵌套
+select ABS(-cosine_distance([1,1],[1.11,2])) from dual;
+--error 4152
+select cosine_distance([ABS(-1001),abs(null)],[ABS(-0.12),22]) from dual;
+select cosine_distance([ABS(-1001),abs(-1)],[ABS(-0.12),22]) from dual;
+
+
+select ACOS(-cosine_distance([1,1],[1.11,2])) from dual;
+--error 4152
+select cosine_distance([ACOS(-1001),ACOS(null)],[ACOS(-0.12),22]) from dual;
+--error 4152
+select cosine_distance([ACOS(-1001),ACOS(-1)],[ACOS(-0.12),22]) from dual;
+
+
+select ATAN(-cosine_distance([1,1],[1.11,2])) from dual;
+--error 4152
+select cosine_distance([ATAN(-1001),ATAN(null)],[ATAN(-0.12),22]) from dual;
+select cosine_distance([ATAN(-1001),ATAN(-1)],[ATAN(-0.12),22]) from dual;
+
+
+--error 1582
+select PI(cosine_distance([1,1],[1.11,2])) from dual;
+select cosine_distance([PI(),PI()],[PI(),22]) from dual;
+select cosine_distance([PI(),PI()],[PI(),PI()*2]) from dual;
+
+
+select FLOOR(-cosine_distance([1,1],[1.11,2])) from dual;
+--error 4152
+select cosine_distance([FLOOR(-1001),FLOOR(null)],[FLOOR(-0.12),22]) from dual;
+select cosine_distance([FLOOR(-1001),FLOOR(-1)],[FLOOR(-0.12),22]) from dual;
+
+
+--echo ##时间函数嵌套
+select DATE(cosine_distance([2023,1],[1,1])) from dual;
+--error 1235
+select cosine_distance([DATE(-1001),DATE(null)],[DATE(-0.12),22]) from dual;
+--error 1235
+select cosine_distance([DATE(-1001),DATE(-1)],[DATE(-0.12),22]) from dual;
+
+
+select TO_DAYS(cosine_distance([2023,1],[1,1])) from dual;
+select cosine_distance([TO_DAYS('20151104'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22]) from dual;
+select cosine_distance([TO_DAYS('20151103'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22]) from dual;
+
+select YEAR(cosine_distance([20231123,1],[1,1])) from dual;
+select cosine_distance([YEAR('20151104'),YEAR('20151104')],[YEAR('20151104'),22]) from dual;
+select cosine_distance([YEAR('20151103'),YEAR('20151104')],[YEAR('20151104'),22]) from dual;
+
+--echo ##流程控制函数
+SELECT CASE cosine_distance([1,1],[1,1.1])>1  WHEN cosine_distance([1,1],[1,1.1]) THEN 'TRUE' ELSE 'FALSE' END;
+SELECT cosine_distance( [CASE 'B' WHEN 'A' THEN 2 WHEN 'B' THEN 3 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END],[CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END]) from dual;
+
+
+--echo ##比较函数
+SELECT ISNULL(cosine_distance([1,1],null)) from dual;
+
+--echo ##json函数
+SELECT JSON_ARRAY(1, cosine_distance([1,2],[1,1]), NULL, TRUE, CURTIME(),'[a,b,c]','{"d":100}');
+--error 1210
+SELECT cosine_distance(JSON_ARRAY(1,23,4),JSON_ARRAY(1,23,3));
+
+
+--echo ##插入json数组报错4016
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 vector(3),c3 vector(3));
+--error 1235
+insert into t1 values(1,JSON_ARRAY(1,23,4),JSON_ARRAY(1,23,3));
+insert into t1 values(2,[1,23,4],[1,23,3]);
+select cosine_distance(c2,c3) from t1;
+
+
+
+
+--echo  ########清空回收站，删除测试数据库，表等 ##########
+--disable_warnings
+drop database  IF EXISTS  obljh;
+--enable_warnings
+
+
+
+
+
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+--enable_query_log

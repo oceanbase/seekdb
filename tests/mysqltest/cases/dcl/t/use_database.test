@@ -1,0 +1,46 @@
+#owner:sean.yyj
+#owner group: sql
+#tags : privilege
+#用于mysql模式，lower_case_table_name=2的场景
+
+connect (conn1,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+connection conn1;
+
+
+--error 0, 1396 
+drop user use_u1;
+create user use_u1 identified by 'ObQa984!Fixture';
+grant select on test.* to use_u1;
+# Standalone DDL is synchronous; the former fast-sync helper contained no SQL.
+connect (conn_u1,$OBMYSQL_MS0,use_u1,ObQa984!Fixture,*NO-ONE*,$OBMYSQL_PORT);
+connection conn_u1;
+
+--error 1044
+use Oceanbase;
+
+connection conn1;
+grant select on oceanbaSE.* to use_u1;
+# Standalone DDL is synchronous; the former fast-sync helper contained no SQL.
+disconnect conn_u1;
+connect (conn_u1,$OBMYSQL_MS0,use_u1,ObQa984!Fixture,*NO-ONE*,$OBMYSQL_PORT);
+connection conn_u1;
+
+select count(*) from oceanbase.__all_database_privilege where user_id=
+ (select user_id from oceanbase.__all_user where user_name='use_u1');
+use OCEANBASE;
+use oceanBasE;
+
+select * from __all_virtual_server_stat where 1=0;
+
+select * from oceanBASE.__all_virtual_server_stat where 1=0;
+
+connection conn1;
+drop user use_u1;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+disconnect conn1;
+disconnect conn_u1;
+--enable_query_log

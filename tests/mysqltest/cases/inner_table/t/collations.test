@@ -1,0 +1,40 @@
+--disable_query_log
+let $ci_restore_explicit_defaults_for_timestamp = query_get_value(select @@session.explicit_defaults_for_timestamp as value, value, 1);
+--enable_query_log
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#owner       : nijia.nj
+#owner group : sql2
+#description : test information_schema.collations
+
+use information_schema;
+
+#basic
+select * from collations;
+select collation_name, character_set_name, id, is_default, is_compiled, sortlen from collations;
+select * from collations where collation_name like '%utf8%';
+
+#show
+--source include/show_create_table_old_version_replica2.inc
+show create table collations;
+desc collations;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+if ($ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=ON;
+}
+if (!$ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=OFF;
+}
+--enable_query_log

@@ -1,0 +1,28 @@
+#owner: hr351303
+#owner group: pl/sql
+#tags: pl
+#description: RESIGNAL without an active handler returns1645
+
+--result_format 4
+
+--disable_warnings
+drop procedure if exists p1;
+--enable_warnings
+
+delimiter /;
+
+CREATE PROCEDURE p1()
+BEGIN
+ declare code varchar(10);
+ declare msg varchar(100);
+  reSIGNAL SQLSTATE  '99999' SET MESSAGE_TEXT = 'aaa', MYSQL_ERRNO=null;
+END;
+/
+
+delimiter ;/
+--error 1645
+call p1();
+
+drop procedure p1;
+
+# Retired allocator-table absence/1146 is covered by inner_table.show_sys_tables_in_sys.
