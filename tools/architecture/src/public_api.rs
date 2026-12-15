@@ -19,7 +19,7 @@ use std::process::Command;
 
 use cargo_metadata::{DependencyKind, Metadata, Node, Package, Target};
 
-use crate::architecture::is_internal;
+use crate::architecture::{is_internal, shared_crates};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
 
@@ -60,11 +60,9 @@ fn library(package: &Package) -> Option<&Target> {
         .find(|t| t.is_lib() || t.is_rlib() || t.is_dylib())
 }
 
-// Resolve the target's Rust name even when the importer used a dependency alias.
-// A library with no direct Internal imports has no such dependency to expose.
-fn allowed_crates<'a>(metadata: &'a Metadata, node: &Node) -> Option<BTreeSet<&'a str>> {
-    let mut imports_internal = false;
-    let mut allowed = BTreeSet::new();
+fn allowed_crates<'a>(metadata: &'a Metadata, node: &Node) -> BTreeSet<&'a str> {
+    // A re-export can expose a Shared type without a direct dependency on its crate.
+    let mut allowed: BTreeSet<_> = shared_crates().collect();
     for dep in &node.deps {
         if !dep
             .dep_kinds
@@ -73,16 +71,15 @@ fn allowed_crates<'a>(metadata: &'a Metadata, node: &Node) -> Option<BTreeSet<&'
         {
             continue;
         }
+        // Use the resolved library name even when the dependency has an alias.
         let Some(lib) = library(&metadata[&dep.pkg]) else {
             continue;
         };
-        if metadata.workspace_members.contains(&dep.pkg) && is_internal(&lib.name) {
-            imports_internal = true;
-        } else {
+        if !metadata.workspace_members.contains(&dep.pkg) || !is_internal(&lib.name) {
             allowed.insert(lib.name.as_str());
         }
     }
-    imports_internal.then_some(allowed)
+    allowed
 }
 
 pub(crate) fn check(metadata: &Metadata) -> Result<(), Box<dyn Error>> {
@@ -97,9 +94,7 @@ pub(crate) fn check(metadata: &Metadata) -> Result<(), Box<dyn Error>> {
         if is_internal(&target.name) {
             continue;
         }
-        let Some(allowed) = allowed_crates(metadata, &graph[&package.id]) else {
-            continue;
-        };
+        let allowed = allowed_crates(metadata, &graph[&package.id]);
         eprintln!("Checking public API of {}", target.name);
         let mut config = tempfile::NamedTempFile::new()?;
         writeln!(config, "allowed_external_types = [")?;

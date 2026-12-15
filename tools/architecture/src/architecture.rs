@@ -86,6 +86,12 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
 
+pub(crate) fn shared_crates() -> impl Iterator<Item = &'static str> {
+    CRATES
+        .iter()
+        .filter_map(|&(name, _, _, role)| matches!(role, Shared).then_some(name))
+}
+
 pub(crate) fn is_internal(name: &str) -> bool {
     CRATES
         .iter()

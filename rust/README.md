@@ -56,15 +56,18 @@ For example, `sql` can open an `engine` and call `optimizer`. The optimizer
 can use `sql-types`, but cannot open an engine. The server uses `sql::Session`
 and cannot depend directly on the executor.
 
-The [public API check](../tools/architecture/src/public_api.rs) selects Entry
-and Shared libraries that import an Internal crate as a direct normal
-dependency. For each one, Cargo supplies the resolved library names. The
-checker generates a temporary list of allowed types from its other direct
-normal dependencies, including third-party libraries. It runs
-`cargo-check-external-types` with all features on the host. A dependency
-alias does not change the role of the underlying crate.
+The [public API check](../tools/architecture/src/public_api.rs) runs
+`cargo-check-external-types` on every Entry and Shared library with all
+features enabled on the host. This covers libraries that can expose an
+Internal type through another crate's re-export.
 
-For example, Engine may keep a private field of type `transaction::Transaction`.
+For each library, the checker builds a temporary list of allowed types from
+all Shared crates and direct normal dependencies other than Internal crates.
+It uses Cargo's resolved library names, so an alias preserves the original
+crate's role. For example, `native_catalog` can expose `engine::TabletId`
+because `storage_row`, the crate that defines it, is Shared.
+
+Engine may keep a private field of type `transaction::Transaction`.
 A public getter returning that type or `pub use transaction::*` fails the check.
 Export Engine's own handle or a shared contract instead. Review hidden exports
 and the operations exposed by wrappers separately. A hidden re-export can
