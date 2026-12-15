@@ -64,10 +64,12 @@ the API checker can inspect its fields and methods. These libraries use
 ordinary imports and re-exports. RefPact rejects `extern crate` declarations
 in production code, including private and renamed imports.
 
-The [public API check](../tools/arch/check_arch.rs) runs
-`cargo-check-external-types` on every Entry and Shared library with all
-features enabled on the host. This covers libraries that can expose an
-Internal type through another crate's re-export.
+After the RefPact rules pass, `check-arch` runs `cargo-check-external-types`
+on every Entry and Shared library with all features enabled on the host.
+This covers libraries that can expose an Internal type through another
+crate's re-export. Up to four checks run in parallel, each with its own
+Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
+to run them serially.
 
 For each library, the checker builds a temporary list of allowed types from
 all Shared crates and direct normal dependencies other than Internal crates.

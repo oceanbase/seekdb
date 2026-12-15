@@ -16,11 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::Write;
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
+use std::thread;
 
 use cargo_metadata::{CargoOpt, DependencyKind, Metadata, MetadataCommand, Node, Package, Target};
 use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
+const MAX_API_WORKERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Domain {
@@ -267,39 +270,76 @@ fn check_public_api(
         .resolve
         .as_ref()
         .ok_or("missing Cargo dependency graph")?;
-    for &(package, target) in libraries {
-        let allowed = allowed_crates(metadata, &graph[&package.id]);
-        eprintln!("Checking public API of {}", target.name);
-        let mut config = tempfile::NamedTempFile::new()?;
-        writeln!(config, "allowed_external_types = [")?;
-        for name in allowed {
-            writeln!(config, "    \"{name}::*\",")?;
+    let jobs = std::env::var("CARGO_BUILD_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
+    let workers = jobs.min(MAX_API_WORKERS).min(libraries.len());
+    let failure = OnceLock::new();
+    thread::scope(|scope| {
+        for worker in 0..workers {
+            // Keep a stable group of libraries per cache. Cargo can skip file locks on NFS.
+            let dir = metadata.target_directory.join(format!("arch/api/{worker}"));
+            let failure = &failure;
+            scope.spawn(move || {
+                for &(package, target) in libraries.iter().skip(worker).step_by(workers) {
+                    if failure.get().is_some() {
+                        break;
+                    }
+                    eprintln!("Checking public API of {}", target.name);
+                    let allowed = allowed_crates(metadata, &graph[&package.id]);
+                    if let Err(error) =
+                        check_library(package, allowed, dir.as_str(), jobs / workers)
+                    {
+                        let _ = failure.set(format!("public API of {} ({error})", target.name));
+                        break;
+                    }
+                }
+            });
         }
-        writeln!(config, "]")?;
+    });
+    if let Some(error) = failure.into_inner() {
+        return Err(error.into());
+    }
+    Ok(())
+}
 
-        // Keep rustdoc artifacts separate from the server and preserve Cargo JSON on stdout.
-        let result = Command::new("rustup")
-            .args([
-                "run",
-                NIGHTLY,
-                "cargo",
-                "check-external-types",
-                "--all-features",
-            ])
-            .arg("--manifest-path")
-            .arg(&package.manifest_path)
-            .arg("--config")
-            .arg(config.path())
-            .env(
-                "CARGO_TARGET_DIR",
-                metadata.target_directory.join("arch/api"),
-            )
-            .output()?;
-        if !result.status.success() {
-            std::io::stderr().write_all(&result.stderr)?;
-            std::io::stderr().write_all(&result.stdout)?;
-            return Err(format!("public API of {} ({})", target.name, result.status).into());
-        }
+fn check_library(
+    package: &Package,
+    allowed: BTreeSet<&str>,
+    dir: &str,
+    jobs: usize,
+) -> Result<(), Box<dyn Error>> {
+    let mut config = tempfile::NamedTempFile::new()?;
+    writeln!(config, "allowed_external_types = [")?;
+    for name in allowed {
+        writeln!(config, "    \"{name}::*\",")?;
+    }
+    writeln!(config, "]")?;
+
+    // Keep diagnostics together on stderr so the server build can emit Cargo JSON.
+    let result = Command::new("rustup")
+        .args([
+            "run",
+            NIGHTLY,
+            "cargo",
+            "check-external-types",
+            "--all-features",
+        ])
+        .arg("--manifest-path")
+        .arg(&package.manifest_path)
+        .arg("--config")
+        .arg(config.path())
+        .env("CARGO_TARGET_DIR", dir)
+        .env("CARGO_BUILD_BUILD_DIR", dir)
+        .env("CARGO_BUILD_JOBS", jobs.to_string())
+        .output()?;
+    if !result.status.success() {
+        let mut stderr = std::io::stderr().lock();
+        stderr.write_all(&result.stderr)?;
+        stderr.write_all(&result.stdout)?;
+        return Err(result.status.to_string().into());
     }
     Ok(())
 }
