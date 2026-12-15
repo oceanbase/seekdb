@@ -46,11 +46,19 @@ The crates listed in `CATALOG` cannot depend on `sql_error` or `kv_api`.
 
 ## Which types may appear in a public API?
 
-Mark a library with `.contract()` to allow other crates to expose its types.
-For example, `library("sql_types").contract()` allows SQL to return a type
-defined in `sql_types`. Contract libraries may depend on other contracts and
-foundation libraries, subject to the same layer restrictions. Keep database
-instance management and workflow orchestration in their owning entries.
+By default, a crate may expose only its own workspace types. Only a `Library`
+can grant other crates permission to expose its public types.
+
+```rust
+library("sql_types").allow_in_public_apis()
+```
+
+This lets SQL return a type defined in `sql_types`. The permission covers every
+public type defined in that library. Neither an entry nor an internal crate
+can grant it. Libraries with this permission may depend only on each other
+and foundation libraries within the workspace, subject to the layer rules.
+Keep database instance management and workflow orchestration in their owning
+entries.
 
 In entry and library crates, RefPact requires every `pub` struct, enum,
 union, trait and type alias to have a public path from the crate root.
@@ -67,18 +75,16 @@ crate's re-export. Up to eight checks run in parallel, each with its own
 Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
 to run them serially.
 
-A public API may use its own types and workspace types defined in a contract library.
 Permission to depend on a crate does not grant permission to expose its types.
 For example, SQL can call DDL but cannot return `ddl::Ddl`. Catalog can expose
-`engine::TabletId` because its definition belongs to the `storage_row` contract.
+`engine::TabletId` because `storage_row` defines it and grants that permission.
 This applies to arguments, return values, public fields, re-exports and trait
 implementations. Keep implementations private and share only the data and
 operations that consumers need.
 
-When adding a dependency, start with a private field or operation. If a caller
-needs a value or a capability across a boundary, use a contract describing that
-value or operation. Review each new `.contract()` carefully. Every public
-type in that library becomes eligible for use in downstream signatures.
+When adding a dependency, start with a private field or operation. If callers
+need to share a type across public APIs, define it in a small library and
+review all its public types before adding `.allow_in_public_apis()`.
 
 For example, Server builds a `kv_api::Store` over its chosen KV backend and
 hands it to SQL. Both depend on `kv-api`. Engine keeps its own KV import private.
@@ -91,11 +97,12 @@ a build the checker stops scheduling more work after a failure.
 
 For third-party dependencies the checker follows normal dependencies to
 resolve re-exports such as `serde::Serialize` from `serde_core`. The resulting
-temporary list excludes workspace names except contracts.
+temporary list includes workspace names only for libraries marked with
+`.allow_in_public_apis()`.
 
 Engine may keep a private field of type `transaction::Transaction`.
 A public getter returning that type or `pub use transaction::*` fails the check.
-Export Engine's own handle or a shared contract instead. Review hidden exports
+Export Engine's own handle or a type from an allowed library. Review hidden exports
 and the operations exposed by wrappers separately. A hidden re-export can
 escape rustdoc-based checks. Review macro-generated types as well because
 RefPact checks source without expanding macros.

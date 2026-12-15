@@ -45,14 +45,14 @@ const APPLICATION: Layer = Layer {
         entry("row_store").used_by(&["sql", "ddl", "catalog"]),
     ],
     libraries: &[
-        library("sql_error").contract(),
-        library("catalog_types").contract(),
-        library("row_format").contract(),
-        library("row_data").contract(),
-        library("query").contract(),
-        library("sql_types").contract(),
-        library("sql_decimal").contract(),
-        library("variable_types").contract(),
+        library("sql_error").allow_in_public_apis(),
+        library("catalog_types").allow_in_public_apis(),
+        library("row_format").allow_in_public_apis(),
+        library("row_data").allow_in_public_apis(),
+        library("query").allow_in_public_apis(),
+        library("sql_types").allow_in_public_apis(),
+        library("sql_decimal").allow_in_public_apis(),
+        library("variable_types").allow_in_public_apis(),
         library("variables"),
         library("fulltext"),
         library("fulltext_analysis"),
@@ -70,9 +70,9 @@ const STORAGE: Layer = Layer {
         entry("local"),
     ],
     libraries: &[
-        library("catalog_storage").contract(),
-        library("storage_row").contract(),
-        library("kv_api").contract(),
+        library("catalog_storage").allow_in_public_apis(),
+        library("storage_row").allow_in_public_apis(),
+        library("kv_api").allow_in_public_apis(),
     ],
 };
 
@@ -80,8 +80,8 @@ const FOUNDATION: Layer = Layer {
     name: "foundation",
     entries: &[],
     libraries: &[
-        library("error").contract(),
-        library("io_types").contract(),
+        library("error").allow_in_public_apis(),
+        library("io_types").allow_in_public_apis(),
         library("checksum"),
         library("compression"),
         library("file_io"),
@@ -134,19 +134,20 @@ impl Entry {
 
 struct Library {
     name: Name,
-    contract: bool,
+    allowed_in_public_apis: bool,
 }
 
 const fn library(name: Name) -> Library {
     Library {
         name,
-        contract: false,
+        allowed_in_public_apis: false,
     }
 }
 
 impl Library {
-    const fn contract(mut self) -> Self {
-        self.contract = true;
+    /// Allow other crates to use this library's public types in their public APIs.
+    const fn allow_in_public_apis(mut self) -> Self {
+        self.allowed_in_public_apis = true;
         self
     }
 }
@@ -174,11 +175,11 @@ fn entries() -> impl Iterator<Item = &'static Entry> {
     LAYERS.iter().flat_map(|layer| layer.entries)
 }
 
-fn contracts() -> impl Iterator<Item = Name> {
+fn libraries_allowed_in_public_apis() -> impl Iterator<Item = Name> {
     LAYERS
         .iter()
         .flat_map(|layer| layer.libraries)
-        .filter(|lib| lib.contract)
+        .filter(|lib| lib.allowed_in_public_apis)
         .map(|lib| lib.name)
 }
 
@@ -289,11 +290,11 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         .except_in_test_code()
         .verify(workspace)?;
 
-    let allowed: BTreeSet<_> = contracts()
+    let allowed: BTreeSet<_> = libraries_allowed_in_public_apis()
         .chain(FOUNDATION.libraries.iter().map(|lib| lib.name))
         .collect();
-    rule("contracts may depend only on contracts and foundation libraries")
-        .modules(any_of(contracts()))
+    rule("libraries marked allow_in_public_apis may depend only on each other and foundation libraries")
+        .modules(any_of(libraries_allowed_in_public_apis()))
         .must_not_use(any_of(members().filter(|name| !allowed.contains(name))))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
@@ -347,8 +348,7 @@ fn allowed_crates<'a>(
     graph: &'a Resolve,
     node: &'a Node,
 ) -> BTreeSet<&'a str> {
-    // Only contract crates can contribute workspace types to another public interface.
-    let mut allowed: BTreeSet<_> = contracts().collect();
+    let mut allowed: BTreeSet<_> = libraries_allowed_in_public_apis().collect();
     let mut pending = vec![node];
     let mut visited = BTreeSet::new();
     while let Some(current) = pending.pop() {
@@ -466,7 +466,7 @@ fn check_library(
         let mut stderr = std::io::stderr().lock();
         stderr.write_all(&result.stderr)?;
         for line in result.stdout.split_inclusive(|&byte| byte == b'\n') {
-            // The generated allowlist includes contract types that this library may never use.
+            // The generated allowlist includes types that this library may never use.
             if quiet
                 && line.starts_with(b"warning: Approved external type `")
                 && line
