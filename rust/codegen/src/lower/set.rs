@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::bound::{BoundExpr};
+use query::{Expr};
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
 use types::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
@@ -21,14 +21,14 @@ use types::LogicalType;
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
 
 pub(crate) fn generate_set_values<T, I>(
-    query: ProjectionSpec<'_>, rows: Vec<BoundExpr>, count: u64,
+    query: ProjectionSpec<'_>, rows: Vec<Expr>, count: u64,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
     let output = query
         .projection
         .iter()
         .map(|column| match &column.expression {
-            BoundExpr::OutputColumn {
+            Expr::OutputRef {
                 return_type: None, ..
             } => Ok(ColumnDesc {
                 logical_type: LogicalType::NULL,
@@ -44,7 +44,7 @@ pub(crate) fn generate_set_values<T, I>(
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
             super::check_projection(cell)?;
-            if target.logical_type == LogicalType::NULL {
+            if target.logical_type == LogicalType::NULL || target.logical_type.decimal_parts().is_some() {
                 lowering.expression(cell)
             } else {
                 lowering.assignment(cell, target.logical_type.clone())
@@ -54,7 +54,7 @@ pub(crate) fn generate_set_values<T, I>(
     let mut root = PhysicalNode::Values { rows };
     let mut keys = Vec::new();
     for order in &query.order {
-        let BoundExpr::OutputColumn { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
+        let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
         keys.push(SortKey { slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
     if distinct {

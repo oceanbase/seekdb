@@ -20,6 +20,7 @@ pub mod declaration;
 pub mod expression;
 mod logical_type;
 mod physical_type;
+pub mod postgres;
 pub mod query;
 mod schema;
 pub mod substring;

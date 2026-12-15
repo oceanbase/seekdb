@@ -164,6 +164,16 @@ impl Pages {
         self.lookup(DiscardedVersion, id, |row| word(&row[8..]))
     }
 
+    /// Materialize only the topology pages for catalog ownership checks.
+    pub(crate) fn collect_live(&self, live: &mut BTreeSet<TabletId>) -> Result<()> {
+        let slots = self.slots.read().unwrap();
+        for (&key, slot) in slots.iter().filter(|(key, _)| key.0 == LiveTablet) {
+            let bytes = self.read(key, slot)?;
+            live.extend(bytes.chunks_exact(LiveTablet.width()).map(|row| TabletId(word(row))));
+        }
+        Ok(())
+    }
+
     pub(in crate::checkpoint) fn merge(
         &self,
         delta: Option<&TransactionCut>,

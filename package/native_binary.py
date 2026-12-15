@@ -11,7 +11,6 @@ import shutil
 import tempfile
 
 import binary_distribution
-import compliance
 import debug_symbols
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,9 +44,10 @@ def build_artifacts(messages):
                 if record["profile"]["opt_level"] == "0" or record["profile"]["test"]:
                     raise ValueError("a release build of the seekdb executable is required")
                 binary = Path(record["executable"]).resolve(strict=True)
+                server_version = package_id.rsplit("#", 1)[-1].rsplit("@", 1)[-1]
     if not succeeded or binary is None or not packages:
         raise ValueError("the Cargo log must record a successful seekdb build")
-    return binary, packages
+    return binary, packages, server_version
 
 
 def stage_notices(destination, packages):
@@ -88,7 +88,10 @@ def export(messages, output, version, release, source_commit):
     layout = {"Linux": "linux", "Darwin": "macos"}.get(platform.system())
     if layout is None:
         raise ValueError("native server archives are built on Linux or macOS")
-    original, packages = build_artifacts(messages)
+    original, packages, server_version = build_artifacts(messages)
+    version = version or server_version
+    if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
+        raise ValueError("invalid release version")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".seekdb-native-release-", dir=output) as temporary:
         work = Path(temporary)
@@ -132,13 +135,10 @@ def main(arguments=None):
     parser.add_argument("--version")
     parser.add_argument("--source-commit", required=True)
     options = parser.parse_args(arguments)
-    version = options.version or compliance.project_version()
-    if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
-        parser.error("invalid release version")
     if not re.fullmatch(r"[0-9a-f]{40}", options.source_commit):
         parser.error("--source-commit requires the full Git commit")
     release = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    export(options.cargo_output, options.output, version, release, options.source_commit)
+    export(options.cargo_output, options.output, options.version, release, options.source_commit)
 
 
 if __name__ == "__main__":

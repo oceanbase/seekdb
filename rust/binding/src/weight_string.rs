@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
-    BoundExpr, BindingContext,
+    Expr, BindingContext,
     scalar::encoding_input_width,
     types::LogicalTypeId,
 };
@@ -107,7 +107,7 @@ impl WeightString {
         }
     }
 
-    pub(crate) fn bind(self, input: BoundExpr, context: Option<BindingContext<'_>>) -> Option<BoundExpr> {
+    pub(crate) fn bind(self, input: Expr, context: Option<BindingContext<'_>>) -> Option<Expr> {
         if input.value_width() != 1 {
             return None;
         }
@@ -121,9 +121,9 @@ impl WeightString {
         values.push(input);
         for value in operands {
             let value = i64::try_from(value).ok()?;
-            values.push(BoundExpr::SignedInteger { value, length: 0, precision: 0 });
+            values.push(Expr::SignedInteger { value, length: 0, precision: 0 });
         }
-        Some(BoundExpr::StringEdit {
+        Some(Expr::StringEdit {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
@@ -135,7 +135,7 @@ impl WeightString {
 
     fn result_type(
         self,
-        input: &BoundExpr,
+        input: &Expr,
         connection_collation: charset::TextCollation,
     ) -> Option<::types::LogicalType> {
         let source = input.operand_type();

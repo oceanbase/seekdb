@@ -12,36 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod command_line;
 mod instance;
 mod postgres;
 mod shutdown;
 
 use std::env;
 use std::io;
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use variables::{instance::{Config, Values}, Key};
-use native_catalog::Catalog;
-use instance::Instance;
+use variables::{instance::Config, Key};
+use catalog::ClusterCatalog;
+use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let values = parse_options(&args)?;
+    let Some(options) = command_line::startup_options()? else {
+        return Ok(());
+    };
+    if let Some(base_dir) = options.base_dir {
+        std::fs::create_dir_all(&base_dir)
+            .and_then(|()| env::set_current_dir(&base_dir))
+            .map_err(|error| {
+                io::Error::new(error.kind(), format!("--base-dir {}: {error}", base_dir.display()))
+            })?;
+    }
+    let _lock = InstanceLock::acquire()
+        .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
-    let mut config = Config::open(configuration, values)
+    let mut config = Config::open(configuration, options.values)
         .map_err(|error| io::Error::other(format!("{}: {error}", configuration.display())))?;
-    let directory = engine::StorageDirectory::open(Path::new("."), true)
-        .map_err(|error| io::Error::other(format!("lock instance: {error:?}")))?;
     configure_logging(&mut config);
     let config = Arc::new(config);
     tracing::info!("server starting");
-    let result = run(Arc::clone(&config), directory);
+    let result = run(Arc::clone(&config));
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server failed"),
@@ -71,35 +80,25 @@ fn configure_logging(config: &mut Config) {
     });
 }
 
-fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<()> {
-    let address = config.snapshot().effective.socket_address();
+fn run(config: Arc<Config>) -> io::Result<()> {
+    let settings = config.snapshot();
+    let address = settings.effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
         Ok(value) => Some(value).filter(|value| !value.is_empty()),
         Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     };
-    if password.is_none() && !address.ip().is_loopback() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "set SEEKDB_ROOT_PASSWORD to listen on a non-loopback address",
-        ));
-    }
     shutdown::install()?;
-    let instance = Instance::open(directory)
-        .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
+    let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
+    let instance = Instance::start(data_directory)?;
     let database = &instance.main;
-    Catalog::new(database.engine())
-        .validate_storage_references()
-        .map_err(|error| match error {
-            native_catalog::Error::CollationMigrationRequired => io::Error::other(
-                "incompatible catalog collation. Migrate into a new database using C and rebuild indexes and constraints",
-            ),
-            other => io::Error::other(format!("open SQL catalog: {other:?}")),
-        })?;
+    ClusterCatalog::new(database.engine())
+        .initialize()
+        .and_then(|()| ClusterCatalog::new(database.engine()).validate_storage_references())
+        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
-    let listener = TcpListener::bind(address)?;
-    listener.set_nonblocking(true)?;
+    let listener = listen(address)?;
     let settings = Arc::clone(&config);
     let maintenance = database.engine().start_maintenance("storage-maintenance", move || {
         let config = settings.snapshot();
@@ -107,6 +106,7 @@ fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<(
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
     let address = listener.local_addr()?;
+    config.save_data_directory()?;
     tracing::info!(%address, "server ready");
     // Process supervisors and sqltest consume this readiness notification.
     eprintln!("listening on {address}");
@@ -129,25 +129,18 @@ fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<(
     Ok(())
 }
 
-fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
-    let mut values = Values::new();
-    let mut args = args.iter();
-    while let Some(argument) = args.next() {
-        let option = argument.to_str().and_then(|text| text.strip_prefix("--")).ok_or_else(usage)?;
-        let (name, value) = match option.split_once('=') {
-            Some(pair) => pair,
-            None => (option, args.next().and_then(|value| value.to_str()).ok_or_else(usage)?),
-        };
-        let key = Key::named(name.replace('-', "_").as_bytes()).ok_or_else(usage)?;
-        if values.insert(key, value.to_owned()).is_some() {
-            return Err(io::Error::other(format!("duplicate option --{name}")));
-        }
-    }
-    Ok(values)
-}
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
 
-fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP]")
+    let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+    socket.set_reuse_address(true)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&address.into())?;
+    socket.listen(libc::SOMAXCONN)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
 }
 
 struct WorkerConnection {
@@ -174,7 +167,7 @@ impl Connections {
             if shutdown::requested() {
                 break;
             }
-            let (stream, _) = match listener.accept() {
+            let (stream, peer) = match listener.accept() {
                 Ok(connection) => connection,
                 Err(error)
                     if matches!(
@@ -186,6 +179,9 @@ impl Connections {
                 }
                 Err(error) => return Err(error),
             };
+            if !authentication.allows_peer(peer.ip()) {
+                continue;
+            }
             if self.0.len() < MAX_CONNECTIONS {
                 if let Err(error) = self.spawn(
                     stream,

@@ -17,8 +17,8 @@ use parser::{Node, NodeKind};
 use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, BoundPredicate, BindingContext, BoundColumnRef, WriteScope,
+    BoundWriteFrom, CatalogSnapshot, Var, ColumnScope, Conditions,
+    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -26,13 +26,13 @@ pub struct BoundUpdate<'sql> {
     pub from: BoundWriteFrom<'sql>,
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
-    pub filter: error::Result<Option<Vec<BoundPredicate>>>,
+    pub filter: error::Result<Option<Vec<Predicate>>>,
     /// Ordering and limits are applied after resolving the WHERE condition.
     pub tail: error::Result<Option<BoundTail>>,
 }
 
 pub struct BoundAssignment {
-    pub target: ColumnRef,
+    pub target: Var,
     pub value: AssignmentValue,
 }
 
@@ -42,7 +42,7 @@ impl BoundAssignment {
     }
 }
 
-pub use crate::bound::AssignmentValue;
+pub use query::AssignmentValue;
 
 pub(crate) struct AssignmentInput<'sql> {
     target: &'sql [Node],
@@ -77,7 +77,7 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             bind_column(self.target, scope, context, ColumnScope::FieldList)
         };
-        let BoundColumnRef::Column(target) = target? else {
+        let ColumnRef::Column(target) = target? else {
             return Ok(None);
         };
         let value = if let Some(value) = &self.value {
@@ -124,7 +124,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     if let [table] = from.scope.as_slice() {
-        if matches!(table.relation, crate::BoundRelation::CommonTable { .. }) {
+        if matches!(table.relation, crate::RangeTableEntry::CommonTable { .. }) {
             return Err(crate::diagnostic::unsupported_relation(table.relation.visible_name(), "cannot update this relation"));
         }
     }

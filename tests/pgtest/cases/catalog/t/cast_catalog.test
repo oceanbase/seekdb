@@ -1,0 +1,19 @@
+--disable_query_log
+SELECT typname,typcategory,typispreferred FROM pg_type WHERE oid IN (16,21,23,25,26,701,1043,1700) ORDER BY oid;
+SELECT castsource,casttarget,castfunc,castcontext,castmethod FROM pg_cast WHERE castsource=23 AND casttarget IN (16,20,21,26) ORDER BY casttarget;
+SELECT c.castsource,c.casttarget,p.proname,p.proargtypes FROM pg_cast c JOIN pg_proc p ON c.castfunc=p.oid WHERE c.casttarget=23 AND c.castsource IN (16,20,21) ORDER BY c.castsource;
+SELECT o.oid,p.proname,o.oprresult FROM pg_operator o JOIN pg_proc p ON p.oid=o.oprcode WHERE o.oprname='+' AND o.oprleft=23 AND o.oprright=20;
+--kill
+--start
+SELECT castcontext,castmethod FROM pg_cast WHERE castsource=1043 AND casttarget=25;
+SELECT 0::regproc AS invalid_proc, 2::regproc AS unassigned, 65::regproc AS equality, 1397::regproc AS overloaded;
+SELECT 'int4eq'::regproc::oid AS equality_oid, 'pg_catalog.int4pl'::regproc::text AS addition, 2026::regproc AS pid_function;
+SELECT 0::regtype AS invalid_type, 'pg_catalog."char"'::regtype AS catalog_char, 'text'::regtype AS text_type;
+SELECT 65::"char" AS letter, 'ab'::text::pg_catalog."char" AS initial, 'ab'::char AS padded;
+--error 42725
+SELECT 'abs'::regproc;
+--error 42883
+SELECT 'missing_function'::regproc;
+SELECT 2276::regtype AS pseudo_type, '"any"'::regtype::oid AS pseudo_oid;
+--error 42601
+SELECT 'any'::regtype;

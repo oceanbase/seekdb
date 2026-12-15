@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TABLE required_names(id INT CONSTRAINT req_id NOT NULL PRIMARY KEY, v INT CONSTRAINT req_v NOT NULL CONSTRAINT req_v NOT NULL, tag INT DEFAULT NULL);
+INSERT INTO required_names(id, v) VALUES(1, 3);
+ALTER TABLE required_names ADD COLUMN n INT DEFAULT 7 CONSTRAINT req_n NOT NULL;
+SELECT conname FROM pg_constraint WHERE contype='n' ORDER BY conname;
+--error 42710
+ALTER TABLE required_names ADD COLUMN d INT DEFAULT 2 CONSTRAINT req_n NOT NULL;
+--error 42P16
+ALTER TABLE required_names DROP CONSTRAINT req_id;
+--error 23502
+ALTER TABLE required_names ADD COLUMN q INT DEFAULT NULL NOT NULL;
+--error 22P02
+ALTER TABLE required_names ALTER COLUMN n SET DEFAULT 'oops';
+--error 22003
+ALTER TABLE required_names ALTER COLUMN n SET DEFAULT '2147483648';
+ALTER TABLE required_names ALTER COLUMN tag SET DEFAULT 9;
+ALTER TABLE required_names ALTER COLUMN tag SET DEFAULT NULL;
+ALTER TABLE required_names ADD COLUMN missing INT DEFAULT NULL;
+SELECT attname,atthasdef FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid WHERE c.relname='required_names' AND a.attnum>0 ORDER BY attnum;
+BEGIN;
+SAVEPOINT s;
+ALTER TABLE required_names DROP CONSTRAINT req_n;
+INSERT INTO required_names VALUES(2,2,NULL,NULL,11);
+ROLLBACK TO s;
+--error 23502
+INSERT INTO required_names VALUES(2,2,NULL,NULL,11);
+ROLLBACK TO s;
+ALTER TABLE required_names RENAME COLUMN v TO renamed;
+ALTER TABLE required_names DROP CONSTRAINT req_v;
+INSERT INTO required_names(id) VALUES(2);
+COMMIT;
+--kill
+--start
+SELECT conname FROM pg_constraint WHERE contype='n' ORDER BY conname;
+SELECT * FROM required_names ORDER BY id;
+ALTER TABLE required_names DROP CONSTRAINT req_n;
+DROP TABLE required_names;
+
+CREATE TABLE deferred_defaults(k INT PRIMARY KEY, v SMALLINT DEFAULT 44444);
+--error 22003
+INSERT INTO deferred_defaults(k) VALUES(1);
+--error 22003
+ALTER TABLE deferred_defaults ADD COLUMN invalid SMALLINT DEFAULT 44444;
+ALTER TABLE deferred_defaults ALTER COLUMN v SET DEFAULT NULL;
+INSERT INTO deferred_defaults(k) VALUES(2);
+--error 22003
+ALTER TABLE deferred_defaults ADD COLUMN invalid SMALLINT DEFAULT -44444;
+ALTER TABLE deferred_defaults ALTER COLUMN v SET DEFAULT 44444;
+--error 22003
+INSERT INTO deferred_defaults(k) VALUES(3);
+SELECT * FROM deferred_defaults;
+DROP TABLE deferred_defaults;

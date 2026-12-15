@@ -14,10 +14,10 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use crate::bound::BoundWrite;
+use query::BoundWrite;
 use crate::type_rules::bind_assignment;
 use crate::{
-    BoundInsertSource, BoundPredicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    BoundInsertSource, Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     StatementContext,
 };
 
@@ -85,13 +85,13 @@ impl WriteTarget<'_> {
         catalog: &C,
     ) -> error::Result<Option<BoundWrite>> {
         crate::bind_statement(node, sql, context, catalog)
-            .and_then(|bound| self.finish(bound))
+            .and_then(|bound| self.finish(bound, catalog))
             .map_err(crate::namespace::finish_lookup)
     }
 
-    fn finish(&self, bound: Option<BoundStatement<'_>>) -> error::Result<Option<BoundWrite>> {
+    fn finish(&self, bound: Option<BoundStatement<'_>>, catalog: &impl CatalogSnapshot) -> error::Result<Option<BoundWrite>> {
         let Some(bound) = bound else { return Ok(None) };
-        let filter = |filter: Option<Vec<BoundPredicate>>| match filter {
+        let filter = |filter: Option<Vec<Predicate>>| match filter {
             Some(filter) => Some(filter),
             None if self.has_filter => None,
             None => Some(Vec::new()),
@@ -116,17 +116,12 @@ impl WriteTarget<'_> {
                         InsertRow::Defaults => Vec::new(),
                         InsertRow::Error { error, .. } => return Err(error),
                     };
-                    let Some(row) = insert
-                        .columns
-                        .iter()
-                        .zip(assignments)
-                        .map(|(column, value)| {
-                            bind_assignment(crate::CatalogColumnId(column.id), column.column_type.clone(), value)
-                        })
-                        .collect::<Option<Vec<_>>>()
-                    else {
-                        return Ok(None);
-                    };
+                    let mut row = Vec::with_capacity(assignments.len());
+                    for (column, value) in insert.columns.iter().zip(assignments) {
+                        let Some(item) = bind_assignment(catalog, crate::CatalogColumnId(column.id),
+                            column.column_type.clone(), column.logical_type, value)? else { return Ok(None) };
+                        row.push(item);
+                    }
                     rows.push(row);
                 }
                 BoundWrite::Insert(rows)
@@ -135,14 +130,13 @@ impl WriteTarget<'_> {
                 let Some(filter) = filter(update.filter?) else {
                     return Ok(None);
                 };
-                let Some(assignments) = update.assignments.into_iter()
-                    .map(|assignment| bind_assignment(
-                        assignment.target.catalog_id()?, assignment.target.column_type, assignment.value,
-                    ))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return Ok(None);
-                };
+                let mut assignments = Vec::with_capacity(update.assignments.len());
+                for assignment in update.assignments {
+                    let Some(id) = assignment.target.catalog_id() else {return Ok(None)};
+                    let Some(item) = bind_assignment(catalog, id, assignment.target.column_type,
+                        assignment.target.logical_type, assignment.value)? else {return Ok(None)};
+                    assignments.push(item);
+                }
                 BoundWrite::Update {
                     filter,
                     assignments,

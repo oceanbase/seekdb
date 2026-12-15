@@ -20,12 +20,12 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use executor::plan::{
-    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey, PrimaryScan,
+    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
 use types::{ColumnDesc, RowLayout};
-use binding::bound::{
-    AggregateFunction, BoundExpr, BoundOrder, BoundPredicate, OutputColumn, WindowFunction,
+use query::{
+    AggregateFunction, Expr, SortKey, Predicate, TargetEntry, WindowFunction,
 };
 use super::access::AccessStrategy;
 mod projection;
@@ -35,16 +35,16 @@ use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
-    pub parameter_types: BTreeMap<usize, LogicalType>,
-    pub output_columns: Vec<binding::bound::OutputColumn<'sql>>,
+    pub parameter_types: BTreeMap<usize, ::types::postgres::TypeRef>,
+    pub output_columns: Vec<query::TargetEntry<'sql>>,
 }
 
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
-    pub projection: Vec<OutputColumn<'sql>>,
-    pub filter: Vec<BoundPredicate>,
-    pub group_keys: Vec<BoundOrder>,
-    pub order: Vec<BoundOrder>,
+    pub projection: Vec<TargetEntry<'sql>>,
+    pub filter: Vec<Predicate>,
+    pub group_keys: Vec<SortKey>,
+    pub order: Vec<SortKey>,
     pub distinct: bool,
 }
 
@@ -52,7 +52,7 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
-        AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
+        AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::ParallelRanges(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
         AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
             index_id: index.id,
             index_version: index.version,
@@ -64,7 +64,7 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I>(
-    projection: Vec<OutputColumn<'sql>>, count: u64, child: LoweredQuery<'sql, T, I>,
+    projection: Vec<TargetEntry<'sql>>, count: u64, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
@@ -101,20 +101,20 @@ pub(super) fn project_query<'sql, T, I>(
     let mut group_keys = Vec::new();
     for key in &query.group_keys {
             let expression = match &key.expression {
-                BoundExpr::OutputColumn { index, .. } => &query.projection.get(index.0).ok_or(LoweringError::Unsupported)?.expression,
+                Expr::OutputRef { index, .. } => &query.projection.get(index.0).ok_or(LoweringError::Unsupported)?.expression,
                 expression => expression,
             };
             let slot = scalar::InputSlot(slots.len());
-            group_keys.push(SortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+            group_keys.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
             slots.push(lowering.expression(expression)?);
             slot_expressions.push(expression);
-            columns.push(output_column(expression)?);
+            columns.push(projection_type(expression)?);
     }
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
         output.push(descriptor.clone());
         let expression = match &item.expression {
-            BoundExpr::Window(expression) => {
+            Expr::Window(expression) => {
                 if window.is_some() || expression.function != WindowFunction::RowNumber
                     || !expression.arguments.is_empty() || expression.frame_written
                     || expression.distinct || expression.ignore_nulls
@@ -123,12 +123,12 @@ pub(super) fn project_query<'sql, T, I>(
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
-                columns.push(ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
+                columns.push(Some(LogicalType::NULL));
                 slots.push(scalar::PhysicalExpr::constant(values::ScalarValue::NULL));
                 slot_expressions.push(&item.expression);
                 continue;
             }
-            BoundExpr::Aggregate(aggregate) => {
+            Expr::Aggregate(aggregate) => {
                 if aggregate.distinct || !aggregate.order.is_empty() {
                     return Err(LoweringError::Unsupported);
                 }
@@ -166,13 +166,8 @@ pub(super) fn project_query<'sql, T, I>(
             }
             expression => expression,
         };
-        columns.push(output_column(expression)?);
-        let slot = if matches!(expression, BoundExpr::Parameter(_)) {
-            lowering.assignment(expression, descriptor.logical_type)?
-        } else {
-            lowering.expression(expression)?
-        };
-        slots.push(slot);
+        columns.push(projection_type(expression)?);
+        slots.push(lowering.expression(expression)?);
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
@@ -183,7 +178,7 @@ pub(super) fn project_query<'sql, T, I>(
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
-                BoundExpr::OutputColumn { index, .. } if index.0 < output.len() => Some(index.0),
+                Expr::OutputRef { index, .. } if index.0 < output.len() => Some(index.0),
                 expression => query.projection.iter().position(|item| item.expression == *expression),
             };
             let slot = if let Some(slot) = projected {
@@ -197,16 +192,16 @@ pub(super) fn project_query<'sql, T, I>(
                 let program = lowering.expression(expression)?;
                 slots.push(program);
                 slot_expressions.push(expression);
-                columns.push(output_column(&order.expression)?);
+                columns.push(projection_type(&order.expression)?);
                 has_hidden_columns = true;
                 slot
             };
-            keys.push(SortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
+            keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
         if query.distinct {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
-                    keys.push(SortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
+                    keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
                 }
             }
         }
@@ -217,16 +212,16 @@ pub(super) fn project_query<'sql, T, I>(
             return Err(LoweringError::Unsupported);
         }
         let columns_before = slots.len();
-        let mut compile_key = |expression: &BoundExpr, descending, nulls_first| {
+        let mut compile_key = |expression: &Expr, descending, nulls_first| {
             let slot = if let Some(slot) = slot_expressions.iter().position(|candidate| *candidate == expression) {
                 slot
             } else {
                 let slot = slots.len();
                 slots.push(lowering.expression(expression)?);
-                columns.push(output_column(expression)?);
+                columns.push(projection_type(expression)?);
                 slot
             };
-            Ok::<_, LoweringError>(SortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
+            Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
         };
         let partition = spec.partition.iter().map(|expression| compile_key(expression, false, true))
             .collect::<Result<Vec<_>, _>>()?;
@@ -243,7 +238,7 @@ pub(super) fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots, &columns)?;
+    let projection = share_projection(slots, columns)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
@@ -284,17 +279,29 @@ pub(super) fn project_query<'sql, T, I>(
     })
 }
 
+// A PostgreSQL NUMERIC without a typmod can have a different scale on
+// every row. Its evaluator limits are not a fixed Arrow decimal declaration.
+fn projection_type(expression: &Expr) -> Result<Option<LogicalType>, LoweringError> {
+    let declaration = output_column(expression)?.logical_type;
+    if declaration.decimal_parts().is_some()
+        && expression.logical_type() == Some(types::postgres::Builtin::Numeric.type_ref())
+    {
+        return Ok(None);
+    }
+    Ok(Some(declaration))
+}
+
 // Hex literals are supported as binary operands, but not as standalone result columns.
-fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
-    if matches!(expression, BoundExpr::Literal(literal)
-        if literal.form == binding::bound::LiteralForm::Hex && literal.return_type.is_binary_string())
+fn check_projection(expression: &Expr) -> Result<(), LoweringError> {
+    if matches!(expression, Expr::Literal(literal)
+        if literal.form == query::LiteralForm::Hex && literal.return_type.is_binary_string())
     {
         return Err(LoweringError::Unsupported);
     }
     Ok(())
 }
 
-fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
+fn output_column(expression: &Expr) -> Result<ColumnDesc, LoweringError> {
     check_projection(expression)?;
     expression
         .projection_column()
@@ -306,7 +313,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {
-    use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
+    use query::{Var, Comparison, Expr, Predicate, RelationIndex, ColumnRef};
 
     use values::ScalarValue;
     use super::Lowering;
@@ -316,9 +323,10 @@ mod tests {
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
         let rule = TextCollation::C;
         let text = |id| {
-            BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-                relation: RelationId(0),
-                identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(
+            Expr::Column(ColumnRef::Column(Var {
+                logical_type: ::types::postgres::Builtin::Varchar.declared(20),
+                relation: RelationIndex(0),
+                identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(
                     id,
                 )),
                 generated: false,
@@ -326,14 +334,14 @@ mod tests {
                     types::LogicalType::varchar(20, rule),
                     true,
                 ),
-                width: catalog_metadata::ColumnWidth::Default,
+                width: catalog_types::ColumnWidth::Default,
             }))
         };
         let text_type = rule;
         let mut compiler = Lowering::new(&[19, 21, 16]);
-        let equivalent = compiler.predicate(&BoundPredicate::Compare {
-            comparison_type: binding::bound::ComparisonType::Text(rule),
-            operator: Comparison::Equal, left: text(16), right: text(21),
+        let equivalent = compiler.predicate(&Predicate::Compare {
+            comparison_type: query::ComparisonType::Text(rule),
+            operator: Comparison::Eq, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
         let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type).unwrap(),

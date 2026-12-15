@@ -410,6 +410,12 @@ impl<'a> ScalarValueView<'a> {
                 Self::Unsigned { value: left, .. } | Self::Bit { value: left, .. },
                 ScalarValueView::Signed { value: right, .. },
             ) => compare_signed_unsigned(right, left).reverse(),
+            (Self::Float32 { value: left, .. }, ScalarValueView::Float64 { value: right, .. }) => {
+                compare_float(left.into(), right)
+            }
+            (Self::Float64 { value: left, .. }, ScalarValueView::Float32 { value: right, .. }) => {
+                compare_float(left, right.into())
+            }
             (Self::Float32 { value: left, .. }, ScalarValueView::Float32 { value: right, .. }) => {
                 compare_float(f64::from(left), f64::from(right))
             }

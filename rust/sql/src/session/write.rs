@@ -19,11 +19,11 @@ use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use engine::Isolation;
-use executor::{ExecContext, ScanReader};
+use executor::ExecContext;
 use variables::{Key, Value as Setting};
 
 use super::{compile_write, Reply, Session};
-use crate::rows::{Access, RelationDependency, Writer};
+use crate::rows::{Access, Writer};
 
 #[derive(Clone, Copy)]
 enum WriteTimeout {
@@ -64,23 +64,19 @@ impl WriteDeadlines {
 impl Session {
     pub(super) fn write(
         &mut self,
-        database: &[u8],
         write: crate::WriteSource<'_>,
-        parameters: Option<&[ScalarValue]>,
-        dependencies: &[RelationDependency],
+        prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
-        let eval = crate::statement::evaluation_context();
-        self.with_statement(database, |access, writer, control| {
-            access.check_dependencies(dependencies)?;
-            let plan = compile_write(access, write, parameters.is_some())?;
-            if writer.tx.is_read_only() {
+        self.with_statement(|access, writer, control| {
+            let (types, parameters) = super::execution_parameters(prepared);
+            let plan = compile_write(access, write, types)?;
+            if writer.rows.tx.is_read_only() {
                 return Err(TxFailure::ReadOnly.into());
             }
-            let storage = access.prepare(&plan.table)?;
-            let parameters = parameters.unwrap_or_default();
+            let table = access.resolve(&plan.table)?;
             let (_, changed) = plan
-                .execute(writer, &storage, parameters, eval, control)
-                .map_err(|error| crate::diagnostic::with_assignment_target(error, &plan.table))?;
+                .execute(writer, &table, parameters, crate::statement::evaluation_context(), control)
+                .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
                 crate::WriteKind::Update => "UPDATE",
@@ -92,8 +88,7 @@ impl Session {
 
     fn with_statement<T>(
         &mut self,
-        database: &[u8],
-        mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>, ExecContext<'_>) -> error::Result<T>,
+        mut operation: impl FnMut(&Access<'_>, &mut Writer<'_>, ExecContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
@@ -125,18 +120,18 @@ impl Session {
             let statement = engine.begin_statement(&txn)?;
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
-                let mut access = Access {
+                let access = Access {
+                    bindings: Default::default(),
+                    reads: None,
+                    owner: Some(&txn),
                     instance: &instance,
                     snapshot,
-                    database,
-                    dependencies: None,
                 };
                 let mut writer = Writer {
-                    instance: &instance,
-                    tx: &txn,
-                    statement: &statement,
+                    rows: row_store::RowWriter { engine, tx: &txn, statement: &statement },
+                    snapshot: &access.snapshot,
                 };
-                operation(&mut access, &mut writer, control)
+                operation(&access, &mut writer, control)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;

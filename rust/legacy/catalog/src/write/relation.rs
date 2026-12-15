@@ -16,8 +16,8 @@
 
 use std::borrow::Cow;
 
-use catalog_metadata::change::{RelationDefinition, RelationRemoval};
-use catalog_metadata::column_history::ColumnKind;
+use crate::{RelationDefinition, RelationRemoval};
+use catalog_types::column_history::ColumnKind;
 
 use table_access::catalog::{
     append_ddl_operations, append_tablet_tombstones, delete_tablet_mappings,
@@ -61,7 +61,9 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
         ColumnKind::Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
-        ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
+        ColumnKind::Boolean | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+            return Err(Error::InvalidArgument);
+        }
     })
 }
 
@@ -190,7 +192,9 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
             ColumnKind::Varbinary | ColumnKind::Varchar(_) | ColumnKind::Char(_) => i64::from(column.size),
-            ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
+            ColumnKind::Boolean | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+                return Err(Error::InvalidArgument);
+            }
         };
         let id = Integer(integer_id(column.storage.id)?);
         let rowkey_position = column.key_position;

@@ -165,6 +165,11 @@ impl FileKV {
             fs::create_dir_all(dir)?;
         }
         let dir = dir.canonicalize()?;
+        // Recovery truncates uncommitted records and unlinks retired generations.
+        // Claim the stable directory before touching them, even for standalone KV.
+        #[cfg(unix)]
+        let lock = File::open(&dir)?;
+        #[cfg(not(unix))]
         let lock = OpenOptions::new()
             .read(true)
             .write(true)

@@ -14,7 +14,7 @@
 
 use parser::LiteralKind;
 
-pub use crate::bound::{BoundTemporalLiteral, TemporalKind};
+pub use query::{BoundTemporalLiteral, TemporalKind};
 
 pub struct TemporalValue {
     pub value: i64,

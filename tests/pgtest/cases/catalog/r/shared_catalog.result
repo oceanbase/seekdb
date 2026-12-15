@@ -1,0 +1,17 @@
+oid	datname	datdba	datallowconn
+5	test	10	t
+oid	rolname	rolsuper	rolcanlogin
+10	root	t	t
+oid	roleid	member	grantor
+dbid	classid	objid	refclassid	refobjid	deptype
+0	1262	5	1260	10	o
+datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+shared_probe	t	0	1262	1260	root	o
+test	t	0	1262	1260	root	o
+datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+shared_probe	t	0	1262	1260	root	o
+test	t	0	1262	1260	root	o
+objid
+datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+shared_probe	t	0	1262	1260	root	o
+test	t	0	1262	1260	root	o

@@ -20,17 +20,26 @@ use parser::{
 };
 use ::types::{declaration::IntegerDeclarationInput, TemporalDeclaration};
 use charset::TextCollation;
-use catalog_metadata::change::FIRST_USER_COLUMN_ID;
-use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
-use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
+use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
+use catalog_types::column_history::{ColumnDefinition, ColumnKind};
+use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 
 #[derive(Debug)]
-pub enum ColumnError { Unsupported, UnknownColumn }
+pub enum ColumnError {
+    Unsupported,
+    UnknownColumn,
+    DuplicateColumn,
+    MultiplePrimaryKeys,
+    ConflictingAttributes,
+    InvalidBoolean,
+    TypeMismatch,
+    IntegerDefault(catalog_types::integer_defaults::DecodeError),
+}
 
 pub struct CreateIndex<'a> {
-    pub database: Option<&'a [u8]>,
+    pub schema: Option<&'a [u8]>,
     pub table: &'a [u8],
-    pub name: &'a [u8],
+    pub name: Vec<u8>,
     pub column: Vec<u8>,
     pub unique: bool,
     pub if_not_exists: bool,
@@ -43,15 +52,15 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let key_name = key.plain_name?;
     if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
         || index.method != IndexMethod::Default || index.partition.is_some()
-        || !index.hints.is_empty() || !index.options().is_empty() || index.name.database.is_some()
+        || !index.hints.is_empty() || !index.options().is_empty() || index.name.schema.is_some()
         || keys.len() != 0 || key.prefix.is_some() || key.explicit_direction
     {
         return None;
     }
     Some(CreateIndex {
-        database: index.table.database.map(Node::as_text),
+        schema: index.table.schema.map(Node::as_text),
         table: index.table.table.as_text(),
-        name: index.name.table.as_text(),
+        name: index.name.table.as_text().to_vec(),
         column: key_name.to_vec(),
         unique: index.kind == IndexKind::Unique,
         if_not_exists: index.if_not_exists,
@@ -142,12 +151,30 @@ pub fn bind_columns_with_lobs<'a>(
 pub fn bind_columns_with_default<'a>(
     elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, inherited: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_column_definitions(elements, allow_lobs, inherited, 1)
+    bind_column_definitions(elements, allow_lobs, inherited, 1, false, None)
+
 }
 
-pub fn bind_added_column(definition: &Node, inherited: TextCollation) -> Result<ColumnDefinition, ColumnError> {
-    let mut columns = bind_column_definitions([definition], true, inherited, 0)?;
-    columns.pop().ok_or(ColumnError::Unsupported)
+#[derive(Default)]
+pub struct InlineConstraints<'a> {
+    pub not_null: Vec<NotNullName>,
+    pub primary: Option<&'a [u8]>,
+    pub unique: Vec<(usize, Option<&'a [u8]>)>,
+}
+
+pub fn bind_create_columns<'a>(
+    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, constraints: &mut InlineConstraints<'a>,
+) -> Result<Vec<ColumnDefinition>, ColumnError> {
+    bind_column_definitions(elements, allow_lobs, TextCollation::DEFAULT, 1, true, Some(constraints))
+}
+
+pub fn bind_added_column(definition: &Node) -> Result<(ColumnDefinition, Vec<NotNullName>), ColumnError> {
+    let mut constraints = InlineConstraints::default();
+    let mut columns = bind_column_definitions([definition], true, TextCollation::DEFAULT, 0, true, Some(&mut constraints))?;
+    if !constraints.unique.is_empty() {
+        return Err(ColumnError::Unsupported);
+    }
+    Ok((columns.pop().ok_or(ColumnError::Unsupported)?, constraints.not_null))
 }
 
 fn bind_column_definitions<'a>(
@@ -155,14 +182,22 @@ fn bind_column_definitions<'a>(
     allow_lobs: bool,
     inherited: TextCollation,
     primary_keys: usize,
+    case_sensitive: bool,
+    mut constraints: Option<&mut InlineConstraints<'a>>,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
     for item in elements {
         if let Some(key) = item.table_primary_key() {
+            if let Some(output) = constraints.as_deref_mut() {
+                output.primary = (!item.as_text().is_empty()).then(|| item.as_text());
+            }
             let [name] = key.names else { return Err(ColumnError::Unsupported); };
-            if key.hash || key.comment.is_some() || table_primary.replace(name.as_text()).is_some() {
+            if table_primary.replace(name.as_text()).is_some() {
+                return Err(ColumnError::MultiplePrimaryKeys);
+            }
+            if key.hash || key.comment.is_some() {
                 return Err(ColumnError::Unsupported);
             }
             continue;
@@ -173,8 +208,8 @@ fn bind_column_definitions<'a>(
         }
         let [name] = parser::name_parts(column.name) else { return Err(ColumnError::Unsupported); };
         let name = name.as_text();
-        if columns.iter().any(|column| catalog_metadata::name_matches(false, &column.name, name)) {
-            return Err(ColumnError::Unsupported);
+        if columns.iter().any(|column| catalog_types::name_matches(case_sensitive, &column.name, name)) {
+            return Err(ColumnError::DuplicateColumn);
         }
         let syntax = parser::expression::type_syntax(column.data_type);
         let integer = syntax
@@ -217,6 +252,7 @@ fn bind_column_definitions<'a>(
         let binary = !syntax.has_charset && !syntax.binary && !declared;
         let lob = allow_lobs.then(|| lob_kind(&syntax, text, binary)).flatten();
         let (kind, size) = match (integer, temporal, lob) {
+            (Some(_), _, _) if syntax.name == TypeName::Boolean => (ColumnKind::Boolean, 1),
             (Some(integer), _, _) => {
                 let width = integer.integer_type;
                 if !width.is_signed_integer() {
@@ -224,7 +260,7 @@ fn bind_column_definitions<'a>(
                 }
                 let kind = ColumnKind::Signed(width);
                 let size =
-                    catalog_metadata::integer_display_precision(integer.integer_type) as u32;
+                    catalog_types::integer_display_precision(integer.integer_type) as u32;
                 (
                     kind,
                     integer
@@ -268,13 +304,43 @@ fn bind_column_definitions<'a>(
         let mut autoincrement = false;
         for attribute in column.attributes {
             match attribute.kind() {
-                NodeKind::NotNull if !allow_null => nullable = false,
+                NodeKind::NotNull if !allow_null => {
+                    nullable = false;
+                    if !attribute.as_text().is_empty() {
+                        let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
+                        if let Some(existing) = output.not_null.iter().find(|n| n.column == name) {
+                            if existing.constraint.as_bytes() == attribute.as_text() {
+                                continue;
+                            }
+                            return Err(ColumnError::ConflictingAttributes);
+                        }
+                        output.not_null.push(NotNullName {
+                            column: name.to_vec(),
+                            constraint: std::str::from_utf8(attribute.as_text())
+                                .map_err(|_| ColumnError::Unsupported)?.to_owned(),
+                        });
+                    }
+                }
                 NodeKind::Nullable if nullable => allow_null = true,
-                NodeKind::ColumnPrimaryKey if !key => key = true,
+                NodeKind::ColumnPrimaryKey if !key => {
+                    key = true;
+                    if let Some(output) = constraints.as_deref_mut() {
+                        output.primary = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
+                    }
+                }
+                NodeKind::ColumnPrimaryKey => return Err(ColumnError::MultiplePrimaryKeys),
+                NodeKind::NotNull | NodeKind::Nullable =>
+                    return Err(ColumnError::ConflictingAttributes),
+                NodeKind::UniqueKey => {
+                    let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
+                    let name = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
+                    output.unique.push((columns.len(), name));
+                }
                 NodeKind::AutoIncrement if !autoincrement => autoincrement = true,
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
                 }
+                NodeKind::ColumnDefault => return Err(ColumnError::ConflictingAttributes),
                 NodeKind::Collation if matches!(kind, ColumnKind::Varchar(_) | ColumnKind::Char(_) | ColumnKind::Text(..)) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
@@ -292,7 +358,7 @@ fn bind_column_definitions<'a>(
             definition.storage.scale = i16::from(precision);
             definition.storage.precision = 19 + i16::from(precision);
         }
-        if let Some(bytes) = default {
+        if let Some(bytes) = default.flatten() {
             definition.storage.has_current_default = true;
             definition.storage.has_original_default = true;
             definition.storage.current_default = bytes.clone();
@@ -302,20 +368,23 @@ fn bind_column_definitions<'a>(
     }
     if let Some(name) = table_primary {
         if columns.iter().any(|column| column.key_position != 0) {
-            return Err(ColumnError::Unsupported);
+            return Err(ColumnError::MultiplePrimaryKeys);
         }
-        columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
+        columns.iter_mut().find(|column| catalog_types::name_matches(case_sensitive, &column.name, name))
             .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() != primary_keys {
-        return Err(ColumnError::Unsupported);
+    if columns.iter().filter(|column| column.key_position != 0).count() > primary_keys {
+        return Err(if primary_keys == 0 { ColumnError::Unsupported } else { ColumnError::MultiplePrimaryKeys });
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
             return Err(ColumnError::Unsupported);
         }
         if column.key_position != 0 {
-            if explicit_null || !matches!(column.data_type, ColumnKind::Signed(_)) {
+            if explicit_null {
+                return Err(ColumnError::ConflictingAttributes);
+            }
+            if !matches!(column.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean) {
                 return Err(ColumnError::Unsupported);
             }
             column.nullable = false;
@@ -346,11 +415,26 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: boo
     }
 }
 
-fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u8>, ColumnError> {
+pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {
     use parser::DefaultForm;
 
     let syntax = parser::default_expression(attribute);
     let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
+    if literal.kind == LiteralKind::Null && syntax.form == DefaultForm::Literal
+        && matches!(kind, ColumnKind::Signed(_) | ColumnKind::Boolean)
+    {
+        return Ok(None);
+    }
+    if kind == ColumnKind::Boolean {
+        let value = match (syntax.form, literal.kind) {
+            (DefaultForm::Literal, LiteralKind::Boolean) => literal.integer != 0,
+            (DefaultForm::Literal, LiteralKind::String) => std::str::from_utf8(literal.text)
+                .ok().and_then(::types::postgres::parse_boolean)
+                .ok_or(ColumnError::InvalidBoolean)?,
+            _ => return Err(ColumnError::TypeMismatch),
+        };
+        return Ok(Some(vec![if value { b'1' } else { b'0' }]));
+    }
     if let ColumnKind::Varchar(rule) | ColumnKind::Char(rule) = kind {
         if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
             || !literal.charset.is_empty() || literal.concatenated
@@ -361,7 +445,7 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
         if count > size as usize {
             return Err(ColumnError::Unsupported);
         }
-        return Ok(literal.text.to_vec());
+        return Ok(Some(literal.text.to_vec()));
     }
     let ColumnKind::Signed(width) = kind else {
         return Err(ColumnError::Unsupported);
@@ -389,12 +473,18 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
         }
         _ => return Err(ColumnError::Unsupported),
     };
-    let IntegerDefault::Signed(value) =
-        decode_integer(width, text.as_bytes()).map_err(|_| ColumnError::Unsupported)?
-    else {
-        return Err(ColumnError::Unsupported);
+    // A quoted input is coerced immediately. An integer constant is
+    // converted to its target width when the default is applied.
+    let input_width = if literal.kind == LiteralKind::String {
+        width
+    } else {
+        ::types::LogicalTypeId::I64
     };
-    Ok(value.to_string().into_bytes())
+    let IntegerDefault::Signed(value) = decode_integer(input_width, text.as_bytes())
+        .map_err(ColumnError::IntegerDefault)? else {
+            return Err(ColumnError::Unsupported);
+        };
+    Ok(Some(value.to_string().into_bytes()))
 }
 
 #[cfg(test)]

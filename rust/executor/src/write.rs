@@ -27,6 +27,7 @@ pub trait StatementWriter {
     type Error: From<Error> + From<ReadInterruption>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
+    fn primary_slot(storage: &Self::Storage) -> usize;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
 
     fn visit(
@@ -101,7 +102,8 @@ pub fn execute_write<W: StatementWriter>(
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);
-                if before[0] == after[0] {
+                let key = W::primary_slot(storage);
+                if before[key] == after[key] {
                     writer.update(storage, before, after, &columns)?;
                 } else {
                     writer.delete(storage, before)?;

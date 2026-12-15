@@ -55,8 +55,10 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("binding", 25, Sql, Internal),
     ("parser", 25, Sql, Internal),
     ("sql_error", 20, Sql, Shared),
-    ("native_catalog", 40, Catalog, Entry),
-    ("catalog_metadata", 20, Catalog, Shared),
+    ("ddl", 40, Catalog, Entry),
+    ("catalog", 30, Catalog, Entry),
+    ("row_store", 20, Catalog, Entry),
+    ("catalog_types", 20, Catalog, Shared),
     ("engine", 10, Storage, Entry),
     ("storage", 10, Storage, Internal),
     ("transaction", 10, Storage, Internal),
@@ -67,6 +69,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("charset", 0, Data, Shared),
     ("types", 5, Data, Shared),
     ("values", 20, Data, Shared),
+    ("query", 20, Data, Shared),
     ("variables", 20, Settings, Shared),
     ("fulltext", 20, Retrieval, Shared),
     ("fulltext_analysis", 20, Retrieval, Shared),
@@ -96,7 +99,7 @@ pub fn check(workspace: &Workspace) {
         .check(workspace);
     rule("storage takes physical layouts only through storage-row")
         .modules(any_of(["engine", "storage", "transaction", "wal"]))
-        .must_not_use(any_of(["types", "charset", "values", "catalog_metadata", "binding", "sql"]))
+        .must_not_use(any_of(["types", "charset", "values", "catalog_types", "binding", "sql"]))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .check(workspace);
@@ -147,6 +150,24 @@ pub fn check(workspace: &Workspace) {
     rule("only entry points may depend on other services")
         .modules(any_of(non_entries))
         .must_not_use(any_of(entries))
+        .only_kinds(PRODUCTION)
+        .except_in_test_code()
+        .check(workspace);
+
+    // Layering alone would allow Catalog entries to depend on SQL diagnostics
+    // or write KV directly. Keep both policies at their owning boundaries.
+    let catalog = CRATES.iter().filter(|c| c.2 == Catalog).map(|c| c.0);
+    let sql = CRATES.iter().filter(|c| c.2 == Sql).map(|c| c.0);
+    rule("catalog operations use the engine and return domain errors")
+        .modules(any_of(catalog))
+        .must_not_use(any_of(sql.chain(["kv", "local"])))
+        .only_kinds(PRODUCTION)
+        .except_in_test_code()
+        .check(workspace);
+
+    rule("only the SQL session service invokes DDL")
+        .modules(any_of(["ddl"]))
+        .must_only_be_used_by(any_of(["sql"]))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .check(workspace);

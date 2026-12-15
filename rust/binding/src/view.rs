@@ -20,9 +20,9 @@ use parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
-    sources::{check_table_alias, query_output_column}, BindingCatalog, BoundRelation,
-    BoundQuery, BoundTable, BoundExpr, OrderParameter, BindingContext, QueryUse, RelationId,
-    ScopedTable, SourceName, BoundColumnRef,
+    sources::{check_table_alias, query_output_column}, BindingCatalog, RangeTableEntry,
+    Query, RelationRef, Expr, OrderParameter, BindingContext, QueryUse, RelationIndex,
+    ScopedTable, SourceName, ColumnRef,
 };
 
 struct StoredDefinition {
@@ -36,7 +36,7 @@ pub(crate) enum WriteTargetMode {
     DeleteRows,
 }
 
-pub(crate) fn has_write_sources(query: &BoundQuery<'_>, mode: WriteTargetMode) -> bool {
+pub(crate) fn has_write_sources(query: &Query<'_>, mode: WriteTargetMode) -> bool {
     let output = Namespace { output: Some(&query.projection), ..Namespace::from_tables(&[]) };
     !query.options.distinct
         && query.grouping.is_none()
@@ -49,16 +49,16 @@ pub(crate) fn has_write_sources(query: &BoundQuery<'_>, mode: WriteTargetMode) -
         && query.common_tables.is_empty()
         && query.named_window_columns.is_empty()
         && query.projection.iter().all(|column| match &column.expression {
-            BoundExpr::Column(BoundColumnRef::Column(reference)) => {
+            Expr::Column(ColumnRef::Column(reference)) => {
                 mode == WriteTargetMode::DeleteRows || !reference.generated
             }
-            BoundExpr::Column(BoundColumnRef::Coalesced { .. }) => false,
+            Expr::Column(ColumnRef::Coalesced { .. }) => false,
             expression => !expression.has_aggregate(&output) && !expression.has_window(&output),
         })
         && !query.relations.is_empty()
         && query.relations.iter().all(|relation| match relation {
-            BoundRelation::Table(_) => true,
-            BoundRelation::View { query, .. } => has_write_sources(query, mode),
+            RangeTableEntry::Table(_) => true,
+            RangeTableEntry::View { query, .. } => has_write_sources(query, mode),
             _ => false,
         })
 }
@@ -71,7 +71,7 @@ pub struct ViewDefinitions {
     generated: RefCell<Vec<Box<StoredDefinition>>>,
 }
 
-type DefinitionCache = Option<HashMap<(u64, i64), Rc<StoredDefinition>>>;
+type DefinitionCache = Option<HashMap<(catalog_types::Oid, std::num::NonZeroU64), Rc<StoredDefinition>>>;
 
 impl ViewDefinitions {
     pub fn new(mode: SqlMode, bounds: StackBounds) -> Self {
@@ -125,7 +125,7 @@ pub(crate) struct ViewScope<'scope, 'sql> {
 }
 
 struct ViewAncestor<'a> {
-    id: u64,
+    id: catalog_types::Oid,
     parent: Option<&'a ViewAncestor<'a>>,
 }
 
@@ -150,17 +150,18 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<RelationId>> {
+) -> error::Result<Option<RelationIndex>> {
     let Some(definitions) = frame.view.definitions else {
         return Ok(None);
     };
     if context.creating_view.is_some_and(|target| {
-        target.database == source.database && target.name == source.name
+        target.schema == source.schema && target.name == source.name
     }) {
         return Err(crate::diagnostic::unsupported_relation(&source.name, "recursive view definition"));
     }
     let name = source.alias.unwrap_or(&source.name);
-    check_table_alias(scope, &source.database, name, context)?;
+    let schema = if context.catalog_types && source.alias.is_some() { &[][..] } else { &source.schema };
+    check_table_alias(scope, schema, name, context)?;
     let mut ancestor = frame.view.ancestor;
     while let Some(parent) = ancestor {
         if parent.id == view.id {
@@ -168,13 +169,13 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         }
         ancestor = parent.parent;
     }
-    let table = BoundTable {
+    let table = RelationRef {
         id: view.id,
         version: view.version,
-        database: source.database,
+        schema: source.schema,
         name: source.name,
-        alias: source.alias,
-        database_explicit: source.database_explicit,
+        alias: source.alias.map(std::borrow::Cow::Borrowed),
+        schema_explicit: source.schema_explicit,
         index_hints: source.index_hints,
         sampling: source.sampling,
         snapshot: None,
@@ -185,7 +186,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     };
     let ancestor = ViewAncestor { id: table.id, parent: frame.view.ancestor };
     let context = BindingContext {
-        default_database: &table.database,
+        default_schema: &table.schema,
         allow_into: false,
         allow_found_rows: false,
         allow_inserted_values: false,
@@ -221,10 +222,10 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let Some(columns) = columns.collect::<Option<Vec<_>>>() else {
         return Ok(None);
     };
-    let id = RelationId(scope.len());
+    let id = RelationIndex(scope.len());
     scope.push(ScopedTable {
         id,
-        relation: BoundRelation::View { table, query: Box::new(query) },
+        relation: RangeTableEntry::View { table, query: Box::new(query) },
         columns,
         has_triggers: false,
         null_extended: false,

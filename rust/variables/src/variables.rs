@@ -13,17 +13,19 @@
 // limitations under the License.
 
 use charset::{CharacterSet, TextCollation};
+use crate::instance::Snapshot;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::net::IpAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
     Dynamic,
     Restart,
+    Bootstrap,
     SessionDefault,
     ReadOnly,
 }
@@ -93,8 +95,9 @@ settings! {
     CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT);
     CollationDatabase => collation_database: SessionDefault, Collation(TextCollation::DEFAULT);
     CollationServer => collation_server: SessionDefault, Collation(TextCollation::DEFAULT);
+    DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store"));
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT);
-    ListenAddress => listen_address: Restart, Address(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    Ipv6 => ipv6: Restart, Bool(false);
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false };
@@ -103,7 +106,7 @@ settings! {
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false };
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1);
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000);
-    PgPort => pg_port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
+    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO"));
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::RepeatableRead);
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false);
@@ -144,12 +147,32 @@ impl Key {
         matches!(self.definition().kind, Kind::Collation)
     }
 
-    pub(crate) fn restart(self) -> bool {
-        self.definition().mode == Mode::Restart
+    pub fn context(self) -> &'static str {
+        match self.definition().mode {
+            Mode::ReadOnly => "internal",
+            Mode::Bootstrap | Mode::Restart => "postmaster",
+            Mode::Dynamic => "sighup",
+            Mode::SessionDefault => "user",
+        }
     }
 
-    pub(crate) fn require_writable(self) -> io::Result<()> {
-        if self.definition().mode == Mode::ReadOnly {
+    pub fn vartype(self) -> &'static str {
+        match self.definition().kind {
+            Kind::Bool => "bool",
+            Kind::Signed | Kind::Integer { .. } => "integer",
+            Kind::Isolation | Kind::Collation | Kind::Charset => "enum",
+            Kind::Text => "string",
+        }
+    }
+
+    pub(crate) fn restart(self) -> bool {
+        matches!(self.definition().mode, Mode::Restart | Mode::Bootstrap)
+    }
+
+    pub(crate) fn require_writable(self, startup: bool) -> io::Result<()> {
+        if self.definition().mode == Mode::ReadOnly
+            || (!startup && self.definition().mode == Mode::Bootstrap)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} is read-only in this scope", self.name()),
@@ -163,6 +186,12 @@ impl Key {
     }
 
     pub fn parse(self, text: &str) -> io::Result<Value> {
+        if self == Self::DataDirectory && text.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty data_directory",
+            ));
+        }
         if self == Self::SyslogLevel {
             text.parse::<logger::Filter>()?;
         }
@@ -197,7 +226,6 @@ pub enum Value {
     Charset(Option<CharacterSet>),
     Collation(TextCollation),
     Integer(u64),
-    Address(IpAddr),
     Isolation(Isolation),
     Text(Cow<'static, str>),
 }
@@ -211,7 +239,6 @@ impl fmt::Display for Value {
             Self::Signed(value) => value.fmt(formatter),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
-            Self::Address(value) => value.fmt(formatter),
             Self::Isolation(value) => formatter.write_str(value.name()),
             Self::Text(value) => formatter.write_str(value),
         }
@@ -254,7 +281,6 @@ enum Kind {
     Charset,
     Collation,
     Integer { min: u64, max: u64, bytes: bool },
-    Address,
     Isolation,
     Text,
 }
@@ -278,7 +304,6 @@ impl Kind {
                 };
                 Value::Integer((min..=max).contains(&value).then_some(value)?)
             }
-            Self::Address => Value::Address(text.parse().ok()?),
             Self::Isolation => {
                 Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
                     "READ-COMMITTED" => Isolation::ReadCommitted,
@@ -341,16 +366,17 @@ impl Settings {
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::PgPort)
+        self.integer(Key::Port)
             .try_into()
             .expect("validated port")
     }
 
-    pub fn socket_address(&self) -> std::net::SocketAddr {
-        let Value::Address(address) = self.get(Key::ListenAddress) else {
-            unreachable!()
-        };
-        std::net::SocketAddr::new(*address, self.port())
+    pub fn socket_address(&self) -> SocketAddr {
+        if self.boolean(Key::Ipv6) {
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, self.port()))
+        } else {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port()))
+        }
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
@@ -359,15 +385,25 @@ impl Settings {
 }
 
 pub struct SessionSettings {
-    inherited: Arc<Settings>,
+    inherited: Arc<Snapshot>,
     overrides: Settings,
 }
 
 impl SessionSettings {
-    pub fn inherit(global: Arc<Settings>) -> Self {
+    pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             inherited: global,
             overrides: Settings::default(),
+        }
+    }
+
+    pub fn source(&self, key: Key, global: &Snapshot) -> &'static str {
+        if self.overrides.find(key).is_some() {
+            "session"
+        } else if key.session() {
+            self.inherited.source(key)
+        } else {
+            global.source(key)
         }
     }
 
@@ -375,7 +411,7 @@ impl SessionSettings {
         key.session().then(|| {
             self.overrides
                 .find(key)
-                .unwrap_or_else(|| self.inherited.get(key))
+                .unwrap_or_else(|| self.inherited.effective.get(key))
         })
     }
 
@@ -476,9 +512,11 @@ mod tests {
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {
         let key = Key::TransactionReadOnly;
-        let mut global = Arc::new(Settings::default());
+        let mut global = Arc::new(Snapshot::default());
         let mut first = SessionSettings::inherit(Arc::clone(&global));
-        Arc::make_mut(&mut global).set(key, key.parse("on").unwrap());
+        Arc::make_mut(&mut global)
+            .effective
+            .set(key, key.parse("on").unwrap());
         let second = SessionSettings::inherit(global);
 
         assert!(!first.boolean(key));
@@ -486,6 +524,6 @@ mod tests {
         first.set(Key::Autocommit, Value::Bool(false));
         assert!(!first.boolean(Key::Autocommit));
         assert!(second.boolean(Key::Autocommit));
-        assert!(first.get(Key::PgPort).is_none());
+        assert!(first.get(Key::Port).is_none());
     }
 }

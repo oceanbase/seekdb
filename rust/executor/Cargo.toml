@@ -5,12 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
+types = { workspace = true }
+charset = { workspace = true }
+catalog-types = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
 fulltext = { workspace = true }
-types = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }
-
-[dev-dependencies]
-charset = { workspace = true }

@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE lock_target ();
+--error 25P01
+LOCK TABLE lock_target;
+--connect other
+BEGIN;
+LOCK TABLE lock_target IN ACCESS SHARE MODE;
+--switch default
+BEGIN;
+SAVEPOINT attempt;
+--error 55P03
+LOCK TABLE lock_target IN ACCESS EXCLUSIVE MODE NOWAIT;
+ROLLBACK TO attempt;
+LOCK TABLE lock_target IN EXCLUSIVE MODE NOWAIT;
+--switch other
+SAVEPOINT attempt;
+--error 55P03
+LOCK TABLE lock_target IN ROW SHARE MODE NOWAIT;
+ROLLBACK TO attempt;
+--switch default
+ROLLBACK TO attempt;
+LOCK TABLE lock_target IN ROW EXCLUSIVE MODE;
+--switch other
+LOCK TABLE lock_target IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
+--error 55P03
+LOCK TABLE lock_target IN SHARE MODE NOWAIT;
+ROLLBACK TO attempt;
+--switch default
+LOCK TABLE lock_target IN SHARE ROW EXCLUSIVE MODE;
+--switch other
+LOCK TABLE lock_target IN ROW SHARE MODE NOWAIT;
+ROLLBACK;
+--disconnect other
+--switch default
+LOCK TABLE lock_target NOWAIT;
+COMMIT;
+ALTER TABLE lock_target ADD COLUMN k INT;
+INSERT INTO lock_target VALUES(1);
+ALTER TABLE lock_target DROP COLUMN k;
+--kill
+--start
+ALTER TABLE lock_target ADD COLUMN j INT DEFAULT 42;
+SELECT * FROM lock_target;
+DROP TABLE lock_target;

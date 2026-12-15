@@ -12,19 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use error::transaction::Failure as TxFailure;
-use crate::rows::{Access, RelationDependency};
-use variables::instance::{Change, Config, Input};
-use variables::{ Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use values::{DataChunk, DataChunkWriter, ScalarValue};
+use crate::rows::Access;
+use variables::instance::{Config, Input, Change};
+use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
+use values::{ScalarValue, DataChunk, DataChunkWriter};
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{num::NonZeroUsize, sync::Arc};
 
-use native_catalog::Catalog;
-use crate::{PointRead, RowStore, Table};
+use catalog::ClusterCatalog;
+use crate::catalog::Parameters;
+use ::types::postgres::{Builtin, TypeRef};
+use crate::{PointRead, RowStore};
 use crate::{
-    DdlStatement, SavepointCommand, SessionCommand, Statement,
+    SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
     SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
 };
@@ -34,6 +35,8 @@ use crate::system_view;
 
 mod ddl;
 mod point_reads;
+pub(crate) mod environment;
+mod functions;
 mod write;
 #[cfg(test)]
 mod tests;
@@ -41,6 +44,7 @@ mod tests;
 use point_reads::PointReads;
 
 pub enum Reply {
+    DeallocateAll,
     Command(&'static str, Option<u64>),
     Rows,
 }
@@ -55,13 +59,14 @@ fn result_writer(columns: &[crate::SelectColumn], row_count: usize) -> DataChunk
 // Limit read-ahead before the next socket write. Budget input and result
 // payloads together, with room for validity and a selection index. Large or
 // unknown widths and operations with ordered diagnostics stay row-at-a-time.
-fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
+fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
     const MAX_ROWS: usize = 1024;
     const PAYLOAD_BUDGET: usize = 64 * 1024;
     let Some(table) = plan.streaming_scan() else {
-        return NonZeroUsize::MIN;
+        return Ok(NonZeroUsize::MIN);
     };
-    let layout = table.layout();
+    let relation = access.resolve(table)?;
+    let layout = relation.codec().layout();
     let inputs = (0..layout.len()).filter_map(|slot| layout.column(slot));
     let mut row_bytes = size_of::<usize>();
     for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
@@ -75,43 +80,36 @@ fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
             I256 => 32,
             Bytes => {
                 let Some(payload) = column.logical_type.max_bytes() else {
-                    return NonZeroUsize::MIN;
+                    return Ok(NonZeroUsize::MIN);
                 };
                 (payload as usize).saturating_add(size_of::<i32>()) // Arrow offset
             }
         };
         row_bytes = row_bytes.saturating_add(width).saturating_add(1);
     }
-    NonZeroUsize::new((PAYLOAD_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
+    Ok(NonZeroUsize::new((PAYLOAD_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
+/// Ordinary prepared statements rebind under current relation locks on
+/// every execution. Only parameter and result types survive across DDL.
+/// Literal point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
-    database: String,
-    settings: crate::CompileSettings,
-    dependencies: Vec<RelationDependency>,
-    pub parameters: Vec<Option<types::LogicalType>>,
+    pub parameters: Vec<Option<TypeRef>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 
-impl PreparedMetadata {
-    /// Only for wire parameters for which binding did not infer a text rule.
-    pub fn connection_collation(&self) -> charset::TextCollation {
-        self.settings.connection_collation
-    }
-}
-
 fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
-    crate::parse_statement(
+    crate::statement::parse_postgres(
         source,
         crate::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(error::Error::from)
 }
 
-type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
+type ReadPlan = crate::CompiledQuery<crate::rows::RelationVersion, catalog::Oid>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
@@ -127,29 +125,31 @@ impl ReadExecution {
     }
 }
 
-fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: bool)
-    -> error::Result<ReadPlan>
-{
-    crate::prepare_select(access.database, query, parameters, || Ok(Access {
-        instance: access.instance,
-        snapshot: access.snapshot.clone(),
-        database: access.database,
-        dependencies: access.dependencies,
-    }))
+fn execution_parameters<'a>(
+    prepared: Option<(&'a PreparedMetadata, &'a [ScalarValue])>,
+) -> (Parameters<'a>, &'a [ScalarValue]) {
+    match prepared {
+        Some((metadata, values)) => (Parameters::Prepared(&metadata.parameters), values),
+        None => (Parameters::Simple, &[]),
+    }
 }
 
-fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: bool)
-    -> error::Result<crate::CompiledWrite<Table>>
+fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
+    -> error::Result<ReadPlan>
 {
-    crate::prepare_write(source, parameters, |table, _| access.write_table(table))
+    crate::prepare_select(Some(access.resolver()?), b"", query, parameters, || Ok(access))
+}
+
+fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
+    -> error::Result<crate::CompiledWrite<crate::rows::RelationVersion>>
+{
+    crate::prepare_write(access.resolver()?, source, parameters, |table, _| access.write_table(table))
 }
 
 pub struct Session {
     instance: RowStore,
-    disconnected: Box<dyn Fn() -> bool + Send + Sync>,
+    disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
-    database: String,
-    started: bool,
     config: Arc<Config>,
     active: Option<Transaction>,
     settings: SessionSettings,
@@ -166,9 +166,7 @@ struct TransactionOverrides {
 impl RowStore {
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
-        Catalog::new(self.engine())
-            .database_exists(&snapshot, database)
-            .map_err(error::Error::from)
+        Ok(ClusterCatalog::new(self.engine()).database_exists(&snapshot, database)?)
     }
 }
 
@@ -182,58 +180,84 @@ impl Session {
         let snapshot = config.snapshot();
         Self {
             instance,
-            disconnected: Box::new(disconnected),
+            disconnected: Arc::new(disconnected),
             client_id,
-            database: native_catalog::DEFAULT_DATABASE.to_owned(),
-            started: false,
             config,
             active: None,
-            settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
+            settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
         }
     }
 
-    pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
-        if !self.started {
-            if let Some(database) = database {
-                self.select_database(database.as_bytes())?;
-            }
-            self.started = true;
-        }
-        Ok(())
+    pub fn register_backend(&mut self, pid: i32, application: &str) {
+        self.client_id = pid as u32;
+        self.instance.environment.set_application(application, false, false);
     }
 
-    fn select_database(&mut self, database: &[u8]) -> error::Result<()> {
-        let database = std::str::from_utf8(database).map_err(|_| sql_error::syntax())?;
-        if !self.instance.database_exists(database)? {
-            return Err(native_catalog::Error::DatabaseNotFound.into());
+    pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
+        if self.instance.connection.is_none() {
+            let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
+            self.instance.connection = Some(Arc::new(self.instance.directory.connect(self.instance.engine(), name)?));
         }
-        self.database = database.to_owned();
         Ok(())
     }
 
     fn compile_settings(&self) -> crate::CompileSettings {
-        crate::CompileSettings { connection_collation: self.settings.connection_collation(), ..Default::default() }
+        let mut settings = crate::CompileSettings::default();
+        settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
+        settings.connection_collation = self.settings.connection_collation();
+        settings
+    }
+
+    /// Undo failed work before the frontend receives the error. The wire
+    /// transaction stays failed until COMMIT, ROLLBACK or ROLLBACK TO.
+    pub fn abort_failed_scope(&mut self) -> error::Result<()> {
+        if let Some(tx) = self.active.as_ref() {
+            if let Some(name) = self.instance.environment.last_savepoint() {
+                if self.instance.engine().rollback_to_named(tx, name).is_ok() {
+                    return Ok(());
+                }
+            }
+            return self.transaction(TransactionCommand::Rollback);
+        }
+        self.instance.environment.finish(false);
+        Ok(())
     }
 
     pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
-        parse(sql, self.compile_settings()).is_ok_and(|statement| {
+        self.active.is_some() && parse(sql, self.compile_settings()).is_ok_and(|statement| {
             matches!(statement.classify(),
                 Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))))
         })
     }
 
-    pub fn describe_prepared(&self, source: &[u8]) -> error::Result<PreparedMetadata> {
-        let settings = self.compile_settings();
-        let parsed = parse(source, settings)?;
+    fn reset_wait_limits(&mut self) {
+        if self.active.is_some() {
+            let statement=self.timeout(Key::QueryTimeout);
+            let lock=self.timeout(Key::TransactionLockTimeout);
+            self.active.as_mut().unwrap().set_wait_limits(statement,lock);
+        }
+    }
+
+    pub fn describe_prepared(
+        &mut self, source: &[u8], supplied: &[Option<TypeRef>],
+    ) -> error::Result<PreparedMetadata> {
+        self.reset_wait_limits();
+        let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
             crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
         })?);
-        let statement = parsed.classify()?;
-        let dependencies = RefCell::new(Vec::new());
-        let (parameters, columns) = match statement {
+        let statement = self.bind_session_function(parsed.classify()?)?;
+        let hints = Parameters::Prepared(supplied);
+        let (mut parameters, columns) = match statement {
+            Statement::Session(SessionCommand::Function { procedure, args, label }) => {
+                functions::describe(procedure, args, label, count)?
+            }
+            Statement::Session(SessionCommand::ShowSearchPath) => {
+                (Vec::new(), self.instance.environment.show().0)
+            }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) if count == 0 => {
                 let (columns, _) = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
                 (Vec::new(), columns)
@@ -247,24 +271,26 @@ impl Session {
             }
             Statement::Select { query, explain: None } => {
                 if let Some(relation) = query.single_table().and_then(system_view::resolve) {
-                    let plan = system_view::select_plan(query, relation, true)?;
+                    let plan = system_view::select_plan(&self.read_access()?, query, relation, hints)?;
                     (plan.parameter_types(count), plan.columns().to_vec())
                 } else {
-                    let access = self.read_access(self.database.as_bytes(), Some(&dependencies))?;
-                    let plan = compile_read(&access, query, true)?;
+                    let access = self.read_access()?;
+                    let plan = compile_read(&access, query, hints)?;
                     (plan.parameter_types(count), plan.columns().to_vec())
                 }
             }
             Statement::Write(write) => {
-                let access = self.read_access(self.database.as_bytes(), Some(&dependencies))?;
-                (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
+                let access = self.read_access()?;
+                (compile_write(&access, write, hints)?.parameter_types(count), Vec::new())
             }
             _ => return Err(sql_error::unsupported()),
         };
+        for (slot, hint) in parameters.iter_mut().zip(supplied) {
+            if hint.is_some() {
+                *slot = *hint;
+            }
+        }
         Ok(PreparedMetadata {
-            settings,
-            database: self.database.clone(),
-            dependencies: dependencies.into_inner(),
             parameters,
             columns,
         })
@@ -272,11 +298,14 @@ impl Session {
 
     fn read_access<'s>(
         &'s self,
-        database: &'s [u8],
-        dependencies: Option<&'s RefCell<Vec<RelationDependency>>>,
     ) -> error::Result<Access<'s>> {
-        let snapshot = self.instance.engine().snapshot(self.active.as_ref())?;
-        Ok(Access { instance: &self.instance, snapshot, database, dependencies })
+        Ok(Access {
+            bindings: Default::default(),
+            instance: &self.instance,
+            owner: self.active.as_ref(),
+            reads: None,
+            snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
+        })
     }
 
     pub fn query(
@@ -290,22 +319,11 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
-        if let Some((metadata, _)) = prepared {
-            // The wire values have already been decoded against this description.
-            // Do not execute them with different implicit conversion rules.
-            if !settings.same_plan_inputs(metadata.settings) {
-                return Err(sql_error::invalid_parameters());
-            }
-        }
-        let current_database = self.database.clone();
-        let (database, parameters, dependencies) = prepared.map_or(
-            (current_database.as_str(), None, &[][..]),
-            |(metadata, values)| (metadata.database.as_str(), Some(values), metadata.dependencies.as_slice()),
-        );
-        let database = database.as_bytes();
+        self.reset_wait_limits();
+        let parameters = prepared.map(|(_, values)| values);
         let point = (!failed_transaction && parameters.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| self.point_reads.contains(database, *point, settings)) {
-            return self.execute_read(database, &mut emit, |access, cache| {
+        if let Some(point) = point.filter(|point| self.point_reads.contains(*point, settings)) {
+            return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
@@ -316,7 +334,7 @@ impl Session {
                 return Err(sql_error::invalid_parameters());
             }
         }
-        let statement = parsed.classify()?;
+        let statement = self.bind_session_function(parsed.classify()?)?;
         if failed_transaction && !matches!(statement,
             Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
             | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))))
@@ -332,9 +350,53 @@ impl Session {
                 };
                 self.transaction(command).map(|()| Reply::Command(tag, None))
             },
-            Statement::Session(SessionCommand::UseDatabase(database)) => {
-                self.select_database(database).map(|()| Reply::Command("USE", None))
+            Statement::Session(SessionCommand::ShowSearchPath) => {
+                self.emit_rows(self.instance.environment.show(), &mut emit)
             }
+            Statement::Session(SessionCommand::Function { procedure, args, label }) => {
+                let rows = self.session_function(procedure, args, label, parameters.unwrap_or_default())?;
+                self.emit_rows(rows, &mut emit)
+            }
+            Statement::Session(SessionCommand::LockRelation(lock)) => {
+                use engine::ObjectLockMode as Mode;
+                use parser::RelationLockMode::*;
+                if self.active.is_none() {
+                    return Err(crate::diagnostic::no_transaction());
+                }
+                let mode = match lock.mode {
+                    AccessShare => Mode::AccessShare,
+                    RowShare => Mode::RowShare,
+                    RowExclusive => Mode::RowExclusive,
+                    ShareUpdateExclusive => Mode::ShareUpdateExclusive,
+                    Share => Mode::Share,
+                    ShareRowExclusive => Mode::ShareRowExclusive,
+                    Exclusive => Mode::Exclusive,
+                    AccessExclusive => Mode::AccessExclusive,
+                };
+                let relation = crate::TableReference {
+                    schema: lock.relation.schema.map(parser::Node::as_text),
+                    name: lock.relation.table.as_text(),
+                };
+                let access = self.read_access()?;
+                let name = crate::rows::table_name(relation)?;
+                access.lookup_with_wait(name, mode, lock.nowait)?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+                Ok(Reply::Command("LOCK TABLE", None))
+            }
+            Statement::Session(SessionCommand::SetSearchPath { names, local }) => {
+                if !local || self.active.is_some() {
+                    self.instance.environment.set(names, local, self.active.is_some())?;
+                }
+                Ok(Reply::Command("SET", None))
+            }
+            Statement::Session(SessionCommand::ResetSearchPath) => {
+                self.instance.environment.set(&[], false, self.active.is_some())?;
+                Ok(Reply::Command("RESET", None))
+            }
+            Statement::Session(SessionCommand::DeallocateAll) => {
+                self.point_reads = PointReads::default();
+                Ok(Reply::DeallocateAll)
+            }
+            Statement::Session(SessionCommand::UseDatabase(_)) => Err(sql_error::unsupported()),
             Statement::Session(SessionCommand::SetNames { charset, collation }) => {
                 let rule = charset::TextCollation::resolve(
                     Some(charset), collation, charset::TextCollation::DEFAULT,
@@ -365,6 +427,9 @@ impl Session {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::Savepoint(point)) => {
+                if failed_transaction && self.active.is_none() {
+                    return Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint).into());
+                }
                 let tag = match point {
                     SavepointCommand::Create(_) => "SAVEPOINT",
                     SavepointCommand::Rollback(_) => "ROLLBACK TO",
@@ -372,118 +437,116 @@ impl Session {
                 };
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
-            Statement::Ddl(command) => {
-                let tag = match &command {
-                    DdlStatement::CreateTable(_) => "CREATE TABLE",
-                    DdlStatement::RenameTable { .. } | DdlStatement::AlterColumn { .. } => "ALTER TABLE",
-                    DdlStatement::DropTables { .. } => "DROP TABLE",
-                    DdlStatement::CreateIndex(_) => "CREATE INDEX",
-                    DdlStatement::DropIndex { .. } => "DROP INDEX",
-                    DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
-                    DdlStatement::DropDatabase { .. } => "DROP DATABASE",
-                };
-                self.ddl(command).map(|()| Reply::Command(tag, None))
-            }
+            Statement::Ddl(command) => self.ddl(command, &parsed).map(|tag| Reply::Command(tag, None)),
             Statement::Select {
                 query,
                 explain: None,
-            } => self.read(database, query, parameters, dependencies, point, &mut emit),
-            Statement::Write(write) => self.write(database, write, parameters, dependencies),
+            } => self.read(query, prepared, point, &mut emit),
+            Statement::Write(write) => self.write(write, prepared),
             _ => Err(sql_error::unsupported()),
         }
     }
 
     fn read(
         &mut self,
-        database: &[u8],
         query: crate::QuerySource<'_>,
-        parameters: Option<&[ScalarValue]>,
-        dependencies: &[RelationDependency],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
             DataChunk,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
+        let (types, parameters) = execution_parameters(prepared);
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
-            let config = self.config.snapshot();
-            let select = |access: &Access<'_>| {
-                system_view::select(access, query, relation, &config, parameters)
+            let rows = match relation {
+                system_view::Relation::Settings => system_view::settings(&self.config, &self.settings),
+                system_view::Relation::FileSettings => system_view::file_settings(&self.config)?,
             };
-            let rows = if relation == system_view::Relation::InstanceSettings {
-                select(&self.read_access(database, None)?)?
-            } else {
-                self.with_read_access(database, |access, _| select(access))?
-            };
+            let rows = system_view::select(&self.read_access()?, query, relation, rows, types, parameters)?;
             return self.emit_rows(rows, emit);
         }
         let settings = self.compile_settings();
-        self.execute_read(database, emit, |access, cache| {
+        self.execute_read(emit, |access, cache| {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
-            access.check_dependencies(dependencies)?;
-            let plan = compile_read(access, query, parameters.is_some())?;
-            let parameters = parameters.unwrap_or_default().to_vec();
+            let plan = compile_read(access, query, types)?;
+            let parameters = parameters.to_vec();
             Ok(ReadExecution::Ordinary(plan, parameters))
         })
     }
 
     fn execute_read(
         &mut self,
-        database: &[u8],
-        emit: &mut impl FnMut(&[crate::SelectColumn], DataChunk) -> error::Result<()>,
-        compile: impl FnOnce(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        emit: &mut impl FnMut(
+            &[crate::SelectColumn],
+            DataChunk,
+        ) -> error::Result<()>,
+        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
-        let columns = self.with_read_access(database, |access, cache| {
-            let execution = compile(access, cache)?;
+        let implicit = self.active.is_none() && self.autocommit();
+        let mut run = |access: &Access<'_>, execution: ReadExecution| {
             let (plan, parameters) = execution.parts();
-            // A single row can contain a large LOB. Let socket backpressure
-            // suspend the scan before the executor materializes the next row.
+            let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
-            plan.execute(
-                parameters,
-                access,
-                Default::default(),
-                crate::statement::evaluation_context(),
-                |mut batches| {
-                    let limit = output_batch_size(plan);
-                    while let Some(chunk) = batches.next_chunk(limit)? {
-                        emit(columns, chunk)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(columns.to_vec())
+            plan.execute(parameters, access, Default::default(), crate::statement::evaluation_context(), |mut batches| {
+                while let Some(batch) = batches.next_chunk(limit)? {
+                    emit(columns, batch)?;
+                }
+                Ok(())
+            })?;
+            Ok::<_, error::Error>(columns.to_vec())
+        };
+        if implicit {
+            let reads = RefCell::new(catalog::StatementReads::default());
+            let access = Access {
+                bindings: Default::default(),
+                instance: &self.instance,
+                owner: None,
+                reads: Some(&reads),
+                snapshot: self.instance.engine().snapshot(None)?,
+            };
+            let execution = compile(&access, &mut self.point_reads);
+            if let Some(_locks) = reads.take().try_acquire(&access.snapshot)? {
+                self.next = TransactionOverrides::default();
+                let columns = run(&access, execution?)?;
+                emit(&columns, result_writer(&columns, 0).finish().map_err(|_| sql_error::invalid_row())?)?;
+                return Ok(Reply::Rows);
+            }
+        }
+        // Rebind under a normal owner when a lock needs to wait. No rows
+        // have been sent. The entire query uses one post-wait data view.
+        let columns = self.with_read_access(|access, cache| {
+            let execution = compile(access, cache)?;
+            if implicit || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
+                let owner = if implicit { None } else { access.owner };
+                access.snapshot = access.instance.engine().snapshot(owner)
+                    ?;
+            }
+            run(access, execution)
         })?;
-        emit(
-            &columns,
-            result_writer(&columns, 0)
-                .finish()
-                .map_err(|_| sql_error::invalid_row())?,
-        )?;
+        emit(&columns, result_writer(&columns, 0).finish().map_err(|_| sql_error::invalid_row())?)?;
         Ok(Reply::Rows)
     }
 
     fn with_read_access<T>(
         &mut self,
-        database: &[u8],
-        operation: impl FnOnce(&Access<'_>, &mut PointReads) -> error::Result<T>,
+        operation: impl FnOnce(&mut Access<'_>, &mut PointReads) -> error::Result<T>,
     ) -> error::Result<T> {
-        let temporary = self.active.is_none()
-            && self.autocommit()
-            && (self.next.isolation.is_some() || self.next.read_only.is_some());
-        if self.active.is_none() && (!self.autocommit() || temporary) {
-            self.begin()?;
+        let temporary = self.active.is_none() && self.autocommit();
+        if self.active.is_none() {
+            self.active = Some(self.begin_transaction(!temporary)?);
         }
         let result = (|| {
-            let access = Access {
+            let mut access = Access {
+                bindings: Default::default(),
+                owner: self.active.as_ref(),
+                reads: None,
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
-                database,
-                dependencies: None,
             };
-            operation(&access, &mut self.point_reads)
+            operation(&mut access, &mut self.point_reads)
         })();
         if temporary {
             let command = if result.is_ok() {
@@ -525,10 +588,7 @@ impl Session {
 
     fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
         let text = match value {
-            VariableValue::Reference(name, scope) => match self.variable(name, scope, global)? {
-                Setting::Charset(None) => return Ok(Some(Input::Null)),
-                value => value.to_string(),
-            },
+            VariableValue::Reference(name, scope) => self.variable(name, scope, global)?.to_string(),
             VariableValue::Default => return Ok(None),
             VariableValue::Null => return Ok(Some(Input::Null)),
             VariableValue::Integer(value) => value.to_string(),
@@ -609,12 +669,12 @@ impl Session {
         let mut columns = Vec::with_capacity(projections.len());
         let mut row = Vec::with_capacity(projections.len());
         for projection in projections {
-            let value = match projection.value.ok_or_else(sql_error::unsupported)? {
+            let (ty, value) = match projection.value.ok_or_else(sql_error::unsupported)? {
                 SessionValue::Version => sql_value(snapshot.effective.get(Key::Version)),
                 SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VersionComment)),
                 SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
             };
-            columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, &value));
+            columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, ty));
             row.push(value);
         }
         Ok((columns, if has_row { vec![row] } else { Vec::new() }))
@@ -638,10 +698,9 @@ impl Session {
             };
             rows.push(vec![system_view::text(key.name()), system_view::text(value.to_string())]);
         }
-        let text = system_view::text("");
         Ok((vec![
-            system_view::column(b"Variable_name", &text),
-            system_view::column(b"Value", &text),
+            system_view::column(b"Variable_name", Builtin::Text),
+            system_view::column(b"Value", Builtin::Text),
         ], rows))
     }
 
@@ -694,9 +753,11 @@ impl Session {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
-        let tx = self.instance.engine().begin_client_transaction(
+        let mut tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
         )?;
+        tx.set_cancellation(self.disconnected.clone());
+        tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
         self.next = TransactionOverrides::default();
         Ok(tx)
     }
@@ -704,42 +765,53 @@ impl Session {
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> error::Result<()> {
         let instance = self.instance.clone();
         let engine = instance.engine();
-        match command {
+        if self.active.is_none() && self.autocommit() {
+            return Err(crate::diagnostic::no_transaction());
+        }
+        let result = match command {
             SavepointCommand::Create(name) => {
                 if self.active.is_none() && !self.autocommit() {
                     self.begin()?;
                 }
-                if let Some(tx) = &self.active {
-                    engine.savepoint_named(tx, name)?;
+                match self.active.as_ref() {
+                    Some(tx) => engine.savepoint_named(tx, name),
+                    None => Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint)),
                 }
             }
-            SavepointCommand::Rollback(name) => {
-                let tx = self.active.as_ref().ok_or(TxFailure::InvalidSavepoint)?;
-                engine.rollback_to_named(tx, name)?;
-            }
-            SavepointCommand::Release(name) => {
-                let tx = self.active.as_ref().ok_or(TxFailure::InvalidSavepoint)?;
-                engine.release_savepoint_named(tx, name)?;
-            }
+            SavepointCommand::Rollback(name) => self
+                .active
+                .as_ref()
+                .ok_or(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))
+                .and_then(|tx| engine.rollback_to_named(tx, name)),
+            SavepointCommand::Release(name) => self
+                .active
+                .as_ref()
+                .ok_or(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))
+                .and_then(|tx| engine.release_savepoint_named(tx, name)),
+        };
+        result?;
+        if self.active.is_some() {
+            self.instance.environment.savepoint(command);
         }
         Ok(())
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
-        let engine = self.instance.engine();
+        if matches!(command, TransactionCommand::Begin) {
+            return if self.active.is_some() { Ok(()) } else { self.begin() };
+        }
+        let engine = &self.instance.engine;
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
                 engine.commit(&tx).map(drop).map_err(error::Error::from)
             };
+            self.instance.environment.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
                 return Err(error);
             }
-        }
-        if matches!(command, TransactionCommand::Begin) {
-            self.begin()?;
         }
         Ok(())
     }
@@ -767,18 +839,17 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn sql_value(value: &Setting) -> ScalarValue {
+fn sql_value(value: &Setting) -> (Builtin, ScalarValue) {
     match value {
-        Setting::Charset(None) => ScalarValue::NULL,
-        Setting::Charset(Some(charset)) => system_view::text(charset.sql_name()),
-        Setting::Collation(rule) => system_view::text(rule.sql_name()),
-        Setting::Signed(value) => ScalarValue::bigint(*value),
-        Setting::Bool(value) => ScalarValue::bigint(i64::from(*value)),
-        Setting::Integer(value) => {
-            i64::try_from(*value).map_or(ScalarValue::unsigned(*value), ScalarValue::bigint)
-        }
-        Setting::Text(value) => system_view::text(value),
-        other => system_view::text(other.to_string()),
+        Setting::Charset(None) => (Builtin::Text, ScalarValue::NULL),
+        Setting::Signed(value) => (Builtin::Int8, ScalarValue::bigint(*value)),
+        Setting::Bool(value) => (Builtin::Int8, ScalarValue::bigint(i64::from(*value))),
+        Setting::Integer(value) => match i64::try_from(*value) {
+            Ok(n) => (Builtin::Int8, ScalarValue::bigint(n)),
+            Err(_) => (Builtin::Numeric, ScalarValue::unsigned(*value)),
+        },
+        Setting::Text(value) => (Builtin::Text, system_view::text(value.as_bytes())),
+        other => (Builtin::Text, system_view::text(other.to_string())),
     }
 }
 

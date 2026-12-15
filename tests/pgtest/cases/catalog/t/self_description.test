@@ -1,0 +1,30 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 42501
+ALTER TABLE pg_catalog.pg_class ADD COLUMN extra INT;
+--error 42501
+TRUNCATE TABLE pg_catalog.pg_database;
+--error 42501
+CREATE INDEX extra_idx ON pg_catalog.pg_class(oid);
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die rejected system DDL changed catalog rows
+}
+SELECT oid,relkind,relispartition,relisshared,relfilenode FROM pg_class WHERE relkind='r' ORDER BY oid;
+SELECT oid FROM pg_class WHERE relispartition OR relkind NOT IN ('r','i');
+SELECT oid FROM pg_catalog.pg_namespace WHERE nspname='public';
+SELECT atttypid FROM pg_attribute WHERE attrelid=1259 AND attname='relhasindex';
+SELECT attname FROM pg_attribute WHERE attname IN ('_key','_revision','_generation','__rowid');
+SELECT indexrelid,indrelid,indisprimary,indisunique,indkey FROM pg_index ORDER BY indexrelid;
+SELECT attname,attnum,atttypid FROM pg_attribute WHERE attrelid=2663 ORDER BY attnum;
+SELECT oid FROM pg_proc WHERE proname='int4eq';
+SELECT oid FROM pg_operator WHERE oprname='=' AND oprleft=23 AND oprright=23;
+CREATE TABLE prefix(k INT);
+CREATE TABLE prefix_more(k INT);
+SELECT relname FROM pg_class WHERE relname='prefix';
+--kill
+--start
+SELECT relname FROM pg_class WHERE relname='prefix';
+SELECT oid FROM pg_proc WHERE proname='int4eq';
+DROP TABLE prefix,prefix_more;

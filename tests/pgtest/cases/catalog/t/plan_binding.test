@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE readings(id INT PRIMARY KEY, v INT, label INT);
+CREATE INDEX readings_v ON readings(v);
+CREATE INDEX readings_label ON readings(label);
+INSERT INTO readings VALUES(1,10,20);
+--let $identity = SELECT oid FROM pg_class WHERE relname IN ('readings','readings_v','readings_label') ORDER BY oid
+--let $oids = query_digest("$identity")
+--let $base = `SELECT relfilenode FROM pg_class WHERE relname='readings'`
+--let $first = `SELECT relfilenode FROM pg_class WHERE relname='readings_v'`
+--let $second = `SELECT relfilenode FROM pg_class WHERE relname='readings_label'`
+SELECT v FROM readings WHERE id=1;
+BEGIN;
+TRUNCATE TABLE readings;
+INSERT INTO readings VALUES(1,11,21);
+SELECT v FROM readings WHERE id=1;
+SELECT label FROM readings WHERE v=11;
+ROLLBACK;
+SELECT v FROM readings WHERE id=1;
+SELECT v FROM readings WHERE label=20;
+TRUNCATE TABLE readings;
+if ($oids != query_digest("$identity")) {
+  --die TRUNCATE changed relation OIDs
+}
+--eval SELECT relname FROM pg_class WHERE relname='readings' AND relfilenode<>$base
+--eval SELECT relname FROM pg_class WHERE relname='readings_v' AND relfilenode<>$first
+--eval SELECT relname FROM pg_class WHERE relname='readings_label' AND relfilenode<>$second
+INSERT INTO readings VALUES(1,12,22);
+SELECT v FROM readings WHERE id=1;
+SELECT label FROM readings WHERE v=10;
+SELECT label FROM readings WHERE v=12;
+SELECT v FROM readings WHERE label=22;
+ALTER TABLE readings ALTER COLUMN v TYPE BIGINT;
+if ($oids != query_digest("$identity")) {
+  --die rewrite changed relation OIDs
+}
+UPDATE readings SET v=4000000000 WHERE id=1;
+SELECT v FROM readings WHERE id=1;
+SELECT label FROM readings WHERE v=4000000000;
+SELECT v FROM readings WHERE label=22;
+INSERT INTO readings VALUES(2,4000000000,23),(3,9,22);
+CREATE TABLE probes(k INT PRIMARY KEY, wanted INT);
+INSERT INTO probes VALUES(1,22),(2,NULL),(3,23),(4,99);
+SELECT p.k,r.id FROM probes p JOIN readings r ON p.wanted=r.label ORDER BY p.k,r.id;
+DROP TABLE probes;
+DROP TABLE readings;

@@ -1,0 +1,41 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+CREATE TABLE source_t(k int, v int);
+CREATE VIEW nums AS SELECT k FROM source_t UNION ALL SELECT v FROM source_t;
+CREATE VIEW converted AS SELECT v::bigint FROM source_t;
+CREATE VIEW aliasless AS SELECT v::int FROM source_t;
+CREATE VIEW subt AS WITH x AS (SELECT v FROM source_t) SELECT v FROM x;
+CREATE VIEW filt AS SELECT k FROM source_t a WHERE EXISTS (SELECT 1 FROM source_t b WHERE b.v=a.k);
+--error 42P02
+CREATE VIEW bad_param AS SELECT $1 AS n;
+--error 0A000
+CREATE VIEW for_update AS SELECT * FROM source_t FOR UPDATE;
+--let $columns = SELECT c.relname,a.attname,a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relkind='v' ORDER BY c.relname,a.attnum
+--eval $columns
+--let $rules = query_digest("SELECT * FROM pg_rewrite")
+CREATE DATABASE other_views;
+--connect (peer,,,,other_views)
+SELECT rulename FROM pg_rewrite;
+CREATE TABLE source_t (id INT PRIMARY KEY);
+CREATE VIEW converted AS SELECT id FROM source_t;
+--eval $columns
+--switch default
+--kill
+--start
+if ($rules != query_digest("SELECT * FROM pg_rewrite")) {
+  --die rules changed across databases or restart
+}
+--eval $columns
+--connect (other,,,,other_views)
+--eval $columns
+--disconnect other
+--switch default
+DROP DATABASE other_views;
+ALTER TABLE source_t DROP COLUMN v CASCADE;
+--eval $columns
+DROP TABLE source_t CASCADE;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die dropping views left local or shared rows
+}

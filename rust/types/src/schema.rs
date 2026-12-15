@@ -15,7 +15,7 @@
 use crate::{LogicalType, LogicalTypeId};
 
 /// A catalog column or execution slot, independent of the value buffer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnDesc {
     pub logical_type: LogicalType,
     pub nullable: bool,
@@ -47,6 +47,10 @@ impl RowLayout {
 
     pub fn columns(&self) -> &[ColumnDesc] {
         &self.columns
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.columns.capacity() * size_of::<ColumnDesc>()
     }
 
     pub fn len(&self) -> usize {

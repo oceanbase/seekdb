@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE typed (k pg_catalog.int2 PRIMARY KEY, n int4, v pg_catalog.varchar(8));
+ALTER TABLE typed ADD COLUMN note pg_catalog.text;
+ALTER TABLE typed ALTER COLUMN n TYPE pg_catalog.int8;
+SELECT a.attname,t.typname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid JOIN pg_type t ON a.atttypid=t.oid WHERE c.relname='typed' AND a.attnum>0 ORDER BY a.attnum;
+INSERT INTO typed VALUES(1,10,'a','one'),(2,20,'b','two'),(3,30,'c','three');
+SELECT k FROM typed WHERE k>=1 AND n<30 AND v<>'b' ORDER BY k;
+SELECT p.proname FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
+BEGIN;
+UPDATE typed SET n=25 WHERE k=2;
+DELETE FROM typed WHERE n>25;
+SELECT k,n FROM typed WHERE n<=25 ORDER BY k;
+SELECT pg_catalog.set_config('application_name','inside',true) AS setting;
+SELECT pg_catalog.set_config('application_name',pg_catalog.current_setting('application_name') || '/local',true) AS nested;
+ROLLBACK;
+--kill
+--start
+SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
+SELECT k,n FROM typed WHERE n>=20 ORDER BY k;
+DROP TABLE typed;

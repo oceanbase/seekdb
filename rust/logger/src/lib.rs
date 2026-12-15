@@ -104,7 +104,12 @@ impl Logger {
         let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
         tracing_subscriber::registry()
             .with(layer)
-            .with(fmt::layer().with_writer(writer).log_internal_errors(false))
+            .with(
+                fmt::layer()
+                    .with_timer(fmt::time::ChronoLocal::new("%Y-%m-%d %H:%M:%S%.6f".into()))
+                    .with_writer(writer)
+                    .log_internal_errors(false),
+            )
             .try_init()
             .map_err(io::Error::other)?;
         *guard = Some(worker);

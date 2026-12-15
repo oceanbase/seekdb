@@ -16,27 +16,27 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use catalog_metadata::ColumnWidth;
+use catalog_types::ColumnWidth;
 use ::types::{LogicalType, LogicalTypeId};
-use crate::{BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
+use crate::{BindingCatalog, ColumnScope, Expr, Namespace, BindingContext};
 
-pub use crate::bound::BoundCase;
+pub use query::CaseExpr;
 
 pub(crate) trait BindCase: Sized {
     fn bind_parts<T>(
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        bind: impl FnMut(T) -> error::Result<Option<BoundExpr>>,
+        bind: impl FnMut(T) -> error::Result<Option<Expr>>,
     ) -> error::Result<Option<Self>>;
 }
 
-impl BindCase for BoundCase {
+impl BindCase for CaseExpr {
     fn bind_parts<T>(
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        mut bind: impl FnMut(T) -> error::Result<Option<BoundExpr>>,
+        mut bind: impl FnMut(T) -> error::Result<Option<Expr>>,
     ) -> error::Result<Option<Self>> {
         let operand = if let Some(input) = operand {
             let Some(value) = bind(input)? else {
@@ -62,7 +62,7 @@ impl BindCase for BoundCase {
             };
             value
         } else {
-            BoundExpr::Null
+            Expr::Null
         };
         Ok(Some(Self {
             operand,
@@ -70,7 +70,7 @@ impl BindCase for BoundCase {
             otherwise,
             return_type: None,
             nullable: true,
-            display_width: catalog_metadata::ColumnWidth::Default,
+            display_width: catalog_types::ColumnWidth::Default,
         }))
     }
 }
@@ -95,7 +95,7 @@ impl<'sql> CaseInput<'sql> {
             .collect::<Option<Vec<_>>>()?;
         let otherwise = match syntax.otherwise() {
             Some(value) => read(value)?,
-            None => OperandInput::Constant(BoundExpr::Null),
+            None => OperandInput::Constant(Expr::Null),
         };
         Some(Self {
             operand,
@@ -121,13 +121,13 @@ impl<'sql> CaseInput<'sql> {
         context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog,
-    ) -> error::Result<Option<BoundExpr>> {
+    ) -> error::Result<Option<Expr>> {
         let bind = |input: &OperandInput<'sql>| {
             input
                 .bind(scope, context, location, catalog)
                 .map(|value| value.filter(|expr| expr.value_width() == 1))
         };
-        let Some(mut bound) = BoundCase::bind_parts(
+        let Some(mut bound) = CaseExpr::bind_parts(
             self.operand.as_ref(),
             self.arms
                 .iter()
@@ -138,10 +138,15 @@ impl<'sql> CaseInput<'sql> {
         else {
             return Ok(None);
         };
-        let values = bound
-            .arms
-            .iter()
-            .map(|arm| &arm[1])
+        if let Some(builtins) = catalog.builtins() {
+            let values = std::iter::once(&mut bound.otherwise)
+                .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
+            let result = crate::overload::common(builtins, values, "CASE")?;
+            bound.return_type = Some(result.logical_type);
+            bound.nullable = result.nullable;
+            return Ok(Some(Expr::Case(Box::new(bound))));
+        }
+        let values = bound.arms.iter().map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
         let Some(result) = result_type(values, context.connection_collation) else {
             return Ok(None);
@@ -150,20 +155,20 @@ impl<'sql> CaseInput<'sql> {
             bound.nullable = nullable;
             bound.display_width = width;
             bound.return_type = Some(declaration);
-        } else if matches!(bound.otherwise, BoundExpr::Null)
+        } else if matches!(bound.otherwise, Expr::Null)
             && bound
                 .arms
                 .iter()
-                .all(|[_, value]| matches!(value, BoundExpr::Null))
+                .all(|[_, value]| matches!(value, Expr::Null))
         {
             bound.return_type = Some(LogicalType::NULL);
         }
-        Ok(Some(BoundExpr::Case(Box::new(bound))))
+        Ok(Some(Expr::Case(Box::new(bound))))
     }
 }
 
 pub(crate) fn result_type<'a>(
-    values: impl Iterator<Item = &'a BoundExpr> + Clone,
+    values: impl Iterator<Item = &'a Expr> + Clone,
     connection_collation: charset::TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
     if let Some((declaration, nullable)) =

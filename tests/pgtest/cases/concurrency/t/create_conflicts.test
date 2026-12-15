@@ -1,0 +1,93 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+
+-- A rollback frees the name. The waiter must install its own definition.
+BEGIN;
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+--switch waiter
+CREATE TABLE independent(id BIGINT PRIMARY KEY);
+SELECT relname FROM pg_class WHERE relname='contested';
+--send
+CREATE TABLE contested(id BIGINT PRIMARY KEY, v INT DEFAULT 42);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+INSERT INTO contested(id) VALUES(1);
+SELECT * FROM contested;
+DROP TABLE contested, independent;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die rollback of the first creator leaked catalog rows
+}
+
+-- A committed creator wins the unique-index race. Sequential conflicts
+-- have a different SQLSTATE and IF NOT EXISTS only skips a visible name.
+--switch default
+BEGIN;
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+--switch waiter
+--error 23505
+--send
+CREATE TABLE contested(id BIGINT PRIMARY KEY, v INT UNIQUE);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT typname FROM pg_type WHERE typname='contested';
+--error 42P07
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+--enable_command_tag ONCE
+CREATE TABLE IF NOT EXISTS contested(id BIGINT PRIMARY KEY, v INT);
+INSERT INTO contested VALUES(2);
+SELECT * FROM contested;
+DROP TABLE contested;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die duplicate creation left dependent objects
+}
+
+--switch default
+BEGIN;
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+--switch waiter
+--error 23505
+--send
+CREATE TABLE IF NOT EXISTS contested(id BIGINT PRIMARY KEY, v INT UNIQUE);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT relname FROM pg_class WHERE relname='contested_pkey';
+DROP TABLE contested;
+--switch default
+BEGIN;
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+--switch waiter
+--send
+CREATE TABLE IF NOT EXISTS contested(id BIGINT PRIMARY KEY, v INT DEFAULT 7);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+INSERT INTO contested(id) VALUES(3);
+SELECT * FROM contested;
+DROP TABLE contested;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die IF NOT EXISTS left catalog rows
+}
+--kill
+--start
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die restart changed the catalog after conflicting creates
+}
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+INSERT INTO contested VALUES(1);
+SELECT id FROM contested WHERE id=1;
+DROP TABLE contested;

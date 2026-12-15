@@ -24,7 +24,7 @@ use super::{Error, TabletStore};
 // Stable WAL tags owned by the engine’s tablet module.
 pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(8).unwrap());
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
-pub(super) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
+pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
 
 impl TabletStore {
     /// Install the same operation on a live durable commit or during WAL replay.
@@ -47,10 +47,13 @@ impl TabletStore {
     pub(super) fn commit_storage_effect(
         &self,
         engine: &Arc<Engine>,
-        deadline: std::time::Instant,
+        deadline: Option<std::time::Instant>,
         effect: StorageEffect<&[u8]>,
     ) -> Result<(), Error> {
-        let tx = engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false)
+        let tx = match deadline {
+            Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
+            None => engine.begin(Isolation::ReadCommitted, false),
+        }
             .map_err(Error::Transaction)?;
         if let Err(error) = engine.stage_storage_effect(&tx, effect) {
             let _ = engine.abort(&tx);

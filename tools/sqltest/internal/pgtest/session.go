@@ -15,10 +15,14 @@
 package pgtest
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -129,6 +133,44 @@ func Query(ctx context.Context, cfg Config, text string, out io.Writer) error {
 		}
 	}
 	return results.Close()
+}
+
+// Compare unordered row multisets without storing whole results. Each
+// field has a length prefix, with -1 reserved for SQL NULL.
+func (s *session) queryDigest(ctx context.Context, query string) (string, error) {
+	results := s.Exec(ctx, query)
+	var hashes [][sha256.Size]byte
+	sets := 0
+	for results.NextResult() {
+		rows := results.ResultReader()
+		sets++
+		for rows.NextRow() {
+			h := sha256.New()
+			for _, field := range rows.Values() {
+				length := int64(len(field))
+				if field == nil {
+					length = -1
+				}
+				var prefix [8]byte
+				binary.BigEndian.PutUint64(prefix[:], uint64(length))
+				h.Write(prefix[:])
+				h.Write(field)
+			}
+			hashes = append(hashes, [sha256.Size]byte(h.Sum(nil)))
+		}
+	}
+	if err := results.Close(); err != nil {
+		return "", err
+	}
+	if sets != 1 {
+		return "", scriptErrorf("query_digest expects a single result set")
+	}
+	slices.SortFunc(hashes, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
+	h := sha256.New()
+	for i := range hashes {
+		h.Write(hashes[i][:])
+	}
+	return fmt.Sprintf("sha256:%x", h.Sum(nil)), nil
 }
 
 func (s *session) readValue(ctx context.Context, query, column string, row int) (string, error) {

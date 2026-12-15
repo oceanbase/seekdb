@@ -1,0 +1,40 @@
+n	literal_type	null_type	b
+integer	unknown	unknown	boolean
+wide	narrow	v
+bigint	smallint	character varying
+type_oid	type_name	same_type
+23	bigint	t
+converted	total	eq
+4	5	f
+n	empty_value	chosen
+1	NULL	4
+found	in_range	unknown_result
+t	t	NULL
+n
+1
+2
+n
+1
+2
+joined	negative
+ABCdef	-1.5
+numeric_oid
+1700
+f	c	c2	s
+1	-1	2	-1
+r	even_r	t
+3	2	-2
+tens	hundreds	two_places	padded
+190	200	-1.25	1.200
+preferred_type	exact_type
+double precision	numeric
+fraction	widened
+1.5	1.2000000476837158
+f	c	empty_value	s
+-2	-2	NULL	0
+int_type	big_type
+integer	bigint
+no_setting
+NULL
+missing_setting
+NULL

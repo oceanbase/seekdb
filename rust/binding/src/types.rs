@@ -16,7 +16,7 @@
 //! properties of the source expression or output column.
 use ::types::LogicalType;
 pub use ::types::{ColumnDesc, LogicalTypeId};
-pub use catalog_metadata::{integer_display_precision, ColumnWidth};
+pub use catalog_types::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 
 pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet::Utf8mb4;

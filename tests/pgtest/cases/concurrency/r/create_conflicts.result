@@ -1,0 +1,16 @@
+relname
+CREATE TABLE
+id	v
+1	42
+typname
+contested
+CREATE TABLE
+id
+2
+relname
+contested_pkey
+CREATE TABLE
+id	v
+3	7
+id
+1

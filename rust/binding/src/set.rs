@@ -15,13 +15,13 @@
 use crate::namespace::LookupError;
 use parser::{
     SetOperator,
-    query::{Query, SetQuery},
+    query::{Query as ParsedQuery, SetQuery},
 };
 
-use catalog_metadata::ColumnWidth;
+use catalog_types::ColumnWidth;
 use ::types::LogicalType;
 use crate::{
-    BindingCatalog, BoundQuery, BoundExpr, OutputColumn, BindingContext, QueryUse,
+    BindingCatalog, Query, Expr, TargetEntry, BindingContext, QueryUse,
     SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
@@ -29,15 +29,15 @@ use crate::{
     types::LogicalTypeId,
 };
 
-pub use crate::bound::{BoundSet, SetInput, SetBranch};
+pub use query::{SetOperation, SetInput, SetBranch};
 
 pub(crate) fn bind_set<'sql, C: BindingCatalog>(
-    query: Query<'sql>,
+    query: ParsedQuery<'sql>,
     set: SetQuery<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
     let values = union
         && context.allow_union_values
@@ -46,7 +46,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         && set.operands.iter().all(|operand| {
             operand
                 .as_query()
-                .is_some_and(Query::is_literal_query)
+                .is_some_and(ParsedQuery::is_literal_query)
         });
     let Some(tail) = TailInput::read(query.order(), query.limit(), context, TailScope::Select)
     else {
@@ -109,7 +109,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 let Some(input_type) = set_input_type(&column.expression) else {
                     return Ok(None);
                 };
-                projection.push(OutputColumn {
+                projection.push(TargetEntry {
+                    logical_type: column.logical_type,
                     expression: set_output(
                         index,
                         input_type,
@@ -125,7 +126,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
         } else if projection.len() != branch.projection.len() {
             return Err(crate::diagnostic::query_width());
-        } else {
+        } else if !values || catalog.builtins().is_none() {
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
@@ -138,6 +139,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
+                column.logical_type = query::common_result_type(column.logical_type, input.logical_type);
                 let nullable =
                     column.expression.nullable() || set_nullable(&input.expression, pull_up);
                 column.expression = set_output(index, merged, nullable);
@@ -157,6 +159,15 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     }
 
     let input = if values {
+        if let Some(builtins) = catalog.builtins() {
+            let width = projection.len();
+            for (index,column) in projection.iter_mut().enumerate() {
+                let ty = crate::overload::common(builtins,
+                    value_rows.iter_mut().skip(index).step_by(width), "UNION")?;
+                column.logical_type = value_rows[index].logical_type();
+                column.expression = set_output(index, Some((ty.logical_type, ColumnWidth::Default)), ty.nullable);
+            }
+        }
         let mut generated = None;
         if let Some(sequence) = context.generated_source_sequence {
             let Some((id, name)) = crate::sources::GeneratedSourceKind::Values
@@ -169,7 +180,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         SetInput::Compound(branches)
     };
     finish_set(
-        BoundSet {
+        SetOperation {
             operator: set.operator,
             input,
         },
@@ -186,14 +197,14 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
 }
 
 pub(crate) fn finish_set<'sql, C: BindingCatalog>(
-    set: BoundSet<'sql>,
-    projection: Vec<OutputColumn<'sql>>,
-    common_tables: Vec<crate::BoundCommonTable<'sql>>,
+    set: SetOperation<'sql>,
+    projection: Vec<TargetEntry<'sql>>,
+    common_tables: Vec<crate::CommonTableExpr<'sql>>,
     tail: TailInput<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
     let ctes = if common_tables.is_empty() {
         frame.ctes
@@ -222,7 +233,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     let Some(tail) = tail else {
         return Ok(None);
     };
-    Ok(Some(BoundQuery {
+    Ok(Some(Query {
         options: SelectOptions::default(),
         hints: crate::options::QueryHints::default(),
         lock: None,
@@ -248,44 +259,44 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 
 // Only these specific empty results contribute a NULL input to set inference.
 // A missing parameter constraint alone must never be treated as NULL.
-pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
+pub(crate) fn is_null_output(expression: &Expr) -> bool {
     expression.is_null_literal()
-        || matches!(expression, BoundExpr::JsonDocument { .. } | BoundExpr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null))
+        || matches!(expression, Expr::JsonDocument { .. } | Expr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null))
         || matches!(
             expression,
-            BoundExpr::IfNull {
+            Expr::IfNull {
                 return_type: None,
                 ..
-            } | BoundExpr::Coalesce {
+            } | Expr::Coalesce {
                 return_type: None,
                 ..
-            } | BoundExpr::Truncate {
+            } | Expr::Truncate {
                 return_type: None,
                 ..
-            } | BoundExpr::StringLength {
+            } | Expr::StringLength {
                 kind: parser::expression::StringLengthKind::Characters,
                 return_type: None,
                 ..
-            } | BoundExpr::OutputColumn {
+            } | Expr::OutputRef {
                 return_type: None,
                 ..
             }
         )
 }
 
-fn set_nullable(expression: &BoundExpr, pull_up: bool) -> bool {
+fn set_nullable(expression: &Expr, pull_up: bool) -> bool {
     expression.nullable()
         || is_null_output(expression)
-        || (!pull_up && !matches!(expression, BoundExpr::Column(_)))
+        || (!pull_up && !matches!(expression, Expr::Column(_)))
 }
 
 fn set_output(
     index: usize,
     output: Option<(LogicalType, ColumnWidth)>,
     nullable: bool,
-) -> BoundExpr {
+) -> Expr {
     let (return_type, display_width) = output.unzip();
-    BoundExpr::OutputColumn {
+    Expr::OutputRef {
         index: crate::OutputOrdinal(index),
         return_type,
         display_width: display_width.unwrap_or_default(),
@@ -293,7 +304,7 @@ fn set_output(
     }
 }
 
-fn set_input_type(expression: &BoundExpr) -> Option<Option<(LogicalType, ColumnWidth)>> {
+fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)>> {
     if is_null_output(expression) {
         return Some(None);
     }

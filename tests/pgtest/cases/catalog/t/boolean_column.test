@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE flags(id int PRIMARY KEY, enabled boolean DEFAULT true, optional pg_catalog.bool);
+INSERT INTO flags(id,optional) VALUES (1,NULL),(2,'yes');
+INSERT INTO flags VALUES (3,false,'off');
+SELECT a.attname,a.atttypid FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='flags' AND a.attnum>0 ORDER BY a.attnum;
+SELECT id,enabled,optional,pg_typeof(enabled) AS flag_type FROM flags ORDER BY id;
+CREATE INDEX by_flag ON flags(enabled);
+SELECT id FROM flags WHERE enabled=true ORDER BY id;
+SELECT enabled AND optional AS both_set,enabled OR optional AS either_set FROM flags ORDER BY id;
+--error 42804
+INSERT INTO flags VALUES (4,1,NULL);
+--error 22P02
+INSERT INTO flags VALUES (4,'invalid',NULL);
+--error 42804
+ALTER TABLE flags ALTER COLUMN id TYPE bool;
+ALTER TABLE flags ALTER COLUMN enabled SET DEFAULT 'no';
+ALTER TABLE flags ADD COLUMN added bool DEFAULT false;
+INSERT INTO flags(id) VALUES (5);
+--kill
+--start
+SELECT id,enabled,optional,added FROM flags ORDER BY id;
+DROP TABLE flags;

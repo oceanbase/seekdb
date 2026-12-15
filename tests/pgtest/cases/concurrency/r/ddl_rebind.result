@@ -1,0 +1,18 @@
+ALTER TABLE
+id	first_col	second_col
+1	12	34
+id	first_col	second_col
+1	12	34
+2	12	34
+relname
+evolved
+id	first_col	second_col
+1	12	34
+2	12	34
+id
+55
+relname
+relname
+evolved
+id
+55

@@ -46,6 +46,7 @@ pub enum AssignmentIssue {
     TooLong,
     InvalidDateTime,
     DateTimeOutOfRange,
+    TypeMismatch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -133,7 +134,15 @@ pub(super) fn apply(
                 }
             })
         }
-        _ => Err(Error::TypeMismatch),
+        // Only an incompatible value at a write site is a client error.
+        // A mismatch in an internal expression remains an executor failure.
+        _ => Err(match context.assignment_site {
+            Some(site) => Error::Assignment(AssignmentDiagnostic {
+                site,
+                issue: AssignmentIssue::TypeMismatch,
+            }),
+            None => Error::TypeMismatch,
+        }),
     }
     .and_then(|v| Ok(v.with_type(target_type)?))
 }

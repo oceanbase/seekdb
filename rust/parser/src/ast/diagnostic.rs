@@ -14,6 +14,7 @@
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct SqlMode {
+    pub postgres: bool,
     pub ansi_quotes: bool,
     pub no_backslash_escapes: bool,
     pub pipes_as_concat: bool,

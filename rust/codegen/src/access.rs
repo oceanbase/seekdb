@@ -17,12 +17,12 @@
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 use optimizer::Unsupported;
-use catalog_metadata::FulltextIndex;
+use catalog_types::FulltextIndex;
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use values::ScalarValue;
-use binding::bound::{
-    BoundParameter, ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId,
-    BoundColumnRef,
+use query::{
+    BoundParameter, Var, Comparison, Expr, Predicate, RelationIndex,
+    ColumnRef,
 };
 #[cfg(test)]
 use charset::TextCollation;
@@ -31,7 +31,7 @@ pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
     Index { storage: I, value: ScalarValue },
     ParallelScan,
-    Fulltext { index: FulltextIndex, matched: binding::bound::FulltextMatch, output: u64 },
+    Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
 
 /// Index hints after the session resolves their names against the table.
@@ -45,7 +45,7 @@ pub enum IndexPolicy {
 /// The catalog callback runs only if a secondary index can affect the choice.
 /// A forced index without an eligible lookup produces no plan.
 pub(super) fn read_access<I, E>(
-    filter: &[BoundPredicate],
+    filter: &[Predicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
     find_index: impl FnOnce(u64) -> Result<Option<(I, ScalarValue)>, E>,
@@ -66,12 +66,12 @@ pub(super) fn read_access<I, E>(
     })
 }
 
-fn equalities(filter: &[BoundPredicate], id: u64) -> impl Iterator<Item = (&ColumnRef, &BoundExpr)> {
+fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&Var, &Expr)> {
     filter
         .iter()
         .filter_map(|predicate| match predicate {
-            BoundPredicate::Compare {
-                operator: Comparison::Equal,
+            Predicate::Compare {
+                operator: Comparison::Eq,
                 left,
                 right,
                 ..
@@ -80,23 +80,23 @@ fn equalities(filter: &[BoundPredicate], id: u64) -> impl Iterator<Item = (&Colu
         })
         .flatten()
         .filter_map(move |(column, value)| match column {
-            BoundExpr::Column(BoundColumnRef::Column(column)) if column.catalog_id() == Some(binding::bound::CatalogColumnId(id)) => {
+            Expr::Column(ColumnRef::Column(column)) if column.catalog_id() == Some(query::CatalogColumnId(id)) => {
                 Some((column, value))
             }
             _ => None,
         })
 }
 
-fn key_operand(expression: &BoundExpr) -> Option<PrimaryKeyOperand> {
+fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
     match expression {
-        BoundExpr::SignedInteger { value, .. } => Some(PrimaryKeyOperand::Signed(*value)),
-        BoundExpr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+        Expr::SignedInteger { value, .. } => Some(PrimaryKeyOperand::Signed(*value)),
+        Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
             Some(PrimaryKeyOperand::Parameter(*index)),
         _ => None,
     }
 }
 
-pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> PrimaryKeySelection {
+pub(super) fn primary_access(filter: &[Predicate], key_id: Option<u64>) -> PrimaryKeySelection {
     let Some(id) = key_id else { return PrimaryKeySelection::Full };
     if let Some(key) = equalities(filter, id).find_map(|(_, value)| key_operand(value)) {
         return PrimaryKeySelection::Point(key);
@@ -104,12 +104,12 @@ pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> 
     primary_range(filter, id).unwrap_or(PrimaryKeySelection::Full)
 }
 
-fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelection> {
-    let primary = |expression: &BoundExpr| {
-        matches!(expression, BoundExpr::Column(BoundColumnRef::Column(column)) if column.catalog_id() == Some(binding::bound::CatalogColumnId(id)))
+fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
+    let primary = |expression: &Expr| {
+        matches!(expression, Expr::Column(ColumnRef::Column(column)) if column.catalog_id() == Some(query::CatalogColumnId(id)))
     };
     for predicate in filter {
-        if let BoundPredicate::Between { subject, lower, upper, negated: false, .. } = predicate {
+        if let Predicate::Between { subject, lower, upper, operators: [Comparison::Ge, Comparison::Le], negated: false, .. } = predicate {
             if primary(subject) {
                 if let (Some(lower), Some(upper)) = (key_operand(lower), key_operand(upper)) {
                     return Some(PrimaryKeySelection::Range { lower, upper });
@@ -118,71 +118,83 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelecti
         }
     }
     let bound = |direction| filter.iter().find_map(|predicate| match predicate {
-        BoundPredicate::Compare { operator, left, right, .. } if *operator == direction && primary(left) =>
+        Predicate::Compare { operator, left, right, .. } if *operator == direction && primary(left) =>
             key_operand(right),
         _ => None,
     });
     Some(PrimaryKeySelection::Range {
-        lower: bound(Comparison::GreaterEqual)?,
-        upper: bound(Comparison::LessEqual)?,
+        lower: bound(Comparison::Ge)?,
+        upper: bound(Comparison::Le)?,
     })
 }
 
-pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<ScalarValue> {
+pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        BoundExpr::SignedInteger { value, .. }
+        Expr::SignedInteger { value, .. }
             if column.column_type.id().is_signed_integer() => Some(ScalarValue::bigint(*value)),
+        Expr::Literal(literal)
+            if column.logical_type.and_then(types::postgres::TypeRef::builtin) == Some(types::postgres::Builtin::Name)
+                && matches!(literal.form, query::LiteralForm::Text) =>
+        {
+            ScalarValue::text(literal.bytes.as_ref().into(), charset::TextCollation::C).ok()
+        }
         _ => None,
     })
 }
 
-pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64), Unsupported> {
-    let [BoundPredicate::Compare {
-        operator: Comparison::Equal,
-        left: BoundExpr::Column(BoundColumnRef::Column(left)),
-        right: BoundExpr::Column(BoundColumnRef::Column(right)),
+pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Result<Option<(Var, u64)>, Unsupported> {
+    let [Predicate::Compare {
+        operator,
+        left: Expr::Column(ColumnRef::Column(left)),
+        right: Expr::Column(ColumnRef::Column(right)),
         ..
     }] = conditions
     else {
-        return Err(Unsupported.into());
+        return Err(Unsupported);
     };
-    let (outer_key, inner_key) = if left.relation == RelationId(0) {
+    let (outer_key, inner_key) = if left.relation != inner {
         (left, right)
     } else {
         (right, left)
     };
-    if outer_key.relation != RelationId(0)
-        || inner_key.relation != RelationId(1)
+    if outer_key.relation.0 >= inner.0
+        || inner_key.relation != inner
         || outer_key.column_type.id() != inner_key.column_type.id()
-        || !outer_key.column_type.id().is_signed_integer()
+        || outer_key.column_type.logical_type.collation() != inner_key.column_type.logical_type.collation()
     {
-        return Err(Unsupported.into());
+        return Err(Unsupported);
     }
     let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
-    Ok((outer_key.clone(), inner_column.0))
+    // Only the resolved equality operation permits an exact key probe.
+    match operator {
+        Comparison::Eq => Ok(Some((outer_key.clone(), inner_column.0))),
+        Comparison::NullSafeEq => Err(Unsupported),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binding::bound::{BoundLiteral, LiteralForm, CatalogColumnId, ColumnIdentity, ComparisonType};
+    use query::{Literal, LiteralForm, CatalogColumnId, ColumnIdentity, ComparisonType};
 
     #[test]
     fn native_index_lookup_rejects_text_even_with_the_default_collation() {
         let lookup = |rule: TextCollation| {
             let column_type =
                 types::ColumnDesc::new(types::LogicalType::varchar(12, rule), false);
-            let predicate = BoundPredicate::Compare {
-                operator: Comparison::Equal,
+            let predicate = Predicate::Compare {
+                operator: Comparison::Eq,
                 comparison_type: ComparisonType::Text(rule),
-                left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-                    relation: RelationId(0),
+                left: Expr::Column(ColumnRef::Column(Var {
+                    logical_type: None,
+                    relation: RelationIndex(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
                     column_type: column_type.clone(),
-                    width: catalog_metadata::ColumnWidth::Default,
+                    width: catalog_types::ColumnWidth::Default,
                     generated: false,
                 })),
-                right: BoundExpr::Literal(Box::new(BoundLiteral {
+                right: Expr::Literal(Box::new(Literal {
                     bytes: "É".as_bytes().into(),
                     return_type: column_type.logical_type,
                     form: LiteralForm::Text,

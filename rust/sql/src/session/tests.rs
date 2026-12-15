@@ -21,6 +21,8 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod stored_query;
+
 pub(super) struct Instance {
     pub main: RowStore,
     pub kv: KVStore,
@@ -38,17 +40,47 @@ impl Instance {
     fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
         let directory = StorageDirectory::open(path, create)?;
         let kv = if directory.can_create_metadata() {
-            KVStore::open(directory.metadata_path())
+            KVStore::open(path.join("kv"))
         } else {
-            KVStore::open_existing(directory.metadata_path())
+            KVStore::open_existing(path.join("kv"))
         }
         .map_err(engine::kv::Error::from)?;
         let main = RowStore::open(directory, Store::new(kv.clone()))?;
+        catalog::ClusterCatalog::new(main.engine()).initialize().map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })
     }
 }
 
-fn query(session: &mut Session, sql: &str) -> error::Result<Vec<Vec<ScalarValue>>> {
+pub(super) fn run_ddl<T>(
+    engine: &engine::StorageEngine,
+    statement: impl FnOnce(::ddl::Ddl<'_>) -> Result<T, error::Error>,
+) -> Result<T, error::Error> {
+    run_in(database(engine), statement)
+}
+
+pub(super) fn database(engine: &engine::StorageEngine) -> catalog::DatabaseCatalog<'_> {
+    catalog::ClusterCatalog::new(engine).database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
+}
+
+pub(super) fn run_in<T>(
+    catalog: catalog::DatabaseCatalog<'_>,
+    statement: impl FnOnce(::ddl::Ddl<'_>) -> Result<T, error::Error>,
+) -> Result<T, error::Error> {
+    let engine = catalog.engine();
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    match statement(::ddl::Ddl::in_transaction(catalog, &tx)) {
+        Ok(value) => {
+            engine.commit(&tx)?;
+            Ok(value)
+        }
+        Err(error) => {
+            engine.abort(&tx)?;
+            Err(error)
+        }
+    }
+}
+
+pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarValue>>, error::Error> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch| {
         rows.extend(batch.into_rows());
@@ -104,7 +136,7 @@ fn index_snapshot_survives_main_wal_recycling() {
 
         // Only progress on the main WAL proves the reader outlived its redo.
         let insert = b"INSERT INTO payloads VALUES (?, ?)";
-        let prepared = writer.describe_prepared(insert).unwrap();
+        let prepared = writer.describe_prepared(insert, &[]).unwrap();
         for id in 1..=20 {
             let values = [ScalarValue::bigint(id), payload.clone()];
             writer
@@ -131,11 +163,201 @@ fn index_snapshot_survives_main_wal_recycling() {
         [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    assert!(
-        rows == [vec![payload
-            .with_type(&types::LogicalType::blob(types::LogicalTypeId::LongBlob).unwrap())
-            .unwrap()]]
+    let blob = types::LogicalType::blob(types::LogicalTypeId::LongBlob).unwrap();
+    assert!(rows == [vec![payload.with_type(&blob).unwrap()]]);
+}
+
+#[test]
+fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut reader = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut other = Session::new(instance.main, config, || false, 2);
+    for name in ["alice", "bob"] {
+        query(&mut reader, &format!("CREATE TABLE {name}(id BIGINT PRIMARY KEY)")).unwrap();
+        query(&mut reader, &format!("INSERT INTO {name} VALUES(42)")).unwrap();
+    }
+    let before = engine.allocate_object_id().unwrap();
+    for _ in 0..3 {
+        assert_eq!(query(&mut reader, "SELECT id FROM alice WHERE id=42").unwrap(),
+            [vec![ScalarValue::bigint(42)]]);
+    }
+    assert_eq!(engine.allocate_object_id().unwrap().get(), before.get() + 1);
+    query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
+    let mut emitted = false;
+    reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch| {
+        if batch.row_count() != 0 {
+            assert_eq!(batch.into_rows(), [vec![ScalarValue::bigint(42)]]);
+            for name in ["alice", "bob"] {
+                assert!(matches!(query(&mut other, &format!("DROP TABLE {name}")),
+                    Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))));
+            }
+            emitted = true;
+        }
+        Ok(())
+    }).unwrap();
+    assert!(emitted);
+    query(&mut other, "DROP TABLE alice, bob").unwrap();
+}
+
+#[test]
+fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE SCHEMA alpha").unwrap();
+    query(&mut session, "CREATE TABLE alpha.people(id BIGINT)").unwrap();
+    for value in ["-1", "0", "4294967295"] {
+        let sql = format!("SELECT indrelid FROM pg_index WHERE indrelid={value}");
+        assert!(query(&mut session, &sql).unwrap().is_empty());
+    }
+    let overflow = query(&mut session, "SELECT indrelid FROM pg_index WHERE indrelid=9223372036854775807");
+    assert_eq!(crate::into_diagnostic(overflow.unwrap_err()).unwrap().state,
+        sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
+    query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
+    for (sql, expected) in [
+        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200),
+        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2),
+        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259),
+        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65),
+    ] {
+        let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
+        let crate::Statement::Select { query: source, .. } =
+            parsed.classify().ok().unwrap() else { panic!("expected select") };
+        let access = session.read_access().unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
+        assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
+        assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::bigint(expected)]]);
+    }
+}
+
+#[test]
+fn only_the_selected_index_must_be_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE TABLE items(id INT PRIMARY KEY, a INT, b INT)").unwrap();
+    run("CREATE INDEX items_a ON items(a)").unwrap();
+    run("CREATE INDEX items_b ON items(b)").unwrap();
+    run("INSERT INTO items VALUES(1,2,3)").unwrap();
+
+    // SQL cannot make one physical index unavailable while retaining its catalog entry.
+    let engine = instance.main.engine();
+    let table = database(engine)
+        .find_table(&engine.snapshot(None).unwrap(), "items")
+        .unwrap()
+        .unwrap();
+    let unavailable = table
+        .indexes
+        .iter()
+        .find(|i| i.name == b"items_b")
+        .unwrap()
+        .tablet;
+    let tx = engine
+        .begin(engine::Isolation::ReadCommitted, false)
+        .unwrap();
+    engine.stage_retire_tablets(&tx, &[unavailable]).unwrap();
+    engine.commit(&tx).unwrap();
+    let version = engine.snapshot(None).unwrap().version();
+    for _ in 0..6 {
+        engine.maintain(version).unwrap();
+    }
+    assert!(matches!(
+        engine.tablets().pin(unavailable),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+
+    assert_eq!(
+        run("SELECT a FROM items WHERE id=1").unwrap(),
+        [vec![ScalarValue::integer(2)]]
     );
+    assert_eq!(
+        run("SELECT b FROM items").unwrap(),
+        [vec![ScalarValue::integer(3)]]
+    );
+    assert_eq!(
+        run("SELECT b FROM items WHERE a=2").unwrap(),
+        [vec![ScalarValue::integer(3)]]
+    );
+    run("UPDATE items SET a=4 WHERE id=1").unwrap();
+    assert_eq!(
+        run("SELECT b FROM items WHERE a=4").unwrap(),
+        [vec![ScalarValue::integer(3)]]
+    );
+    let error = run("SELECT a FROM items WHERE b=3").unwrap_err();
+    assert!(
+        matches!(error.find::<engine::TabletError>(), Some(engine::TabletError::UnregisteredTablet(id)) if *id == unavailable)
+    );
+}
+
+#[test]
+fn comparison_procedure_controls_index_selection_and_execution() {
+    use catalog::Oid;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE t (id INT PRIMARY KEY, v INT)").unwrap();
+    query(&mut session, "CREATE INDEX t_v ON t(v)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES (1,1),(2,2),(3,3)").unwrap();
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let view = engine.catalog_snapshot(tx).unwrap();
+    let edit = database(engine).edit(tx, &view);
+    // int4pl and int4mi have identical signatures. The catalog selects the operation.
+    edit.replace_operator_procedure_for_test(Oid(551), Oid(181)).unwrap();
+    // Keep the operator keys unchanged. Make int4 '=' run int4lt and
+    // '>=' run int4gt. An equality index probe would lose the matching rows.
+    edit.replace_operator_procedure_for_test(Oid(96), Oid(66))
+        .unwrap();
+    edit.replace_operator_procedure_for_test(Oid(525), Oid(147))
+        .unwrap();
+    // Swap only int4 < int8 for int4 > int8. A binder widening both
+    // operands to int8 would incorrectly keep the ordinary less-than result.
+    edit.replace_operator_procedure_for_test(Oid(37), Oid(855))
+        .unwrap();
+    // NOT IN combines the resolved <> procedure with ALL.
+    edit.replace_operator_procedure_for_test(Oid(518), Oid(147))
+        .unwrap();
+    let mut check = |sql: &str, expected: &[i32]| {
+        let rows = query(&mut session, sql).unwrap_or_else(|_| panic!("{sql} failed"));
+        assert_eq!(
+            rows,
+            expected
+                .iter()
+                .map(|&v| vec![ScalarValue::integer(v)])
+                .collect::<Vec<_>>(),
+            "{sql}"
+        );
+    };
+    check("SELECT id+1 FROM t ORDER BY id", &[0, 1, 2]);
+    check("SELECT id FROM t WHERE id<2147483648 ORDER BY id", &[]);
+    check("SELECT id FROM t WHERE id=3", &[1, 2]);
+    check("SELECT id FROM t WHERE id=3 ORDER BY id", &[1, 2]);
+    check("SELECT id FROM t WHERE v=3 ORDER BY id", &[1, 2]);
+    check("SELECT id FROM t WHERE id IN (3) ORDER BY id", &[1, 2]);
+    check("SELECT id FROM t WHERE id NOT IN (1,3) ORDER BY id", &[]);
+    check("SELECT id FROM t WHERE id IN (2,3) ORDER BY id", &[1, 2]);
+    check("SELECT id FROM t WHERE id BETWEEN 1 AND 3 ORDER BY id", &[2, 3]);
+    check("SELECT id FROM t WHERE id BETWEEN v AND 3 ORDER BY id", &[]);
+    check(
+        "SELECT a.id FROM t a JOIN t b ON a.id=b.id ORDER BY a.id",
+        &[1, 1, 2],
+    );
+    check("UPDATE t SET v=9 WHERE id=2", &[]);
+    check("SELECT v FROM t ORDER BY id", &[9, 2, 3]);
+    check("ROLLBACK", &[]);
+    check("SELECT id+1 FROM t ORDER BY id", &[2, 3, 4]);
+    check("SELECT id FROM t WHERE id=3 ORDER BY id", &[3]);
 }
 
 #[test]
@@ -322,7 +544,7 @@ fn temporal_conversion_observes_selection_short_circuit_and_first_error_order() 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0].as_temporal().unwrap().unwrap().encoded(), 0);
     for sql in [
-        "SELECT CASE WHEN id = 2 THEN 0 ELSE CAST(d AS DATETIME) IS NULL END FROM dates",
+        "SELECT CASE WHEN id = 2 THEN FALSE ELSE CAST(d AS DATETIME) IS NULL END FROM dates",
         "SELECT id = 1 AND CAST(d AS DATETIME) IS NULL FROM dates",
         "SELECT id = 2 OR CAST(d AS DATETIME) IS NULL FROM dates",
     ] {
@@ -335,4 +557,45 @@ fn temporal_conversion_observes_selection_short_circuit_and_first_error_order() 
         crate::into_diagnostic(error).unwrap().state,
         sql_error::SqlState::INVALID_DATETIME_FORMAT
     );
+}
+
+#[test]
+fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE numbers(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO numbers VALUES (1), (2)").unwrap();
+    let rows = query(
+        &mut session,
+        "SELECT CASE WHEN id = 1 THEN 1.50 ELSE 2.375 END, 1.25::numeric(4,1) FROM numbers ORDER BY id",
+    ).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, expected) in rows.iter().zip(["1.50", "2.375"]) {
+        assert_eq!(row[0].as_decimal().unwrap().unwrap().to_sql_text(), expected);
+        assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "1.3");
+        assert_eq!(row[1].to_logical_type().decimal_parts(), Some((4, 1)));
+    }
+}
+
+#[test]
+fn routine_syntax_parses_without_preparing_the_body_for_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    for source in [
+        "CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END",
+        "CREATE FUNCTION f() RETURNS INT RETURN 1",
+        "CALL p()",
+        "DO 1",
+        "SIGNAL SQLSTATE '45000'",
+    ] {
+        crate::parse_statement(source.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
+            .unwrap_or_else(|_| panic!("failed to parse {source}"));
+        let error = crate::into_diagnostic(query(&mut session, source).unwrap_err()).unwrap();
+        assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{source}");
+    }
 }

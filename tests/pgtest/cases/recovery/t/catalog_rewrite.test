@@ -1,0 +1,26 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE discarded(id INT);
+--let $discarded = `SELECT oid FROM pg_class WHERE relname='discarded'`
+CREATE TABLE kept(k BIGINT PRIMARY KEY, z INT);
+INSERT INTO kept VALUES(1,7);
+CREATE INDEX kept_z ON kept(z);
+DROP TABLE discarded;
+ALTER TABLE kept ALTER COLUMN k TYPE INT;
+ALTER TABLE kept ALTER COLUMN z TYPE BIGINT;
+CREATE TABLE discarded(id INT);
+COMMIT;
+if ($discarded == `SELECT oid FROM pg_class WHERE relname='discarded'`) {
+  --die DROP and CREATE reused the same OID
+}
+--source include/catalog_state.inc
+--let $committed = $catalog_state
+--kill
+--start
+--source include/catalog_state.inc
+if ($committed != $catalog_state) {
+  --die catalog changed across restart
+}
+SELECT k FROM kept WHERE z=7;
+SELECT * FROM discarded;
+DROP TABLE kept, discarded;

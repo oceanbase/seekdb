@@ -1,6 +1,6 @@
 [package]
 name = "server"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2021"
 publish = false
 
@@ -9,29 +9,34 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+charset = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
 engine = { workspace = true }
-native-catalog = { workspace = true }
+catalog = { workspace = true }
 libc = "0.2"
 async-trait = "0.1"
 bytes = "1"
 futures-util = "0.3"
+futures-channel = "0.3"
 pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring"] }
 postgres-types = "0.2"
 rand = "0.10"
+socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "time"] }
 sql = { workspace = true }
-charset = { workspace = true }
-types = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
+types = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
 
 [build-dependencies]
 refpact = "=0.9.0"
+
+[features]
+catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

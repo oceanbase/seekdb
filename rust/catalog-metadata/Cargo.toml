@@ -1,9 +1,0 @@
-[package]
-name = "catalog-metadata"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-charset = { workspace = true }
-types = { workspace = true }

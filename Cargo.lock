@@ -147,11 +147,12 @@ dependencies = [
 name = "binding"
 version = "0.1.0"
 dependencies = [
- "catalog-metadata",
+ "catalog-types",
  "charset",
  "error",
  "json",
  "parser",
+ "query",
  "sql-error",
  "thiserror",
  "types",
@@ -217,10 +218,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
-name = "catalog-metadata"
+name = "catalog"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "charset",
+ "engine",
+ "error",
+ "kv",
+ "query",
+ "row-store",
+ "storage-row",
+ "tempfile",
+ "thiserror",
+ "types",
+]
+
+[[package]]
+name = "catalog-types"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "serde",
  "types",
 ]
 
@@ -262,6 +281,9 @@ dependencies = [
 [[package]]
 name = "charset"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "checksum"
@@ -290,12 +312,12 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "codegen"
 version = "0.1.0"
 dependencies = [
- "binding",
- "catalog-metadata",
+ "catalog-types",
  "charset",
  "error",
  "executor",
  "optimizer",
+ "query",
  "scalar",
  "sql-error",
  "types",
@@ -397,6 +419,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddl"
+version = "0.1.0"
+dependencies = [
+ "catalog",
+ "catalog-types",
+ "engine",
+ "error",
+ "query",
+ "row-store",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -473,6 +507,7 @@ dependencies = [
 name = "executor"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
  "charset",
  "error",
  "fulltext",
@@ -884,17 +919,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "native-catalog"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "charset",
- "engine",
- "error",
- "thiserror",
-]
-
-[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -965,8 +989,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "optimizer"
 version = "0.1.0"
 dependencies = [
- "binding",
  "error",
+ "query",
  "sql-error",
  "types",
 ]
@@ -1133,6 +1157,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "query"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "charset",
+ "serde",
+ "serde_json",
+ "types",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1238,7 +1273,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "rewrite"
 version = "0.1.0"
 dependencies = [
- "binding",
+ "query",
 ]
 
 [[package]]
@@ -1253,6 +1288,20 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "row-store"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "charset",
+ "engine",
+ "error",
+ "storage-row",
+ "thiserror",
+ "types",
+ "values",
 ]
 
 [[package]]
@@ -1353,6 +1402,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -1390,22 +1440,24 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "catalog",
  "charset",
  "engine",
  "error",
+ "futures-channel",
  "futures-util",
  "kv",
  "libc",
  "logger",
- "native-catalog",
  "pgwire",
  "postgres-types",
  "rand",
  "refpact",
+ "socket2",
  "sql",
  "sql-error",
  "tempfile",
@@ -1514,18 +1566,21 @@ name = "sql"
 version = "0.1.0"
 dependencies = [
  "binding",
- "catalog-metadata",
+ "catalog",
+ "catalog-types",
  "charset",
  "codegen",
+ "ddl",
  "engine",
  "error",
  "executor",
  "fulltext",
  "kv",
- "native-catalog",
  "optimizer",
  "parser",
+ "query",
  "rewrite",
+ "row-store",
  "scalar",
  "sql-error",
  "storage-row",
@@ -1785,6 +1840,7 @@ version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
 dependencies = [
+ "chrono",
  "sharded-slab",
  "thread_local",
  "tracing-core",
@@ -1814,6 +1870,7 @@ name = "types"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "serde",
 ]
 
 [[package]]

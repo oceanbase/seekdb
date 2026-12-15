@@ -14,7 +14,7 @@
 
 //! Store database definitions and their journal entries.
 
-use catalog_metadata::change::DatabaseDefinition;
+use crate::DatabaseDefinition;
 
 use table_access::catalog::{append_ddl_operations, timestamp_micros, DdlOperation};
 use super::CatalogRows;

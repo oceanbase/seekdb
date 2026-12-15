@@ -1,0 +1,56 @@
+--disable_query_log
+--let $probe = SELECT relname FROM pg_class
+--let $ddl = CREATE TABLE blank()
+--source include/check_ddl_rollback.inc
+CREATE TABLE blank();
+--let $ddl = ALTER TABLE blank ADD COLUMN k INT
+--source include/check_ddl_rollback.inc
+DROP TABLE blank;
+--let $ddl = CREATE TABLE events(id INT PRIMARY KEY, v INT DEFAULT 42)
+--source include/check_ddl_rollback.inc
+--let $ddl = CREATE TABLE events(id INT, v INT UNIQUE)
+--source include/check_ddl_rollback.inc
+CREATE TABLE events(id INT PRIMARY KEY, v INT DEFAULT 42);
+--let $probe = SELECT * FROM events
+--let $ddl = ALTER TABLE events ADD COLUMN value INT NOT NULL
+--source include/check_ddl_rollback.inc
+INSERT INTO events VALUES (1,33),(2,44);
+--let $ddl = ALTER TABLE events RENAME TO archived
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ADD COLUMN tag INT DEFAULT 8
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events RENAME COLUMN v TO payload
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v SET DEFAULT 9
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v DROP DEFAULT
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v SET NOT NULL
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ADD COLUMN n INT DEFAULT 7 CONSTRAINT req NOT NULL
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v SET DEFAULT NULL
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v TYPE BIGINT
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ALTER COLUMN v TYPE SMALLINT
+--source include/check_ddl_rollback.inc
+--let $ddl = TRUNCATE TABLE events
+--source include/check_ddl_rollback.inc
+--let $ddl = DROP TABLE events
+--source include/check_ddl_rollback.inc
+
+ALTER TABLE events ADD COLUMN n INT DEFAULT 7 CONSTRAINT req NOT NULL;
+--let $ddl = ALTER TABLE events DROP CONSTRAINT req
+--source include/check_ddl_rollback.inc
+ALTER TABLE events DROP COLUMN n;
+ALTER TABLE events ALTER COLUMN v SET NOT NULL;
+--let $ddl = ALTER TABLE events ALTER COLUMN v DROP NOT NULL
+--source include/check_ddl_rollback.inc
+ALTER TABLE events ALTER COLUMN v DROP NOT NULL;
+CREATE TABLE aux(k INT);
+--let $ddl = DROP TABLE events, aux
+--source include/check_ddl_rollback.inc
+DROP TABLE aux;
+SELECT * FROM events ORDER BY id;
+DROP TABLE events;

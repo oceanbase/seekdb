@@ -18,16 +18,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scalar::{
-    BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy,
+    BinaryOp, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy,
     Truth, ScalarValue,
 };
 use charset::TextCollation;
 use types::{LogicalType, LogicalTypeId};
 
-use binding::bound::{
-    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison,
-    ComparisonType, ConcatSyntax, BoundExpr, LiteralForm, LogicalOperator, BoundPredicate,
-    RelationId, BoundColumnRef,
+use query::{
+    ArithmeticOperator, Literal, BoundParameter,
+    ComparisonType, ConcatSyntax, Expr, LiteralForm, LogicalOperator, Predicate,
+    RelationIndex, ColumnRef,
 };
 use types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
@@ -53,21 +53,21 @@ impl From<scalar::Error> for LoweringError {
 }
 
 pub struct Lowering<'a> {
-    columns: &'a [u64],
-    right_columns: &'a [u64],
+    inputs: Vec<&'a [u64]>,
+    inner_scope: bool,
     inline_width: Option<usize>,
-    parameter_types: BTreeMap<usize, LogicalType>,
+    parameter_types: BTreeMap<usize, ::types::postgres::TypeRef>,
 }
 
 impl<'a> Lowering<'a> {
     pub fn new(columns: &'a [u64]) -> Self {
-        Self::join(columns, &[])
+        Self::join(vec![columns])
     }
 
-    pub fn join(columns: &'a [u64], right_columns: &'a [u64]) -> Self {
+    pub fn join(inputs: Vec<&'a [u64]>) -> Self {
         Self {
-            columns,
-            right_columns,
+            inputs,
+            inner_scope: false,
             inline_width: None,
             parameter_types: BTreeMap::new(),
         }
@@ -77,24 +77,46 @@ impl<'a> Lowering<'a> {
         Self { inline_width: Some(width), ..Self::new(&[]) }
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, LogicalType> {
+    pub(crate) fn subquery(
+        &mut self, columns: &'a [u64], predicates: &[Predicate], test: &optimizer::SubqueryTest,
+    ) -> Result<(Vec<Arc<PhysicalExpr>>, executor::plan::SubqueryTest), LoweringError> {
+        use executor::plan::SubqueryTest;
+        let left = match test {
+            optimizer::SubqueryTest::Quantified { left, .. } => Some(self.expression(left)?),
+            _ => None,
+        };
+        self.inputs.push(columns);
+        self.inner_scope = true;
+        let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
+        let test = match test {
+            optimizer::SubqueryTest::Exists { negated } => SubqueryTest::Exists { negated: *negated },
+            optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
+                let right = self.expression(right)?;
+                let comparison = self.build(PhysicalExprKind::Binary(BinaryOp::Compare(*operator),
+                    left.ok_or(LoweringError::Unsupported)?, right))?;
+                SubqueryTest::Quantified { comparison, any: *any }
+            }
+        };
+        self.inputs.pop();
+        self.inner_scope = false;
+        Ok((predicates, test))
+    }
+
+    pub fn parameter_types(self) -> BTreeMap<usize, ::types::postgres::TypeRef> {
         self.parameter_types
     }
 
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if let PhysicalExprKind::Parameter { slot, expected: Some(expected_type) } = &kind {
-            self.parameter_types.insert(*slot, expected_type.clone());
-        }
         Ok(PhysicalExpr::try_new(kind)?)
     }
 
     pub fn expression(
         &mut self,
-        expression: &BoundExpr,
+        expression: &Expr,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
-            BoundExpr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
-            BoundExpr::StatementTimestamp { utc, return_type } => {
+            Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
+            Expr::StatementTimestamp { utc, return_type } => {
                 PhysicalExprKind::StatementTimestamp {
                     utc: *utc,
                     precision: return_type
@@ -102,7 +124,7 @@ impl<'a> Lowering<'a> {
                         .ok_or(LoweringError::Unsupported)?,
                 }
             }
-            BoundExpr::FromUnixTime {
+            Expr::FromUnixTime {
                 seconds,
                 return_type,
             } => PhysicalExprKind::FromUnixTime {
@@ -111,14 +133,14 @@ impl<'a> Lowering<'a> {
                     .fractional_seconds_precision()
                     .ok_or(LoweringError::Unsupported)?,
             },
-            BoundExpr::UnixTimestamp { local, return_type } => PhysicalExprKind::UnixTimestamp {
+            Expr::UnixTimestamp { local, return_type } => PhysicalExprKind::UnixTimestamp {
                 local: local
                     .as_deref()
                     .map(|value| self.expression(value))
                     .transpose()?,
                 decimal: (return_type.id() == LogicalTypeId::Decimal).then(|| return_type.clone()),
             },
-            BoundExpr::TemporalLiteral(literal) => {
+            Expr::TemporalLiteral(literal) => {
                 let value = scalar::Temporal::from_pg_encoded(literal.return_type.id(), literal.value)
                     .map_err(|_| LoweringError::Unsupported)?;
                 PhysicalExprKind::Constant(
@@ -126,53 +148,50 @@ impl<'a> Lowering<'a> {
                         .map_err(|_| LoweringError::Unsupported)?
                 )
             }
-            BoundExpr::Cast {
+            Expr::Cast {
                 value,
-                output: binding::CastOutput::Known { return_type, .. },
+                output: query::CastOutput::Known { return_type, .. },
             } if matches!(return_type.id(), LogicalTypeId::DateTime | LogicalTypeId::Date | LogicalTypeId::Time) => {
                 PhysicalExprKind::AssignTemporal {
                     input: self.expression(value)?,
                     target: return_type.clone(),
                 }
             }
-            BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) => {
-                PhysicalExprKind::Parameter {
-                    slot: *index,
-                    expected: expected.clone(),
+            Expr::Parameter(BoundParameter::Prepare { index, expected, logical_type }) => {
+                if let Some(ty) = logical_type {
+                    self.parameter_types.insert(*index, *ty);
                 }
+                PhysicalExprKind::Parameter { slot: *index, expected: expected.clone() }
             }
-            BoundExpr::Parameter(BoundParameter::Value { index, .. }) => {
-                PhysicalExprKind::Parameter {
-                    slot: *index,
-                    expected: None,
-                }
-            }
-            BoundExpr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
-            BoundExpr::SignedInteger { value, .. } => {
+            Expr::Parameter(BoundParameter::Value { index, .. }) =>
+                PhysicalExprKind::Parameter { slot: *index, expected: None },
+            Expr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
+            Expr::SignedInteger { value, .. } => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(*value))
             }
-            BoundExpr::UnsignedInteger { value, .. } => {
+            Expr::UnsignedInteger { value, .. } => {
                 PhysicalExprKind::Constant(ScalarValue::unsigned(*value))
             }
-            BoundExpr::Literal(literal)
+            Expr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
                     .map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
-            BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
+            Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 decimal_literal(literal, false)?
             }
-            BoundExpr::Column(BoundColumnRef::Column(binding::bound::ColumnRef {
-                relation: RelationId(0), identity: binding::bound::ColumnIdentity::Output(binding::bound::OutputOrdinal(index)), ..
+            Expr::Column(ColumnRef::Column(query::Var {
+                relation: RelationIndex(0), identity: query::ColumnIdentity::Output(query::OutputOrdinal(index)), ..
             })) if self.inline_width.is_some_and(|width| *index < width) => PhysicalExprKind::Input(scalar::InputSlot(*index)),
-            BoundExpr::Column(BoundColumnRef::Column(column)) => {
-                let (ids, offset) = match column.relation {
-                    RelationId(0) => (self.columns, 0),
-                    RelationId(1) => (self.right_columns, self.columns.len()),
-                    _ => return Err(LoweringError::Unsupported),
-                };
+            Expr::Column(ColumnRef::Column(column))
+            | Expr::OuterColumn { levels: 1, value: ColumnRef::Column(column) } => {
+                let outer = matches!(expression, Expr::OuterColumn { .. });
+                if outer && !self.inner_scope { return Err(LoweringError::Unsupported); }
+                let relation = column.relation.0 + usize::from(self.inner_scope && !outer);
+                let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
+                let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
                 let column_id = column.catalog_id().ok_or(LoweringError::Unsupported)?;
                 let index = ids
                     .iter()
@@ -180,7 +199,47 @@ impl<'a> Lowering<'a> {
                     .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
-            BoundExpr::Arithmetic(operation)
+            Expr::Call { function, operands, result, .. } => {
+                use ::types::postgres::{Builtin, routines::Implementation};
+                match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
+                    (Implementation::Arithmetic(op), [left, right]) => {
+                        let ty = result.builtin().ok_or(LoweringError::Unsupported)?;
+                        let mut lhs = self.expression(left)?;
+                        let mut rhs = self.expression(right)?;
+                        if ty == Builtin::Float8 {
+                            for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
+                                if expr.logical_type() == Some(Builtin::Float4.type_ref()) {
+                                    *slot = self.build(PhysicalExprKind::Unary {
+                                        input: slot.clone(), function: Implementation::Convert,
+                                        source: Builtin::Float4, result: *result,
+                                    })?;
+                                }
+                            }
+                        }
+                        PhysicalExprKind::Binary(arithmetic(op, ty)?, lhs, rhs)
+                    }
+                    (Implementation::Concat, [left, right]) => PhysicalExprKind::Concat {
+                        inputs: vec![self.expression(left)?,self.expression(right)?],
+                        text_type: Some(TextCollation::C),
+                        max_bytes: i32::MAX as usize,
+                    },
+                    (Implementation::Trunc, [number, places]) =>
+                        PhysicalExprKind::Binary(BinaryOp::TruncateDecimal, self.expression(number)?, self.expression(places)?),
+                    (Implementation::Round, [number, places]) =>
+                        PhysicalExprKind::Binary(BinaryOp::RoundDecimal, self.expression(number)?, self.expression(places)?),
+                    (Implementation::NullIf(op), [left,right]) =>
+                        PhysicalExprKind::Binary(BinaryOp::NullIf(op),self.expression(left)?,self.expression(right)?),
+                    (Implementation::Compare(op), [l,r]) =>
+                        PhysicalExprKind::Binary(BinaryOp::Compare(op), self.expression(l)?, self.expression(r)?),
+                    (function, [input]) => PhysicalExprKind::Unary {
+                        input: self.expression(input)?, function,
+                        source: input.logical_type().and_then(|ty| ty.builtin()).unwrap_or(Builtin::Text),
+                        result: *result,
+                    },
+                    _ => return Err(LoweringError::Unsupported),
+                }
+            }
+            Expr::Arithmetic(operation)
                 if expression.return_type().id().is_signed_integer() =>
             {
                 let operator = match operation.operator {
@@ -195,8 +254,8 @@ impl<'a> Lowering<'a> {
                 let right = self.expression(&operation.right)?;
                 PhysicalExprKind::Binary(operator, left, right)
             }
-            BoundExpr::Negate(operand) => match operand.as_ref() {
-                BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
+            Expr::Negate(operand) => match operand.as_ref() {
+                Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                     decimal_literal(literal, true)?
                 }
                 _ => {
@@ -205,11 +264,11 @@ impl<'a> Lowering<'a> {
                     PhysicalExprKind::Binary(BinaryOp::SubSigned, zero, operand)
                 }
             },
-            BoundExpr::Numeric { function: NumericFunction::Abs, operands, .. } => {
+            Expr::Numeric { function: NumericFunction::Abs, operands, .. } => {
                 let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 PhysicalExprKind::Absolute { input: self.expression(input)?, result: numeric_function_result(expression)? }
             }
-            BoundExpr::Round { operands, .. } => {
+            Expr::Round { operands, .. } => {
                 let (input, places) = match operands.as_ref() {
                     [input] => (input, None),
                     [input, places] => (input, Some(self.integer_operand(places)?)),
@@ -217,7 +276,7 @@ impl<'a> Lowering<'a> {
                 };
                 PhysicalExprKind::Round { input: self.expression(input)?, places, result: numeric_function_result(expression)? }
             }
-            BoundExpr::Collate { value, .. } => {
+            Expr::Collate { value, .. } => {
                 let input = self.expression(value)?;
                 let target = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
                 if value.try_return_type().and_then(LogicalType::text_collation)
@@ -226,7 +285,7 @@ impl<'a> Lowering<'a> {
                 }
                 PhysicalExprKind::ToText { input, target }
             }
-            BoundExpr::StringEdit {
+            Expr::StringEdit {
                 function:
                     function @ (StringEditFunction::Charset | StringEditFunction::CollationName),
                 operands,
@@ -247,7 +306,7 @@ impl<'a> Lowering<'a> {
                     .transpose().map_err(|_| LoweringError::Unsupported)?.unwrap_or(ScalarValue::NULL);
                 PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
-            BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
+            Expr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let input = self.expression(input)?;
                 match string_type(expression)?.0 {
@@ -255,7 +314,7 @@ impl<'a> Lowering<'a> {
                     None => PhysicalExprKind::ToBinary(input),
                 }
             }
-            BoundExpr::StringEdit { function: StringEditFunction::Substring, operands, .. } => {
+            Expr::StringEdit { function: StringEditFunction::Substring, operands, .. } => {
                 let (input, position, length) = match operands.as_ref() {
                     [input, position] => (input, position, None),
                     [input, position, length] => (input, position, Some(self.integer_operand(length)?)),
@@ -269,26 +328,30 @@ impl<'a> Lowering<'a> {
                     text_type,
                 }
             }
-            BoundExpr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
+            Expr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
                 let (text_type, max_bytes) = string_type(expression)?;
                 let inputs = operands.iter().map(|input| self.string_operand(input, text_type))
                     .collect::<Result<_, _>>()?;
                 PhysicalExprKind::Concat { inputs, text_type, max_bytes }
             }
-            BoundExpr::Case(case) if case.operand.is_none() => {
+            Expr::Coalesce { operands, .. } => PhysicalExprKind::FirstNonNull {
+                inputs: operands.iter().map(|v|self.expression(v)).collect::<Result<_,_>>()?,
+                text_type: None,
+            },
+            Expr::Case(case) if case.operand.is_none() => {
                 let target = resolved_type(expression)?;
                 super::check_projection(&case.otherwise)?;
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
                     super::check_projection(value)?;
                     let condition = self.expression(condition)?;
-                    let value = if target == LogicalType::NULL { self.expression(value)? } else { self.assignment(value, target.clone())? };
+                    let value = if target == LogicalType::NULL || target.decimal_parts().is_some() { self.expression(value)? } else { self.assignment(value, target.clone())? };
                     arms.push((condition, value));
                 }
-                let otherwise = if target == LogicalType::NULL { None } else { Some(self.assignment(&case.otherwise, target)?) };
+                let otherwise = if target == LogicalType::NULL { None } else if target.decimal_parts().is_some() { Some(self.expression(&case.otherwise)?) } else { Some(self.assignment(&case.otherwise, target)?) };
                 PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
             }
-            BoundExpr::StringLength { kind, operands, .. } => {
+            Expr::StringLength { kind, operands, .. } => {
                 let [operand] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 match kind {
                     StringLengthKind::Bytes => PhysicalExprKind::ByteLength(self.expression(operand)?),
@@ -296,19 +359,39 @@ impl<'a> Lowering<'a> {
                     StringLengthKind::Bits => return Err(LoweringError::Unsupported),
                 }
             }
-            BoundExpr::Predicate(predicate) => return self.predicate(predicate),
+            Expr::Predicate(predicate) => return self.predicate(predicate),
             _ => return Err(LoweringError::Unsupported),
         };
-        self.build(node)
+        let value = self.build(node)?;
+        // The evaluator shares a signed i64 implementation. Check a narrower
+        // result here, before another expression can consume the wide value.
+        if matches!(expression, Expr::Arithmetic(_) | Expr::Negate(_)
+            | Expr::Numeric { function: NumericFunction::Abs, .. })
+            || matches!(expression, Expr::Call { function, .. }
+                if matches!(function.implementation(), Some(::types::postgres::routines::Implementation::Arithmetic(_))))
+        {
+            use ::types::postgres::Builtin;
+            let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
+                Some(Builtin::Int2) => LogicalTypeId::I16,
+                Some(Builtin::Int4) => LogicalTypeId::I32,
+                _ => return Ok(value),
+            };
+            return self.build(PhysicalExprKind::CastInteger {
+                input: value,
+                target: width,
+                overflow: OverflowPolicy::Error,
+            });
+        }
+        Ok(value)
     }
 
-    fn integer_operand(&mut self, operand: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         self.assignment(operand, LogicalType::I64)
     }
 
     fn string_operand(
         &mut self,
-        operand: &BoundExpr,
+        operand: &Expr,
         target: Option<TextCollation>,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
@@ -319,23 +402,15 @@ impl<'a> Lowering<'a> {
         self.build(node)
     }
 
-    pub fn predicate(&mut self, predicate: &BoundPredicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match predicate {
-            BoundPredicate::Compare {
+            Predicate::Compare {
                 operator,
                 comparison_type,
                 left,
                 right,
             } => {
-                let operator = match operator {
-                    BoundComparison::Equal => Comparison::Eq,
-                    BoundComparison::NullSafeEqual => Comparison::NullSafeEq,
-                    BoundComparison::NotEqual => Comparison::Ne,
-                    BoundComparison::Less => Comparison::Lt,
-                    BoundComparison::LessEqual => Comparison::Le,
-                    BoundComparison::Greater => Comparison::Gt,
-                    BoundComparison::GreaterEqual => Comparison::Ge,
-                };
+                let operator = *operator;
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 let operation = match comparison_type {
@@ -344,7 +419,8 @@ impl<'a> Lowering<'a> {
                 };
                 PhysicalExprKind::Binary(operation, left, right)
             }
-            BoundPredicate::Between { subject, lower, upper, comparison_types, negated } => PhysicalExprKind::Between {
+            Predicate::Between { subject, lower, upper, comparison_types, operators, negated } => PhysicalExprKind::Between {
+                operators: *operators,
                 input: self.expression(subject)?,
                 lower: self.expression(lower)?,
                 upper: self.expression(upper)?,
@@ -352,14 +428,15 @@ impl<'a> Lowering<'a> {
                 fixed_scales: [None, None],
                 negated: *negated,
             },
-            BoundPredicate::Membership { subject, values, comparison_type, negated } => PhysicalExprKind::In {
+            Predicate::Membership { subject, values, comparison_type, operator, negated } => PhysicalExprKind::In {
+                operator: *operator,
                 input: self.expression(subject)?,
                 members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
                 collation: comparison_type.collation(),
                 fixed_scales: Vec::new(),
-                negated: *negated,
+                all: *negated,
             },
-            BoundPredicate::NullTest { operand, negated } => {
+            Predicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
                 if *negated {
                     PhysicalExprKind::IsNotNull(input)
@@ -367,7 +444,7 @@ impl<'a> Lowering<'a> {
                     PhysicalExprKind::IsNull(input)
                 }
             }
-            BoundPredicate::Logical { operator, operands } => {
+            Predicate::Logical { operator, operands } => {
                 let inputs = operands
                     .iter()
                     .map(|operand| self.expression(operand))
@@ -378,8 +455,8 @@ impl<'a> Lowering<'a> {
                     LogicalOperator::Xor => PhysicalExprKind::Xor(inputs),
                 }
             }
-            BoundPredicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
-            BoundPredicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
+            Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
+            Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(LoweringError::Unsupported),
         };
         self.build(node)
@@ -387,7 +464,7 @@ impl<'a> Lowering<'a> {
 
     pub fn assignment(
         &mut self,
-        expression: &BoundExpr,
+        expression: &Expr,
         target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(expression)?;
@@ -419,8 +496,34 @@ impl<'a> Lowering<'a> {
     }
 }
 
+fn arithmetic(
+    op: ::types::postgres::routines::Arithmetic,
+    ty: ::types::postgres::Builtin,
+) -> Result<BinaryOp, LoweringError> {
+    use ::types::postgres::{Builtin, routines::Arithmetic::*};
+    use scalar::FloatingOperation;
+    Ok(match ty {
+        Builtin::Int2 | Builtin::Int4 | Builtin::Int8 => match op {
+            Add => BinaryOp::AddSigned,
+            Subtract => BinaryOp::SubSigned,
+            Multiply => BinaryOp::MulSigned,
+            Divide => BinaryOp::DivSigned(DivisionByZero::Error),
+            Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
+        },
+        Builtin::Float4 | Builtin::Float8 => BinaryOp::Floating(match op {
+            Add => FloatingOperation::Add,
+            Subtract => FloatingOperation::Sub,
+            Multiply => FloatingOperation::Mul,
+            Divide => FloatingOperation::Div,
+            Modulo => return Err(LoweringError::Unsupported),
+        }, DivisionByZero::Error),
+        Builtin::Numeric => BinaryOp::Numeric(op),
+        _ => return Err(LoweringError::Unsupported),
+    })
+}
+
 // ABS and ROUND only implement exact arithmetic in the native evaluator.
-fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
+fn numeric_function_result(expression: &Expr) -> Result<LogicalType, LoweringError> {
     let result = resolved_type(expression)?;
     if result.is_integer() || result.decimal_parts().is_some() || result == LogicalType::NULL {
         Ok(result)
@@ -429,14 +532,14 @@ fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, Loweri
     }
 }
 
-fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
+fn resolved_type(expression: &Expr) -> Result<LogicalType, LoweringError> {
     expression
         .try_return_type()
         .cloned()
         .ok_or(LoweringError::Unsupported)
 }
 
-fn string_type(expression: &BoundExpr) -> Result<(Option<TextCollation>, usize), LoweringError> {
+fn string_type(expression: &Expr) -> Result<(Option<TextCollation>, usize), LoweringError> {
     match resolved_type(expression)? {
         t if t.max_chars().is_some() || t.binary_width().is_some() => {
             let bytes = t.max_bytes().ok_or(LoweringError::Unsupported)?;
@@ -447,7 +550,7 @@ fn string_type(expression: &BoundExpr) -> Result<(Option<TextCollation>, usize),
 }
 
 fn decimal_literal(
-    literal: &BoundLiteral,
+    literal: &Literal,
     negative: bool,
 ) -> Result<PhysicalExprKind, LoweringError> {
     let decimal_type = &literal.return_type;

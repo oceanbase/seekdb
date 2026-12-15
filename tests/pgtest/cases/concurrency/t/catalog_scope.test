@@ -1,0 +1,53 @@
+--disable_query_log
+CREATE DATABASE scope_a;
+CREATE DATABASE scope_b;
+--connect (a,,,,scope_a)
+CREATE SCHEMA app;
+CREATE TABLE app.items(id INT PRIMARY KEY, v INT);
+CREATE INDEX by_v ON app.items(v);
+INSERT INTO app.items VALUES(1,10);
+--let $oid = `SELECT oid FROM pg_class WHERE relname='items'`
+BEGIN;
+LOCK TABLE app.items IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE pg_catalog.pg_class IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE;
+--connect (b,,,,scope_b)
+CREATE SCHEMA app;
+CREATE TABLE app.items(id INT PRIMARY KEY, v INT);
+CREATE INDEX by_v ON app.items(v);
+INSERT INTO app.items VALUES(1,20);
+if ($oid != `SELECT oid FROM pg_class WHERE relname='items'`) {
+  --die expected matching local OIDs
+}
+BEGIN;
+LOCK TABLE app.items IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE pg_catalog.pg_class IN ACCESS EXCLUSIVE MODE NOWAIT;
+SAVEPOINT s;
+--error 55P03
+LOCK TABLE pg_catalog.pg_database IN ACCESS SHARE MODE NOWAIT;
+ROLLBACK TO s;
+COMMIT;
+SET search_path TO app;
+SELECT v FROM items WHERE id=1;
+SELECT a.v,b.v FROM items a JOIN app.items b ON a.v=b.v;
+CREATE TABLE public.items(id INT PRIMARY KEY, v INT);
+INSERT INTO public.items VALUES(1,30);
+SET search_path TO public;
+SELECT v FROM items WHERE id=1;
+SET search_path TO app;
+SELECT v FROM items WHERE id=1;
+SELECT app.items.v FROM items WHERE id=1;
+ALTER TABLE items ADD COLUMN extra INT DEFAULT 42;
+SELECT extra FROM items WHERE v=20;
+--switch a
+COMMIT;
+SET search_path TO app;
+SELECT v FROM items WHERE id=1;
+SELECT id FROM items WHERE v=10;
+--error 42703
+SELECT extra FROM items;
+--disconnect a
+--disconnect b
+--switch default
+DROP DATABASE scope_a;
+DROP DATABASE scope_b;

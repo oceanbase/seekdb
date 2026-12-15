@@ -12,9 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use catalog_metadata::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
+pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
+
+use ::types::postgres::{Builtin, routines::{CallName, Coercion, Routine}};
+
+/// Snapshot-scoped metadata. The binding layer owns candidate selection.
+pub trait Builtins {
+    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()>;
+    fn current_schema(&self) -> error::Result<Option<&str>>;
+    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<::types::postgres::Oid>>;
+    fn procedure_oids(&self, name: &str) -> error::Result<Vec<::types::postgres::Oid>>;
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>>;
+    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>>;
+    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)>;
+    fn candidates(&self, name: CallName<'_>, args: &[Option<Builtin>]) -> error::Result<Vec<Routine>>;
+}
 
 pub trait CatalogSnapshot {
+    fn builtins(&self) -> Option<&dyn Builtins> { None }
+
+    /// Return the operation selected by the implementing procedure.
+    fn resolve_comparison(
+        &self, operator: crate::Comparison, operands: [::types::postgres::Builtin; 2],
+    ) -> error::Result<crate::Comparison>;
+
     /// Returns one lookup in source order for each name.
     /// Every batch in the binding request uses the same snapshot.
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>>;
@@ -49,7 +71,7 @@ pub trait CatalogSnapshot {
     }
 
     /// Resolves the named partition to physical leaf IDs from this catalog snapshot.
-    fn read_partition_ids(&self, _table: u64, _name: &[u8]) -> Option<Vec<u64>> {
+    fn read_partition_ids(&self, _table: catalog_types::Oid, _name: &[u8]) -> Option<Vec<u64>> {
         None
     }
 }

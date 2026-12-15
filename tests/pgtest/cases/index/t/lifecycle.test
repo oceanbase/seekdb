@@ -2,17 +2,19 @@
 CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO events VALUES (1, 10), (2, 20);
 CREATE INDEX by_value ON events(value);
---connect writer
+--source include/ddl_sessions.inc
 START TRANSACTION;
 UPDATE events SET value=11 WHERE id=1;
---switch default
---error 55P03
-DROP INDEX by_value ON events;
---switch writer
-ROLLBACK;
---disconnect writer
---switch default
+--switch waiter
+--send
 DROP INDEX BY_VALUE ON events;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--disconnect observer
+--disconnect waiter
+--switch default
 --error 42704
 DROP INDEX by_value ON events;
 UPDATE events SET value=30 WHERE id=2;

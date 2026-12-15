@@ -15,33 +15,156 @@
 use std::cell::RefCell;
 
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
-use catalog_metadata::{RelationLookup, TableName};
+use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 
-pub(crate) struct Snapshot<F> {
-    lookup: RefCell<F>,
-    parameters: bool,
+/// A simple query cannot contain placeholders. During Parse, absent
+/// slots are inferred. During Bind the prepared identities are retained.
+#[derive(Clone, Copy)]
+pub(crate) enum Parameters<'a> {
+    Simple,
+    Prepared(&'a [Option<::types::postgres::TypeRef>]),
 }
 
-impl<F> Snapshot<F> {
-    pub(crate) fn new(lookup: F, parameters: bool) -> Self {
-        Self { lookup: RefCell::new(lookup), parameters }
+pub(crate) struct Snapshot<'a, F> {
+    resolver: Option<::catalog::Resolver<'a, 'a>>,
+    lookup: RefCell<F>,
+    // Set once per unknown parameter during Parse. Later occurrences
+    // bind against the first use, even across projections and predicates.
+    inferred: RefCell<std::collections::BTreeMap<usize, Builtin>>,
+    parameters: Parameters<'a>,
+}
+
+impl<'a, F> Snapshot<'a, F> {
+    pub(crate) fn new(
+        lookup: F,
+        parameters: Parameters<'a>,
+        resolver: Option<::catalog::Resolver<'a, 'a>>,
+    ) -> Self {
+        Self {
+            resolver,
+            lookup: RefCell::new(lookup),
+            parameters,
+            inferred: RefCell::default(),
+        }
     }
 }
 
-impl<F> CatalogSnapshot for Snapshot<F>
+use ::types::postgres::{
+    routines::{CallName, Coercion, Routine},
+    Builtin,
+};
+
+impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
+    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()> {
+        if *self.inferred.borrow_mut().entry(slot).or_insert(ty) != ty {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::AMBIGUOUS_PARAMETER,
+                format!("inconsistent types deduced for parameter ${}", slot + 1),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn current_schema(&self) -> error::Result<Option<&str>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.current_schema()?)
+    }
+
+    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
+    }
+
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<::types::postgres::Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+    }
+
+    fn procedure_oids(&self, name: &str) -> error::Result<Vec<::types::postgres::Oid>> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .procedure_oids(name)?)
+    }
+
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .builtin_type(name)?)
+    }
+
+    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .cast(from, to)?)
+    }
+
+    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .type_preference(ty)?)
+    }
+
+    fn candidates(
+        &self,
+        name: CallName<'_>,
+        args: &[Option<Builtin>],
+    ) -> error::Result<Vec<Routine>> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .candidates(name, args)?)
+    }
+}
+
+impl<F> CatalogSnapshot for Snapshot<'_, F>
 where
     F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
 {
+    fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        if self.resolver.is_some() { left == right } else { left.eq_ignore_ascii_case(right) }
+    }
+
+    fn builtins(&self) -> Option<&dyn binding::catalog::Builtins> {
+        self.resolver.map(|_| self as _)
+    }
+
+    fn resolve_comparison(
+        &self,
+        operator: ::types::postgres::Comparison,
+        operands: [::types::postgres::Builtin; 2],
+    ) -> error::Result<::types::postgres::Comparison> {
+        match self.resolver {
+            Some(resolver) => Ok(resolver.comparison(operator, operands)?),
+            #[cfg(test)]
+            None => Ok(operator),
+            #[cfg(not(test))]
+            None => Err(::catalog::Error::InvalidCatalog.into()),
+        }
+    }
+
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
         let mut lookup = self.lookup.borrow_mut();
         names.iter().map(&mut *lookup).collect()
     }
 }
 
-impl<F> ParameterFacts for Snapshot<F> {
-    fn parameter(&self, _: usize) -> ParameterLookup {
-        if self.parameters { ParameterLookup::Prepare } else { ParameterLookup::Missing }
+impl<F> ParameterFacts for Snapshot<'_, F> {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        match self.parameters {
+            Parameters::Simple => ParameterLookup::Missing,
+            Parameters::Prepared(types) => ParameterLookup::Prepare(
+                types
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| self.inferred.borrow().get(&index).map(|ty| ty.type_ref())),
+            ),
+        }
     }
-    fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
+    fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
+        None
+    }
 }

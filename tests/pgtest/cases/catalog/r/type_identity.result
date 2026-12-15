@@ -1,0 +1,40 @@
+typname	typcollation
+bool	0
+name	950
+int4	0
+text	100
+bpchar	100
+varchar	100
+attname	atttypid	atttypmod	attcollation
+i	23	-1	0
+s	1043	12	100
+c	1042	8	100
+t	25	-1	100
+attname	atttypid	atttypmod	attcollation
+i	20	-1	0
+renamed	1043	12	100
+c	1042	8	100
+t	25	-1	100
+attname	atttypid	atttypmod	attcollation
+i	23	-1	0
+s	1043	12	100
+c	1042	8	100
+t	25	-1	100
+oid	oprleft	oprright	proname	proargtypes	oprresult
+37	23	20	int48lt	23 20	16
+95	21	21	int2lt	21 21	16
+97	23	23	int4lt	23 23	16
+412	20	20	int8lt	20 20	16
+418	20	23	int84lt	20 23	16
+534	21	23	int24lt	21 23	16
+535	23	21	int42lt	23 21	16
+1864	21	20	int28lt	21 20	16
+1870	20	21	int82lt	20 21	16
+a	ab	bc	ca	ac
+-1	f	f	t	f
+1	t	t	f	f
+2	f	f	f	t
+a
+1
+a
+-1

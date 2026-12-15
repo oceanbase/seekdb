@@ -1,0 +1,58 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE replaced(id INT PRIMARY KEY, v INT);
+INSERT INTO replaced VALUES(1,42);
+
+-- Pin a snapshot without taking a relation lock on the user table.
+--switch waiter
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+BEGIN;
+SELECT relname FROM pg_class WHERE relname='replaced';
+--switch default
+BEGIN;
+ALTER TABLE replaced ALTER COLUMN v TYPE BIGINT;
+--source include/read_replacement.inc
+ROLLBACK;
+
+-- A pinned RR snapshot cannot see the rows copied into the new root.
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+BEGIN;
+SELECT relname FROM pg_class WHERE relname='replaced';
+--switch default
+BEGIN;
+ALTER TABLE replaced ALTER COLUMN v TYPE INT;
+--source include/read_replacement.inc
+ROLLBACK;
+SELECT id,v FROM replaced;
+
+-- TRUNCATE and INSERT publish together. Check implicit, RC and RR reads.
+--switch default
+BEGIN;
+TRUNCATE TABLE replaced;
+INSERT INTO replaced VALUES(2,43);
+--source include/read_replacement.inc
+
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+BEGIN;
+SELECT relname FROM pg_class WHERE relname='replaced';
+--switch default
+BEGIN;
+TRUNCATE TABLE replaced;
+INSERT INTO replaced VALUES(3,44);
+--source include/read_replacement.inc
+ROLLBACK;
+
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+BEGIN;
+SELECT relname FROM pg_class WHERE relname='replaced';
+--switch default
+BEGIN;
+TRUNCATE TABLE replaced;
+INSERT INTO replaced VALUES(4,45);
+--source include/read_replacement.inc
+ROLLBACK;
+SELECT id,v FROM replaced;
+--disconnect waiter
+--disconnect observer
+--switch default
+DROP TABLE replaced;

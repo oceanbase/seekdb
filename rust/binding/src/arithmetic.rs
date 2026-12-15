@@ -15,14 +15,14 @@
 use parser::BinaryOperator;
 
 use crate::types::LogicalTypeId;
-use crate::{BoundParameter, BoundExpr, BindingContext};
+use crate::{BoundParameter, Expr, BindingContext};
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
-pub use crate::bound::ArithmeticOperator;
+pub use query::ArithmeticOperator;
 
-pub use crate::bound::Arithmetic;
+pub use query::Arithmetic;
 
 pub(crate) trait BindArithmeticOperator: Sized {
     fn from_syntax(operator: BinaryOperator) -> Option<Self>;
@@ -50,19 +50,19 @@ impl BindArithmeticOperator for ArithmeticOperator {
 pub(crate) trait BindArithmetic: Sized {
     fn bind(
         operator: ArithmeticOperator,
-        left: BoundExpr,
-        right: BoundExpr,
+        left: Expr,
+        right: Expr,
         context: BindingContext<'_>,
-    ) -> Option<BoundExpr>;
+    ) -> Option<Expr>;
 }
 
 impl BindArithmetic for Arithmetic {
     fn bind(
         operator: ArithmeticOperator,
-        left: BoundExpr,
-        right: BoundExpr,
+        left: Expr,
+        right: Expr,
         context: BindingContext<'_>,
-    ) -> Option<BoundExpr> {
+    ) -> Option<Expr> {
         let lhs = ArithmeticOperand::from_expression(&left)?;
         let rhs = ArithmeticOperand::from_expression(&right)?;
         let nullable = lhs.nullable
@@ -75,8 +75,8 @@ impl BindArithmetic for Arithmetic {
             );
         let (scalar, precision, scale) = match (lhs.exact, rhs.exact) {
             (Some(left), Some(right)) => exact_result(operator, left, right, context)?,
-            (None, Some(exact)) if matches!(left, BoundExpr::Null) => exact_result(operator, exact, exact, context)?,
-            (Some(exact), None) if matches!(right, BoundExpr::Null) => exact_result(operator, exact, exact, context)?,
+            (None, Some(exact)) if matches!(left, Expr::Null) => exact_result(operator, exact, exact, context)?,
+            (Some(exact), None) if matches!(right, Expr::Null) => exact_result(operator, exact, exact, context)?,
             _ if operator == ArithmeticOperator::Divide
                 && (lhs.floating || rhs.floating)
                 && (lhs.exact.is_some() || lhs.floating)
@@ -97,7 +97,7 @@ impl BindArithmetic for Arithmetic {
             _ => (LogicalTypeId::F64, -1, -1),
         };
         let return_type = crate::types::number(scalar, precision, scale)?;
-        Some(BoundExpr::Arithmetic(Box::new(Self {
+        Some(Expr::Arithmetic(Box::new(Self {
             operator,
             left,
             right,
@@ -181,7 +181,7 @@ struct ArithmeticOperand {
 }
 
 impl ArithmeticOperand {
-    fn from_expression(expression: &BoundExpr) -> Option<Self> {
+    fn from_expression(expression: &Expr) -> Option<Self> {
         let Some(operand_type) = expression.operand_type() else {
             return Some(Self {
                 exact: None,
@@ -216,7 +216,7 @@ impl ArithmeticOperand {
             || operand_type.id() == LogicalTypeId::Varbinary
             || (matches!(
                 expression,
-                BoundExpr::Parameter(BoundParameter::Value { .. })
+                Expr::Parameter(BoundParameter::Value { .. })
             ) && matches!(operand_type.id(), LogicalTypeId::Char | LogicalTypeId::Varchar))
         {
             Some(Self {
@@ -235,7 +235,7 @@ pub(crate) trait NumericSigns: Sized {
     fn with_numeric_signs(self, negations: usize) -> Self;
 }
 
-impl NumericSigns for BoundExpr {
+impl NumericSigns for Expr {
     fn with_numeric_signs(mut self, negations: usize) -> Self {
         if negations == 0 {
             return self;

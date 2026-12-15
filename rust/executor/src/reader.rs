@@ -134,11 +134,15 @@ pub trait ScanReader: ReadTypes {
 /// same snapshot and rechecks the index predicate or join conditions.
 pub trait IndexReader: ScanReader {
     type Index;
+    type Probe;
     fn invalid_row() -> Self::Error;
 
-    fn lookup<'a>(
-        &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &ScalarValue,
-    ) -> Result<Self::Cursor<'a>, Self::Error>;
+    /// Bind once for the scan or the entire inner side of an index join.
+    fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
+
+    fn lookup(
+        &self, base: &Self::Storage, probe: &Self::Probe, key: &ScalarValue,
+    ) -> Result<impl Iterator<Item = Result<i64, Self::Error>> + use<Self>, Self::Error>;
 }
 
 pub trait AnnReader: ReadTypes {

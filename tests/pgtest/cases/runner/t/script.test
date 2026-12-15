@@ -34,3 +34,26 @@ SELECT label FROM script_values WHERE id=2;
 --disconnect reader
 --switch default
 DROP TABLE script_values;
+
+-- Compare all rows, including duplicates and NULLs, independent of scan order.
+CREATE TABLE digest_rows(id INT PRIMARY KEY, v VARCHAR(10));
+INSERT INTO digest_rows VALUES (1,NULL),(2,''),(3,'NULL');
+--let $snapshot = query_digest("SELECT id, v FROM digest_rows ORDER BY id")
+if ($snapshot != query_digest("SELECT id, v FROM digest_rows ORDER BY id DESC")) {
+  --die different order changed the result digest
+}
+--let $null = query_digest("SELECT v FROM digest_rows WHERE id=1")
+if ($null == query_digest("SELECT v FROM digest_rows WHERE id=2")) {
+  --die NULL matched empty text
+}
+if ($null == query_digest("SELECT v FROM digest_rows WHERE id=3")) {
+  --die NULL matched literal text
+}
+UPDATE digest_rows SET v=NULL WHERE id=2;
+if ($null == query_digest("SELECT v FROM digest_rows WHERE id<3")) {
+  --die duplicate rows disappeared
+}
+if ($snapshot == query_digest("SELECT id, v FROM digest_rows")) {
+  --die update did not change the digest
+}
+DROP TABLE digest_rows;

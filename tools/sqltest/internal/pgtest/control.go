@@ -288,17 +288,26 @@ func (r *interpreter) assignment(ctx context.Context, target, raw string) (strin
 	if backtick {
 		return r.readValue(ctx, value, "", 1)
 	}
-	const prefix = "query_get_value("
-	if len(value) < len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+	name, params, ok := strings.Cut(value, "(")
+	if !ok || (!strings.EqualFold(name, "query_get_value") && !strings.EqualFold(name, "query_digest")) {
 		return value, nil
 	}
-	value = strings.TrimRight(value, " \t\r\n")
-	if !strings.HasSuffix(value, ")") {
-		return "", scriptErrorf("invalid query_get_value arguments")
+	params, ok = strings.CutSuffix(strings.TrimRight(params, " \t\r\n"), ")")
+	if !ok {
+		return "", scriptErrorf("invalid %s arguments", name)
 	}
-	args, err := r.commaArgs(value[len(prefix) : len(value)-1])
+	args, err := r.commaArgs(params)
 	if err != nil {
 		return "", err
+	}
+	if strings.EqualFold(name, "query_digest") {
+		if len(args) != 1 || args[0] == "" {
+			return "", scriptErrorf("query_digest expects a single query")
+		}
+		if err := r.requireQuerySession(ctx, name); err != nil {
+			return "", err
+		}
+		return r.conn.queryDigest(ctx, args[0])
 	}
 	if len(args) != 3 || args[0] == "" || args[1] == "" {
 		return "", scriptErrorf("query_get_value expects query,column,row")
@@ -311,13 +320,17 @@ func (r *interpreter) assignment(ctx context.Context, target, raw string) (strin
 }
 
 func (r *interpreter) readValue(ctx context.Context, query, column string, row int) (string, error) {
-	if r.conn == nil || r.pending[r.conn] != nil {
-		return "", scriptErrorf("query_get_value requires an active connection without a pending query")
-	}
-	if err := r.conn.ensureConnected(ctx); err != nil {
+	if err := r.requireQuerySession(ctx, "query_get_value"); err != nil {
 		return "", err
 	}
 	return r.conn.readValue(ctx, query, column, row)
+}
+
+func (r *interpreter) requireQuerySession(ctx context.Context, name string) error {
+	if r.conn == nil || r.pending[r.conn] != nil {
+		return scriptErrorf("%s requires an active connection without a pending query", name)
+	}
+	return r.conn.ensureConnected(ctx)
 }
 
 // Mysqltest's parsing-off region can contain text that is neither SQL nor a

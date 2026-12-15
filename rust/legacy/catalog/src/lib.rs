@@ -19,3 +19,32 @@ mod write;
 
 pub use publication::{reserve_tablets, CatalogEdit, CatalogWriter, DATABASE_EXISTS};
 pub use write::relation::StagedRelation;
+
+// The legacy writer uses local object IDs, independent of PostgreSQL catalog OIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectId(pub u64);
+
+pub struct RelationDefinition {
+    pub collation: charset::TextCollation,
+    pub database_id: u64,
+    pub user_id: u64,
+    pub name: Vec<u8>,
+    pub source_sql: Vec<u8>,
+    pub base: Option<ObjectId>,
+    pub columns: Vec<catalog_types::column_history::ColumnDefinition>,
+}
+
+/// Resolved identity and persisted locator of an existing relation.
+pub struct RelationRemoval {
+    pub id: ObjectId,
+    pub database: u64,
+    pub base: Option<ObjectId>,
+    pub name: Vec<u8>,
+    pub tablet: u64,
+}
+
+pub struct DatabaseDefinition<'a> {
+    pub collation: charset::TextCollation,
+    pub name: &'a [u8],
+    pub source_sql: &'a [u8],
+}

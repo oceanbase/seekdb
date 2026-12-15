@@ -6,8 +6,8 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
-types = { workspace = true }
-values = { workspace = true }
 thiserror = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
+values = { workspace = true }
+types = { workspace = true }

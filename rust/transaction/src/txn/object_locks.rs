@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeSet, num::NonZeroU64, time::SystemTime};
 
-use crate::{Error, Result, StorageEffect, TxId, log::EffectKind};
+use crate::{log::EffectKind, Error, Result, StorageEffect, TxId};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,6 +26,7 @@ pub enum ObjectLockKind {
     VectorRefresh = 5,
     Named = 6,
     Dbms = 7,
+    Namespace = 8,
 }
 
 impl ObjectLockKind {
@@ -38,6 +39,7 @@ impl ObjectLockKind {
             5 => Some(Self::VectorRefresh),
             6 => Some(Self::Named),
             7 => Some(Self::Dbms),
+            8 => Some(Self::Namespace),
             _ => None,
         }
     }
@@ -51,6 +53,9 @@ pub enum ObjectLockMode {
     Share = 3,
     ShareRowExclusive = 4,
     Exclusive = 5,
+    AccessShare = 6,
+    ShareUpdateExclusive = 7,
+    AccessExclusive = 8,
 }
 
 impl ObjectLockMode {
@@ -61,6 +66,9 @@ impl ObjectLockMode {
             3 => Some(Self::Share),
             4 => Some(Self::ShareRowExclusive),
             5 => Some(Self::Exclusive),
+            6 => Some(Self::AccessShare),
+            7 => Some(Self::ShareUpdateExclusive),
+            8 => Some(Self::AccessExclusive),
             _ => None,
         }
     }
@@ -68,21 +76,34 @@ impl ObjectLockMode {
     pub(super) fn compatible(self, other: Self) -> bool {
         use ObjectLockMode::*;
         match self {
-            RowShare => other != Exclusive,
-            RowExclusive => matches!(other, RowShare | RowExclusive),
-            Share => matches!(other, RowShare | Share),
-            ShareRowExclusive => other == RowShare,
-            Exclusive => false,
+            AccessShare => other != AccessExclusive,
+            RowShare => !matches!(other, Exclusive | AccessExclusive),
+            RowExclusive => matches!(
+                other,
+                AccessShare | RowShare | RowExclusive | ShareUpdateExclusive
+            ),
+            ShareUpdateExclusive => matches!(other, AccessShare | RowShare | RowExclusive),
+            Share => matches!(other, AccessShare | RowShare | Share),
+            ShareRowExclusive => matches!(other, AccessShare | RowShare),
+            Exclusive => other == AccessShare,
+            AccessExclusive => false,
         }
     }
 
     pub(super) fn covers(self, requested: Self) -> bool {
         use ObjectLockMode::*;
-        self == requested || self == Exclusive || match requested {
-            RowShare => true,
-            Share | RowExclusive => self == ShareRowExclusive,
-            ShareRowExclusive | Exclusive => false,
-        }
+        self == requested
+            || self == AccessExclusive
+            || match requested {
+                AccessShare => true,
+                RowShare => self != AccessShare,
+                RowExclusive if self == ShareUpdateExclusive => true,
+                Share | RowExclusive | ShareUpdateExclusive => {
+                    matches!(self, ShareRowExclusive | Exclusive)
+                }
+                ShareRowExclusive => self == Exclusive,
+                Exclusive | AccessExclusive => false,
+            }
     }
 }
 
@@ -233,5 +254,31 @@ impl<'a> ObjectLockUpdate<'a> {
             .iter()
             .map(|bytes| ObjectLock::decode(bytes).unwrap())
             .take_while(move |lock| lock.object == object)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn relation_conflicts_and_upgrades() {
+    use ObjectLockMode::*;
+    let modes = [
+        AccessShare,
+        RowShare,
+        RowExclusive,
+        ShareUpdateExclusive,
+        Share,
+        ShareRowExclusive,
+        Exclusive,
+        AccessExclusive,
+    ];
+    let conflicts: [u8; 8] = [128, 192, 240, 248, 236, 252, 254, 255];
+    for (i, held) in modes.into_iter().enumerate() {
+        for (j, request) in modes.into_iter().enumerate() {
+            assert_eq!(held.compatible(request), conflicts[i] & (1 << j) == 0);
+            assert_eq!(
+                held.covers(request),
+                conflicts[i] & conflicts[j] == conflicts[j]
+            );
+        }
     }
 }

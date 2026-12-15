@@ -1,0 +1,12 @@
+[package]
+name = "query"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+charset = { workspace = true }
+serde_json = "=1.0.151"
+serde = { workspace = true }
+catalog-types = { workspace = true }
+types = { workspace = true }

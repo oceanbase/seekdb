@@ -1,0 +1,25 @@
+--disable_query_log
+SELECT oid,proname,prorettype,pronargs,proargtypes FROM pg_proc WHERE oid=3378;
+SELECT typname FROM pg_type WHERE oid=1007;
+SELECT set_config('application_name','reader',false);
+BEGIN;
+SELECT set_config('application_name',current_setting('application_name') || '/outer',false);
+SAVEPOINT s;
+SELECT set_config('application_name','inner',true);
+SELECT current_setting('application_name');
+ROLLBACK TO s;
+SELECT current_setting('application_name');
+ROLLBACK;
+SELECT current_setting('application_name');
+--let $reader = `SELECT pg_backend_pid()`
+--connect peer
+--let $peer = `SELECT pg_backend_pid()`
+if ($reader == $peer) {
+  --die connections shared a backend PID
+}
+--eval SELECT pg_catalog.pg_isolation_test_session_is_blocked($reader,'{$peer}') AS blocked
+--disconnect peer
+--switch default
+--kill
+--start
+SELECT oid FROM pg_proc WHERE proname='pg_backend_pid';

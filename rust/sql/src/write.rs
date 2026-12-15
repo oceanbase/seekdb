@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use binding::StatementContext;
-use catalog_metadata::Table;
+use catalog_types::Table;
 use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
 
@@ -26,7 +26,6 @@ pub struct WriteTable<T> {
     pub handle: T,
     pub catalog: Table,
     pub name: Vec<u8>,
-    pub database: Vec<u8>,
     pub columns: Vec<WriteColumn>,
 }
 
@@ -34,33 +33,34 @@ pub struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
-    parameter_types: std::collections::BTreeMap<usize, types::LogicalType>,
+    parameter_types: std::collections::BTreeMap<usize, ::types::postgres::TypeRef>,
 }
 
 pub fn prepare_write<T>(
-    statement: WriteSource<'_>, parameters: bool,
+    resolver: ::catalog::Resolver<'_, '_>,
+    statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
-        query: settings.binding(&table.database, false),
+        query: settings.binding(&table.catalog.schema, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
-        let matches = catalog_metadata::name_matches(false, &table.database, name.database)
-            && catalog_metadata::name_matches(false, &table.name, name.name);
+    let snapshot = Snapshot::new(|name: &catalog_types::TableName<'_>| {
+        let matches = catalog_types::name_matches(true, &table.catalog.schema, name.schema)
+            && catalog_types::name_matches(true, &table.name, name.name);
         Ok::<_, error::Error>(if matches {
-            catalog_metadata::RelationLookup::Table(table.catalog.clone())
+            catalog_types::RelationLookup::Table(table.catalog.clone())
         } else {
-            catalog_metadata::RelationLookup::Missing
+            catalog_types::RelationLookup::Missing
         })
-    }, parameters);
+    }, parameters, Some(resolver));
     let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.
-    if let binding::bound::BoundWrite::Update { assignments, .. } = &bound {
+    if let query::BoundWrite::Update { assignments, .. } = &bound {
         let mut seen = std::collections::HashSet::new();
         for assignment in assignments {
             let id = assignment.column.0;
@@ -85,8 +85,8 @@ pub fn prepare_write<T>(
 }
 
 impl<T> CompiledWrite<T> {
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<types::LogicalType>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<::types::postgres::TypeRef>> {
+        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 
     pub fn execute<W: StatementWriter>(

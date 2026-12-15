@@ -23,8 +23,8 @@ use std::num::NonZeroUsize;
 /// values are broadcast over each chunk of matches.
 pub(super) fn join<S, E>(
     outer: &mut Pull<'_, E>,
-    slot: InputSlot,
-    mut probe: impl FnMut(&ScalarValue) -> Result<S, E>,
+    slot: Option<InputSlot>,
+    mut probe: impl FnMut(Option<&ScalarValue>) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E>
@@ -58,11 +58,10 @@ where
         let Some(chunk) = outer(NonZeroUsize::MIN)? else {
             return Ok(None);
         };
-        let key = chunk
-            .column(slot.0)
-            .and_then(|col| col.get_value(0))
-            .map_err(Error::from)?;
-        if key.is_null() {
+        let key = slot.map(|slot| {
+            chunk.column(slot.0).and_then(|col| col.get_value(0))
+        }).transpose().map_err(Error::from)?;
+        if key.as_ref().is_some_and(ScalarValue::is_null) {
             continue;
         }
         held = chunk
@@ -71,7 +70,7 @@ where
             .map_err(Error::from)?
             .into_values();
         reservation.resize(row_bytes(&held))?;
-        inner = Some(probe(&key)?);
+        inner = Some(probe(key.as_ref())?);
     })
 }
 
@@ -111,9 +110,9 @@ mod tests {
         let mut result = Vec::new();
         join(
             &mut outer,
-            InputSlot(0),
+            Some(InputSlot(0)),
             |key| {
-                let n = match key.view() {
+                let n = match key.unwrap().view() {
                     values::ScalarValueView::Signed { value: 1, .. } => 5,
                     values::ScalarValueView::Signed { value: 2, .. } => 0,
                     values::ScalarValueView::Signed { value: 3, .. } => 3,

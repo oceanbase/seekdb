@@ -12,20 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_metadata::FulltextIndex;
-use binding::bound::{
-    LiteralForm, FulltextMatch, FulltextMode, BoundPredicate, BoundExpr, OutputColumn, RelationId,
-    BoundColumnRef,
+use catalog_types::FulltextIndex;
+use query::{
+    LiteralForm, FulltextMatch, FulltextMode, Predicate, Expr, TargetEntry, RelationIndex,
+    ColumnRef,
 };
 
 use optimizer::Unsupported;
 use super::AccessStrategy;
 
 pub(crate) fn fulltext_search<I>(
-    matched: FulltextMatch, projection: &[OutputColumn<'_>], relation: RelationId,
+    matched: FulltextMatch, projection: &[TargetEntry<'_>], relation: RelationIndex,
     indexes: impl IntoIterator<Item = FulltextIndex>,
 ) -> Result<AccessStrategy<I>, Unsupported> {
-    let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
+    let [TargetEntry { expression: Expr::Column(ColumnRef::Column(output)), .. }] =
         projection else {
         return Err(Unsupported);
     };
@@ -47,15 +47,15 @@ pub(crate) fn fulltext_search<I>(
     Ok(AccessStrategy::Fulltext { index, matched, output })
 }
 
-pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(binding::bound::ColumnRef, &[u8])> {
-    let [BoundPredicate::Truth(BoundExpr::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
+pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(query::Var, &[u8])> {
+    let [Predicate::Truth(Expr::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
         filter else {
         return None;
     };
-    let [BoundColumnRef::Column(column)] = columns.as_ref() else {
+    let [ColumnRef::Column(column)] = columns.as_ref() else {
         return None;
     };
-    let BoundExpr::Literal(literal) = search.as_ref() else {
+    let Expr::Literal(literal) = search.as_ref() else {
         return None;
     };
     if literal.form != LiteralForm::Text {

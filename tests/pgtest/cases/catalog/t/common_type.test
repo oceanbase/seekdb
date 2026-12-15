@@ -1,0 +1,38 @@
+--disable_query_log
+SELECT pg_typeof(1) AS n, pg_typeof('a') AS literal_type, pg_typeof(NULL) AS null_type, pg_typeof(false) AS b;
+SELECT pg_typeof(1::int2 + 1::int8) AS wide, pg_typeof(abs(1::int2)) AS narrow, pg_typeof('abc'::varchar(4)) AS v;
+SELECT pg_typeof(NULL::int4)::oid AS type_oid, pg_typeof(1::bigint)::text AS type_name, pg_typeof(1)='int4'::regtype AS same_type;
+SELECT pg_catalog.int4('4') AS converted, int4pl(2,3) AS total, int4eq(2,3) AS eq;
+SELECT COALESCE(NULL,'1',2) AS n, NULLIF(2,2) AS empty_value, CASE WHEN true THEN '4' ELSE 2 END AS chosen;
+SELECT 1 IN ('1','2') AS found, '2' BETWEEN 1 AND 3 AS in_range, 3 NOT IN ('1','2',NULL) AS unknown_result;
+SELECT 1::int2 AS n UNION ALL SELECT 2::bigint;
+SELECT 1 AS n UNION ALL SELECT '2';
+SELECT upper('abc') || lower('DEF') AS joined, -1.5::float8 AS negative;
+--error 42804
+SELECT COALESCE(1, '2'::text);
+--error 42804
+SELECT 1 UNION ALL SELECT '2'::text;
+--error 42883
+SELECT 1 IN (1,true);
+--error 22012
+SELECT pg_typeof(1/0);
+--kill
+--start
+SELECT pg_typeof(1::numeric)::oid AS numeric_oid;
+SELECT floor(1.5) AS f, ceiling(-1.5) AS c, ceil(1.2) AS c2, sign(-1.5) AS s;
+SELECT round(2.5) AS r, round(CAST(2.5 AS double precision)) AS even_r, trunc(-2.5) AS t;
+SELECT trunc(198.76,-1) AS tens, round(198.76,-1) AS hundreds, trunc(-1.256,2) AS two_places, round(1.2,3) AS padded;
+SELECT pg_typeof(floor(2)) AS preferred_type, pg_typeof(floor(2.1)) AS exact_type;
+SELECT CASE WHEN true THEN 1.5 ELSE 3 END AS fraction, 1.2::float4::float8 AS widened;
+SELECT floor(-1.5) AS f, ceil(-2.0) AS c, round(NULL::numeric,1) AS empty_value, sign(0.0) AS s;
+SELECT 'integer'::regtype AS int_type, 'pg_catalog.int8'::regtype AS big_type;
+--error 42704
+SELECT 'missing_type'::regtype;
+SELECT current_setting(NULL) AS no_setting;
+SELECT current_setting('missing.setting','yes') AS missing_setting;
+--error 42883
+SELECT current_setting(42);
+--error 42883
+SELECT current_setting('application_name', 1);
+--error 22P02
+SELECT current_setting('application_name','bogus');

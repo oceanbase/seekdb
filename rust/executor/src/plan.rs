@@ -31,8 +31,8 @@ pub enum PrimaryKeySelection {
 
 /// Search a ready HNSW L2 index on the statement snapshot.
 pub struct AnnSearch {
-    pub index_id: u64,
-    pub index_version: i64,
+    pub index_id: catalog_types::Oid,
+    pub index_version: std::num::NonZeroU64,
     pub output_column: u64,
     pub index_name: Vec<u8>,
     pub vector: Box<[f32]>,
@@ -41,8 +41,8 @@ pub struct AnnSearch {
 }
 
 pub struct FulltextSearch {
-    pub index_id: u64,
-    pub index_version: i64,
+    pub index_id: catalog_types::Oid,
+    pub index_version: std::num::NonZeroU64,
     pub index_name: Vec<u8>,
     pub output_column: u64,
     pub search: Box<[u8]>,
@@ -59,7 +59,7 @@ pub enum ScanAccess<I> {
 /// ranges for the full signed primary-key space when parallel scan is enabled.
 pub enum PrimaryScan {
     Serial(PrimaryKeySelection),
-    Partitioned(Box<[RangeInclusive<i64>]>),
+    ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +105,7 @@ pub enum ProjectionItem {
     Constant(ScalarValue),
     Compute {
         expr: Arc<PhysicalExpr>,
-        result_type: LogicalType,
+        result_type: Option<LogicalType>,
     },
 }
 
@@ -115,20 +115,36 @@ impl Projection {
         columns: &[ColumnDesc],
         memo_slots: usize,
     ) -> Result<Self, scalar::Error> {
-        if expressions.len() != columns.len() {
+        Self::bind_with_types(
+            expressions,
+            columns.iter().map(|c| Some(c.logical_type.clone())),
+            memo_slots,
+        )
+    }
+
+    /// A missing declaration means the value supplies its own precision and scale.
+    pub fn bind_with_types(
+        expressions: Vec<Arc<PhysicalExpr>>,
+        types: impl ExactSizeIterator<Item = Option<LogicalType>>,
+        memo_slots: usize,
+    ) -> Result<Self, scalar::Error> {
+        if expressions.len() != types.len() {
             return Err(scalar::Error::InvalidRow);
         }
         let items = expressions
             .into_iter()
-            .zip(columns)
-            .map(|(expr, column)| {
+            .zip(types)
+            .map(|(expr, result_type)| {
                 if let Some(slot) = expr.input_slot() {
                     return Ok(ProjectionItem::Forward(slot));
                 }
-                let result_type = column.logical_type.clone();
                 Ok(match expr.kind() {
                     scalar::PhysicalExprKind::Constant(value) => {
-                        ProjectionItem::Constant(value.clone().with_type(&result_type)?)
+                        let value = match result_type {
+                            Some(declaration) => value.clone().with_type(&declaration)?,
+                            None => value.clone(),
+                        };
+                        ProjectionItem::Constant(value)
                     }
                     _ => ProjectionItem::Compute { expr, result_type },
                 })
@@ -183,6 +199,12 @@ impl<T, I> PhysicalPlan<T, I> {
     }
 }
 
+/// The inner WHERE filters rows before the quantified comparison runs.
+pub enum SubqueryTest {
+    Exists { negated: bool },
+    Quantified { comparison: Arc<PhysicalExpr>, any: bool },
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
@@ -195,6 +217,13 @@ pub enum PhysicalNode<T, I> {
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
     RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
     Limit { input: Box<Self>, count: u64 },
+    SubqueryFilter {
+        outer: Box<Self>,
+        inner: T,
+        predicates: Vec<Arc<PhysicalExpr>>,
+        test: SubqueryTest,
+    },
+    NestedLoop { outer: Box<Self>, inner: T, probe: Option<InputSlot> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
@@ -205,7 +234,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
             Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
-            Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
+            Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) | Self::NestedLoop { .. } | Self::SubqueryFilter { .. } => None,
         }
     }
 }

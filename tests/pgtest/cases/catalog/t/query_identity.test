@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE rates (id int PRIMARY KEY, removed int, amount int, next_id int);
+INSERT INTO rates VALUES (1,0,7,2),(2,0,20,NULL);
+ALTER TABLE rates DROP COLUMN removed;
+SELECT a.amount AS first_amount, b.amount AS second_amount, abs(a.amount - b.amount) AS distance FROM rates a JOIN rates b ON a.next_id=b.id;
+ALTER TABLE rates RENAME COLUMN amount TO cost;
+ALTER TABLE rates RENAME TO costs;
+CREATE TABLE rates (id int PRIMARY KEY, amount int);
+INSERT INTO rates VALUES (1,100);
+SELECT c.cost, r.amount, c.cost + r.amount AS total FROM costs c JOIN rates r ON c.id=r.id;
+SELECT attnum,attname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='costs' AND a.attname='cost';
+DROP TABLE costs, rates;

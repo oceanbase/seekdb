@@ -14,18 +14,28 @@
 
 //! Relational operations over bound expressions and logical column identities.
 
-use binding::bound::{
-    BoundExpr, BoundOrder, BoundPredicate, BoundTable, OutputColumn, RelationId,
+use query::{
+    Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
 };
+
+pub enum SubqueryTest {
+    Exists { negated: bool },
+    Quantified {
+        left: Expr,
+        operator: query::Comparison,
+        right: Expr,
+        any: bool,
+    },
+}
 
 pub enum LogicalPlan<'sql> {
     OneRow,
     Scan {
-        relation: RelationId,
-        table: BoundTable<'sql>,
+        relation: RelationIndex,
+        table: RelationRef<'sql>,
     },
     Values {
-        cells: Vec<BoundExpr>,
+        cells: Vec<Expr>,
     },
     Inline {
         input: Box<Self>,
@@ -35,34 +45,40 @@ pub enum LogicalPlan<'sql> {
     ScalarSubquery {
         input: Box<Self>,
     },
+    SubqueryFilter {
+        outer: Box<Self>,
+        inner: RelationRef<'sql>,
+        predicates: Vec<Predicate>,
+        test: Box<SubqueryTest>,
+    },
     Join {
         left: Box<Self>,
         right: Box<Self>,
-        conditions: Vec<BoundPredicate>,
+        conditions: Vec<Predicate>,
     },
     Filter {
         input: Box<Self>,
-        predicates: Vec<BoundPredicate>,
+        predicates: Vec<Predicate>,
     },
     Project {
         input: Box<Self>,
-        columns: Vec<OutputColumn<'sql>>,
+        columns: Vec<TargetEntry<'sql>>,
     },
     Aggregate {
         input: Box<Self>,
-        keys: Vec<BoundOrder>,
-        columns: Vec<OutputColumn<'sql>>,
+        keys: Vec<SortKey>,
+        columns: Vec<TargetEntry<'sql>>,
     },
     Window {
         input: Box<Self>,
-        columns: Vec<OutputColumn<'sql>>,
+        columns: Vec<TargetEntry<'sql>>,
     },
     Distinct {
         input: Box<Self>,
     },
     Order {
         input: Box<Self>,
-        keys: Vec<BoundOrder>,
+        keys: Vec<SortKey>,
     },
     Limit {
         input: Box<Self>,

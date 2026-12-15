@@ -1,0 +1,19 @@
+k
+3
+relname
+metrics
+relname
+metrics_v
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+k	0	0	23	4	1	-1	0
+v	0	0	20	8	4	-1	0
+k	v
+1	8
+2	NULL
+k	v
+1	8
+2	NULL
+4	7
+5	4000000000
+k
+6

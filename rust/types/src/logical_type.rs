@@ -21,7 +21,8 @@ use LogicalTypeId as Id;
 
 /// A validated SQL declaration. Only ENUM and SET share an ordered label domain.
 /// All other parameters travel with the value, including lengths and collations.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "TypeRepr")]
 pub struct LogicalType(TypeRepr);
 
 // Declare each SQL kind once. The public ID omits the private declaration fields.
@@ -30,13 +31,13 @@ macro_rules! define_logical_types {
         $kind:ident $(($payload:ty))? $({ $($fields:tt)* })?
     ),+ $(,)?) => {
         /// SQL kind without declaration parameters. VARCHAR(10) and VARCHAR(20) share an ID.
-        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
         #[repr(u8)]
         pub enum LogicalTypeId {
             $($kind,)+
         }
 
-        #[derive(Clone, Debug, Eq, PartialEq, Hash)]
+        #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
         enum TypeRepr {
             $($kind $(($payload))? $({ $($fields)* })?,)+
         }
@@ -249,14 +250,14 @@ impl LogicalTypeId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 enum FloatSpec {
     Unscaled,
     Fixed { digits: u8, scale: u8 },
     Computed { scale: u8 },
 }
 
-#[derive(Debug, Eq, PartialEq, Hash)]
+#[derive(Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 struct LabelDomain {
     labels: Box<[Arc<[u8]>]>,
     collation: TextCollation,
@@ -264,16 +265,20 @@ struct LabelDomain {
 
 impl LabelDomain {
     fn new(labels: Vec<Arc<[u8]>>, collation: TextCollation, limit: usize) -> Option<Arc<Self>> {
-        if labels.is_empty() || labels.len() > limit {
-            return None;
-        }
-        for label in &labels {
-            collation.charset().validate(label).ok()?;
-        }
-        Some(Arc::new(Self {
+        let domain = Self {
             labels: labels.into_boxed_slice(),
             collation,
-        }))
+        };
+        domain.valid(limit).then(|| Arc::new(domain))
+    }
+
+    fn valid(&self, limit: usize) -> bool {
+        !self.labels.is_empty()
+            && self.labels.len() <= limit
+            && self
+                .labels
+                .iter()
+                .all(|label| self.collation.charset().validate(label).is_ok())
     }
 }
 
@@ -720,6 +725,39 @@ impl LogicalType {
         } else {
             -1
         }
+    }
+}
+
+// A stored view must obey the same bounds as a freshly bound declaration.
+impl TryFrom<TypeRepr> for LogicalType {
+    type Error = &'static str;
+
+    fn try_from(repr: TypeRepr) -> Result<Self, Self::Error> {
+        use TypeRepr::*;
+        let declaration = Self(repr);
+        let valid = match &declaration.0 {
+            Bit { width } => Self::bit(*width).is_some(),
+            Decimal { precision, scale } => Self::decimal(*precision, *scale).is_ok(),
+            DateTime { precision } | Timestamp { precision } | Time { precision } => {
+                Self::check_fractional_seconds((*precision).into()).is_some()
+            }
+            F32(spec) | F64(spec) | UnsignedF32(spec) | UnsignedF64(spec) => match spec {
+                FloatSpec::Unscaled => true,
+                FloatSpec::Computed { scale } => *scale <= Self::MAX_FLOATING_SCALE,
+                FloatSpec::Fixed { digits, scale } => Self::declare_floating(
+                    declaration.id(),
+                    (*digits).into(),
+                    Some((*scale).into()),
+                )
+                .is_ok(),
+            },
+            Enum(domain) => domain.valid(u16::MAX as usize),
+            Set(domain) => domain.valid(u64::BITS as usize),
+            _ => true,
+        };
+        valid
+            .then_some(declaration)
+            .ok_or("invalid SQL type declaration")
     }
 }
 

@@ -14,8 +14,8 @@
 
 //! Lower a logical query block against the statement's authorized storage handles.
 
-use binding::bound::{BoundTable, FulltextMatch, RelationId};
-use catalog_metadata::{FulltextIndex, name_matches};
+use query::{RelationRef, FulltextMatch, RelationIndex};
+use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
     IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
@@ -27,7 +27,7 @@ use super::lower::{self, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
-    pub database: Vec<u8>,
+    pub schema: Vec<u8>,
     pub alias: Vec<u8>,
     pub table: Vec<u8>,
     pub primary_key: Option<u64>,
@@ -39,10 +39,10 @@ pub enum ColumnOrigins {
 }
 
 impl ColumnOrigins {
-    pub fn get(&self, relation: Option<RelationId>) -> Option<&ColumnOrigin> {
+    pub fn get(&self, relation: Option<RelationIndex>) -> Option<&ColumnOrigin> {
         match self {
             Self::SingleTable(origin) => Some(origin),
-            Self::Relations(origins) => relation.and_then(|RelationId(id)| origins.get(id)),
+            Self::Relations(origins) => relation.and_then(|RelationIndex(id)| origins.get(id)),
         }
     }
 }
@@ -62,7 +62,7 @@ pub trait PlanCatalog {
 
     fn take_table(
         &mut self,
-        source: &BoundTable<'_>,
+        source: &RelationRef<'_>,
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
@@ -75,11 +75,13 @@ pub trait PlanCatalog {
     ) -> Result<Option<(Self::Index, V)>, Self::Error>;
 }
 
+type GeneratedQuery<'sql, T, I> = (LoweredQuery<'sql, T, I>, ColumnOrigins);
+
 pub fn generate<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
-) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
+) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     let mut spec = ProjectionSpec::default();
     let mut count = u64::MAX;
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
@@ -150,69 +152,115 @@ pub fn generate<'sql, C: PlanCatalog>(
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
-        LogicalPlan::Join {
-            left,
-            right,
-            conditions,
-        } => {
-            if access::match_predicate(&spec.filter).is_some() {
-                return Err(Unsupported.into());
-            }
-            let (LogicalPlan::Scan { table: outer, .. }, LogicalPlan::Scan { table: inner, .. }) =
-                (*left, *right)
-            else {
-                return Err(Unsupported.into());
-            };
-            if outer.index_hints.is_some() || inner.index_hints.is_some() {
-                return Err(Unsupported.into());
-            }
-            let outer = catalog.take_table(&outer)?;
+        LogicalPlan::SubqueryFilter { outer, inner, predicates, test } => {
+            let LogicalPlan::Scan { table, .. } = *outer else { return Err(Unsupported.into()) };
+            if table.index_hints.is_some() || inner.index_hints.is_some() { return Err(Unsupported.into()); }
+            let outer = catalog.take_table(&table)?;
             let inner = catalog.take_table(&inner)?;
-            let primary = inner.origin.primary_key.ok_or(Unsupported)?;
-            if outer.origin.primary_key.is_none() || !outer.ordinary || !inner.ordinary {
-                return Err(Unsupported.into());
-            }
+            if !outer.ordinary || !inner.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&outer.handle)?;
             catalog.require_base(&inner.handle)?;
-            let (outer_key, key) = access::join_keys(&conditions)?;
-            let (index, ()) = catalog
-                .index(
-                    &inner.handle,
-                    primary,
-                    |_| true,
-                    |id| (id == key).then_some(()),
-                )?
-                .ok_or(Unsupported)?;
-            let column = outer_key.catalog_id().ok_or(Unsupported)?.0;
-            let outer_slot = InputSlot(
-                outer
-                    .slots
-                    .iter()
-                    .position(|id| *id == column)
-                    .ok_or(Unsupported)?,
-            );
-            let root = PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            let mut lowering = Lowering::new(&outer.slots);
+            let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            let root = PhysicalNode::SubqueryFilter {
                 outer: Box::new(PhysicalNode::Scan {
                     table: outer.handle,
                     access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                 }),
-                inner: IndexProbe {
-                    table: inner.handle,
-                    index,
-                },
-                outer_slot,
-            });
-            let mut predicates = conditions;
-            predicates.append(&mut spec.filter);
-            spec.filter = predicates;
+                inner: inner.handle, predicates, test,
+            };
+            Ok((lower::project_query(spec, lowering, root, count)?, ColumnOrigins::SingleTable(outer.origin)))
+        }
+        LogicalPlan::Join { .. } => {
+            if access::match_predicate(&spec.filter).is_some() {
+                return Err(Unsupported.into());
+            }
+            let mut inputs = Vec::new();
+            while let LogicalPlan::Join {
+                left,
+                right,
+                conditions,
+            } = node
+            {
+                let LogicalPlan::Scan { relation, table } = *right else {
+                    return Err(Unsupported.into());
+                };
+                inputs.push((relation, table, conditions));
+                node = *left;
+            }
+            let LogicalPlan::Scan { table, .. } = node else {
+                return Err(Unsupported.into());
+            };
+            if table.index_hints.is_some() {
+                return Err(Unsupported.into());
+            }
+            let outer = catalog.take_table(&table)?;
+            if !outer.ordinary {
+                return Err(Unsupported.into());
+            }
+            catalog.require_base(&outer.handle)?;
+            let mut root = PhysicalNode::Scan {
+                table: outer.handle,
+                access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            };
+            let mut slots = vec![outer.slots];
+            let mut origins = vec![outer.origin];
+            for (relation, table, conditions) in inputs.into_iter().rev() {
+                if table.index_hints.is_some() {
+                    return Err(Unsupported.into());
+                }
+                let inner = catalog.take_table(&table)?;
+                if !inner.ordinary {
+                    return Err(Unsupported.into());
+                }
+                catalog.require_base(&inner.handle)?;
+                let mut probe = None;
+                let mut index_probe = None;
+                if let Some((outer_key, key)) = access::join_keys(&conditions, relation)? {
+                    let pos = outer_key.relation.0;
+                    let column = outer_key.catalog_id().ok_or(Unsupported)?.0;
+                    let slot = InputSlot(
+                        slots[..pos].iter().map(Vec::len).sum::<usize>()
+                            + slots[pos]
+                                .iter()
+                                .position(|id| *id == column)
+                                .ok_or(Unsupported)?,
+                    );
+                    let primary = inner.origin.primary_key.ok_or(Unsupported)?;
+                    if primary == key && outer_key.column_type.id().is_signed_integer() {
+                        probe = Some(slot);
+                    }
+                    index_probe = catalog.index(
+                        &inner.handle,
+                        primary,
+                        |_| true,
+                        |id| (id == key).then_some(slot),
+                    )?;
+                }
+                root = if let Some((index, outer_slot)) = index_probe {
+                    PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                        outer: Box::new(root),
+                        inner: IndexProbe {
+                            table: inner.handle,
+                            index,
+                        },
+                        outer_slot,
+                    })
+                } else {
+                    PhysicalNode::NestedLoop {
+                        outer: Box::new(root),
+                        inner: inner.handle,
+                        probe,
+                    }
+                };
+                spec.filter.extend(conditions);
+                slots.push(inner.slots);
+                origins.push(inner.origin);
+            }
+            let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             Ok((
-                lower::project_query(
-                    spec,
-                    Lowering::join(&outer.slots, &inner.slots),
-                    root,
-                    count,
-                )?,
-                ColumnOrigins::Relations(vec![outer.origin, inner.origin]),
+                lower::project_query(spec, lowering, root, count)?,
+                ColumnOrigins::Relations(origins),
             ))
         }
         LogicalPlan::OneRow => Ok((
@@ -254,8 +302,8 @@ pub fn generate<'sql, C: PlanCatalog>(
 
 fn scan<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
-    relation: RelationId,
-    source: &BoundTable<'_>,
+    relation: RelationIndex,
+    source: &RelationRef<'_>,
     input: &mut ScanTable<C::Table>,
     catalog: &mut C,
     parallel: bool,

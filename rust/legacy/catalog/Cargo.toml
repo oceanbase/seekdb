@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 charset = { path = "../../charset" }
-catalog-metadata = { path = "../../catalog-metadata" }
+catalog-types = { path = "../../catalog-types" }
 types = { path = "../../types" }
 table-access = { path = "../table-access" }
 transactions = { path = "../transactions" }

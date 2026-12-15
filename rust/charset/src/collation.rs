@@ -25,7 +25,7 @@ pub enum Padding {
 }
 
 /// PostgreSQL libc C ordering for text in the UTF-8 encoding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextCollation {
     C,
 }

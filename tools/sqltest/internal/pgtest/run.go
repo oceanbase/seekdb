@@ -114,7 +114,7 @@ func Run(ctx context.Context, db Instance, cfg Config, testRoot, test, expected,
 	port := strconv.Itoa(int(cfg.Port))
 	// Keep the script variable names used by existing includes.
 	r.vars = map[string]string{
-		"sqlstate": "00000", "pg_port": port,
+		"sqlstate": "00000", "port": port,
 		"mysql_errno": "-1", "mysql_errname": "<No error>", "mysql_sqlstate": "00000",
 		"obmysql_ms0": "127.0.0.1", "obmysql_ms0_dev": "127.0.0.1",
 		"obmysql_port": port, "obmysql_usr": cfg.User, "obmysql_pwd": cfg.Password,

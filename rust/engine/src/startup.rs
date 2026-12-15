@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
+use file_io::{DirectoryDurability, DirectorySyncSummary};
 use crate::kv::Store;
 use crate::tablet::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
@@ -31,10 +30,9 @@ pub struct StorageOptions {
     pub directory_durability: DirectoryDurability,
 }
 
-/// Holds the instance lock while the caller opens the selected metadata backend.
+/// Inspect the WAL before deciding whether the caller may create metadata.
 pub struct StorageDirectory {
     path: PathBuf,
-    lock: ExclusiveFile,
     allow_create: bool,
     create_metadata: bool,
 }
@@ -45,18 +43,13 @@ impl StorageDirectory {
             fs::create_dir_all(directory)?;
         }
         let directory = directory.canonicalize()?;
-        let lock = lock_instance(&directory)?;
         let wal_path = directory.join("wal");
         if !allow_create && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
         let bootstrap_metadata =
             allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
-        Ok(Self { path: directory, lock, allow_create, create_metadata: bootstrap_metadata })
-    }
-
-    pub fn metadata_path(&self) -> PathBuf {
-        self.path.join("tablet")
+        Ok(Self { path: directory, allow_create, create_metadata: bootstrap_metadata })
     }
 
     pub fn can_create_metadata(&self) -> bool {
@@ -72,18 +65,18 @@ impl StorageEngine {
         summary: &mut DirectorySyncSummary,
     ) -> Result<Self, Error> {
         let durability = options.directory_durability;
-        let tablet_path = directory.metadata_path();
-        let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
+        let StorageDirectory { path: directory, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
         let _recovery = tracing::error_span!("recovery", path = %directory.display()).entered();
         tracing::info!("opening storage");
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata, options.table_layout, durability, summary,
+            &directory, metadata, options.table_layout, durability, summary,
         ).map_err(Error::Tablet)?;
         let checkpoint = tablets.recovery_directory().map_err(Error::Tablet)?;
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
             fs::create_dir_all(&wal_path)?;
+            Stream::discard_incomplete_creation(&wal_path).map_err(Error::Wal)?;
         } else if !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
@@ -120,26 +113,13 @@ impl StorageEngine {
         tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(Self {
             engine: Arc::new(engine),
-            tablet_lifecycle: Mutex::new(()),
             maintenance: Mutex::new(Default::default()),
             tablets,
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
-            _lock: lock,
         })
     }
-}
-
-fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
-    ExclusiveFile::try_new(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("instance.lock"))?,
-    )
 }
 
 fn replay(

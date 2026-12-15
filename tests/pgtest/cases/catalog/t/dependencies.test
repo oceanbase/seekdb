@@ -1,0 +1,74 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $empty = $catalog_state
+CREATE SCHEMA inventory;
+CREATE TABLE inventory.parts(id BIGINT PRIMARY KEY, v INT NOT NULL DEFAULT 7);
+CREATE INDEX parts_by_v ON inventory.parts(v);
+--sorted_result
+SELECT classid, refclassid, refobjsubid, deptype FROM pg_depend;
+--source include/catalog_state.inc
+--let $full = $catalog_state
+if ($full == $empty) {
+  --die catalog did not change after creating indexed table
+}
+BEGIN;
+SAVEPOINT s;
+ALTER TABLE inventory.parts DROP COLUMN v;
+SELECT oid FROM pg_attrdef;
+SELECT objid FROM pg_depend WHERE refobjsubid=2;
+ROLLBACK TO s;
+--source include/catalog_state.inc
+if ($full != $catalog_state) {
+  --die column rollback lost dependencies
+}
+DROP SCHEMA inventory CASCADE;
+--source include/catalog_state.inc
+if ($empty != $catalog_state) {
+  --die schema cascade left dependent objects
+}
+ROLLBACK;
+--source include/catalog_state.inc
+if ($full != $catalog_state) {
+  --die schema rollback lost dependencies
+}
+DROP SCHEMA inventory CASCADE;
+--source include/catalog_state.inc
+if ($empty != $catalog_state) {
+  --die committed schema cascade left dependent objects
+}
+CREATE SCHEMA multi;
+CREATE TABLE multi.first (k INT PRIMARY KEY, v INT NOT NULL DEFAULT 9 UNIQUE);
+CREATE INDEX first_v ON multi.first(v);
+ALTER TABLE multi.first ADD CONSTRAINT another UNIQUE(v);
+CREATE TABLE multi.second (k INT PRIMARY KEY, v INT DEFAULT 8 UNIQUE);
+INSERT INTO multi.first(k) VALUES (1);
+INSERT INTO multi.second(k) VALUES (2);
+--source include/catalog_state.inc
+--let $members = $catalog_state
+--error 2BP01
+DROP SCHEMA multi RESTRICT;
+--source include/catalog_state.inc
+if ($members != $catalog_state) {
+  --die RESTRICT removed a schema member
+}
+BEGIN;
+SAVEPOINT both_tables;
+ALTER TABLE multi.first DROP COLUMN v;
+SELECT v FROM multi.second WHERE k=2;
+DROP SCHEMA multi CASCADE;
+ROLLBACK TO both_tables;
+COMMIT;
+--kill
+--start
+--source include/catalog_state.inc
+if ($members != $catalog_state) {
+  --die savepoint rollback failed to restore all schema members
+}
+SELECT k FROM multi.first WHERE v=9;
+DROP SCHEMA multi CASCADE;
+--kill
+--start
+--source include/catalog_state.inc
+if ($empty != $catalog_state) {
+  --die multi-table cascade left catalog rows
+}

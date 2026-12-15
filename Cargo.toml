@@ -3,7 +3,9 @@
 resolver = "2"
 members = [
     "rust/binding",
-    "rust/catalog-metadata",
+    "rust/catalog-types",
+    "rust/values",
+    "rust/types",
     "rust/charset",
     "rust/checksum",
     "rust/codegen",
@@ -19,11 +21,14 @@ members = [
     "rust/local",
     "rust/logger",
     "rust/math",
-    "rust/native-catalog",
+    "rust/catalog",
+    "rust/ddl",
+    "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
     "rust/parser",
     "rust/path-utils",
+    "rust/query",
     "rust/rewrite",
     "rust/scalar",
     "rust/server",
@@ -33,9 +38,7 @@ members = [
     "rust/storage",
     "rust/storage-row",
     "rust/transaction",
-    "rust/types",
     "rust/uuid-generator",
-    "rust/values",
     "rust/variables",
     "rust/vector-kernels",
     "rust/wal",
@@ -45,10 +48,13 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
 thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 binding = { path = "rust/binding" }
-catalog-metadata = { path = "rust/catalog-metadata" }
+catalog-types = { path = "rust/catalog-types" }
+values = { path = "rust/values" }
+types = { path = "rust/types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
 codegen = { path = "rust/codegen" }
@@ -61,9 +67,12 @@ fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 logger = { path = "rust/logger" }
-native-catalog = { path = "rust/native-catalog" }
 optimizer = { path = "rust/optimizer" }
+catalog = { path = "rust/catalog" }
+ddl = { path = "rust/ddl" }
+row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
+query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
@@ -71,8 +80,6 @@ sql-error = { path = "rust/sql-error" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
 transaction = { path = "rust/transaction" }
-types = { path = "rust/types" }
-values = { path = "rust/values" }
 variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }
 

@@ -14,10 +14,10 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use native_catalog::{Catalog, TableName};
-use values::ScalarValue;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
-use types::{LogicalType};
+
+use values::ScalarValue;
+use ::types::postgres::Builtin;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -25,21 +25,18 @@ use crate::rows::Access;
 const MAX_PLANS: usize = 16;
 
 struct Entry {
-    database: Vec<u8>,
     prefix: Vec<u8>,
     suffix: Vec<u8>,
     settings: CompileSettings,
-    tablet: engine::TabletId,
-    revision: u64,
+    table_name: String,
     max_key: u64,
     plan: Arc<ReadPlan>,
 }
 
 impl Entry {
-    fn matches(&self, database: &[u8], point: PointRead<'_>, settings: CompileSettings) -> bool {
+    fn matches(&self, point: PointRead<'_>, settings: CompileSettings) -> bool {
         let (prefix, suffix) = point.shape();
-        self.database == database
-            && self.prefix == prefix
+        self.prefix == prefix
             && self.suffix == suffix
             && self.settings == settings
     }
@@ -51,13 +48,12 @@ pub(super) struct PointReads(VecDeque<Entry>);
 impl PointReads {
     pub(super) fn contains(
         &self,
-        database: &[u8],
         point: PointRead<'_>,
         settings: CompileSettings,
     ) -> bool {
         self.0
             .iter()
-            .any(|entry| entry.matches(database, point, settings))
+            .any(|entry| entry.matches(point, settings))
     }
 
     pub(super) fn compile(
@@ -70,22 +66,18 @@ impl PointReads {
         if let Some(index) = self
             .0
             .iter()
-            .position(|entry| entry.matches(access.database, point, settings))
+            .position(|entry| entry.matches(point, settings))
         {
             let entry = &self.0[index];
-            let current = Catalog::new(access.instance.engine())
-                .find_table(
-                    &access.snapshot,
-                    TableName {
-                        database: std::str::from_utf8(access.database)
-                            .map_err(|_| sql_error::syntax())?,
-                        table: std::str::from_utf8(point.table()).map_err(|_| sql_error::syntax())?,
-                    },
-                )?;
-            if current.is_some_and(|table| {
-                table.tablet == entry.tablet && table.revision.get() == entry.revision
+            let current = access.lookup(
+                catalog::TableName { schema: "", table: &entry.table_name },
+                engine::ObjectLockMode::AccessShare,
+            )?;
+            if let Some(table) = current.filter(|table| {
+                entry.plan.primary_point_table() == Some(&table.version())
             }) {
                 if point.value() as u64 <= entry.max_key {
+                    access.bind(table);
                     return Ok(ReadExecution::Point(
                         Arc::clone(&entry.plan),
                         ScalarValue::bigint(point.value()),
@@ -124,32 +116,28 @@ fn compile_template(
     else {
         return None;
     };
-    let plan = compile_read(access, query, true).ok()?;
-    let table = plan.primary_point_table()?;
-    let Some(width) = plan
-        .parameter_types(1)
-        .into_iter()
-        .next()
-        .flatten()
-        .as_ref()
-        .and_then(LogicalType::integer_id)
-        .filter(|id| id.is_signed_integer())
-    else {
+    let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&[])).ok()?;
+    // The relation version covers a direct column read. A computed value
+    // such as current_schema also depends on namespaces with no such table.
+    if !matches!(plan.columns(), [column] if !column.computed) {
         return None;
-    };
-    let max_key = (width.integer_bounds()?.1 as u64).min(table.max_primary_key()?);
+    }
+    let table = access.resolve(plan.primary_point_table()?).ok()?;
+    let max_key = match plan.parameter_types(1).first().copied().flatten()?.builtin()? {
+        Builtin::Int2 => i16::MAX as u64,
+        Builtin::Int4 => i32::MAX as u64,
+        Builtin::Int8 => i64::MAX as u64,
+        _ => return None,
+    }.min(table.codec().max_primary_key()?);
     if point.value() as u64 > max_key {
         return None;
     }
-    let (tablet, revision) = table.identity();
     let (prefix, suffix) = point.shape();
     Some(Entry {
-        database: access.database.to_vec(),
         prefix: prefix.to_vec(),
         suffix: suffix.to_vec(),
         settings,
-        tablet,
-        revision,
+        table_name: table.name.clone(),
         max_key,
         plan: Arc::new(plan),
     })
@@ -175,7 +163,7 @@ fn compile_literal(
         };
         query
     };
-    let plan = compile_read(access, query, false)?;
+    let plan = compile_read(access, query, crate::catalog::Parameters::Simple)?;
     Ok(ReadExecution::Ordinary(plan, Vec::new()))
 }
 
@@ -207,32 +195,36 @@ mod tests {
 
     #[test]
     fn point_plan_reuses_parameters_and_follows_table_replacement() {
-        use super::super::ddl::Ddl;
+        use super::super::tests::run_ddl;
 
-        fn columns(sql: &[u8]) -> catalog_metadata::native_table::VersionedColumns {
+        fn columns(sql: &[u8]) -> catalog_types::native_table::VersionedColumns {
             let parsed = super::super::parse(sql, Default::default()).unwrap();
-            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) = parsed.classify() else {
+            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) =
+                parsed.classify()
+            else {
                 panic!("expected CREATE TABLE");
             };
-            let Ok(elements) = table.bind_elements_for_storage(true) else {
+            let Ok(elements) = table.bind_elements() else {
                 panic!("invalid table definition");
             };
-            catalog_metadata::native_table::VersionedColumns::initial(elements.columns)
+            catalog_types::native_table::VersionedColumns::initial(elements.columns)
         }
 
         let directory = tempfile::tempdir().unwrap();
-        let instance = crate::session::tests::Instance::open(directory.path()).unwrap().main;
-        let tablet = Ddl::new(instance.engine())
-            .create_table(
+        let instance = crate::session::tests::Instance::open(directory.path())
+            .unwrap()
+            .main;
+        run_ddl(instance.engine(), |ddl| ddl.create_table(
                 "items",
                 &columns(b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))"),
-            )
+            ))
             .unwrap();
         let access = || Access {
+            bindings: Default::default(),
+            reads: None,
+            owner: None,
             instance: &instance,
             snapshot: instance.engine().snapshot(None).unwrap(),
-            database: b"test",
-            dependencies: None,
         };
         let settings = CompileSettings::default();
         let mut cache = PointReads::default();
@@ -246,38 +238,47 @@ mod tests {
                 )
                 .unwrap()
         };
-        let ReadExecution::Point(first, value) =
+        let ReadExecution::Point(first, parameter) =
             compile(b"SELECT c FROM items WHERE id=1")
         else {
             panic!("expected a compiled primary point plan")
         };
-        assert_eq!(value.as_i64(),Ok(Some(1)));
-        let ReadExecution::Point(second, value) =
+        assert_eq!(parameter, ScalarValue::bigint(1));
+        let ReadExecution::Point(second, parameter) =
             compile(b"SELECT c FROM items WHERE id=42")
         else {
             panic!("expected reuse with the current literal")
         };
-        assert_eq!(value.as_i64(),Ok(Some(42)));
+        assert_eq!(parameter, ScalarValue::bigint(42));
         assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(first.primary_point_table().unwrap().identity().0, tablet);
+        let current = || {
+            let view = access();
+            let table = view.lookup("items".into(), engine::ObjectLockMode::AccessShare)
+                .unwrap().unwrap();
+            (table.version(), table.leaf().base.tablet)
+        };
+        let (original, tablet) = current();
+        assert_eq!(*first.primary_point_table().unwrap(), original);
 
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
 
-        Ddl::new(instance.engine()).drop_table("items").unwrap();
-        let replacement = Ddl::new(instance.engine())
-            .create_table("items", &columns(b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)"))
+        run_ddl(instance.engine(), |ddl| ddl.drop_table("items")).unwrap();
+        run_ddl(instance.engine(), |ddl| ddl.create_table(
+                "items",
+                &columns(b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)"),
+            ))
             .unwrap();
-        let ReadExecution::Point(third, value) =
+        let ReadExecution::Point(third, parameter) =
             compile(b"SELECT c FROM items WHERE id=2")
         else {
             panic!("expected a new plan for the replacement table")
         };
-        assert_eq!(value.as_i64(),Ok(Some(2)));
+        assert_eq!(parameter, ScalarValue::bigint(2));
         assert!(!Arc::ptr_eq(&first, &third));
-        assert_eq!(
-            third.primary_point_table().unwrap().identity().0,
-            replacement
-        );
+        let (replacement, new_tablet) = current();
+        assert_eq!(*third.primary_point_table().unwrap(), replacement);
+        assert_ne!(original, replacement);
+        assert_ne!(tablet, new_tablet);
     }
 }

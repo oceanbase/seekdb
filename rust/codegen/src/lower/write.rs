@@ -16,7 +16,7 @@ use executor::plan::{
     write::{Assignment, WriteOperation, WriteRows},
     PrimaryKeySelection,
 };
-use binding::bound::{AssignmentValue, BoundWrite};
+use query::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, ScalarValue};
 use std::sync::Arc;
 use types::LogicalType;
@@ -24,6 +24,7 @@ use types::LogicalType;
 use super::{Lowering, LoweringError};
 
 pub struct WriteColumn {
+    pub primary: bool,
     pub id: u64,
     pub logical_type: LogicalType,
     pub default: ColumnDefault,
@@ -36,7 +37,7 @@ pub enum ColumnDefault {
 }
 
 pub struct LoweredWrite {
-    pub parameter_types: std::collections::BTreeMap<usize, types::LogicalType>,
+    pub parameter_types: std::collections::BTreeMap<usize, ::types::postgres::TypeRef>,
     pub operation: WriteOperation,
 }
 
@@ -92,7 +93,7 @@ pub fn generate_write(
 
 fn select_rows(
     lowering: &mut Lowering<'_>,
-    filter: &[binding::bound::BoundPredicate],
+    filter: &[query::Predicate],
     selection: PrimaryKeySelection,
 ) -> Result<WriteRows, LoweringError> {
     let condition = filter
@@ -108,11 +109,11 @@ fn select_rows(
 fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
-    assignment: binding::bound::Assignment,
+    assignment: query::Assignment,
 ) -> Result<Assignment, LoweringError> {
     let slot = columns
         .iter()
-        .position(|column| binding::bound::CatalogColumnId(column.id) == assignment.column)
+        .position(|column| query::CatalogColumnId(column.id) == assignment.column)
         .ok_or(LoweringError::Unsupported)?;
     let column = &columns[slot];
     let value = match assignment.value {

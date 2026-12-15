@@ -1,0 +1,11 @@
+-- Extend the eight local DDL catalogs to the full bootstrap inventory.
+--source include/catalog_state.inc
+--let $procedures = query_digest("SELECT * FROM pg_proc")
+--let $operators = query_digest("SELECT * FROM pg_operator")
+--let $casts = query_digest("SELECT * FROM pg_cast")
+--let $databases = query_digest("SELECT * FROM pg_database")
+--let $roles = query_digest("SELECT * FROM pg_authid")
+--let $members = query_digest("SELECT * FROM pg_auth_members")
+--let $owners = query_digest("SELECT * FROM pg_shdepend")
+--let $shared_state = $databases$roles$members$owners
+--let $all_catalog_state = $catalog_state$procedures$operators$casts$shared_state

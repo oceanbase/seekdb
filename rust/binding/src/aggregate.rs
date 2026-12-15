@@ -18,11 +18,11 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use catalog_metadata::ColumnWidth;
+use catalog_types::ColumnWidth;
 use ::types::{LogicalType, LogicalTypeId};
-use crate::{BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext};
+use crate::{SortKey, ColumnScope, Expr, Namespace, BindingContext};
 
-pub use crate::bound::AggregateFunction;
+pub use query::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
@@ -44,7 +44,7 @@ impl BindAggregate for AggregateFunction {
     }
 }
 
-pub use crate::bound::Aggregate;
+pub use query::Aggregate;
 
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
@@ -122,7 +122,7 @@ impl<'sql> AggregateInput<'sql> {
         context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog,
-    ) -> error::Result<Option<BoundExpr>> {
+    ) -> error::Result<Option<Expr>> {
         if !scope.query_aggregates {
             return Ok(None);
         }
@@ -138,7 +138,7 @@ impl<'sql> AggregateInput<'sql> {
             let Some(value) = operand.bind(&inputs, context, argument_scope, parameters)? else {
                 return Ok(None);
             };
-            if matches!(value, BoundExpr::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
+            if matches!(value, Expr::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
                 return Ok(None);
             }
             if value.has_window(scope) {
@@ -154,7 +154,7 @@ impl<'sql> AggregateInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let Some(expression) = bind_operand(&key.value)? else { return Ok(None) };
-            order.push(BoundOrder { expression, descending: key.descending, nulls_first: key.nulls_first });
+            order.push(SortKey { expression, descending: key.descending, nulls_first: key.nulls_first });
         }
         if !matches!(
             location,
@@ -168,7 +168,7 @@ impl<'sql> AggregateInput<'sql> {
         }
         let result = result_type(self.function, arguments.first(), context);
         let (return_type, width) = result.unzip();
-        Ok(Some(BoundExpr::Aggregate(Box::new(Aggregate {
+        Ok(Some(Expr::Aggregate(Box::new(Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
@@ -182,7 +182,7 @@ impl<'sql> AggregateInput<'sql> {
 
 pub(crate) fn result_type(
     function: AggregateFunction,
-    argument: Option<&BoundExpr>,
+    argument: Option<&Expr>,
     context: BindingContext<'_>,
 ) -> Option<(LogicalType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};

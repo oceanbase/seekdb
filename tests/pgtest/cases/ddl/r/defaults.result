@@ -1,0 +1,18 @@
+id	points
+1	3
+2	7
+3	9
+id	points
+1	3
+2	7
+4	7
+id
+2
+4
+attname
+points
+id	points
+1	3
+2	7
+4	7
+5	NULL

@@ -819,6 +819,14 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 }
 
 impl Node {
+    pub fn function_call(&self) -> Option<(&[Node], &str, &[Node])> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::Function || call.children.len() != 2 {
+            return None;
+        }
+        Some((call_qualifiers(call), call_name(call), call_arguments(call)))
+    }
+
     /// An unquoted, unqualified function call without modifiers.
     pub fn unqualified_call(&self) -> Option<(&str, &[Node])> {
         let call = self.unparenthesized();
@@ -840,6 +848,39 @@ impl Node {
             return None;
         }
         arguments.try_into().ok()
+    }
+
+    pub fn qualified_operator(&self) -> Option<(&str, &str, &[Node])> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::QualifiedOperator {
+            return None;
+        }
+        let (schema, args) = node.children.split_first()?;
+        Some((schema.text.as_str(), node.text.as_str(), args))
+    }
+
+    pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
+            return None;
+        }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType || matches!(target.text.as_str(),
+            "signed" | "unsigned" | "binary" | "datetime" | "date" | "time" | "year" | "json")
+        {
+            return None;
+        }
+        let name = match target.text.as_str() {
+            "decimal" => "numeric",
+            "double" => "float8",
+            "float" => "float4",
+            name => name,
+        };
+        let (schema, modifiers) = match target.children.as_slice() {
+            [ns, rest @ ..] if ns.kind == Kind::Ident => (Some(ns.text.as_str()), rest),
+            rest => (None, rest),
+        };
+        Some((cast_argument(node), schema, name, modifiers))
     }
 
     pub fn cast_parts(&self) -> Option<(&Node, TypeSyntax<'_>)> {
@@ -907,6 +948,21 @@ pub(crate) fn type_unsigned(target: &Node) -> bool {
 pub(crate) fn type_zerofill(target: &Node) -> bool {
     target.kind == Kind::DataType && target.text.as_str() != "geometry" && target.value & 2 != 0
 }
+pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
+    if let Some(reference) = child(target, Kind::TypeReference) {
+        return Some((reference.children.first().map(|s| s.text.as_str()), reference.text.as_str()));
+    }
+    // SQL type aliases denote system types even if a namesake row type
+    // exists in a schema ahead of pg_catalog.
+    let canonical = match target.text.as_str() {
+        "smallint" => "int2", "int" => "int4", "bigint" => "int8",
+        "bool" | "boolean" => "bool", "char" => "bpchar",
+        "varchar" => "varchar", "text" => "text",
+        _ => return None,
+    };
+    Some((Some("pg_catalog"), canonical))
+}
+
 pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
     let name = match target.kind {
         Kind::EnumType => TypeName::Enum,
@@ -919,6 +975,7 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             _ => unreachable!(),
         },
         _ => match target.text.as_str() {
+            "named" => TypeName::Named,
             "tinyint" => TypeName::TinyInteger,
             "smallint" => TypeName::SmallInteger,
             "mediumint" => TypeName::MediumInteger,

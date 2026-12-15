@@ -36,6 +36,10 @@ struct TestCatalog;
 fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
     struct FailingCatalog;
     impl CatalogSnapshot for FailingCatalog {
+        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+            Ok(op)
+        }
+
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|_| Err(std::io::Error::other("catalog read failed").into())).collect()
         }
@@ -71,7 +75,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
-        let BoundExpr::Round {
+        let Expr::Round {
             return_type: Some(column_type),
             precision,
             ..
@@ -88,9 +92,9 @@ fn round_binds_scientific_literals_and_floating_division() {
 fn bound_table_retains_selected_leaf_ids_and_name_order() {
     let sql = b"SELECT id FROM tab PARTITION (PARENT,leaf,PARENT)";
     let parsed = parse_query(sql);
-    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
+    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let BoundRelation::Table(table) = &bound.relations[0] else {
+    let RangeTableEntry::Table(table) = &bound.relations[0] else {
         panic!("expected a base table");
     };
     let selection = table.partitions.as_deref().unwrap();
@@ -103,6 +107,10 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
     struct Heap;
     impl CatalogSnapshot for Heap {
+        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+            Ok(op)
+        }
+
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names
                 .iter()
@@ -155,20 +163,20 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
 fn snapshot_binding_keeps_each_explicit_source_expression() {
     let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT (@inner_scn + 1)) AS OF SNAPSHOT @outer_scn v";
     let parsed = parse_query(sql);
-    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
+    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let BoundRelation::Derived { snapshot, query, .. } = &query.relations[0] else {
+    let RangeTableEntry::Derived { snapshot, query, .. } = &query.relations[0] else {
         panic!("expected a derived source");
     };
-    assert!(matches!(snapshot.as_deref(), Some(BoundExpr::UserVariable(name)) if name == b"outer_scn"));
-    let BoundRelation::Table(table) = &query.relations[0] else {
+    assert!(matches!(snapshot.as_deref(), Some(Expr::UserVariable(name)) if name == b"outer_scn"));
+    let RangeTableEntry::Table(table) = &query.relations[0] else {
         panic!("expected an inner table");
     };
-    let Some(BoundExpr::Arithmetic(expression)) = table.snapshot.as_deref() else {
+    let Some(Expr::Arithmetic(expression)) = table.snapshot.as_deref() else {
         panic!("expected the inner arithmetic expression");
     };
-    assert!(matches!(&expression.left, BoundExpr::UserVariable(name) if name == b"inner_scn"));
-    assert!(matches!(expression.right, BoundExpr::SignedInteger { value: 1, .. }));
+    assert!(matches!(&expression.left, Expr::UserVariable(name) if name == b"inner_scn"));
+    assert!(matches!(expression.right, Expr::SignedInteger { value: 1, .. }));
 }
 
 #[test]
@@ -198,25 +206,25 @@ fn access_path_hints_preserve_qualified_names_prefix_and_order() {
     use options::QueryHint::{AccessPath, Timeout};
     let sql = b"SELECT /*+ QB_NAME(q) INDEX_DESC(@q db.s@inner n_idx -2) QUERY_TIMEOUT(400000) NO_USE_DAS(@abcdefghijklmnopqrstuvwxyz s) */ id FROM tab s";
     let parsed = parse_query(sql);
-    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
+    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let [AccessPath(index), Timeout(400000), AccessPath(das)] = query.hints.items.as_slice() else {
         panic!("expected the hints in source order");
     };
-    assert!(index.kind == crate::bound::AccessPathKind::IndexDesc);
+    assert!(index.kind == query::AccessPathKind::IndexDesc);
     assert_eq!(index.query_block, Some(b"Q".as_slice()));
     assert_eq!(index.table_query_block, Some(b"INNER".as_slice()));
-    assert_eq!(index.database, Some(b"db".as_slice()));
+    assert_eq!(index.schema, Some(b"db".as_slice()));
     assert_eq!(index.table, b"s");
     assert_eq!(index.index, Some((b"n_idx".as_slice(), -2)));
-    assert!(das.kind == crate::bound::AccessPathKind::NoUseDas);
+    assert!(das.kind == query::AccessPathKind::NoUseDas);
     assert_eq!(das.query_block, None);
     assert_eq!(das.index, None);
 }
 
 #[test]
 fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
-    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
+    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
     for (sql, exclude, names) in [
         (b"SELECT id FROM tab FORCE INDEX(first_key) IGNORE INDEX(second_key)".as_slice(), false,
             [b"first_key".as_slice()].as_slice()),
@@ -226,7 +234,7 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
     ] {
         let parsed = parse_query(sql);
         let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-        let BoundRelation::Table(table) = &query.relations[0] else {
+        let RangeTableEntry::Table(table) = &query.relations[0] else {
             panic!("expected a named table");
         };
         let hints = table.index_hints.as_ref().unwrap();
@@ -254,15 +262,16 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     ];
     columns.extend([varchar, binary]);
     for logical_type in columns {
-        let mut column = BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(0),
+        let mut column = ColumnRef::Column(Var {
+            logical_type: None,
+            relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
             column_type: ::types::ColumnDesc::new(logical_type.clone(), false),
-            width: catalog_metadata::ColumnWidth::Default,
+            width: catalog_types::ColumnWidth::Default,
             generated: false,
         });
         column.extend_null();
-        let expression = BoundExpr::Column(column);
+        let expression = Expr::Column(column);
         assert_eq!(
             expression.collation_coercibility(),
             CollationCoercibility::Implicit
@@ -277,7 +286,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     use ::types::LogicalType;
     use charset::TextCollation;
     let bind = |parameter_type| {
-        BoundExpr::Parameter(BoundParameter::Value {
+        Expr::Parameter(BoundParameter::Value {
             index: 0,
             parameter_type,
         })
@@ -301,8 +310,8 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         let other = bind(domain(labels(b"ok", "大".as_bytes())))
             .return_type()
             .clone();
-        assert!(!bound::same_comparison_type(&first, &other));
-        assert!(bound::same_comparison_type(&first, &first.clone()));
+        assert!(!query::same_comparison_type(&first, &other));
+        assert!(query::same_comparison_type(&first, &first.clone()));
         let strings = types::label_string(&first).unwrap();
         assert_eq!(strings.id(), LogicalTypeId::Varchar);
         assert_eq!(
@@ -321,7 +330,8 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     let null = bind(LogicalType::NULL);
     assert_eq!(null.return_type(), &LogicalType::NULL);
     assert!(null.nullable());
-    let unbound = BoundExpr::Parameter(BoundParameter::Prepare {
+    let unbound = Expr::Parameter(BoundParameter::Prepare {
+        logical_type: None,
         index: 0,
         expected: None,
     });
@@ -406,17 +416,17 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(bound.try_return_type().is_none());
     assert!(matches!(
         bound,
-        BoundExpr::Cast {
+        Expr::Cast {
             output:CastOutput::Deferred {syntax:CastSyntax::Decimal {precision:10,scale:0,zero_precision:true}, ..},
             value,
             ..
         }
-            if matches!(value.as_ref(), BoundExpr::UserVariable(name) if name == b"field")
+            if matches!(value.as_ref(), Expr::UserVariable(name) if name == b"field")
     ));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, context, &TestCatalog).unwrap(),
-        Some(BoundExpr::Cast {
+        Some(Expr::Cast {
             output: CastOutput::Deferred {
                 syntax: CastSyntax::String { length: 1, .. },
                 collation: Some(charset::TextCollation::C)
@@ -432,19 +442,19 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field+2)*3",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(BoundExpr::Arithmetic(product)) =
+    let Some(Expr::Arithmetic(product)) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected file variable arithmetic");
     };
     assert!(matches!(product.operator, ArithmeticOperator::Multiply));
     assert!(product.return_type.is_none());
-    let BoundExpr::Arithmetic(sum) = product.left else {
+    let Expr::Arithmetic(sum) = product.left else {
         panic!("expected nested sum");
     };
-    assert!(matches!(sum.left, BoundExpr::UserVariable(name) if name == b"field"));
-    assert!(matches!(sum.right, BoundExpr::SignedInteger { value: 2, .. }));
-    assert!(matches!(product.right, BoundExpr::SignedInteger { value: 3, .. }));
+    assert!(matches!(sum.left, Expr::UserVariable(name) if name == b"field"));
+    assert!(matches!(sum.right, Expr::SignedInteger { value: 2, .. }));
+    assert!(matches!(product.right, Expr::SignedInteger { value: 3, .. }));
 }
 
 #[test]
@@ -545,14 +555,14 @@ fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
     let mut values = statement.root().load_data_assignments().unwrap().map(|(_, node)| {
         bind_load_set_value(node, BindingContext::default(), &TestCatalog).unwrap().unwrap()
     });
-    assert!(matches!(values.next(), Some(BoundExpr::UserVariable(name)) if name == b"field"));
-    let Some(BoundExpr::Negate(outer)) = values.next() else { panic!("expected double negation") };
-    assert!(matches!(*outer, BoundExpr::Negate(inner)
-        if matches!(inner.as_ref(), BoundExpr::UserVariable(name) if name == b"field")));
-    assert!(matches!(values.next(), Some(BoundExpr::SignedInteger { value: i64::MIN, length: 20, .. })));
-    assert!(matches!(values.next(), Some(BoundExpr::Negate(inner))
-        if matches!(*inner, BoundExpr::UnsignedInteger { value, .. } if value == 1 << 63)));
-    assert!(matches!(values.next(), Some(BoundExpr::Literal(literal))
+    assert!(matches!(values.next(), Some(Expr::UserVariable(name)) if name == b"field"));
+    let Some(Expr::Negate(outer)) = values.next() else { panic!("expected double negation") };
+    assert!(matches!(*outer, Expr::Negate(inner)
+        if matches!(inner.as_ref(), Expr::UserVariable(name) if name == b"field")));
+    assert!(matches!(values.next(), Some(Expr::SignedInteger { value: i64::MIN, length: 20, .. })));
+    assert!(matches!(values.next(), Some(Expr::Negate(inner))
+        if matches!(*inner, Expr::UnsignedInteger { value, .. } if value == 1 << 63)));
+    assert!(matches!(values.next(), Some(Expr::Literal(literal))
         if literal.form == LiteralForm::Double && literal.bytes.as_ref() == b"1.5e2"));
 }
 
@@ -566,7 +576,7 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
         .unwrap()
         .next()
         .unwrap();
-    let Some(BoundExpr::Bitwise {
+    let Some(Expr::Bitwise {
         operator: BitwiseOperator::ShiftRight,
         operands,
         return_type: None,
@@ -575,16 +585,16 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
     else {
         panic!("expected a deferred shift");
     };
-    let [BoundExpr::Bitwise {
+    let [Expr::Bitwise {
         operator: BitwiseOperator::Not,
         operands: negated,
         return_type: None,
         ..
-    }, BoundExpr::SignedInteger { value: 1, .. }] = operands.as_ref()
+    }, Expr::SignedInteger { value: 1, .. }] = operands.as_ref()
     else {
         panic!("expected complement and shift count");
     };
-    assert!(matches!(negated.as_ref(), [BoundExpr::UserVariable(name)] if name == b"field"));
+    assert!(matches!(negated.as_ref(), [Expr::UserVariable(name)] if name == b"field"));
 }
 
 #[test]
@@ -593,25 +603,25 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CASE WHEN @field IS NULL THEN 3 WHEN @field <=> '10' THEN @field+1 END",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(BoundExpr::Case(case)) =
+    let Some(Expr::Case(case)) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a searched CASE");
     };
     assert!(case.operand.is_none() && case.return_type.is_none());
-    assert!(matches!(case.otherwise, BoundExpr::Null));
+    assert!(matches!(case.otherwise, Expr::Null));
     let [
-        [BoundExpr::Predicate(null_test), BoundExpr::SignedInteger { value: 3, .. }],
-        [BoundExpr::Predicate(compare), BoundExpr::Arithmetic(_)],
+        [Expr::Predicate(null_test), Expr::SignedInteger { value: 3, .. }],
+        [Expr::Predicate(compare), Expr::Arithmetic(_)],
     ] = case.arms.as_slice()
     else {
         panic!("expected the two source arms in order");
     };
-    assert!(matches!(null_test.as_ref(), BoundPredicate::NullTest {
-        operand: BoundExpr::UserVariable(name), negated: false,
+    assert!(matches!(null_test.as_ref(), Predicate::NullTest {
+        operand: Expr::UserVariable(name), negated: false,
     } if name == b"field"));
-    assert!(matches!(compare.as_ref(), BoundPredicate::Compare {
-        operator: Comparison::NullSafeEqual, left: BoundExpr::UserVariable(name), ..
+    assert!(matches!(compare.as_ref(), Predicate::Compare {
+        operator: Comparison::NullSafeEq, left: Expr::UserVariable(name), ..
     } if name == b"field"));
 }
 
@@ -621,21 +631,21 @@ fn load_set_logical_operands_preserve_order_and_negation() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field AND TRUE) AND NOT @session",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(BoundExpr::Predicate(predicate)) =
+    let Some(Expr::Predicate(predicate)) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a logical expression");
     };
-    let BoundPredicate::Logical { operator: LogicalOperator::And, operands } = predicate.as_ref() else {
+    let Predicate::Logical { operator: LogicalOperator::And, operands } = predicate.as_ref() else {
         panic!("expected conjunction");
     };
-    let [BoundExpr::UserVariable(name), BoundExpr::Boolean(true), BoundExpr::Predicate(negated)] =
+    let [Expr::UserVariable(name), Expr::Boolean(true), Expr::Predicate(negated)] =
         operands.as_slice()
     else {
         panic!("expected three operands in source order");
     };
     assert_eq!(name, b"field");
-    assert!(matches!(negated.as_ref(), BoundPredicate::Not(BoundExpr::UserVariable(name)) if name == b"session"));
+    assert!(matches!(negated.as_ref(), Predicate::Not(Expr::UserVariable(name)) if name == b"session"));
 }
 
 #[test]
@@ -645,27 +655,27 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
     );
     let mut assignments = statement.root().load_data_assignments().unwrap();
     let (_, value) = assignments.next().unwrap();
-    let Some(BoundExpr::Predicate(predicate)) =
+    let Some(Expr::Predicate(predicate)) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a membership expression");
     };
-    let BoundPredicate::Membership {
-        subject: BoundExpr::UserVariable(name), values, negated: false, ..
+    let Predicate::Membership {
+        subject: Expr::UserVariable(name), values, negated: false, ..
     } = predicate.as_ref() else {
         panic!("expected a file variable and a list");
     };
     assert_eq!(name, b"field");
     assert!(matches!(values.as_slice(), [
-        BoundExpr::SignedInteger { value: 10, .. }, BoundExpr::Null,
+        Expr::SignedInteger { value: 10, .. }, Expr::Null,
     ]));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap(),
-        Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Compare {
-            operator: Comparison::NotEqual,
-            left: BoundExpr::UserVariable(name),
-            right: BoundExpr::SignedInteger { value: 2, .. },
+        Some(Expr::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Compare {
+            operator: Comparison::Ne,
+            left: Expr::UserVariable(name),
+            right: Expr::SignedInteger { value: 2, .. },
             ..
         } if name == b"field")
     ));
@@ -679,10 +689,10 @@ fn load_set_between_keeps_the_three_operand_order() {
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap(),
-        Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Between {
-            subject: BoundExpr::UserVariable(field),
-            lower: BoundExpr::SignedInteger { value: 10, .. },
-            upper: BoundExpr::UserVariable(limit),
+        Some(Expr::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Between {
+            subject: Expr::UserVariable(field),
+            lower: Expr::SignedInteger { value: 10, .. },
+            upper: Expr::UserVariable(limit),
             negated: true,
             ..
         } if field == b"field" && limit == b"limit")
@@ -707,8 +717,8 @@ fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
             name.to_ascii_lowercase()
         }
 
-        fn qualifier_matches(&self, qualifier: &[u8], database: &[u8]) -> bool {
-            qualifier.eq_ignore_ascii_case(database)
+        fn qualifier_matches(&self, qualifier: &[u8], schema: &[u8]) -> bool {
+            qualifier.eq_ignore_ascii_case(schema)
         }
     }
     let columns = [
@@ -793,13 +803,13 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let sql = b"SELECT '?' AS spelling LIMIT ?";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    assert!(matches!(bound.projection[0].expression, BoundExpr::Literal(_)));
-    assert!(matches!(bound.limit.unwrap().count.expression, BoundExpr::Parameter(_)));
+    assert!(matches!(bound.projection[0].expression, Expr::Literal(_)));
+    assert!(matches!(bound.limit.unwrap().count.expression, Expr::Parameter(_)));
 
     let sql = b"SELECT ?";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
-    assert!(matches!(bound.projection[0].expression, BoundExpr::Parameter(_)));
+    assert!(matches!(bound.projection[0].expression, Expr::Parameter(_)));
 }
 
 #[test]
@@ -807,16 +817,20 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 
     impl CatalogSnapshot for ViewCatalog {
+        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+            Ok(op)
+        }
+
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
-                let (id, definition): (_, &[u8]) = match (name.database, name.name) {
+                let (id, definition): (_, &[u8]) = match (name.schema, name.name) {
                     (b"db", b"v") => (915, b"SELECT id FROM tab"),
                     (b"db", b"v_cycle") => (916, b"SELECT id FROM v_cycle"),
                     (b"db", b"v_hybrid") => (917, b"select /*+ OPT_PARAM('HIDDEN_COLUMN_VISIBLE' 'true') */`h`.`id` AS `id` from (select `db`.`tab`.`id` AS `id`,1 AS `_score` from `db`.`tab` limit 10) `h`"),
                     _ => return Ok(RelationLookup::Missing),
                 };
                 Ok(RelationLookup::View(crate::catalog::View {
-                    id, version: 1, definition: definition.to_vec(),
+                    id: Oid(id), version: NonZeroU64::MIN, definition: definition.to_vec(),
                 }))
             }).collect()
         }
@@ -852,27 +866,24 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).ok().flatten().expect("stored views bind");
     let [
-        BoundRelation::View { table: left, query: left_definition },
-        BoundRelation::View { table: right, query: right_definition },
+        RangeTableEntry::View { table: left, query: left_definition },
+        RangeTableEntry::View { table: right, query: right_definition },
     ] = bound.relations.as_slice() else {
         panic!("the query has two independent view references");
     };
-    assert_eq!((left.id, right.id), (915, 915));
+    assert_eq!((left.id, right.id), (Oid(915), Oid(915)));
     for definition in [left_definition, right_definition] {
-        assert!(
-            matches!(&definition.relations[..], [BoundRelation::Table(table)] if table.id == 910)
-        );
+        assert!(matches!(&definition.relations[..], [RangeTableEntry::Table(table)] if table.id == Oid(910)));
     }
     assert!(bound
         .projection
         .iter()
         .all(|output| output.expression.nullable()));
 
-    let creating_view = Some(TableName { database: b"db", name: b"v" });
+    let creating_view = Some(TableName { schema_explicit: true, schema: b"db", name: b"v" });
     assert!(matches!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
-            && diagnostic(&e).table.as_deref() == Some("v")));
-    let creating_view = Some(TableName { database: b"other", name: b"v" });
+        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED && diagnostic(&e).table.as_deref() == Some("v")));
+    let creating_view = Some(TableName { schema_explicit: true, schema: b"other", name: b"v" });
     assert!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog)
         .ok().flatten().is_some());
 
@@ -887,7 +898,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     assert!(bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().is_none());
     let context = BindingContext { allow_stored_rowid_hint: true, ..context };
     let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().expect("stored hint binds");
-    let [BoundRelation::View { query: definition, .. }] = &bound.relations[..] else {
+    let [RangeTableEntry::View { query: definition, .. }] = &bound.relations[..] else {
         panic!("expected a stored view");
     };
     assert!(definition.hints.enable_hidden_rowid);
@@ -932,7 +943,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
     let sql = b"INSERT INTO db.tab VALUES(),()";
     let parsed = parse_query(sql);
     let target = write_target(parsed.root()).unwrap();
-    let Some(bound::BoundWrite::Insert(rows)) =
+    let Some(query::BoundWrite::Insert(rows)) =
         target.bind(parsed.root(), sql, context(), &TestCatalog).unwrap()
     else {
         panic!("default rows should bind");
@@ -948,10 +959,10 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .expect("integer VALUES source binds");
-    let BoundRelation::Derived { query, .. } = &bound.relations[0] else {
+    let RangeTableEntry::Derived { query, .. } = &bound.relations[0] else {
         panic!("expected derived source")
     };
-    let BoundRelation::Values {
+    let RangeTableEntry::Values {
         column_types,
         cells,
         ..
@@ -974,7 +985,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
         cells
             .iter()
             .map(|cell| match cell {
-                BoundExpr::SignedInteger { value, .. } => *value,
+                Expr::SignedInteger { value, .. } => *value,
                 _ => panic!("expected integer"),
             })
             .collect::<Vec<_>>(),
@@ -1011,7 +1022,7 @@ fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() 
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap().expect("implicit function table binds after allocating its name");
     assert!(matches!(&query.relations[1],
-        BoundRelation::Generator { alias, generated_id: Some(3), .. } if alias.as_ref() == b"FUNC_TABLE3"));
+        RangeTableEntry::Generator { alias, generated_id: Some(3), .. } if alias.as_ref() == b"FUNC_TABLE3"));
     assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
     assert_eq!(sequence.get(), 3);
 }
@@ -1036,7 +1047,7 @@ fn generator_table_exposes_column_value_through_star_only() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("generator source binds");
-    assert!(matches!(query.relations[0], BoundRelation::Generator { .. }));
+    assert!(matches!(query.relations[0], RangeTableEntry::Generator { .. }));
     assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
     let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);
@@ -1046,7 +1057,7 @@ fn generator_table_exposes_column_value_through_star_only() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("qualified generated output can be sorted after star expansion");
-    assert!(matches!(query.relations[0], BoundRelation::Generator { name: b"GeNeRaToR", .. }));
+    assert!(matches!(query.relations[0], RangeTableEntry::Generator { name: b"GeNeRaToR", .. }));
     assert!(query.order[0].descending);
 }
 
@@ -1056,17 +1067,17 @@ fn generator_binds_numeric_literals_and_parameters_at_prepare() {
         let parsed = parse_query(sql);
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap().unwrap();
-        let BoundRelation::Generator { argument, .. } = &query.relations[0] else {
+        let RangeTableEntry::Generator { argument, .. } = &query.relations[0] else {
             panic!("expected a bound generator source");
         };
         argument.clone()
     };
     let decimal = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(2.50)) g");
-    assert!(matches!(decimal, BoundExpr::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
+    assert!(matches!(decimal, Expr::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
     let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
-    assert!(matches!(integer, BoundExpr::SignedInteger { value: -1, .. }));
+    assert!(matches!(integer, Expr::SignedInteger { value: -1, .. }));
     let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
-    assert!(matches!(parameter, BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })));
+    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })));
 }
 
 #[test]
@@ -1075,7 +1086,7 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
-    let BoundRelation::JsonTable(source) = &query.relations[0] else {
+    let RangeTableEntry::JsonTable(source) = &query.relations[0] else {
         panic!("expected a bound JSON table source");
     };
     assert_eq!(source.name, b"j");
@@ -1084,11 +1095,11 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
         query.projection[0].expression.return_type().id(),
         LogicalTypeId::I64
     ));
-    let BoundExpr::Arithmetic(expression) = &query.projection[1].expression else {
+    let Expr::Arithmetic(expression) = &query.projection[1].expression else {
         panic!("expected a bound expression over a JSON_TABLE column");
     };
     assert!(matches!(&expression.left,
-        BoundExpr::Column(BoundColumnRef::Column(column)) if column.identity == ColumnIdentity::Output(OutputOrdinal(1))));
+        Expr::Column(ColumnRef::Column(column)) if column.identity == ColumnIdentity::Output(OutputOrdinal(1))));
 }
 
 #[test]
@@ -1147,7 +1158,7 @@ fn values_columns_take_the_type_from_the_first_non_null_cell() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("nullable VALUES binds");
-    let BoundRelation::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
+    let RangeTableEntry::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
     let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.column_type.nullable)).collect();
     assert_eq!(outputs, [(2, true), (1, true)]);
 }
@@ -1197,7 +1208,7 @@ fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width(
         .ok()
         .flatten()
         .expect("substring column projections bind");
-    let BoundRelation::Derived { query: source, .. } = &query.relations[0] else {
+    let RangeTableEntry::Derived { query: source, .. } = &query.relations[0] else {
         panic!("derived source")
     };
     let input = source.projection[0].expression.return_type();
@@ -1274,7 +1285,11 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
 }
 
 impl CatalogSnapshot for TestCatalog {
-    fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
+    fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+        Ok(op)
+    }
+
+    fn read_partition_ids(&self, Oid(id): Oid, name: &[u8]) -> Option<Vec<u64>> {
         match (id, name) {
             (910, b"parent") => Some(vec![81, 82]),
             (910, b"leaf") => Some(vec![82]),
@@ -1290,7 +1305,7 @@ impl CatalogSnapshot for TestCatalog {
 impl ParameterFacts for TestCatalog {
     fn parameter(&self, index: usize) -> ParameterLookup {
         if index < 2 {
-            ParameterLookup::Prepare
+            ParameterLookup::Prepare(None)
         } else {
             ParameterLookup::Missing
         }
@@ -1302,7 +1317,7 @@ impl ParameterFacts for TestCatalog {
 }
 
 fn test_table(name: TableName<'_>) -> RelationLookup {
-    if name.database == b"db" && name.name == b"integer_types" {
+    if name.schema == b"db" && name.name == b"integer_types" {
         let types = [
             ("tiny", ::types::LogicalTypeId::I8, 4, false),
             ("medium_unsigned", ::types::LogicalTypeId::U24, 8, false),
@@ -1310,13 +1325,15 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             ("big_unsigned", ::types::LogicalTypeId::U64, 20, false),
         ];
         RelationLookup::Table(Table {
-            id: 911,
-            version: 13,
+            schema: Vec::new(),
+            id: Oid(911),
+            version: TEST_VERSION,
             has_triggers: false,
             columns: types
                 .into_iter()
                 .enumerate()
                 .map(|(i, (name, integer, precision, nullable))| Column {
+                    logical_type: Some(::types::postgres::Builtin::integer(integer).unwrap().type_ref()),
                     id: 16 + i as u64,
                     name: name.as_bytes().to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -1327,21 +1344,21 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                         ::types::LogicalType::integer(integer).unwrap(),
                         nullable,
                     ),
-                    width: catalog_metadata::ColumnWidth::declared(precision, precision.into()),
+                    width: catalog_types::ColumnWidth::declared(precision, precision.into()),
                 })
                 .collect(),
         })
-    } else if name.database == b"db" && name.name == b"indexed" {
-        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+    } else if name.schema == b"db" && name.name == b"indexed" {
+        let RelationLookup::Table(mut table) = test_table(TableName { schema_explicit: true, schema: b"db", name: b"tab" }) else { unreachable!() };
         let mut prefix = table.columns[1].clone();
         prefix.id = 21;
         prefix.name = b"__substr2_19".to_vec();
         prefix.visibility = ColumnVisibility::Hidden;
         table.columns.push(prefix);
         RelationLookup::Table(table)
-    } else if name.database == b"db" && name.name == b"dates" {
+    } else if name.schema == b"db" && name.name == b"dates" {
         let RelationLookup::Table(mut table) = test_table(TableName {
-            database: b"db",
+            schema_explicit: true, schema: b"db",
             name: b"tab",
         }) else {
             unreachable!()
@@ -1350,19 +1367,21 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             ::types::ColumnDesc::new(::types::LogicalType::datetime(0).unwrap(), true);
         table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
-    } else if name.database == b"db" && name.name == b"auto_id" {
-        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+    } else if name.schema == b"db" && name.name == b"auto_id" {
+        let RelationLookup::Table(mut table) = test_table(TableName { schema_explicit: true, schema: b"db", name: b"tab" }) else { unreachable!() };
         table.columns[0].auto_increment = true;
         table.columns[0].not_null_for_read = true;
         table.columns[0].column_type.nullable = false;
         RelationLookup::Table(table)
-    } else if name.database == b"db" && name.name == b"tab" {
+    } else if name.schema == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
-            id: 910,
-            version: 13,
+            schema: Vec::new(),
+            id: Oid(910),
+            version: TEST_VERSION,
             has_triggers: false,
             columns: vec![
                 Column {
+                    logical_type: Some(::types::postgres::Builtin::Int4.type_ref()),
                     id: 19,
                     name: b"Id".to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -1370,9 +1389,10 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     auto_increment: false,
                     generated: false,
                     column_type: ::types::ColumnDesc::new(::types::LogicalType::I32, true),
-                    width: catalog_metadata::ColumnWidth::declared(11, 4),
+                    width: catalog_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
+                    logical_type: Some(::types::postgres::Builtin::Int8.type_ref()),
                     id: 20,
                     name: b"secret".to_vec(),
                     visibility: ColumnVisibility::Invisible,
@@ -1380,7 +1400,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     auto_increment: false,
                     generated: true,
                     column_type: ::types::ColumnDesc::new(::types::LogicalType::I64, false),
-                    width: catalog_metadata::ColumnWidth::declared(20, 8),
+                    width: catalog_types::ColumnWidth::declared(20, 8),
                 },
             ],
         })
@@ -1394,9 +1414,9 @@ fn temporal_null_test_keeps_null_extended_rows() {
     let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
-    assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
-        if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
-    assert!(matches!(bound.filter.as_slice(), [BoundPredicate::NullTest { negated: false, .. }]));
+    assert!(matches!(&bound.projection[0].expression, Expr::Predicate(test)
+        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+    assert!(matches!(bound.filter.as_slice(), [Predicate::NullTest { negated: false, .. }]));
 }
 
 #[test]
@@ -1407,10 +1427,10 @@ fn auto_increment_null_tests_use_the_session_option_only_in_where() {
         for enabled in [false, true] {
             let context = BindingContext { sql_auto_is_null: enabled, ..BindingContext::default() };
             let bound = bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap().unwrap();
-            assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
-                if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
+            assert!(matches!(&bound.projection[0].expression, Expr::Predicate(test)
+                if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
             assert!(matches!(bound.filter.as_slice(),
-                [BoundPredicate::AutoIncrementNullTest { match_last_insert_id, .. }]
+                [Predicate::AutoIncrementNullTest { match_last_insert_id, .. }]
                 if *match_last_insert_id == enabled));
         }
     }
@@ -1497,18 +1517,18 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundExpr::Window(window) = &query.projection[0].expression else {
+    let Expr::Window(window) = &query.projection[0].expression else {
         panic!("expected bound window");
     };
     assert!(window.function == WindowFunction::Rank);
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
+        [Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
-        [BoundOrder {
-            expression: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
+        [SortKey {
+            expression: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
             descending: true,
             nulls_first: false,
         }]
@@ -1561,21 +1581,21 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundExpr::Window(window) = &query.projection[0].expression else {
+    let Expr::Window(window) = &query.projection[0].expression else {
         panic!("expected bound window");
     };
     assert!(matches!(
         query.named_window_columns.first(),
-        Some(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))
+        Some(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))
     ));
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
+        [Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
-        [BoundOrder {
-            expression: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
+        [SortKey {
+            expression: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
             ..
         }]
     ));
@@ -1604,22 +1624,22 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     )
     .unwrap()
     .unwrap();
-    let [BoundRelation::Table(relation)] = bound.relations.as_slice() else {
+    let [RangeTableEntry::Table(relation)] = bound.relations.as_slice() else {
         panic!("expected one table")
     };
-    assert_eq!((relation.id, relation.version), (910, 13));
-    assert!(relation.database_explicit);
+    assert_eq!((relation.id, relation.version), (Oid(910), TEST_VERSION));
+    assert!(relation.schema_explicit);
     let [column] = bound.projection.as_slice() else {
         panic!("expected one field")
     };
     assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(0),
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ref column_type,
-            width: catalog_metadata::ColumnWidth::Numeric { precision: 11, .. },
+            width: catalog_types::ColumnWidth::Numeric { precision: 11, .. },
             ..
         })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
@@ -1633,7 +1653,7 @@ fn alias_shadows_original_table_name() {
         parsed.root(),
         sql,
         BindingContext {
-            default_database: b"db",
+            default_schema: b"db",
             ..BindingContext::default()
         },
         &TestCatalog,
@@ -1661,27 +1681,27 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
             .relations
             .iter()
             .map(|relation| match relation {
-                BoundRelation::Table(table) => table.id,
+                RangeTableEntry::Table(table) => table.id,
                 _ => panic!("expected a catalog table"),
             })
             .collect::<Vec<_>>(),
-        [910, 910]
+        [Oid(910), Oid(910)]
     );
     let [right, left] = bound.projection.as_slice() else {
         panic!("expected two fields");
     };
     assert!(matches!(
         right.expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(1),
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(1),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ..
         }))
     ));
     assert!(matches!(
         left.expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(0),
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ..
         }))
@@ -1696,7 +1716,7 @@ fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
         parsed.root(),
         sql,
         BindingContext {
-            default_database: b"db",
+            default_schema: b"db",
             ..BindingContext::default()
         },
         &TestCatalog,
@@ -1712,7 +1732,7 @@ fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
         parsed.root(),
         sql,
         BindingContext {
-            default_database: b"db",
+            default_schema: b"db",
             ..BindingContext::default()
         },
         &TestCatalog,
@@ -1738,7 +1758,7 @@ fn rejects_duplicate_unqualified_star() {
         parsed.root(),
         sql,
         BindingContext {
-            default_database: b"db",
+            default_schema: b"db",
             ..BindingContext::default()
         },
         &TestCatalog,
@@ -1772,27 +1792,31 @@ fn unfiltered_delete_honors_safe_updates() {
             filter: Ok(Some(filter)),
             ..
         }))) if filter.is_empty()
-            && matches!(&from.relations[..], [BoundRelation::Table(BoundTable { id: 910, version: 13, .. })])
+            && matches!(&from.relations[..], [RangeTableEntry::Table(RelationRef { id: Oid(910), version: TEST_VERSION, .. })])
     ));
 }
 
 #[test]
-fn multi_delete_uses_the_default_database_for_physical_names_only() {
-    struct MultiDatabaseCatalog;
+fn multi_delete_uses_the_default_schema_for_physical_names_only() {
+    struct MultiSchemaCatalog;
 
-    impl CatalogSnapshot for MultiDatabaseCatalog {
+    impl CatalogSnapshot for MultiSchemaCatalog {
+        fn resolve_comparison(&self, op: Comparison, _: [::types::postgres::Builtin; 2]) -> error::Result<Comparison> {
+            Ok(op)
+        }
+
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
-                let mut table = test_table(TableName { database: b"db", name: name.name });
+                let mut table = test_table(TableName { schema_explicit: true, schema: b"db", name: name.name });
                 if let RelationLookup::Table(table) = &mut table {
-                    table.id = if name.database == b"db" { 910 } else { 912 };
+                    table.id = if name.schema == b"db" { Oid(910) } else { Oid(912) };
                 }
                 Ok(table)
             }).collect()
         }
     }
 
-    impl ParameterFacts for MultiDatabaseCatalog {
+    impl ParameterFacts for MultiSchemaCatalog {
         fn parameter(&self, index: usize) -> ParameterLookup {
             TestCatalog.parameter(index)
         }
@@ -1808,16 +1832,16 @@ fn multi_delete_uses_the_default_database_for_physical_names_only() {
         bind_statement(
             parsed.root(), sql,
             StatementContext {
-                query: BindingContext { default_database: b"db", ..BindingContext::default() },
+                query: BindingContext { default_schema: b"db", ..BindingContext::default() },
                 safe_updates: false,
             },
-            &MultiDatabaseCatalog,
+            &MultiSchemaCatalog,
         )
     }
     let sql = b"DELETE tab FROM other.tab,db.tab WHERE 1=1";
     let parsed = parse_query(sql);
     assert!(matches!(bind(sql, &parsed), Ok(Some(BoundStatement::Delete(delete)))
-        if delete.targets == [RelationId(1)]));
+        if delete.targets == [RelationIndex(1)]));
 
     let sql = b"DELETE x FROM db.tab x,other.tab x WHERE 1=1";
     let parsed = parse_query(sql);
@@ -1839,9 +1863,9 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     .unwrap();
     assert!(matches!(
         bound.filter.as_slice(),
-        [BoundPredicate::NullTest {
-            operand: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-                relation: RelationId(1),
+        [Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(Var {
+                relation: RelationIndex(1),
                 identity: ColumnIdentity::Catalog(CatalogColumnId(20)),
                 ..
             })),
@@ -1878,17 +1902,17 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     let [a, b] = bound.projection.as_slice() else {
         panic!("expected two projected columns")
     };
-    assert!(matches!(&a.expression, BoundExpr::Column(column) if !column.descriptor().nullable));
-    assert!(matches!(&b.expression, BoundExpr::Column(column) if column.descriptor().nullable));
+    assert!(matches!(&a.expression, Expr::Column(column) if !column.descriptor().nullable));
+    assert!(matches!(&b.expression, Expr::Column(column) if column.descriptor().nullable));
     let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
         panic!("expected a join")
     };
     assert_eq!(root.0, bound.sources.roots[0].0);
     assert!(matches!(
         conditions.as_slice(),
-        [BoundPredicate::Compare {
-            left: BoundExpr::Column(BoundColumnRef::Column(left)),
-            right: BoundExpr::Column(BoundColumnRef::Column(right)),
+        [Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(left)),
+            right: Expr::Column(ColumnRef::Column(right)),
             ..
         }] if !left.column_type.nullable && !right.column_type.nullable && left.relation != right.relation
     ));
@@ -1931,7 +1955,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         ) else {
             panic!("expected an insert target")
         };
-        assert!(matches!(bound.relation, BoundRelation::Table(table) if table.id == 910));
+        assert!(matches!(bound.relation, RangeTableEntry::Table(table) if table.id == Oid(910)));
         assert_eq!(
             bound
                 .columns
@@ -1966,10 +1990,10 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
             error,
         },
     ] if matches!(&first[..], [
-        AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 7, .. }),
+        AssignmentValue::Scalar(Expr::SignedInteger { value: 7, .. }),
         AssignmentValue::Default,
     ]) && matches!(&prefix[..], [
-        AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 8, .. })
+        AssignmentValue::Scalar(Expr::SignedInteger { value: 8, .. })
     ]) && diagnostic(error).state == SqlState::GENERATED_ALWAYS
         && diagnostic(error).table.as_deref() == Some("tab")
         && diagnostic(error).column.as_deref() == Some("secret")));
@@ -2009,11 +2033,11 @@ fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
     let update = insert.duplicate_update.expect("bound duplicate update");
     assert!(update.error.is_none());
     let [assignment] = update.assignments.as_slice() else { panic!("expected single assignment") };
-    let AssignmentValue::Scalar(BoundExpr::Arithmetic(arithmetic)) = &assignment.value else {
+    let AssignmentValue::Scalar(Expr::Arithmetic(arithmetic)) = &assignment.value else {
         panic!("expected arithmetic")
     };
-    assert!(matches!(&arithmetic.left, BoundExpr::InsertedValue(column) if column.identity == assignment.target.identity));
-    assert!(matches!(&arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column)) if column.identity == assignment.target.identity));
+    assert!(matches!(&arithmetic.left, Expr::InsertedValue(column) if column.identity == assignment.target.identity));
+    assert!(matches!(&arithmetic.right, Expr::Column(ColumnRef::Column(column)) if column.identity == assignment.target.identity));
 }
 
 #[test]
@@ -2032,8 +2056,8 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
     assert!(update.error.is_none());
     assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
         target,
-        value: AssignmentValue::Scalar(BoundExpr::Column(BoundColumnRef::Column(source))),
-    }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.identity == ColumnIdentity::Output(OutputOrdinal(0))));
+        value: AssignmentValue::Scalar(Expr::Column(ColumnRef::Column(source))),
+    }] if target.relation == RelationIndex(0) && source.relation == RelationIndex(1) && source.identity == ColumnIdentity::Output(OutputOrdinal(0))));
 }
 
 #[test]
@@ -2043,7 +2067,7 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
     let parsed = parse_query(sql);
     let mut insert = insert::InsertSelect {
         syntax: parsed.root(),
-        target: Some(test_table(TableName { database: b"db", name: b"tab" })),
+        target: Some(test_table(TableName { schema_explicit: true, schema: b"db", name: b"tab" })),
         update: None,
     };
     let select = parsed.root().insert_select().unwrap();
@@ -2057,12 +2081,12 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
     let [first, second] = update.assignments.assignments.as_slice() else {
         panic!("expected two assignments");
     };
-    let AssignmentValue::Scalar(BoundExpr::Arithmetic(arithmetic)) = &first.value else {
+    let AssignmentValue::Scalar(Expr::Arithmetic(arithmetic)) = &first.value else {
         panic!("expected arithmetic");
     };
     assert!(matches!(
         arithmetic.left,
-        BoundExpr::InsertSelectColumn {
+        Expr::InsertSelectColumn {
             index: 0,
             return_type: Some(_),
             inserted_value: false,
@@ -2070,12 +2094,12 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
         }
     ));
     assert!(
-        matches!(&arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column))
+        matches!(&arithmetic.right, Expr::Column(ColumnRef::Column(column))
         if column.identity == first.target.identity)
     );
     assert!(matches!(
         second.value,
-        AssignmentValue::Scalar(BoundExpr::InsertSelectColumn {
+        AssignmentValue::Scalar(Expr::InsertSelectColumn {
             index: 0,
             return_type: None,
             inserted_value: true,
@@ -2214,11 +2238,11 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     .unwrap();
     assert!(matches!(
         bound.projection[0].expression,
-        BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })
+        Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        BoundExpr::Parameter(BoundParameter::Prepare { index: 1, .. })
+        Expr::Parameter(BoundParameter::Prepare { index: 1, .. })
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
     assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
@@ -2239,12 +2263,12 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
     assert_eq!(bound.projection.len(), 1);
     assert!(matches!(
         &bound.projection[0].expression,
-        BoundExpr::Column(BoundColumnRef::Coalesced { index: 0, .. })
+        Expr::Column(ColumnRef::Coalesced { index: 0, .. })
     ));
     assert!(matches!(
         bound.filter.as_slice(),
-        [BoundPredicate::NullTest {
-            operand: BoundExpr::Column(BoundColumnRef::Coalesced { index: 0, .. }),
+        [Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Coalesced { index: 0, .. }),
             negated: true
         }]
     ));
@@ -2280,19 +2304,20 @@ fn binds_native_literals_and_parameters_in_predicates() {
     assert!(matches!(
         bound.filter.as_slice(),
         [
-            BoundPredicate::Compare {
-                right: BoundExpr::Parameter(BoundParameter::Prepare {
+            Predicate::Compare {
+                right: Expr::Parameter(BoundParameter::Prepare {
                     index: 0,
                     expected: Some(expected),
+                    logical_type: Some(::types::postgres::TypeRef { oid: Oid(23), .. }),
                 }),
                 ..
             },
-            BoundPredicate::Compare {
-                right: BoundExpr::SignedInteger { value: 15, .. },
+            Predicate::Compare {
+                right: Expr::SignedInteger { value: 15, .. },
                 ..
             },
-            BoundPredicate::NullTest {
-                operand: BoundExpr::Null,
+            Predicate::NullTest {
+                operand: Expr::Null,
                 negated: false
             },
         ] if expected == &::types::LogicalType::I32
@@ -2313,16 +2338,16 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
             panic!("expected one bound predicate");
         };
         let parameters = match predicate {
-            BoundPredicate::Between { lower, upper, .. } => [lower, upper],
-            BoundPredicate::Membership { values, .. } => [&values[0], &values[1]],
+            Predicate::Between { lower, upper, .. } => [lower, upper],
+            Predicate::Membership { values, .. } => [&values[0], &values[1]],
             _ => panic!("expected a range or membership predicate before planning"),
         };
         for (slot, parameter) in parameters.into_iter().enumerate() {
             assert!(matches!(
                 parameter,
-                BoundExpr::Parameter(BoundParameter::Prepare {
+                Expr::Parameter(BoundParameter::Prepare {
                     index,
-                    expected: Some(expected),
+                    expected: Some(expected), logical_type: Some(::types::postgres::TypeRef { oid: Oid(23), .. }),
                 }) if *index == slot && expected == &::types::LogicalType::I32
             ));
         }
@@ -2336,13 +2361,13 @@ fn binds_text_collation_on_the_range_before_planning() {
     let bound = bind_native_read(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundExpr::Predicate(predicate) = &bound.projection[0].expression else {
+    let Expr::Predicate(predicate) = &bound.projection[0].expression else {
         panic!("expected a predicate projection");
     };
-    let BoundPredicate::Between { comparison_types, .. } = predicate.as_ref() else {
+    let Predicate::Between { comparison_types, .. } = predicate.as_ref() else {
         panic!("expected a bound range");
     };
-    let expected = crate::bound::ComparisonType::Text(charset::TextCollation::C);
+    let expected = query::ComparisonType::Text(charset::TextCollation::C);
     assert_eq!(*comparison_types, [expected; 2]);
 }
 
@@ -2364,27 +2389,27 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     let BoundStatement::Update(update) = statement else {
         panic!("expected update binding");
     };
-    assert!(matches!(&update.from.relations[..], [BoundRelation::Table(table)] if table.alias == Some(&b"t"[..])));
+    assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(table)] if table.alias.as_deref() == Some(&b"t"[..])));
     assert!(!update.assignments[0].rejects_generated_write());
     assert!(update.assignments[1].rejects_generated_write());
     assert!(matches!(
         update.assignments.as_slice(),
         [
             BoundAssignment {
-                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
-                value: AssignmentValue::Scalar(BoundExpr::Parameter(BoundParameter::Prepare {
+                target: Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
+                value: AssignmentValue::Scalar(Expr::Parameter(BoundParameter::Prepare {
                     index: 0, ..
                 })),
             },
             BoundAssignment {
-                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. },
-                value: AssignmentValue::Scalar(BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+                target: Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. },
+                value: AssignmentValue::Scalar(Expr::Column(ColumnRef::Column(Var {
                     identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
                     ..
                 }))),
             },
             BoundAssignment {
-                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
+                target: Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
                 value: AssignmentValue::Default,
             }
         ]
@@ -2411,11 +2436,11 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     let output = &query.projection[0];
     assert_eq!(output.display_name.as_ref(), b"(a.id + 2) * 3");
     let outer = match &output.expression {
-        BoundExpr::Arithmetic(operation) => operation,
+        Expr::Arithmetic(operation) => operation,
         _ => panic!("expected multiplication"),
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
-    assert!(matches!(outer.left, BoundExpr::Arithmetic(_)));
+    assert!(matches!(outer.left, Expr::Arithmetic(_)));
     let column_type = outer
         .return_type
         .as_ref()
@@ -2425,8 +2450,8 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     assert_eq!(outer.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
-        [BoundPredicate::Compare {
-            left: BoundExpr::Arithmetic(_),
+        [Predicate::Compare {
+            left: Expr::Arithmetic(_),
             ..
         }]
     ));
@@ -2494,21 +2519,21 @@ fn binds_nested_row_membership_with_null_elements() {
     )
     .unwrap()
     .unwrap();
-    let [BoundPredicate::Not(BoundExpr::Predicate(logical))] = query.filter.as_slice() else {
+    let [Predicate::Not(Expr::Predicate(logical))] = query.filter.as_slice() else {
         panic!("expected negation");
     };
-    let BoundPredicate::Logical {
+    let Predicate::Logical {
         operator: LogicalOperator::Or,
         operands,
     } = logical.as_ref()
     else {
         panic!("expected OR inside NOT");
     };
-    let BoundExpr::Predicate(membership) = &operands[0] else {
+    let Expr::Predicate(membership) = &operands[0] else {
         panic!("expected membership");
     };
-    let BoundPredicate::Membership {
-        subject: BoundExpr::Row(row),
+    let Predicate::Membership {
+        subject: Expr::Row(row),
         values,
         negated: true,
         ..
@@ -2517,7 +2542,7 @@ fn binds_nested_row_membership_with_null_elements() {
         panic!("expected row NOT IN");
     };
     assert_eq!(row.len(), 2);
-    assert!(matches!(&values[1], BoundExpr::Row(items) if matches!(items[1], BoundExpr::Null)));
+    assert!(matches!(&values[1], Expr::Row(items) if matches!(items[1], Expr::Null)));
 }
 
 #[test]
@@ -2552,20 +2577,20 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
         .unwrap();
     assert!(matches!(
         query.order[0],
-        BoundOrder {
-            expression: BoundExpr::OutputColumn { index: OutputOrdinal(0), .. },
+        SortKey {
+            expression: Expr::OutputRef { index: OutputOrdinal(0), .. },
             descending: true,
             nulls_first: false
         }
     ));
-    let BoundExpr::Arithmetic(operation) = &query.order[1].expression else {
+    let Expr::Arithmetic(operation) = &query.order[1].expression else {
         panic!("expected arithmetic sort key");
     };
-    assert!(matches!(operation.left, BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))));
+    assert!(matches!(operation.left, Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))));
     let limit = query.limit.unwrap();
-    assert!(matches!(limit.count.expression, BoundExpr::Parameter(BoundParameter::Prepare { index: 1, .. })));
+    assert!(matches!(limit.count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
-    assert!(matches!(offset.expression, BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })));
+    assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })));
     assert!(limit.count.cast_signed && offset.cast_signed);
 }
 
@@ -2592,17 +2617,17 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     let grouping = query.grouping.unwrap();
     assert!(matches!(
         grouping.keys[0].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))
+        Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))
     ));
     assert!(matches!(
         &query.having[0],
-        BoundPredicate::Compare { left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })), .. }
+        Predicate::Compare { left: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })), .. }
     ));
     assert!(matches!(
         &query.having[1],
-        BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), .. },
-            right: BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. }),
+        Predicate::Compare {
+            left: Expr::OutputRef { index: OutputOrdinal(1), .. },
+            right: Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. }),
             ..
         }
     ));
@@ -2612,7 +2637,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     assert_eq!(query.warnings[0].column, b"Id");
     assert!(matches!(
         query.projection[1].expression,
-        BoundExpr::Aggregate(ref aggregate)
+        Expr::Aggregate(ref aggregate)
             if aggregate.function == AggregateFunction::Count && aggregate.arguments.is_empty()
     ));
 }
@@ -2686,9 +2711,9 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
         .unwrap();
     assert!(matches!(
         &query.having[0],
-        BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
-            operator: Comparison::Greater,
+        Predicate::Compare {
+            left: Expr::OutputRef { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
+            operator: Comparison::Gt,
             ..
         } if column_type.id() == LogicalTypeId::Decimal && column_type.decimal_precision() == Some(42)
     ));
@@ -2701,29 +2726,29 @@ fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let [BoundRelation::Derived { query, column_aliases, .. }, BoundRelation::Table(table)] =
+    let [RangeTableEntry::Derived { query, column_aliases, .. }, RangeTableEntry::Table(table)] =
         bound.relations.as_slice()
     else {
         panic!("expected one derived and one catalog table");
     };
     assert_eq!(column_aliases, &[b"k".as_slice(), b"renamed".as_slice()]);
-    assert_eq!(table.id, 910);
+    assert_eq!(table.id, Oid(910));
     assert!(matches!(
         query.projection[1].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(0), identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(0), identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
         }))
     ));
     assert!(matches!(
         bound.projection[0].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(0), identity: ColumnIdentity::Output(OutputOrdinal(1)), ..
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(0), identity: ColumnIdentity::Output(OutputOrdinal(1)), ..
         }))
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
-            relation: RelationId(1), identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+        Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(1), identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
         }))
     ));
 }
@@ -2736,7 +2761,7 @@ fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() 
     assert_eq!(query.projection.len(), 2);
     assert_eq!(query.projection[0].display_name.as_ref(), b"Id");
     assert!(matches!(query.projection[1].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(21)), relation: RelationId(0), .. }))));
+        Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(21)), relation: RelationIndex(0), .. }))));
     let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
     assert_eq!(keys.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(), [b"Id".as_slice(), b"secret"]);
 
@@ -2775,23 +2800,23 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
         .unwrap();
     let [tab, q] = bound.common_tables.as_slice() else { panic!("expected two definitions") };
     assert_eq!(tab.column_aliases, &[b"k".as_slice()]);
-    assert!(matches!(&tab.query.relations[0], BoundRelation::Table(table) if table.id == 910));
+    assert!(matches!(&tab.query.relations[0], RangeTableEntry::Table(table) if table.id == Oid(910)));
     assert!(matches!(
         q.query.relations[0],
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
     ));
     assert!(matches!(
         bound.relations[1],
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 1 }, .. }
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 1 }, .. }
     ));
     let inner = &bound.subqueries[0];
     assert!(matches!(
         inner.relations[0],
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
     ));
     assert!(matches!(
         &inner.filter[0],
-        BoundPredicate::Compare { right: BoundExpr::OuterColumn { levels: 1, .. }, .. }
+        Predicate::Compare { right: Expr::OuterColumn { levels: 1, .. }, .. }
     ));
 
     let sql = b"WITH q AS (SELECT Id FROM db.tab) SELECT d.Id FROM
@@ -2800,19 +2825,19 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundRelation::Derived { query, .. } = &bound.relations[0] else {
+    let RangeTableEntry::Derived { query, .. } = &bound.relations[0] else {
         panic!("expected a derived table");
     };
     assert!(matches!(
         query.relations[0],
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 1, index: 0 }, .. }
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 1, index: 0 }, .. }
     ));
 }
 
 #[test]
 fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
     let context = || StatementContext {
-        query: BindingContext { default_database: b"db", ..BindingContext::default() },
+        query: BindingContext { default_schema: b"db", ..BindingContext::default() },
         safe_updates: false,
     };
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d JOIN tab q ON d.Id=q.k SET d.Id=q.k";
@@ -2821,9 +2846,9 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
         bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
             panic!("expected a bound update");
         };
-    assert!(matches!(&update.from.relations[..], [BoundRelation::Table(target),
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
-        if target.id == 910));
+    assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(target),
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
+        if target.id == Oid(910)));
     assert_eq!(update.assignments[0].target.catalog_id(), Some(CatalogColumnId(19)));
 
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) DELETE FROM db.tab WHERE Id IN (SELECT k FROM tab)";
@@ -2833,7 +2858,7 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
             panic!("expected a bound delete");
         };
     assert!(matches!(delete.from.subqueries[0].relations[0],
-        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
     let sql = b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab t SET missing=unknown_col";
     let syntax = parse_query(sql);
     assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),
@@ -2882,12 +2907,12 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert!(branches[1].pull_up);
     assert!(matches!(
         &branches[0].query.relations[0],
-        BoundRelation::CommonTable { reference: CommonTableRef { index: 0, .. }, .. }
+        RangeTableEntry::CommonTable { reference: CommonTableRef { index: 0, .. }, .. }
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
     assert!(matches!(
         &bound.order[0].expression,
-        BoundExpr::OutputColumn { index: OutputOrdinal(0), return_type: Some(column_type), nullable: true, .. }
+        Expr::OutputRef { index: OutputOrdinal(0), return_type: Some(column_type), nullable: true, .. }
             if column_type.id() == LogicalTypeId::I32
     ));
     assert!(bound.order[0].descending);
@@ -2919,12 +2944,12 @@ fn correlates_an_inner_set_order_to_the_outer_set_output() {
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundExpr::Subquery { index, .. } = bound.order[0].expression else {
+    let Expr::Subquery { index, .. } = bound.order[0].expression else {
         panic!("expected a scalar subquery");
     };
     assert!(matches!(
         bound.subqueries[index].order[0].expression,
-        BoundExpr::OuterOutput { levels: 1, index: OutputOrdinal(0), .. }
+        Expr::OuterOutput { levels: 1, index: OutputOrdinal(0), .. }
     ));
 }
 
@@ -2937,11 +2962,11 @@ fn binds_constant_union_rows_and_preserves_prepare_shape() {
     let set = query.set.unwrap();
     let SetInput::Values { rows, .. } = set.input else { panic!("expected VALUES rows") };
     assert!(matches!(&rows[..], [
-        BoundExpr::SignedInteger { value: 2, .. }, BoundExpr::Null,
-        BoundExpr::SignedInteger { value: 1, .. }, BoundExpr::SignedInteger { value: 3, .. },
+        Expr::SignedInteger { value: 2, .. }, Expr::Null,
+        Expr::SignedInteger { value: 1, .. }, Expr::SignedInteger { value: 3, .. },
     ]));
     assert_eq!(query.projection[0].display_name.as_ref(), b"k");
-    assert!(matches!(query.order[0].expression, BoundExpr::OutputColumn { index: OutputOrdinal(0), .. }));
+    assert!(matches!(query.order[0].expression, Expr::OutputRef { index: OutputOrdinal(0), .. }));
 
     let query = bind_query(
         parsed.root(), sql, BindingContext { allow_union_values: false, ..BindingContext::default() },
@@ -2982,14 +3007,14 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     let SetInput::Values { rows, .. } = query.set.unwrap().input else {
         panic!("expected VALUES rows");
     };
-    assert!(matches!(&rows[0], BoundExpr::Literal(value)
+    assert!(matches!(&rows[0], Expr::Literal(value)
         if value.bytes.as_ref() == b"0.08" && value.return_type.decimal_parts() == Some((2, 2))));
-    assert!(matches!(&rows[1], BoundExpr::Literal(value)
+    assert!(matches!(&rows[1], Expr::Literal(value)
         if value.bytes.as_ref() == "ø".as_bytes()
             && value.return_type.max_chars() == Some(1)
             && value.return_type.collation() == Some(charset::TextCollation::C)));
     assert!(
-        matches!(&rows[2], BoundExpr::Literal(value) if value.return_type.decimal_precision() == Some(4))
+        matches!(&rows[2], Expr::Literal(value) if value.return_type.decimal_precision() == Some(4))
     );
 }
 
@@ -3009,13 +3034,13 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     let SetInput::Recursive(branches) = &set.input else { panic!("expected recursive query") };
     assert!(matches!(
         &branches[1].relations[..],
-        [BoundRelation::WorkingTable { name, .. },
-         BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
+        [RangeTableEntry::WorkingTable { name, .. },
+         RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
          if name == b"seq"
     ));
     assert!(matches!(
         &bound.projection[0].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { column_type, .. }))
+        Expr::Column(ColumnRef::Column(Var { column_type, .. }))
             if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
 }
@@ -3048,16 +3073,16 @@ fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     let [deep] = inner.subqueries.as_slice() else {
         panic!("expected the nested scalar child");
     };
-    let BoundExpr::Arithmetic(ref op) = deep.projection[0].expression else {
+    let Expr::Arithmetic(ref op) = deep.projection[0].expression else {
         panic!("expected the expression referencing two outer blocks");
     };
     assert!(matches!(
         op.left,
-        BoundExpr::OuterColumn { levels: 2, value: BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
+        Expr::OuterColumn { levels: 2, value: ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
     ));
     assert!(matches!(
         op.right,
-        BoundExpr::OuterColumn { levels: 1, value: BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
+        Expr::OuterColumn { levels: 1, value: ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
     ));
 }
 
@@ -3083,30 +3108,31 @@ fn keeps_row_width_for_compared_subquery_results() {
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let BoundExpr::Predicate(ref predicate) = bound.projection[0].expression else {
+    let Expr::Predicate(ref predicate) = bound.projection[0].expression else {
         panic!("expected a quantified comparison");
     };
-    let BoundPredicate::Compare { left, right, .. } = predicate.as_ref() else {
+    let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
         panic!("expected two row operands");
     };
-    assert!(matches!(left, BoundExpr::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(left, Expr::Subquery { width: 2, set: false, .. }));
     assert!(matches!(
         right,
-        BoundExpr::Quantified { query, any: true }
-            if matches!(query.as_ref(), BoundExpr::Subquery { width: 2, set: true, .. })
+        Expr::Quantified { query, any: true }
+            if matches!(query.as_ref(), Expr::Subquery { width: 2, set: true, .. })
     ));
 }
 
 #[test]
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
     use ::types::LogicalType;
-    let unbound = BoundExpr::Parameter(BoundParameter::Prepare {
+    let unbound = Expr::Parameter(BoundParameter::Prepare {
+        logical_type: None,
         index: 0,
         expected: Some(LogicalType::I32),
     });
     assert!(unbound.try_return_type().is_none());
     assert!(unbound.nullable());
-    let tuple = BoundExpr::Row(vec![BoundExpr::Null, BoundExpr::Boolean(true)]);
+    let tuple = Expr::Row(vec![Expr::Null, Expr::Boolean(true)]);
     assert!(tuple.try_return_type().is_none());
     let sql = b"SELECT NULL, CASE WHEN TRUE THEN NULL ELSE NULL END, -1, 001, 1";
     let parsed = parse_query(sql);
@@ -3148,7 +3174,7 @@ fn bound_cast_keeps_only_irrecoverable_syntax() {
     assert_eq!(at(0).return_type(), at(1).return_type());
     assert_eq!(at(0).return_type().decimal_parts(), Some((10, 0)));
     let target = |index| match at(index) {
-        BoundExpr::Cast {
+        Expr::Cast {
             output: CastOutput::Known { target, .. },
             ..
         } => *target,
@@ -3222,7 +3248,7 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
     use ::types::{ColumnDesc, LogicalType};
-    let prepare = |expected| BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected });
+    let prepare = |expected| Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, expected });
     assert!(prepare(None).projection_column().is_none());
     let parameter = prepare(Some(LogicalType::I32));
     assert!(parameter.try_return_type().is_none());
@@ -3231,10 +3257,10 @@ fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
         Some(ColumnDesc::new(LogicalType::I32, true))
     );
     assert_eq!(
-        BoundExpr::Null.projection_column(),
+        Expr::Null.projection_column(),
         Some(ColumnDesc::new(LogicalType::NULL, true))
     );
-    assert!(BoundExpr::Row(vec![BoundExpr::Null, BoundExpr::Null])
+    assert!(Expr::Row(vec![Expr::Null, Expr::Null])
         .projection_column()
         .is_none());
 }
@@ -3276,21 +3302,26 @@ fn encoded_result_widths_use_the_input_declaration() {
         }
     }
     use crate::scalar::{base64_result_layout, encoding_input_width, encoding_unit_width};
-    assert_eq!(encoding_input_width(&BoundExpr::Null, C), Some(0));
-    let mut parameter = BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected: None });
+    assert_eq!(encoding_input_width(&Expr::Null, C), Some(0));
+    let mut parameter = Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, expected: None });
     assert_eq!(encoding_unit_width(&parameter), None);
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(4));
     let binary = LogicalType::varbinary(4);
-    let mut parameter = BoundExpr::Parameter(BoundParameter::Prepare {
+    let mut parameter = Expr::Parameter(BoundParameter::Prepare {
+        logical_type: None,
         index: 0, expected: Some(binary.clone()),
     });
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(1));
-    assert!(matches!(parameter, BoundExpr::Parameter(BoundParameter::Prepare {
+    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare {
         expected: Some(expected), ..
     }) if expected == binary));
     assert_eq!(base64_result_layout(16_383, 4, true), (65_532, false));
     assert_eq!(base64_result_layout(16_384, 4, true), (65_536, true));
     assert_eq!(base64_result_layout(i64::from(i32::MAX), 4, true), (16_777_216, true));
 }
+
+use catalog_types::Oid;
+use std::num::NonZeroU64;
+const TEST_VERSION: NonZeroU64 = NonZeroU64::new(13).unwrap();

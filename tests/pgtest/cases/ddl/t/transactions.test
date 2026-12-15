@@ -1,0 +1,38 @@
+--disable_query_log
+--connect observer
+--switch default
+BEGIN;
+CREATE TABLE users(id BIGINT PRIMARY KEY, v BIGINT);
+INSERT INTO users VALUES (1,42);
+SELECT * FROM users;
+--switch observer
+SELECT relname FROM pg_class WHERE relname='users';
+--switch default
+SAVEPOINT s;
+CREATE TABLE transient_table(id BIGINT PRIMARY KEY);
+ROLLBACK TO s;
+SELECT relname FROM pg_class WHERE relname='transient_table';
+ROLLBACK;
+SELECT relname FROM pg_class WHERE relname='users';
+BEGIN;
+CREATE TABLE users(id BIGINT PRIMARY KEY, v BIGINT);
+INSERT INTO users VALUES (2,80);
+COMMIT;
+--switch observer
+SELECT * FROM users;
+--disconnect observer
+--switch default
+BEGIN;
+TRUNCATE TABLE users;
+SELECT * FROM users;
+ROLLBACK;
+SELECT * FROM users;
+CREATE TABLE other(id BIGINT);
+--error 42P01
+DROP TABLE other, users, missing;
+SELECT * FROM users;
+BEGIN;
+DROP TABLE users, other;
+ROLLBACK;
+SELECT * FROM users;
+DROP TABLE IF EXISTS other, missing, users;

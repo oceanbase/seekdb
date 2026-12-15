@@ -17,8 +17,8 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition, RelationRemoval};
-use catalog_metadata::name_matches;
+use crate::{DatabaseDefinition, ObjectId, RelationDefinition, RelationRemoval};
+use catalog_types::name_matches;
 use transactions::{SavepointStatement, WriteTransaction};
 
 use table_access::catalog::{

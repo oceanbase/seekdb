@@ -33,7 +33,7 @@ pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Optio
     }
 }
 
-pub use crate::bound::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
+pub use query::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
 pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: charset::TextCollation) -> ColumnDesc {
     if !matches!(

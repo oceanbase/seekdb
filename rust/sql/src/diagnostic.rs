@@ -14,8 +14,8 @@
 
 use std::io;
 
+use ::catalog::Error as Catalog;
 use error::transaction::Failure;
-use native_catalog::Error as Catalog;
 use scalar::AssignmentIssue;
 use sql_error::{Diagnostic, SqlState};
 
@@ -40,6 +40,38 @@ impl From<crate::statement::SyntaxError> for error::Error {
     }
 }
 
+pub(crate) fn unknown_column() -> error::Error {
+    Diagnostic::error(SqlState::UNDEFINED_COLUMN, "column does not exist").into()
+}
+
+pub(crate) fn duplicate_column() -> error::Error {
+    Diagnostic::error(SqlState::DUPLICATE_COLUMN, "column already exists").into()
+}
+
+pub(crate) fn invalid_definition() -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TABLE_DEFINITION,
+        "invalid table definition",
+    )
+    .into()
+}
+
+pub(crate) fn no_transaction() -> error::Error {
+    Diagnostic::error(
+        SqlState::NO_ACTIVE_SQL_TRANSACTION,
+        "no transaction is in progress",
+    )
+    .into()
+}
+
+pub(crate) fn missing_relation(name: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!("relation \"{name}\" does not exist"),
+    )
+    .into()
+}
+
 pub(crate) fn unknown_table() -> error::Error {
     Diagnostic::error(SqlState::UNDEFINED_TABLE, "table does not exist").into()
 }
@@ -60,33 +92,31 @@ pub(crate) fn configuration(error: io::Error) -> error::Error {
     }
 }
 
-impl From<crate::RowStoreError> for error::Error {
-    fn from(error: crate::RowStoreError) -> Self {
-        use crate::RowStoreError::*;
-        match error {
-            Unsupported => sql_error::unsupported(),
-            InvalidRow => sql_error::invalid_row(),
-            NotNull { .. } => Diagnostic::error(
-                SqlState::NOT_NULL_VIOLATION,
-                "null value in non-nullable column",
-            )
-            .into(),
-            DuplicateKey { .. } => {
-                Diagnostic::error(SqlState::UNIQUE_VIOLATION, "duplicate key").into()
-            }
-            RowTooLarge => Diagnostic::error(
-                SqlState::PROGRAM_LIMIT_EXCEEDED,
-                "row exceeds the storage size limit",
-            )
-            .into(),
-            Engine(error) => error,
-        }
-    }
+fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> {
+    use crate::RowStoreError::*;
+    let state = match error {
+        Unsupported => SqlState::FEATURE_NOT_SUPPORTED,
+        UnknownColumn => SqlState::UNDEFINED_COLUMN,
+        InvalidRow => SqlState::DATA_EXCEPTION,
+        NumericOverflow => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        NotNull { .. } | NotNullViolation => SqlState::NOT_NULL_VIOLATION,
+        DuplicateKey { .. } => SqlState::UNIQUE_VIOLATION,
+        RowTooLarge => SqlState::PROGRAM_LIMIT_EXCEEDED,
+        Engine(cause) => return Err(cause),
+    };
+    Ok(Diagnostic::error(state, error.to_string()))
 }
 
 /// Called after retry and rollback. Only explicit transport failures escape
 /// as connection errors. All other unrecognized details stay in server logs.
 pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
+    let error = match error.downcast::<crate::RowStoreError>() {
+        Ok(row) => match row_failure(row) {
+            Ok(report) => return Ok(report),
+            Err(cause) => cause,
+        },
+        Err(error) => error,
+    };
     let error = match error.downcast::<Diagnostic>() {
         Ok(diagnostic) => return Ok(diagnostic),
         Err(error) => error,
@@ -116,7 +146,22 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
             Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
-            Catalog::CollationMigrationRequired | Catalog::InvalidCatalog | Catalog::Transaction(_) | Catalog::Tablet(_) => None,
+            Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
+            Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
+            Catalog::SchemaNotFound => Some(SqlState::INVALID_SCHEMA_NAME),
+            Catalog::ProtectedSchema => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::DependentObjects => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
+                Some(SqlState::INVALID_TABLE_DEFINITION)
+            }
+            Catalog::ConstraintExists => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::WrongObjectType => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::InvalidCatalog
+            | Catalog::Storage(_)
+            | Catalog::Transaction(_)
+            | Catalog::Tablet(_) => None,
         };
         if let Some(state) = state {
             return Ok(Diagnostic::error(state, catalog.to_string()));
@@ -147,6 +192,11 @@ fn transaction(failure: Failure) -> Diagnostic {
             "transaction is read only",
         ),
         DuplicateKey { .. } => (SqlState::UNIQUE_VIOLATION, "duplicate key"),
+        StatementTimedOut => (SqlState::QUERY_CANCELED, "statement timeout"),
+        Cancelled => (
+            SqlState::QUERY_CANCELED,
+            "canceling statement due to user request",
+        ),
         TimedOut => (SqlState::QUERY_CANCELED, "transaction timeout"),
         Conflict => (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict"),
         StaleSchema | StaleWrite => (
@@ -168,13 +218,13 @@ fn transaction(failure: Failure) -> Diagnostic {
 
 pub(crate) fn write_failure(
     error: crate::RowStoreError,
-    table: &crate::Table,
+    table: &catalog::Relation,
     row: &[values::ScalarValue],
 ) -> error::Error {
     use crate::RowStoreError;
     let mut diagnostic = match error {
         RowStoreError::NotNull { slot } => {
-            let column = String::from_utf8_lossy(&table.columns()[slot].name);
+            let column = String::from_utf8_lossy(&table.codec().columns()[slot].name);
             let mut report = Diagnostic::error(
                     SqlState::NOT_NULL_VIOLATION,
                     format!(
@@ -186,15 +236,17 @@ pub(crate) fn write_failure(
             report
         }
         RowStoreError::DuplicateKey { tablet } => {
-            let (slot, constraint) = if tablet == table.identity().0 {
-                // The catalog stores the primary key position, without a separate index name.
-                (0, format!("{}_pkey", table.name))
+            let (slot, constraint) = if tablet == table.leaf().base.tablet {
+                let Some(name) = &table.primary_name else {
+                    return error.into();
+                };
+                (table.codec().primary_slot(), name.clone())
             } else {
-                let Some(index) = table.indexes().iter().find(|index| index.tablet == tablet)
+                let Some(index) = table.index_for_tablet(tablet)
                 else {
                     return error.into();
                 };
-                let Some(slot) = table
+                let Some(slot) = table.codec()
                     .columns()
                     .iter()
                     .position(|column| column.id == index.column)
@@ -208,37 +260,38 @@ pub(crate) fn write_failure(
                 format!("duplicate key value violates unique constraint \"{constraint}\""),
             );
             report.constraint = Some(constraint);
-            if let Some(values::ScalarValueView::Signed {value, ..}) = row.get(slot).map(values::ScalarValue::view) {
-                let column = String::from_utf8_lossy(&table.columns()[slot].name);
+            if let Some(values::ScalarValueView::Signed { value, .. }) = row.get(slot).map(values::ScalarValue::view) {
+                let column = String::from_utf8_lossy(&table.codec().columns()[slot].name);
                 report.detail = Some(format!("Key ({column})=({value}) already exists."));
             }
             report
         }
+        RowStoreError::Engine(error) => return error,
         other => return other.into(),
     };
-    diagnostic.schema = Some("public".into());
+    diagnostic.schema = Some(table.schema_name.to_string());
     diagnostic.table = Some(table.name.to_string());
     diagnostic.into()
 }
 
-pub(crate) fn duplicate_index(table: &crate::Table, name: &[u8]) -> error::Error {
+pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::Error {
     let constraint = String::from_utf8_lossy(name);
     let mut diagnostic = Diagnostic::error(
         SqlState::UNIQUE_VIOLATION,
         format!("could not create unique index \"{constraint}\""),
     );
-    diagnostic.schema = Some("public".into());
+    diagnostic.schema = Some(table.schema_name.to_string());
     diagnostic.table = Some(table.name.to_string());
     diagnostic.constraint = Some(constraint.into_owned());
     diagnostic.into()
 }
 
-pub(crate) fn with_assignment_target(error: error::Error, table: &crate::Table) -> error::Error {
+pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {
     use types::LogicalTypeId;
     let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
         return error;
     };
-    let Some(column) = table
+    let Some(column) = table.codec()
         .columns()
         .iter()
         .find(|c| c.id == assignment.site.column)

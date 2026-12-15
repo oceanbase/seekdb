@@ -42,6 +42,8 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
                         .any(|expr| !matches!(expr.kind(), PhysicalExprKind::Constant(_)))
             }
             IndexNestedLoopJoin(join) => return needs_row_order(&join.outer),
+            NestedLoop { outer, .. } => return needs_row_order(outer),
+            SubqueryFilter { outer, .. } => return earlier || needs_row_order(outer),
             Projection { .. } => false,
             _ => {
                 earlier = false;
@@ -119,6 +121,7 @@ pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
 
 pub(super) struct Project<'a> {
     projection: &'a Projection,
+    pub(super) variable_scale: bool,
     computed: Vec<(usize, &'a PhysicalExpr)>,
 }
 
@@ -138,7 +141,10 @@ impl<'a> Project<'a> {
                 .collect(),
             Projection::Prefix(_) => Vec::new(),
         };
+        let variable_scale = matches!(projection, Projection::Expressions { items, .. }
+            if items.iter().any(|item| matches!(item, ProjectionItem::Compute { result_type: None, .. })));
         Self {
+            variable_scale,
             projection,
             computed,
         }
@@ -157,7 +163,7 @@ impl<'a> Project<'a> {
         let mut out = DataChunkWriter::with_types(
             input.row_count(),
             items.iter().map(|item| match item {
-                ProjectionItem::Compute { result_type, .. } => Some(result_type),
+                ProjectionItem::Compute { result_type, .. } => result_type.as_ref(),
                 _ => None,
             }),
         );

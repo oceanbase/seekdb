@@ -15,17 +15,17 @@
 use parser::Node;
 
 pub enum ParameterLookup {
-    Prepare,
+    Prepare(Option<::types::postgres::TypeRef>),
     Value(::types::LogicalType),
     Missing,
     Unsupported,
 }
 
-pub use crate::bound::BoundParameter;
+pub use query::BoundParameter;
 
 pub trait ParameterFacts {
     fn parameter(&self, index: usize) -> ParameterLookup;
     fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate>;
 }
 
-pub use crate::bound::ProjectionTemplate;
+pub use query::ProjectionTemplate;

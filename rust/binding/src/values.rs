@@ -20,8 +20,8 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     rows: &'sql [parser::Node],
     context: crate::BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>> {
-    use crate::{types::LogicalTypeId, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput};
+) -> error::Result<Option<(crate::RangeTableEntry<'sql>, Vec<crate::Column>)>> {
+    use crate::{types::LogicalTypeId, ValuesColumn, Column, ColumnScope, ColumnVisibility, Expr, Namespace, OperandInput};
     use parser::query::row_elements;
 
     // Check the whole shape before binding any cell. Unsupported sources
@@ -34,12 +34,12 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
         return Ok(None);
     }
     let scope = Namespace::from_tables(&[]);
-    let mut column_types: Vec<Option<BoundValuesColumn>> = vec![None; width];
+    let mut column_types: Vec<Option<ValuesColumn>> = vec![None; width];
     let mut nullable = vec![false; width];
     let mut cells = Vec::new();
     for syntax in rows {
         for (index, cell) in row_elements(syntax).iter().enumerate() {
-            let Some(input @ (OperandInput::Constant(BoundExpr::SignedInteger { .. } | BoundExpr::Literal(_) | BoundExpr::Null)
+            let Some(input @ (OperandInput::Constant(Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Null)
                               | OperandInput::Parameter(_)))
                 = OperandInput::read(cell, context) else { return Ok(None) };
             let Some(value) = input.bind(&scope, context, ColumnScope::From, catalog)? else { return Ok(None) };
@@ -51,7 +51,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 };
                 if !matches!(declaration.integer_id(), Some(id) if id.is_signed_integer())
                     && !(declaration.id() == LogicalTypeId::Varchar
-                        && matches!(value, BoundExpr::Literal(_)))
+                        && matches!(value, Expr::Literal(_)))
                 {
                     return Ok(None);
                 }
@@ -65,7 +65,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                     output.width = output.width.widest(value.width(), declaration);
                     crate::set::widen_string(&mut output.column_type.logical_type, declaration);
                 } else {
-                    column_types[index] = Some(BoundValuesColumn {
+                    column_types[index] = Some(ValuesColumn {
                         type_cell: cells.len(),
                         column_type: ::types::ColumnDesc::new(
                             declaration.clone(),
@@ -91,9 +91,10 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 let declaration = &column.column_type.logical_type;
                 let precision = crate::set::numeric_accuracy(declaration, column.width).0;
                 column.width =
-                    catalog_metadata::ColumnWidth::declared(precision, column.width.length(declaration));
+                    catalog_types::ColumnWidth::declared(precision, column.width.length(declaration));
             }
             Column {
+                logical_type: cells[column.type_cell].logical_type(),
                 id: index as u64,
                 name: values_column_name(index),
                 visibility: ColumnVisibility::Visible,
@@ -106,7 +107,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
         })
         .collect();
     Ok(Some((
-        crate::BoundRelation::Values {
+        crate::RangeTableEntry::Values {
             column_types,
             cells,
             generated: None,

@@ -1,0 +1,29 @@
+id	v
+1	42
+ALTER TABLE
+id	v	extra
+1	42	7
+id	v
+1	42
+TRUNCATE TABLE
+id	v
+id	v
+1	42
+ALTER TABLE
+id	v
+1	42
+2	4000000000
+id	v
+1	42
+DROP TABLE
+relname
+id	v
+1	42
+id	v
+1	42
+id	v
+1	42
+id	v
+1	42
+id	v
+1	42
