@@ -14,7 +14,7 @@
 
 //! Resolved scalar operations for SQL execution.
 
-use charset::utf8_character_widths;
+use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ pub struct EvalContext<'a> {
 }
 
 pub enum Warning<'a> {
-    InvalidUtf8(&'a [u8]),
+    InvalidEncoding { charset: CharacterSet, suffix: &'a [u8] },
     Assignment(AssignmentDiagnostic),
 }
 
@@ -74,12 +74,10 @@ fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    if collation.is_some()
-        && !matches!((left, right), (ScalarValueView::Text { .. }, ScalarValueView::Text { .. }))
-    {
-        return Err(Error::TypeMismatch);
-    }
-    Ok(left.compare(right)?)
+    Ok(match collation {
+        Some(rule) => left.compare_text(right, rule)?,
+        None => left.compare(right)?,
+    })
 }
 
 fn equals_in_choice(
@@ -886,34 +884,27 @@ fn assign_character(
     assignment: CharacterAssignment,
 ) -> Result<ScalarValue, Error> {
     let width = target.max_chars().ok_or(Error::TypeMismatch)? as usize;
+    let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
     let pad = matches!(assignment, CharacterAssignment::Fixed { pad: true });
     if !pad && bytes.len() <= width {
         return Ok(ScalarValue::bytes(target, bytes)?);
     }
-
-    let (mut chars, mut end) = utf8_character_widths(&bytes)
-        .take(width)
-        .fold((0, 0), |(chars, end), size| (chars + 1, end + size));
+    let (mut end, mut chars) = cs.prefix_by_chars(&bytes, width).map_err(|_| Error::TypeMismatch)?;
     if end < bytes.len() {
-        if overflow == OverflowPolicy::Error
-            && (width == 0 || bytes[end..].iter().any(|&byte| byte != b' '))
-        {
+        if overflow == OverflowPolicy::Error && (width == 0 || !cs.trim_end_spaces(&bytes[end..]).is_empty()) {
             return Err(Error::ValueTooLong);
         }
         if matches!(assignment, CharacterAssignment::Fixed { .. }) {
-            let trimmed = bytes[..end]
-                .iter()
-                .rposition(|&byte| byte != b' ')
-                .map_or(0, |index| index + 1);
-            chars -= end - trimmed;
-            end = trimmed;
+            let trimmed = cs.trim_end_spaces(&bytes[..end]);
+            if trimmed.len() < end {
+                end = trimmed.len();
+                chars = cs.char_count(trimmed).map_err(|_| Error::TypeMismatch)?;
+            }
         }
     }
-    let padding = if pad { width - chars } else { 0 };
-    let bytes = if padding != 0 {
-        let mut padded = Vec::with_capacity(end + padding);
-        padded.extend_from_slice(&bytes[..end]);
-        padded.resize(end + padding, b' ');
+    let bytes = if pad && chars < width {
+        let mut padded = bytes[..end].to_vec();
+        cs.append_spaces(&mut padded, width - chars).map_err(|_| Error::StringTooLong)?;
         Arc::from(padded)
     } else if end != bytes.len() {
         Arc::from(&bytes[..end])
@@ -923,31 +914,61 @@ fn assign_character(
     Ok(ScalarValue::bytes(target, bytes)?)
 }
 
-fn substring(bytes: &[u8], position: i64, length: i64, multibyte: bool) -> &[u8] {
-    if position == 0 || length <= 0 || position.unsigned_abs() > bytes.len() as u64 {
-        return &[];
+fn assign_text(
+    bytes: &[u8],
+    target: &LogicalType,
+    overflow: OverflowPolicy,
+) -> Result<ScalarValue, Error> {
+    let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
+    let limit = target.max_bytes().ok_or(Error::TypeMismatch)? as usize;
+    if bytes.len() <= limit {
+        return Ok(ScalarValue::from_bytes(target, bytes)?);
     }
-    let length = usize::try_from(length).unwrap_or(usize::MAX);
-    if !multibyte {
-        let start = if position > 0 {
-            position as usize - 1
-        } else {
-            bytes.len() - position.unsigned_abs() as usize
-        };
-        return &bytes[start..start.saturating_add(length).min(bytes.len())];
+    let prefix = cs.prefix_by_bytes(bytes, limit).map_err(|_| Error::TypeMismatch)?;
+    if overflow == OverflowPolicy::Error && !cs.trim_end_spaces(&bytes[prefix.len()..]).is_empty() {
+        return Err(Error::ValueTooLong);
     }
-    let start = if position > 0 {
-        position as usize - 1
-    } else {
-        let Some(start) = utf8_character_widths(bytes).count().checked_sub(position.unsigned_abs() as usize)
-        else {
-            return &[];
-        };
-        start
+    Ok(ScalarValue::from_bytes(target, prefix)?)
+}
+
+/// SQL text is already validated. Binary input has no source encoding and
+/// must be interpreted using the requested one, including for CONVERT.
+fn to_text(
+    value: ScalarValue,
+    target: TextCollation,
+    explicit: bool,
+    context: EvalContext<'_>,
+) -> Result<ScalarValue, Error> {
+    let charset = target.charset();
+    let bytes: Arc<[u8]> = match value.view() {
+        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
+        ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
+        ScalarValueView::Unsigned { value, .. } => Arc::from(value.to_string().into_bytes()),
+        ScalarValueView::Decimal { value, .. } => Arc::from(value.as_decimal().to_sql_text().into_bytes()),
+        ScalarValueView::Text { collation, bytes, kind, .. } => {
+            let src = collation.charset();
+            if src == charset {
+                if matches!(kind, values::TextKind::Varchar(_)) {
+                    return Ok(value.with_text_type(Some(target))?);
+                }
+                value.into_bytes()?
+            } else {
+                src.convert_to(charset, bytes).map_err(|_| Error::TypeMismatch)?.into()
+            }
+        }
+        ScalarValueView::Binary { .. } => value.into_bytes()?,
+        _ => return Err(Error::TypeMismatch),
     };
-    let offset: usize = utf8_character_widths(bytes).take(start).sum();
-    let size: usize = utf8_character_widths(&bytes[offset..]).take(length).sum();
-    &bytes[offset..offset + size]
+    match ScalarValue::text(bytes.clone(), target) {
+        Ok(value) => Ok(value),
+        Err(EncodingError::InvalidInput { valid_up_to }) if explicit => {
+            if let Some(warn) = context.warning {
+                warn(Warning::InvalidEncoding { charset, suffix: &bytes[valid_up_to..] });
+            }
+            Ok(ScalarValue::NULL)
+        }
+        Err(_) => Err(Error::TypeMismatch),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1069,11 +1090,11 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     AssignJson(T),
     AssignGeometry(T),
     ToBinary(T),
-    ToUtf8Text {
+    ToText {
         input: T,
         target: TextCollation,
     },
-    ConvertUtf8 {
+    ConvertCharset {
         input: T,
         target: TextCollation,
     },
@@ -1220,8 +1241,8 @@ impl<T> PhysicalExprKind<T> {
             Self::AssignJson(value) => PhysicalExprKind::AssignJson(map(value)?),
             Self::AssignGeometry(value) => PhysicalExprKind::AssignGeometry(map(value)?),
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
-            Self::ToUtf8Text { input, target } => PhysicalExprKind::ToUtf8Text { input: map(input)?, target },
-            Self::ConvertUtf8 { input, target } => PhysicalExprKind::ConvertUtf8 { input: map(input)?, target },
+            Self::ToText { input, target } => PhysicalExprKind::ToText { input: map(input)?, target },
+            Self::ConvertCharset { input, target } => PhysicalExprKind::ConvertCharset { input: map(input)?, target },
             Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
                 input: map(input)?,
                 target,
@@ -1313,8 +1334,8 @@ impl<T> PhysicalExprKind<T> {
             | Self::AssignCharacter { input, .. }
             | Self::AssignText { input, .. }
             | Self::AssignBinary { input, .. }
-            | Self::ToUtf8Text { input, .. }
-            | Self::ConvertUtf8 { input, .. }
+            | Self::ToText { input, .. }
+            | Self::ConvertCharset { input, .. }
             | Self::FromUnixTime { seconds: input, .. }
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
@@ -1811,7 +1832,7 @@ impl PhysicalExpr {
                     context.check_iteration(index)?;
                     let value = child(id)?;
                     if !value.is_null() {
-                        return Ok(value.with_text_type(*text_type));
+                        return Ok(value.with_text_type(*text_type)?);
                     }
                 }
                 Ok(ScalarValue::NULL)
@@ -1841,14 +1862,15 @@ impl PhysicalExpr {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
                 let length = match operand(id)?.view() {
                     ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
-                    ScalarValueView::Text { bytes, .. }
+                    ScalarValueView::Text { bytes, collation, .. }
                         if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
                     {
                         let mut count = 0;
-                        for _ in utf8_character_widths(bytes) {
+                        for width in collation.charset().char_widths(bytes) {
                             if count % 1024 == 0 {
                                 context.control.check().map_err(Error::Interrupted)?;
                             }
+                            width.map_err(|_| Error::TypeMismatch)?;
                             count += 1;
                         }
                         count
@@ -1904,15 +1926,19 @@ impl PhysicalExpr {
                 else {
                     return Err(Error::TypeMismatch);
                 };
-                match (input.view(), text_type) {
-                    (ScalarValueView::Binary { bytes, .. }, None) => Ok(ScalarValue::binary(Arc::from(
-                        substring(bytes, position, length, false),
-                    ))),
-                    (ScalarValueView::Text { bytes, .. }, Some(text_type)) => Ok(ScalarValue::text(
-                        Arc::from(substring(bytes, position, length, true)),
-                        *text_type,
-                    )),
-                    _ => Err(Error::TypeMismatch),
+                use types::substring::Unit;
+                let (bytes, unit) = match (input.view(), text_type) {
+                    (ScalarValueView::Binary { bytes, .. }, None) => (bytes, Unit::Bytes),
+                    (ScalarValueView::Text { bytes, collation, .. }, Some(rule))
+                        if collation.charset() == rule.charset() =>
+                            (bytes, Unit::Characters(collation.charset())),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                let range = unit.range(bytes, position, length).map_err(|_| Error::TypeMismatch)?;
+                let result = Arc::from(&bytes[range]);
+                match text_type {
+                    Some(rule) => ScalarValue::text(result, *rule).map_err(|_| Error::TypeMismatch),
+                    None => Ok(ScalarValue::binary(result)),
                 }
             }
             PhysicalExprKind::Concat { inputs, text_type, max_bytes } => {
@@ -1928,10 +1954,11 @@ impl PhysicalExpr {
                             continue;
                         }
                         ScalarValueView::Binary { bytes: input, .. } if text_type.is_none() => input,
-                        ScalarValueView::Text { bytes: input, .. } if text_type.is_some() => input,
+                        ScalarValueView::Text { bytes: input, collation, .. }
+                            if text_type.is_some_and(|r| r.charset() == collation.charset()) => input,
                         _ => return Err(Error::TypeMismatch),
                     };
-                    length = length.saturating_add(input.len());
+                    length = length.checked_add(input.len()).ok_or(Error::StringTooLong)?;
                     if length <= *max_bytes && !null {
                         bytes.extend_from_slice(input);
                     }
@@ -1941,7 +1968,7 @@ impl PhysicalExpr {
                 } else if null {
                     Ok(ScalarValue::NULL)
                 } else if let Some(text_type) = text_type {
-                    Ok(ScalarValue::text(Arc::from(bytes), *text_type))
+                    ScalarValue::text(Arc::from(bytes), *text_type).map_err(|_| Error::TypeMismatch)
                 } else {
                     Ok(ScalarValue::binary(Arc::from(bytes)))
                 }
@@ -1950,7 +1977,8 @@ impl PhysicalExpr {
                 let input = child(input)?;
                 match input.view() {
                     ScalarValueView::Null(_) => Ok(input),
-                    ScalarValueView::Text { .. } => {
+                    ScalarValueView::Text { collation, .. }
+                        if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) => {
                         assign_character(input.into_bytes()?, target, *overflow, *assignment)
                     }
                     _ => Err(Error::TypeMismatch),
@@ -1958,22 +1986,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::AssignText { input, target, overflow } => match child(input)?.view() {
                 value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
-                ScalarValueView::Text { bytes, .. } => {
-                    let limit = target.max_bytes().ok_or(Error::TypeMismatch)? as usize;
-                    if bytes.len() <= limit {
-                        Ok(ScalarValue::from_bytes(target, bytes)?)
-                    } else if *overflow == OverflowPolicy::Error
-                        && bytes[limit..].iter().any(|&byte| byte != b' ')
-                    {
-                        Err(Error::ValueTooLong)
-                    } else {
-                        let mut end = limit;
-                        while end > 0 && bytes[end] & 0b1100_0000 == 0b1000_0000 {
-                            end -= 1;
-                        }
-                        Ok(ScalarValue::from_bytes(target, &bytes[..end])?)
-                    }
-                }
+                ScalarValueView::Text { bytes, collation, .. }
+                    if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) =>
+                        assign_text(bytes, target, *overflow),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignBinary {
@@ -2015,33 +2030,10 @@ impl PhysicalExpr {
                 ))),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::ToUtf8Text { input, target }
-            | PhysicalExprKind::ConvertUtf8 { input, target } => {
-                let convert = matches!(kind, PhysicalExprKind::ConvertUtf8 { .. });
-                let bytes = match child(input)?.view() {
-                    ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
-                    ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
-                    ScalarValueView::Unsigned { value, .. } => Arc::from(value.to_string().into_bytes()),
-                    ScalarValueView::Decimal { value, .. } => {
-                        Arc::from(value.as_decimal().to_sql_text().into_bytes())
-                    }
-                    ScalarValueView::Text { bytes, .. } => Arc::from(bytes),
-                    ScalarValueView::Binary { bytes, .. }
-                        if convert || std::str::from_utf8(bytes).is_ok() =>
-                    {
-                        Arc::from(bytes)
-                    }
-                    _ => return Err(Error::TypeMismatch),
-                };
-                if convert {
-                    if let Err(error) = std::str::from_utf8(&bytes) {
-                        if let Some(warning) = context.warning {
-                            warning(Warning::InvalidUtf8(&bytes[error.valid_up_to()..]));
-                        }
-                        return Ok(ScalarValue::NULL);
-                    }
-                }
-                Ok(ScalarValue::text(bytes, *target))
+            PhysicalExprKind::ToText { input, target }
+            | PhysicalExprKind::ConvertCharset { input, target } => {
+                let explicit = matches!(kind, PhysicalExprKind::ConvertCharset { .. });
+                to_text(child(input)?, *target, explicit, context)
             }
             PhysicalExprKind::CastInteger {
                 input,
@@ -2163,7 +2155,7 @@ impl PhysicalExpr {
                         break;
                     }
                 }
-                Ok(selected.map_or(Ok(ScalarValue::NULL), child)?.with_text_type(*text_type))
+                Ok(selected.map_or(Ok(ScalarValue::NULL), child)?.with_text_type(*text_type)?)
             }
         }
     }

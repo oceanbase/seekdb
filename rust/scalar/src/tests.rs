@@ -273,7 +273,7 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
             ScalarValue::set(&set_type, 9).unwrap().view(),
             text_type
         ),
-        Ok(ScalarValue::text(Arc::from(&b"z,"[..]), text_type))
+        Ok(ScalarValue::text(Arc::from(&b"z,"[..]), text_type).unwrap())
     );
 }
 
@@ -328,9 +328,9 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextCollation::C;
     let program = prepare_expressions(vec![
         Node::Constant(ScalarValue::NULL),
-        Node::Constant(ScalarValue::text(Arc::from("首".as_bytes()), text_type)),
+        Node::Constant(ScalarValue::text(Arc::from("首".as_bytes()), text_type).unwrap()),
         signed(-42),
-        Node::ToUtf8Text { input: 2, target: text_type },
+        Node::ToText { input: 2, target: text_type },
         Node::Concat {
             inputs: vec![1, 3],
             text_type: Some(text_type),
@@ -350,7 +350,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     assert_eq!(program[5].evaluate(&[]), Ok(ScalarValue::bigint(6)));
     assert_eq!(
         program[8].evaluate(&[]),
-        Ok(ScalarValue::text(Arc::from("首".as_bytes()), text_type)),
+        Ok(ScalarValue::text(Arc::from("首".as_bytes()), text_type).unwrap()),
     );
     assert_eq!(program[9].evaluate(&[]), Err(Error::StringTooLong));
 }
@@ -910,7 +910,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     ])
     .unwrap();
     let input =
-        |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::C);
+        |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::C).unwrap();
     let narrowed = ScalarValue::from_bytes(&target, "中😀".as_bytes()).unwrap();
     assert_eq!(program[1].evaluate(&[input("中😀")]), Ok(narrowed.clone()));
     assert_eq!(
@@ -939,7 +939,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     ])
     .unwrap();
     let prefix = "x".repeat(254);
-    let input = ScalarValue::text(Arc::from(format!("{prefix}é").into_bytes()), text);
+    let input = ScalarValue::text(Arc::from(format!("{prefix}é").into_bytes()), text).unwrap();
     assert_eq!(
         program[1].evaluate(std::slice::from_ref(&input)),
         Err(Error::ValueTooLong)
@@ -949,7 +949,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
         Ok(ScalarValue::from_bytes(&target, prefix.as_bytes()).unwrap())
     );
     let at_limit = "x".repeat(255);
-    let extra_space = ScalarValue::text(Arc::from(format!("{at_limit} ").into_bytes()), text);
+    let extra_space = ScalarValue::text(Arc::from(format!("{at_limit} ").into_bytes()), text).unwrap();
     assert_eq!(
         program[1].evaluate(&[extra_space]),
         Ok(ScalarValue::from_bytes(&target, at_limit.as_bytes()).unwrap()),
@@ -1039,7 +1039,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     ])
     .unwrap();
     let value =
-        |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap());
+        |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap()).unwrap();
     assert_eq!(
         program[1].evaluate(&[value("中")]),
         Ok(value("中").with_type(&target).unwrap())
@@ -1148,7 +1148,7 @@ fn set_labels_fit_the_mask_without_aliasing() {
     };
     let domain = |n| LogicalType::set(labels(n), TextCollation::DEFAULT);
     let parse = |t: &LogicalType, s: &[u8]| {
-        let value = ScalarValue::text(s.into(), TextCollation::DEFAULT);
+        let value = ScalarValue::text(s.into(), TextCollation::DEFAULT).unwrap();
         crate::enumset::cast(t, value.view(), OverflowPolicy::Error).unwrap()
     };
     assert!(domain(0).is_none());
@@ -1200,4 +1200,35 @@ fn assignment_modes_never_enable_invalid_dates_or_truncate_pg_midpoints() {
             ScalarValue::temporal_at(Temporal::datetime(-1000).unwrap(), 3).map_err(Error::from)
         );
     }
+}
+
+#[test]
+fn invalid_binary_text_conversion_is_strict_unless_explicit() {
+    let src = ScalarValue::binary(Arc::from([b'A', 0xf0, 0x90]));
+    let program = prepare_expressions(vec![
+        Node::Constant(src),
+        Node::ToText { input: 0, target: TextCollation::C },
+        Node::ConvertCharset { input: 0, target: TextCollation::C },
+    ]).unwrap();
+    assert_eq!(program[1].evaluate(&[]), Err(Error::TypeMismatch));
+    assert_eq!(program[2].evaluate(&[]), Ok(ScalarValue::NULL));
+}
+
+#[test]
+fn selector_and_range_follow_the_same_char_padding_rule() {
+    let rule = TextCollation::C;
+    let fixed = LogicalType::char(3, rule);
+    let text = |s: &str| Node::Constant(ScalarValue::from_bytes(&fixed, s.as_bytes()).unwrap());
+    let program = prepare_expressions(vec![
+        text("a"), text("a  "), signed(8),
+        Node::Case {
+            selector: Some(CaseSelector { input: 0, collation: Some(rule) }),
+            arms: vec![(1, 2)], otherwise: None, text_type: None, fixed_scales: vec![],
+        },
+        Node::Between {
+            input: 0, lower: 1, upper: 1, collations: [Some(rule); 2], fixed_scales: [None; 2], negated: false,
+        },
+    ]).unwrap();
+    assert_eq!(program[3].evaluate(&[]), Ok(ScalarValue::bigint(8)));
+    assert_eq!(program[4].evaluate(&[]), Ok(ScalarValue::bigint(1)));
 }

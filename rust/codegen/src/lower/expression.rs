@@ -219,10 +219,12 @@ impl<'a> Lowering<'a> {
             }
             BoundExpr::Collate { value, .. } => {
                 let input = self.expression(value)?;
-                match string_type(expression)?.0 {
-                    Some(target) => PhysicalExprKind::ToUtf8Text { input, target },
-                    None => PhysicalExprKind::ToBinary(input),
+                let target = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
+                if value.try_return_type().and_then(LogicalType::text_collation)
+                    .is_some_and(|source| source.charset() != target.charset()) {
+                    return Err(LoweringError::Unsupported);
                 }
+                PhysicalExprKind::ToText { input, target }
             }
             BoundExpr::StringEdit {
                 function:
@@ -236,19 +238,20 @@ impl<'a> Lowering<'a> {
                 let collation = arg.try_return_type().and_then(LogicalType::text_collation);
                 let name = match (collation, *function) {
                     (None, StringEditFunction::Charset) => None,
-                    (None, _) => Some(charset::compat::BINARY_COLLATION_NAME),
+                    (None, _) => Some("binary"),
                     (Some(rule), StringEditFunction::Charset) => Some(rule.charset().sql_name()),
                     (Some(rule), _) => Some(rule.sql_name()),
                 };
                 let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
-                let label = name.map_or(ScalarValue::NULL, |name| ScalarValue::text(Arc::from(name.as_bytes()), text_type));
+                let label = name.map(|name| ScalarValue::text(Arc::from(name.as_bytes()), text_type))
+                    .transpose().map_err(|_| LoweringError::Unsupported)?.unwrap_or(ScalarValue::NULL);
                 PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let input = self.expression(input)?;
                 match string_type(expression)?.0 {
-                    Some(target) => PhysicalExprKind::ConvertUtf8 { input, target },
+                    Some(target) => PhysicalExprKind::ConvertCharset { input, target },
                     None => PhysicalExprKind::ToBinary(input),
                 }
             }
@@ -310,7 +313,7 @@ impl<'a> Lowering<'a> {
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
         let node = match target {
-            Some(target) => PhysicalExprKind::ToUtf8Text { input, target },
+            Some(target) => PhysicalExprKind::ToText { input, target },
             None => PhysicalExprKind::ToBinary(input),
         };
         self.build(node)

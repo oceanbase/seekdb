@@ -185,9 +185,12 @@ impl ScalarValue {
         Self::shared_bytes(logical_type, bytes)
     }
 
-    pub fn text(bytes: Arc<[u8]>, text: TextCollation) -> Self {
-        let max_chars = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        Self::character(bytes, false, max_chars, text)
+    /// Construct a VARCHAR without an explicit SQL length. Retain the original
+    /// byte-length upper bound, but never admit an unvalidated payload.
+    pub fn text(bytes: Arc<[u8]>, text: TextCollation) -> Result<Self, charset::EncodingError> {
+        text.charset().validate(&bytes)?;
+        let width = u32::try_from(bytes.len()).map_err(|_| charset::EncodingError::Capacity)?;
+        Ok(Self::character(bytes, false, width, text))
     }
 
     fn character(bytes: Arc<[u8]>, fixed: bool, max_chars: u32, text: TextCollation) -> Self {
@@ -231,10 +234,18 @@ impl ScalarValue {
 
     /// Construct an already converted SQL payload. Padding and truncation belong to assignment.
     pub(crate) fn validate_bytes(declaration: &LogicalType, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(c) = declaration.max_chars() {
-            let text = std::str::from_utf8(bytes).map_err(|_| Error::TypeMismatch)?;
-            if text.chars().count() > c as usize {
-                return Err(Error::TypeMismatch);
+        if let Some(rule) = declaration.text_collation() {
+            let charset = rule.charset();
+            if let Some(limit) = declaration.max_chars() {
+                let count = charset.char_count(bytes).map_err(|_| Error::TypeMismatch)?;
+                if count > limit as usize {
+                    return Err(Error::TypeMismatch);
+                }
+            } else {
+                if bytes.len() > declaration.max_bytes().ok_or(Error::TypeMismatch)? as usize {
+                    return Err(Error::TypeMismatch);
+                }
+                charset.validate(bytes).map_err(|_| Error::TypeMismatch)?;
             }
             return Ok(());
         }
@@ -246,9 +257,7 @@ impl ScalarValue {
             return Ok(());
         }
         if let Some(limit) = declaration.id().lob_max_bytes() {
-            if bytes.len() > limit as usize
-                || (declaration.id().is_text_lob() && std::str::from_utf8(bytes).is_err())
-            {
+            if !declaration.id().is_blob() || bytes.len() > limit as usize {
                 return Err(Error::TypeMismatch);
             }
         } else if !matches!(declaration.id(), Id::Json | Id::Geometry) {
@@ -295,24 +304,21 @@ impl ScalarValue {
         }
     }
 
-    pub fn with_text_type(self, target: Option<TextCollation>) -> Self {
-        if let (
-            ScalarValueView::Text {
-                bytes,
-                collation: actual,
-                ..
-            },
-            Some(text),
-        ) = (self.view(), target)
-        {
-            if actual != text {
-                if let Repr::Long(pair) = &self.0 {
-                    return Self::text(pair.1.clone(), text);
-                }
-                return Self::text(bytes.into(), text);
+    /// CASE and coalescing expressions may change the comparison rule of
+    /// validated text, but a different encoding needs an explicit conversion.
+    pub fn with_text_type(self, target: Option<TextCollation>) -> Result<Self, Error> {
+        let Some(target) = target else { return Ok(self) };
+        match self.view() {
+            ScalarValueView::Null(_) => Ok(self),
+            ScalarValueView::Text { collation, .. } if collation == target => Ok(self),
+            ScalarValueView::Text { collation, bytes, .. }
+                if collation.charset() == target.charset() =>
+            {
+                let width = u32::try_from(bytes.len()).map_err(|_| Error::TypeMismatch)?;
+                Ok(Self::character(self.into_bytes()?, false, width, target))
             }
+            _ => Err(Error::TypeMismatch),
         }
-        self
     }
 
     /// Conservative retained heap charge for blocking operators. Shared

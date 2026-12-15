@@ -727,7 +727,7 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
         LogicalType::JSON,
         LogicalType::GEOMETRY,
     ];
-    let text_value = ScalarValue::text("中 ".as_bytes().into(), text);
+    let text_value = ScalarValue::text("中 ".as_bytes().into(), text).unwrap();
     let binary = ScalarValue::binary(Arc::from([0xff, 0]));
     let values = [
         text_value.clone(),
@@ -812,14 +812,26 @@ fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
         &["v"],
     )
     .unwrap();
+    assert!(ScalarValue::text(Arc::from([0xff]), text).is_err());
+    for row_count in [1, 3] {
+        let mut out = DataChunkWriter::with_types(row_count, [Some(&logical_type)].into_iter());
+        let column = out.column(0).unwrap();
+        for i in 0..row_count {
+            for bad in [&b"\xff"[..], b"ab", b"\xed\xa0\x80"] {
+                assert_eq!(column.set_bytes(i, bad), Err(Error::TypeMismatch));
+            }
+            column.set_bytes(i, "😀".as_bytes()).unwrap();
+        }
+        let chunk = out.finish_rows(row_count).unwrap();
+        assert!(chunk.to_arrow(schema.clone()).is_ok());
+    }
     for last in [
-        ScalarValue::text(Arc::from([0xff]), text),
         ScalarValue::binary(Arc::from([0])),
-        ScalarValue::text(Arc::from(&b"ab"[..]), text),
+        ScalarValue::text(Arc::from(&b"ab"[..]), text).unwrap(),
     ] {
         let mut writer = DataChunkWriter::with_types(3, [Some(&logical_type)].into_iter());
         let column = writer.column(0).unwrap();
-        let first = ScalarValue::text(Arc::from(&b"a"[..]), text);
+        let first = ScalarValue::text(Arc::from(&b"a"[..]), text).unwrap();
         column.set(0, first.clone()).unwrap();
         column.set_null(1).unwrap();
         assert_eq!(column.set(2, last), Err(Error::TypeMismatch));

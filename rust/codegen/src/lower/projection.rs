@@ -34,8 +34,8 @@ enum Key {
     Binary(BinaryOp, usize, usize),
     AbsoluteInteger(usize, types::LogicalTypeId),
     AbsoluteDecimal(usize, (u8, u8)),
-    ToUtf8Text(usize, TextCollation),
-    ConvertUtf8(usize, TextCollation),
+    ToText(usize, TextCollation),
+    ConvertCharset(usize, TextCollation),
     ToBinary(usize),
     ByteLength(usize),
     CharacterLength(usize),
@@ -68,9 +68,9 @@ impl Key {
             Absolute { input, result } if let Some(decimal_type) = result.decimal_parts() => {
                 Self::AbsoluteDecimal(identity(input), decimal_type)
             }
-            ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),
+            ToText { input, target } => Self::ToText(identity(input), *target),
             // C++ shares the conversion and its warning across equal consumers of one row.
-            ConvertUtf8 { input, target } => Self::ConvertUtf8(identity(input), *target),
+            ConvertCharset { input, target } => Self::ConvertCharset(identity(input), *target),
             ToBinary(input) => Self::ToBinary(identity(input)),
             ByteLength(input) => Self::ByteLength(identity(input)),
             CharacterLength(input) => Self::CharacterLength(identity(input)),

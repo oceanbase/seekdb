@@ -730,7 +730,10 @@ fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let warnings = std::cell::RefCell::new(Vec::new());
     let warn = |warning: scalar::Warning<'_>| match warning {
-        scalar::Warning::InvalidUtf8(bytes) => warnings.borrow_mut().push(bytes.to_vec()),
+        scalar::Warning::InvalidEncoding { charset, suffix } => {
+            assert_eq!(charset, charset::CharacterSet::Utf8mb4);
+            warnings.borrow_mut().push(suffix.to_vec());
+        }
         scalar::Warning::Assignment(diagnostic) => panic!("unexpected assignment diagnostic: {diagnostic:?}"),
     };
     let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
@@ -1059,7 +1062,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let rows = [0xff, 0xfe]
         .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()))])
         .into();
-    let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 {
+    let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
         input: PhysicalExpr::input(InputSlot(0)),
         target: text,
     })
@@ -1082,7 +1085,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         output: RowLayout::new(vec![int]),
     };
     let seen = std::cell::RefCell::new(Vec::new());
-    let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidUtf8(b) = w { seen.borrow_mut().push(b.to_vec()); };
+    let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
     let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
     let result = executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
         let error = batches.next_chunk(NonZeroUsize::new(8).unwrap()).unwrap_err();

@@ -126,8 +126,9 @@ fn text_type(nullable: bool) -> ColumnDesc {
     )
 }
 
-pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
-    ScalarValue::text(value.as_ref().into(), charset::TextCollation::DEFAULT)
+pub(crate) fn text(value: impl AsRef<str>) -> ScalarValue {
+    ScalarValue::text(value.as_ref().as_bytes().into(), charset::CharacterSet::Utf8mb4.default_collation())
+        .expect("system strings are Rust UTF-8")
 }
 
 pub(crate) fn column(name: &[u8], value: &ScalarValue) -> SelectColumn {

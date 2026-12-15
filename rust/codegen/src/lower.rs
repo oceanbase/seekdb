@@ -336,8 +336,8 @@ mod tests {
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
-        let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type),
-            ScalarValue::text("É ".as_bytes().into(), text_type)];
+        let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type).unwrap(),
+            ScalarValue::text("É ".as_bytes().into(), text_type).unwrap()];
         assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::False));
         row[1] = row[2].clone();
         assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::True));

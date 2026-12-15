@@ -365,6 +365,28 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
+    /// The binder has resolved coercibility. Only two CHAR operands use
+    /// space-insensitive comparison, even when they share a rule with VARCHAR.
+    pub fn compare_text(
+        self,
+        right: ScalarValueView<'_>,
+        rule: TextCollation,
+    ) -> Result<Ordering, Error> {
+        use charset::Padding;
+        let (
+            Self::Text { bytes: a, collation: left_rule, kind: left_kind },
+            ScalarValueView::Text { bytes: b, collation: right_rule, kind: right_kind },
+        ) = (self, right) else { return Err(Error::TypeMismatch) };
+        if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
+            return Err(Error::TypeMismatch);
+        }
+        let padding = match (left_kind, right_kind) {
+            (TextKind::Char(_), TextKind::Char(_)) => Padding::TrimTrailingSpaces,
+            _ => Padding::Preserve,
+        };
+        Ok(rule.compare_with_padding(a, b, padding))
+    }
+
     /// Compare resolved non-NULL values. Arithmetic coercion and NULL placement
     /// belong to the consuming operator.
     pub fn compare(self, right: ScalarValueView<'_>) -> Result<Ordering, Error> {
@@ -402,28 +424,9 @@ impl<'a> ScalarValueView<'a> {
             (Self::Binary { bytes: left, .. }, ScalarValueView::Binary { bytes: right, .. }) => {
                 left.cmp(right)
             }
-            (
-                Self::Text {
-                    bytes: left,
-                    kind: left_kind,
-                    collation,
-                    ..
-                },
-                ScalarValueView::Text {
-                    bytes: right,
-                    kind: right_kind,
-                    ..
-                },
-            ) => {
-                if matches!(
-                    (left_kind, right_kind),
-                    (TextKind::Char(_), TextKind::Char(_))
-                ) {
-                    use charset::collation::fixed_char_key;
-                    collation.compare(fixed_char_key(left), fixed_char_key(right))
-                } else {
-                    collation.compare(left, right)
-                }
+            (Self::Text { collation: left_rule, .. },
+             ScalarValueView::Text { collation: right_rule, .. }) if left_rule == right_rule => {
+                self.compare_text(right, left_rule)?
             }
             _ => return Err(Error::TypeMismatch),
         })

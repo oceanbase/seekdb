@@ -90,9 +90,17 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 #[derive(Clone)]
 pub struct PreparedMetadata {
     database: String,
+    settings: crate::CompileSettings,
     dependencies: Vec<RelationDependency>,
     pub parameters: Vec<Option<types::LogicalType>>,
     pub columns: Vec<crate::SelectColumn>,
+}
+
+impl PreparedMetadata {
+    /// Only for wire parameters for which binding did not infer a text rule.
+    pub fn connection_collation(&self) -> charset::TextCollation {
+        self.settings.connection_collation
+    }
 }
 
 fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
@@ -217,7 +225,8 @@ impl Session {
     }
 
     pub fn describe_prepared(&self, source: &[u8]) -> error::Result<PreparedMetadata> {
-        let parsed = parse(source, self.compile_settings())?;
+        let settings = self.compile_settings();
+        let parsed = parse(source, settings)?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
             crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
@@ -253,6 +262,7 @@ impl Session {
             _ => return Err(sql_error::unsupported()),
         };
         Ok(PreparedMetadata {
+            settings,
             database: self.database.clone(),
             dependencies: dependencies.into_inner(),
             parameters,
@@ -280,6 +290,13 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
+        if let Some((metadata, _)) = prepared {
+            // The wire values have already been decoded against this description.
+            // Do not execute them with different implicit conversion rules.
+            if !settings.same_plan_inputs(metadata.settings) {
+                return Err(sql_error::invalid_parameters());
+            }
+        }
         let current_database = self.database.clone();
         let (database, parameters, dependencies) = prepared.map_or(
             (current_database.as_str(), None, &[][..]),
@@ -753,14 +770,14 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
 fn sql_value(value: &Setting) -> ScalarValue {
     match value {
         Setting::Charset(None) => ScalarValue::NULL,
-        Setting::Charset(Some(charset)) => system_view::text(charset.sql_name().as_bytes()),
-        Setting::Collation(rule) => system_view::text(rule.sql_name().as_bytes()),
+        Setting::Charset(Some(charset)) => system_view::text(charset.sql_name()),
+        Setting::Collation(rule) => system_view::text(rule.sql_name()),
         Setting::Signed(value) => ScalarValue::bigint(*value),
         Setting::Bool(value) => ScalarValue::bigint(i64::from(*value)),
         Setting::Integer(value) => {
             i64::try_from(*value).map_or(ScalarValue::unsigned(*value), ScalarValue::bigint)
         }
-        Setting::Text(value) => system_view::text(value.as_bytes()),
+        Setting::Text(value) => system_view::text(value),
         other => system_view::text(other.to_string()),
     }
 }

@@ -76,6 +76,15 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
+        ScalarValueView::Text { collation, .. }
+            if target_type.text_collation().is_none_or(|rule| rule.charset() != collation.charset()) =>
+                Err(Error::TypeMismatch),
+        ScalarValueView::Text { bytes, .. } if target_type.id().is_text_lob() => apply_policy(
+            context,
+            AssignmentIssue::TooLong,
+            |error| error == Error::ValueTooLong,
+            |overflow| crate::assign_text(bytes, target_type, overflow),
+        ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {

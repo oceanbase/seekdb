@@ -190,3 +190,32 @@ where
         Ok((!batch.is_empty()).then_some(batch))
     }
 }
+
+#[test]
+fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
+    use scalar::{InputSlot, LogicalType, TextCollation};
+    let key = LogicalType::char(4, TextCollation::C);
+    let payload = LogicalType::varchar(200, TextCollation::C);
+    let keys = [SortKey { slot: InputSlot(0), descending: false, nulls_first: false }];
+    let budget = SpillBudget::new(4096);
+    let mut file = Spill::create(&budget).unwrap();
+    let mut rows = Vec::new();
+    let mut originals = Vec::new();
+    for (i, name) in [Some("é"), Some("a  "), None, Some("a"), Some("A")].into_iter().enumerate() {
+        let label = name.map_or_else(|| ScalarValue::null(key.clone()),
+            |s| ScalarValue::from_bytes(&key, s.as_bytes()).unwrap());
+        let bytes = format!("{i}{}", "中😀".repeat(32));
+        let values = vec![label, ScalarValue::from_bytes(&payload, bytes.as_bytes()).unwrap()];
+        let mut row = SortRow::new(values.clone(), i);
+        originals.push(values);
+        assert!(row.can_spill(&keys));
+        row.spill(&mut file, &keys).unwrap();
+        rows.push(row);
+    }
+    sort::<Error>(&mut rows, &keys, &|| Ok(())).unwrap();
+    assert_eq!(rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(), [4, 1, 3, 0, 2]);
+    for row in rows {
+        let expected = &originals[row.ordinal];
+        assert_eq!(&row.restore(Some(&mut file)).unwrap(), expected);
+    }
+}

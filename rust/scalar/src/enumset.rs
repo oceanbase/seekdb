@@ -41,7 +41,9 @@ pub(crate) fn cast(
                 .ok_or(Error::DataTruncated)?;
             parse_enum(declaration, label, policy)
         }
-        ScalarValueView::Text { bytes, .. } => match declaration.id() {
+        ScalarValueView::Text { bytes, collation, .. }
+            if declaration.collation().is_some_and(|rule| rule.charset() == collation.charset()) =>
+        match declaration.id() {
             LogicalTypeId::Enum => parse_enum(declaration, bytes, policy),
             LogicalTypeId::Set => parse_set(declaration, bytes, policy),
             _ => Err(Error::TypeMismatch),
@@ -75,7 +77,11 @@ pub(crate) fn to_text(
         ) if t == declaration => set_labels(declaration, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
-    Ok(ScalarValue::text(bytes, text_type))
+    let source = declaration.collation().ok_or(Error::TypeMismatch)?.charset();
+    if source != text_type.charset() {
+        return Err(Error::TypeMismatch);
+    }
+    ScalarValue::text(bytes, text_type).map_err(|_| Error::TypeMismatch)
 }
 
 fn enum_label(declaration: &LogicalType, index: u16) -> Result<Arc<[u8]>, Error> {

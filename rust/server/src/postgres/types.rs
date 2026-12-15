@@ -20,7 +20,9 @@ use values::{RowView, ScalarValueView, ScalarValue};
 use sql::SelectColumn;
 use sql_error::SqlState;
 use ::types::{LogicalType, LogicalTypeId};
-use charset::TextCollation;
+use charset::{CharacterSet, TextCollation};
+
+const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
 
 use super::errors::error;
@@ -102,8 +104,10 @@ pub(super) fn encode(
             ScalarValueView::Decimal { value, .. } => {
                 encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
             }
-            ScalarValueView::Text { bytes, .. } => {
-                let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+            ScalarValueView::Text { bytes, collation, .. } => {
+                let wire = collation.charset().convert_to(PG_ENCODING, bytes)
+                    .map_err(|_| sql_error::invalid_row())?;
+                let text = std::str::from_utf8(&wire).map_err(|_| sql_error::invalid_row())?;
                 if text.contains('\0') {
                     return Err(sql_error::invalid_row());
                 }
@@ -205,10 +209,15 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     let text = expected_type
                         .as_ref()
                         .and_then(LogicalType::text_collation)
-                        .unwrap_or(TextCollation::DEFAULT);
-                    portal
-                        .parameter::<String>(i, &pg_type)?
-                        .map(|s| ScalarValue::text(s.into_bytes().into(), text))
+                        .unwrap_or_else(|| statement.metadata.connection_collation());
+                    portal.parameter::<String>(i, &pg_type)?.map(|s| {
+                        let invalid = || error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid text parameter");
+                        if s.contains('\0') {
+                            return Err(invalid());
+                        }
+                        let bytes = PG_ENCODING.convert_to(text.charset(), s.as_bytes()).map_err(|_| invalid())?;
+                        ScalarValue::text(bytes.into(), text).map_err(|_| invalid())
+                    }).transpose()?
                 }
                 Type::NUMERIC => {
                     let bytes = portal.parameters[i].as_ref().unwrap();
