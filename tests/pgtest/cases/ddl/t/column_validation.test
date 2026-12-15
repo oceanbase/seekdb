@@ -1,0 +1,66 @@
+--disable_query_log
+CREATE TABLE defaults_test(k INT PRIMARY KEY, v BIGINT DEFAULT 50000);
+ALTER TABLE defaults_test ALTER COLUMN v TYPE SMALLINT;
+--error 22003
+INSERT INTO defaults_test(k) VALUES(1);
+--error 23502
+INSERT INTO defaults_test VALUES(NULL,1);
+DROP TABLE defaults_test;
+
+CREATE TABLE sizes(id BIGINT PRIMARY KEY, v BIGINT);
+INSERT INTO sizes VALUES(1,-32768),(2,32767),(3,32768),(4,NULL);
+ALTER TABLE sizes ADD CONSTRAINT by_size UNIQUE(v);
+--source include/catalog_state.inc
+--let $before = $catalog_state
+--error 23502
+ALTER TABLE sizes ALTER COLUMN v SET NOT NULL;
+--error 22003
+ALTER TABLE sizes ALTER COLUMN v TYPE SMALLINT;
+--error 42P16
+ALTER TABLE sizes ALTER COLUMN id DROP NOT NULL;
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die failed validation changed catalog rows
+}
+SELECT id FROM sizes WHERE v=32768;
+
+BEGIN;
+DELETE FROM sizes WHERE id>2;
+SAVEPOINT s;
+ALTER TABLE sizes ALTER COLUMN v SET NOT NULL;
+ALTER TABLE sizes ALTER COLUMN v TYPE SMALLINT;
+ROLLBACK TO s;
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die savepoint rollback failed to restore the original column
+}
+ALTER TABLE sizes ALTER COLUMN v SET NOT NULL;
+ALTER TABLE sizes ALTER COLUMN v TYPE SMALLINT;
+COMMIT;
+--enable_metadata
+SELECT id,v FROM sizes ORDER BY id;
+--disable_metadata
+--error 23502
+INSERT INTO sizes VALUES(5,NULL);
+--error 22003
+INSERT INTO sizes VALUES(6,32768);
+--let $identity = query_digest("SELECT oid, relfilenode FROM pg_class WHERE relname='sizes' OR relname='by_size'")
+ALTER TABLE sizes ALTER COLUMN v DROP NOT NULL;
+if ($identity != query_digest("SELECT oid, relfilenode FROM pg_class WHERE relname='sizes' OR relname='by_size'")) {
+  --die relaxing nullability replaced storage
+}
+INSERT INTO sizes VALUES(5,NULL);
+--error 23505
+INSERT INTO sizes VALUES(6,32767);
+--source include/catalog_state.inc
+--let $committed = $catalog_state
+--kill
+--start
+--source include/catalog_state.inc
+if ($committed != $catalog_state) {
+  --die narrowed column metadata changed across restart
+}
+SELECT v FROM sizes WHERE id=5;
+--error 22003
+INSERT INTO sizes VALUES(6,-32769);
+DROP TABLE sizes;

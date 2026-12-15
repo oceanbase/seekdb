@@ -257,6 +257,9 @@ pub struct Transaction {
     isolation: Isolation,
     read_only: bool,
     deadline: Option<Instant>,
+    statement_deadline: Option<Instant>,
+    lock_timeout: Option<std::time::Duration>,
+    cancelled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     operation: Arc<OperationHandle>,
 }
 
@@ -292,6 +295,45 @@ impl Transaction {
 
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    pub fn set_cancellation(&mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
+        self.cancelled = Some(cancelled);
+    }
+
+    /// Poll the connection only while blocked. The callback may access the
+    /// network and must run outside the transaction state guard.
+    pub fn wait_interruptible(
+        &self, timeout: std::time::Duration, wait: impl Fn(std::time::Duration) -> bool,
+    ) -> Result<bool> {
+        let Some(cancelled) = &self.cancelled else { return Ok(wait(timeout)); };
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if cancelled() { return Err(Error::Outcome(TxFailure::Cancelled)); }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if wait(remaining.min(std::time::Duration::from_millis(50))) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn set_wait_limits(&mut self, statement: Option<std::time::Duration>, lock: Option<std::time::Duration>) {
+        self.statement_deadline = statement.and_then(|limit| Instant::now().checked_add(limit));
+        self.lock_timeout = lock;
+    }
+
+    /// Relation and unique-key waits share the statement and transaction
+    /// deadline. The lock timeout starts at the first conflicting request.
+    pub fn wait_limit(&self, start: Instant) -> (std::time::Duration, Error) {
+        [
+            (self.deadline, Error::Outcome(TxFailure::TimedOut)),
+            (self.statement_deadline, Error::Outcome(TxFailure::StatementTimedOut)),
+            (self.lock_timeout.and_then(|limit| start.checked_add(limit)), Error::Outcome(TxFailure::Conflict)),
+        ].into_iter().filter_map(|(deadline, error)| {
+            deadline.map(|at| (at.saturating_duration_since(start), error))
+        }).min_by_key(|&(duration,_)| duration)
+          .unwrap_or((std::time::Duration::from_secs(30), Error::Outcome(TxFailure::Conflict)))
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -454,9 +496,84 @@ pub enum SnapshotPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteReservationId(pub NonZeroU64);
 
+/// A single, non-writing statement never joins the wait graph. All locks
+/// are granted together or the caller retries binding as a normal owner.
+pub struct StatementLocks {
+    reader: Arc<Reader>,
+    shard: usize,
+    relations: Vec<NonZeroU64>,
+}
+
+impl Drop for StatementLocks {
+    fn drop(&mut self) {
+        let state = self.reader.state.read().unwrap();
+        let mut held = state.live.statement_readers[self.shard].lock().unwrap();
+        for relation in &self.relations {
+            let pos = held.iter().position(|id| id == relation).unwrap();
+            held.swap_remove(pos);
+        }
+        drop(held);
+        if !state.live.lock_waits.objects_idle() {
+            drop(state);
+            self.reader.state.write().unwrap().live.lock_waits.notify_object_lock_waiters();
+        }
+    }
+}
+
 impl Snapshot {
+    /// Validate the catalog view and grant shared locks under the same
+    /// state guard. Neither a DDL commit nor a conflicting grant can pass
+    /// between these checks and the publication of the readers.
+    pub fn try_statement_locks(&self, mut relations: Vec<NonZeroU64>) -> Result<Option<StatementLocks>> {
+        if self.view.transaction.is_some() || self.branch.is_some() {
+            return Err(Error::InvalidSnapshot);
+        }
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        state.accepting()?;
+        if state.live.last_invalidation > self.version() || !state.held_object_locks.is_empty()
+            || !state.live.object_lock_transactions.is_empty()
+        {
+            return Ok(None);
+        }
+        relations.sort_unstable();
+        relations.dedup();
+        for &id in &relations {
+            let obj = LockObject { kind: ObjectLockKind::Table, id };
+            let mode = ObjectLockMode::AccessShare;
+            if state.live.lock_waits.has_conflicting_request(TxId(0), obj, mode)
+                || state.check_live_object_locks(TxId(0), obj, mode).is_err()
+            {
+                return Ok(None);
+            }
+        }
+        let shard = SNAPSHOT_SHARD.with(|shard| *shard);
+        state.live.statement_readers[shard].lock().unwrap().extend_from_slice(&relations);
+        Ok(Some(StatementLocks { reader: reader.clone(), shard, relations }))
+    }
+
     pub fn version(&self) -> u64 {
         self.view.version
+    }
+
+    /// Only the creating transaction can read a root before installation.
+    pub fn owns_pending_tablet(&self, tablet: TabletId) -> bool {
+        let Some(own) = self.view.transaction else { return false };
+        let state = self.handles.reader.state.read().unwrap();
+        state.transactions.get(&own.tx).is_some_and(|entry| {
+            entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
+        })
+    }
+
+    /// A latest-only cache may serve this view only if the key hasn't
+    /// changed since its snapshot. Never export private writes to that cache.
+    pub fn cache_generation(&self, slot: u16) -> Option<u64> {
+        if self.has_transaction_writes() {
+            return None;
+        }
+        let state = self.handles.reader.state.read().unwrap();
+        let version = state.live.generations.get(&slot).copied().unwrap_or(0);
+        (version <= self.version()).then_some(version)
     }
 
     pub fn has_transaction_writes(&self) -> bool {
@@ -958,6 +1075,7 @@ impl Savepoints {
         let start = self.scopes.last().copied().unwrap_or(0);
         self.boundaries
             .range(start..)
+            .rev()
             .find_map(|(&index, point)| (point.name.as_deref() == Some(name)).then_some(index))
     }
 }
@@ -1054,6 +1172,11 @@ impl TxVisibility {
 
 #[derive(Default)]
 struct TransactionWorkspace {
+    // The first relation read before any savepoint can live with the owner.
+    // Only an exclusive requester needs to inspect these slots.
+    first_relation: AtomicU64,
+    // Conservative invalidations survive a rolled-back statement, never an abort.
+    invalidations: BTreeSet<u16>,
     client_id: u32,
     explicit: bool,
     read_only: bool,
@@ -1092,6 +1215,13 @@ impl TxEntry {
             end_scn: None,
             workspace: OnceLock::new(),
         }
+    }
+
+    fn creates_tablet(&self, tablet: TabletId) -> bool {
+        self.workspace().effects.as_ref().is_some_and(|effects| {
+            effects.iter().any(|effect| effect.created_tablets()
+                .is_some_and(|mut ids| ids.any(|id| id == tablet)))
+        })
     }
 
     fn workspace(&self) -> &TransactionWorkspace {
@@ -1246,6 +1376,9 @@ pub(crate) struct State {
 // so lock release and publication stay atomic for readers and waiters.
 #[derive(Default)]
 struct LiveState {
+    generations: BTreeMap<u16, u64>,
+    last_invalidation: u64,
+    statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
     // Highest WAL SCN reflected in checkpointable state during this engine lifetime.
     // Receipt acknowledgement can lag the state change or arrive out of order.
     checkpoint_min_scn: u64,
@@ -1333,7 +1466,7 @@ impl State {
             return Err(TxFailure::StaleWrite.into());
         }
         if self.held_write_reservations.contains_key(&tablet)
-            || self.live.tablet_write_reservations.contains_key(&tablet)
+            || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx.id)
             || self.tablet_object_lock_conflicts(tx.id, tablet, ObjectLockMode::RowExclusive)
         {
             return Err(TxFailure::Conflict.into());
@@ -1408,11 +1541,15 @@ impl State {
         } else {
             ObjectLockMode::Exclusive
         };
-        // A schema floor can advance while a durable reservation already excludes DML.
+        // A DDL statement can backfill or retire a tablet written by earlier
+        // commands of its own transaction. Other writers still block it.
+        let reservation = self.live.tablet_write_reservations.get(&tablet);
+        let blocks = |writer| writer != owner;
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
-            || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != owner)
-            || self.transactions.active_entries().any(|(_, e)| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| !locks.is_empty())
+            || reservation.is_some_and(|r| r.owner != owner)
+            || self.transactions.active_entries().any(|(&writer, e)|
+                blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
+            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().copied().any(blocks))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(TxFailure::Conflict.into());
@@ -1546,7 +1683,20 @@ impl State {
                 }))
     }
 
+    fn first_readers(&self, object: LockObject) -> impl Iterator<Item = TxId> + '_ {
+        self.transactions.active_entries().filter_map(move |(&owner, entry)| {
+            let held = entry.workspace().first_relation.load(Ordering::Acquire);
+            (held == object.id.get()).then_some(owner)
+        })
+    }
+
     fn check_live_object_locks(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> Result<()> {
+        if object.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive
+            && (self.first_readers(object).any(|owner| owner != tx)
+                || self.live.statement_readers.iter().any(|s| s.lock().unwrap().contains(&object.id)))
+        {
+            return Err(Error::Outcome(TxFailure::Conflict));
+        }
         if object.kind == ObjectLockKind::Tablet {
             let tablet = TabletId(object.id.get());
             if self.held_write_reservations.contains_key(&tablet)
@@ -1606,6 +1756,27 @@ impl State {
             Decision::Abort => Outcome::Aborted,
         };
         self.include_wal_change(version);
+        // Row-only catalog commits do not pass through storage installation.
+        // At this point their decision is durable but still unpublished.
+        #[cfg(feature = "catalog-test")]
+        let catalog_commit = decision == Decision::Commit
+            && effects.iter().all(StorageEffect::installs_in_engine)
+            && self.transactions.get(&tx).and_then(|e| e.workspace.get())
+                .is_some_and(|ws| !ws.invalidations.is_empty());
+        #[cfg(feature = "catalog-test")]
+        if catalog_commit { crate::catalog_step("durable"); }
+        // Publish alongside latest_version, before deciding the owner and
+        // releasing any waiter. No cache survives recovery.
+        if decision == Decision::Commit {
+            if let Some(ws) = self.transactions.get(&tx).and_then(|e| e.workspace.get()) {
+                if !ws.invalidations.is_empty() {
+                    self.live.last_invalidation = version;
+                }
+                for slot in &ws.invalidations {
+                    self.live.generations.insert(*slot, version);
+                }
+            }
+        }
         self.transactions.decide(tx, part, outcome, NonZeroU64::new(version));
         if decision != Decision::Commit {
             return outcome;
@@ -1698,6 +1869,8 @@ impl State {
                 }
             }
         }
+        #[cfg(feature = "catalog-test")]
+        if catalog_commit { crate::catalog_step("published"); }
         outcome
     }
 
@@ -2800,6 +2973,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Committed topology, excluding retired roots still pinned by readers.
+    pub fn live_tablets(&self) -> Result<BTreeSet<TabletId>> {
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let mut live = state.live_tablets.clone();
+        state.pages.collect_live(&mut live)?;
+        live.retain(|id| !state.retired_tablets.contains_key(id));
+        Ok(live)
+    }
+
     /// Enumerate Tablets with transaction-owned row history after the WAL has
     /// applied through the requested cutoff. Export each Tablet with its own
     /// durable physical lower bound.
@@ -3180,7 +3363,8 @@ impl Engine {
     pub fn transactions_drained(&self) -> Result<bool> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        if !state.live.admission_closed || state.live.undecided.load(Ordering::Relaxed) != 0 {
+        if !state.live.admission_closed || state.live.undecided.load(Ordering::Relaxed) != 0
+            || state.live.statement_readers.iter().any(|s| !s.lock().unwrap().is_empty()) {
             return Ok(false);
         }
         drop(state);
@@ -3247,6 +3431,9 @@ impl Engine {
             isolation,
             read_only,
             deadline,
+            statement_deadline: None,
+            lock_timeout: None,
+            cancelled: None,
             operation: Arc::new(OperationHandle { state: Mutex::new(initial), visibility }),
         }
     }
@@ -3375,6 +3562,30 @@ impl Engine {
             entry.read_state().reservation.get_or_insert_with(|| self.reader.snapshots.reserve(version));
         }
         Ok(())
+    }
+
+    /// Internal catalog lookups see the latest publication and the caller's
+    /// complete commands. Explicit catalog scans keep the SQL snapshot.
+    pub fn invalidate_on_commit(&self, tx: &Transaction, slots: &[u16]) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        let mut state = self.reader.state.write().unwrap();
+        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        entry.workspace_mut().invalidations.extend(slots);
+        Ok(())
+    }
+
+    pub fn catalog_snapshot(&self, tx:&Transaction) -> Result<Snapshot> {
+        self.reader.check_owner(&tx.owner)?;
+        let state=self.reader.state.read().unwrap();
+        let entry=state.transactions.get(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome()!=Outcome::Active {return Err(Error::Finished);}
+        let view=ReadView{version:state.latest_version,transaction:Some(OwnWrites{
+            tx:tx.id,sequence:entry.current_sequence(),view_clock:entry.read_state().view_clock(),
+        })};
+        Ok(self.reader.make_snapshot(&state,view,Some(entry)))
     }
 
     fn snapshot_locked(
@@ -4164,7 +4375,37 @@ impl Engine {
         Ok(())
     }
 
-    /// Stage a tablet root group for installation at the commit version.
+    /// A new root has no durable sequence yet. Install its high water mark
+    /// after the root in the same commit, including during WAL replay.
+    pub fn reserve_pending_sequence(
+        &self, tx: &Transaction, tablet: TabletId, count: NonZeroU64, kind: log::EffectKind,
+    ) -> Result<Option<std::ops::Range<u64>>> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let mut state = self.reader.state.write().unwrap();
+        let entry = &state.transactions[&tx.id];
+        if !entry.creates_tablet(tablet) {
+            return Ok(None);
+        }
+        let id = tablet.0.to_be_bytes();
+        let mut start = 1;
+        for effect in entry.workspace().effects.iter().flat_map(|batch| batch.iter()) {
+            if effect.kind == kind && effect.payload.starts_with(&id) {
+                let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
+                start = start.max(u64::from_be_bytes(end));
+            }
+        }
+        let end = start.checked_add(count.get()).ok_or(Error::InvalidBatch)?;
+        let mut payload = [0; 16];
+        payload[..8].copy_from_slice(&id);
+        payload[8..].copy_from_slice(&end.to_be_bytes());
+        self.stage_effect(&mut state, tx.id, StorageEffect {
+            kind, payload: &payload,
+        })?;
+        Ok(Some(start..end))
+    }
+
+    /// Stage a native tablet root group for installation at the commit version.
     pub fn stage_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
         self.stage_tablet_group(tx, tablets, log::EffectKind::CreateTablets)
     }

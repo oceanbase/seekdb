@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT oid,typname,typlen FROM pg_type WHERE typtype='b' ORDER BY oid;
+CREATE TABLE type_columns(i SMALLINT, j INT, k BIGINT, v VARCHAR(8), c CHAR(4), t TEXT, b VARBINARY(8));
+SELECT a.attname,t.typname FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid JOIN pg_type t ON t.oid=a.atttypid WHERE r.relname='type_columns' ORDER BY a.attnum;
+DROP TABLE type_columns;
+--kill
+--start
+SELECT oid,typname,typlen FROM pg_type WHERE oid IN (700,701,1700) ORDER BY oid;

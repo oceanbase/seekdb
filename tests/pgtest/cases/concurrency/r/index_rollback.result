@@ -1,0 +1,11 @@
+INSERT 0 1
+id	v
+1	42
+2	8
+UPDATE 1
+id	v
+1	0
+DELETE 1
+id	v
+id
+1

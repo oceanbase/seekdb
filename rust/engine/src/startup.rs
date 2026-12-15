@@ -76,6 +76,7 @@ impl StorageEngine {
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
             fs::create_dir_all(&wal_path)?;
+            Stream::discard_incomplete_creation(&wal_path).map_err(Error::Wal)?;
         } else if !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
@@ -112,7 +113,6 @@ impl StorageEngine {
         tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(Self {
             engine: Arc::new(engine),
-            tablet_lifecycle: Mutex::new(()),
             maintenance: Mutex::new(Default::default()),
             tablets,
             stream,

@@ -19,14 +19,14 @@ use parser::{InsertSource, Node, NodeKind};
 
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
-    RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
+    AssignmentValue, BindingCatalog, BoundAssignment, RangeTableEntry, Column,
+    Var, ColumnScope, ColumnType, ColumnVisibility, Expr, Namespace, OperandInput, BindingContext,
+    RelationIndex, RelationLookup, ScopedTable, ColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
 pub struct BoundInsert<'sql> {
-    pub relation: BoundRelation<'sql>,
+    pub relation: RangeTableEntry<'sql>,
     pub explicit_columns: bool,
     pub columns: Vec<WriteColumn>,
     pub source: Option<BoundInsertSource>,
@@ -50,7 +50,7 @@ pub(crate) struct DuplicateKeyScope<'a, 'sql> {
 
 struct SelectScope<'a, 'sql> {
     namespace: &'a Namespace<'a, 'sql>,
-    columns: RefCell<Vec<ColumnRef>>,
+    columns: RefCell<Vec<Var>>,
 }
 
 pub(crate) struct InsertSelect<'sql> {
@@ -61,7 +61,7 @@ pub(crate) struct InsertSelect<'sql> {
 
 pub(crate) struct InsertSelectUpdate {
     pub assignments: InsertAssignments,
-    pub columns: Vec<ColumnRef>,
+    pub columns: Vec<Var>,
 }
 
 struct ValuesAlias<'a> {
@@ -70,10 +70,10 @@ struct ValuesAlias<'a> {
     target_columns: &'a [&'a Column],
 }
 
-const VALUES_ALIAS_RELATION: RelationId = RelationId(1);
+const VALUES_ALIAS_RELATION: RelationIndex = RelationIndex(1);
 
 impl DuplicateKeyScope<'_, '_> {
-    pub(crate) fn is_row_alias_column(&self, column: ColumnRef) -> bool {
+    pub(crate) fn is_row_alias_column(&self, column: Var) -> bool {
         column.relation == VALUES_ALIAS_RELATION
             && self.alias.as_ref().is_some_and(|alias| matches!(
                 column.identity, crate::ColumnIdentity::Output(crate::OutputOrdinal(index))
@@ -88,7 +88,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog,
-    ) -> error::Result<Option<BoundExpr>> {
+    ) -> error::Result<Option<Expr>> {
         let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
             Ok(value) => value,
             Err(LookupError::UnknownColumn(..)) if self.select.is_some() =>
@@ -97,11 +97,11 @@ impl DuplicateKeyScope<'_, '_> {
         };
         Ok(if inserted_value {
             match value {
-                BoundColumnRef::Column(column) => Some(BoundExpr::InsertedValue(column)),
-                BoundColumnRef::Coalesced { .. } => None,
+                ColumnRef::Column(column) => Some(Expr::InsertedValue(column)),
+                ColumnRef::Coalesced { .. } => None,
             }
         } else {
-            Some(BoundExpr::Column(value))
+            Some(Expr::Column(value))
         })
     }
 
@@ -111,10 +111,10 @@ impl DuplicateKeyScope<'_, '_> {
         context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog,
-        accepts: impl FnOnce(ColumnRef) -> bool,
-    ) -> error::Result<Option<BoundExpr>> {
+        accepts: impl FnOnce(Var) -> bool,
+    ) -> error::Result<Option<Expr>> {
         let Some(select) = self.select else { return Ok(None) };
-        let BoundColumnRef::Column(column) = crate::namespace::bind_catalog_column(
+        let ColumnRef::Column(column) = crate::namespace::bind_catalog_column(
             path, select.namespace, context, ColumnScope::FieldList, catalog,
         )? else {
             return Ok(None);
@@ -128,7 +128,7 @@ impl DuplicateKeyScope<'_, '_> {
             columns.push(column);
             index
         });
-        Ok(Some(BoundExpr::InsertSelectColumn {
+        Ok(Some(Expr::InsertSelectColumn {
             index,
             ty: (!inserted_value).then_some(column.ty),
             inserted_value,
@@ -142,7 +142,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog,
-    ) -> Result<BoundColumnRef, LookupError> {
+    ) -> Result<ColumnRef, LookupError> {
         let target_scope =
             || crate::namespace::bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog);
         let Some(alias) = &self.alias else {
@@ -177,7 +177,8 @@ impl DuplicateKeyScope<'_, '_> {
                         .get(index)
                         .map_or(column.name.as_slice(), Node::as_text);
                     catalog.identifier_names_equal(output_name, name)
-                        .then_some(BoundColumnRef::Column(ColumnRef {
+                        .then_some(ColumnRef::Column(Var {
+                            logical_type: column.logical_type,
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
                             ty: column.ty,
@@ -256,6 +257,7 @@ impl<'sql> InsertSelect<'sql> {
 }
 
 pub struct WriteColumn {
+    pub logical_type: Option<sql_types::postgres::TypeRef>,
     pub id: u64,
     pub ty: ColumnType,
 }
@@ -358,6 +360,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
+            logical_type: column.logical_type,
             id: column.id,
             ty: column.ty,
         })
@@ -459,7 +462,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     catalog: &C,
 ) -> Option<InsertRows> {
     let target = match &table.relation {
-        BoundRelation::Table(table) | BoundRelation::View { table, .. } => table,
+        RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
         _ => unreachable!("a named INSERT target resolves to a table or view"),
     };
     let scope = Namespace::from_tables(std::slice::from_ref(table));
@@ -561,7 +564,9 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
+        | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
+        | OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
         | OperandInput::CharsetFunction { values: operands, .. }
         | OperandInput::MapCall(_, operands)
@@ -570,7 +575,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::ArrayLambda(lambda) => lambda.operands().all(|operand| is_insert_scalar(operand, true)),
-        OperandInput::Cast { value, .. } | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
+        OperandInput::NamedCast(value, ..) | OperandInput::Cast { value, .. } | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::NumericSigns(value, _) | OperandInput::WeightString(value, _) =>
             is_insert_scalar(value, allow_predicate),
         OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),

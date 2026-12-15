@@ -1,0 +1,74 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE TABLE src (id INT PRIMARY KEY, gone INT, v INT, note VARCHAR(12));
+ALTER TABLE src DROP COLUMN gone;
+CREATE SCHEMA reporting;
+SET search_path TO reporting, public;
+BEGIN;
+SAVEPOINT before_view;
+CREATE VIEW stats(k) AS SELECT id, v+1 AS next_value FROM src WHERE v>0;
+SELECT relname,relkind,relfilenode,relhasrules,relhasindex,relispartition,relnatts FROM pg_class WHERE relname='stats';
+SELECT t.typname,t.typtype FROM pg_type t JOIN pg_class c ON t.typrelid=c.oid WHERE c.relname='stats' AND c.reltype=t.oid;
+SELECT a.attname,a.attnum,a.atttypid,a.attnotnull FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='stats' ORDER BY a.attnum;
+SELECT r.rulename,r.ev_type,r.ev_enabled,r.is_instead,r.ev_qual FROM pg_rewrite r JOIN pg_class c ON r.ev_class=c.oid WHERE c.relname='stats';
+SELECT c.relname,d.refobjsubid,d.deptype FROM pg_depend d JOIN pg_class c ON c.oid=d.refobjid WHERE d.classid=2618 AND d.refclassid=1259 ORDER BY c.relname,d.refobjsubid;
+ROLLBACK TO before_view;
+SELECT rulename FROM pg_rewrite;
+CREATE VIEW stats(k) AS SELECT id, v+1 AS next_value FROM src WHERE v>0;
+COMMIT;
+--let $saved = query_digest("SELECT * FROM pg_rewrite")
+--error 42P07
+CREATE VIEW stats AS SELECT 1 AS n;
+--error 42P07
+CREATE TABLE stats (k INT);
+--error 42809
+DROP TABLE IF EXISTS stats;
+--error 42809
+DROP VIEW IF EXISTS src;
+--error 42701
+CREATE VIEW duplicate AS SELECT 1,2;
+--error 42701
+CREATE VIEW duplicate(x,x) AS SELECT id,v FROM src;
+--error 42601
+CREATE VIEW too_many(x,y) AS SELECT 1;
+--error 42P01
+CREATE VIEW bad AS SELECT * FROM absent;
+--error 42703
+CREATE VIEW bad AS SELECT absent FROM src;
+--error 0A000
+CREATE OR REPLACE VIEW stats AS SELECT 1 AS n;
+--error 0A000
+CREATE VIEW session_value AS SELECT current_schema();
+BEGIN;
+DROP VIEW stats;
+SELECT rulename FROM pg_rewrite;
+ROLLBACK;
+ALTER TABLE src RENAME COLUMN v TO amount;
+ALTER TABLE src RENAME TO renamed;
+ALTER TABLE renamed DROP COLUMN note;
+ALTER TABLE renamed ADD COLUMN v BIGINT;
+TRUNCATE TABLE renamed;
+--kill
+--start
+if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
+  --die stored query changed on rename, layout change or restart
+}
+SELECT c.relname,a.attname,a.attnum FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname='stats' ORDER BY a.attnum;
+--error 0A000
+ALTER TABLE renamed ALTER COLUMN amount TYPE BIGINT;
+--error 2BP01
+ALTER TABLE renamed DROP COLUMN amount;
+--error 2BP01
+DROP TABLE renamed RESTRICT;
+--error 2BP01
+DROP SCHEMA reporting;
+ALTER TABLE renamed DROP COLUMN amount CASCADE;
+SELECT relname FROM pg_class WHERE relkind='v';
+SELECT rulename FROM pg_rewrite;
+DROP SCHEMA reporting;
+DROP TABLE renamed;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die view lifecycle left catalog rows
+}

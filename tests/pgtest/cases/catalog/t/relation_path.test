@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE SCHEMA rp;
+CREATE TABLE rp.pg_class(id int PRIMARY KEY);
+INSERT INTO rp.pg_class VALUES (7);
+SET search_path TO missing, rp, public;
+SELECT oid FROM pg_class WHERE oid=1259;
+SELECT id FROM rp.pg_class;
+SET search_path TO rp, pg_catalog, public;
+SELECT id FROM pg_class WHERE id=7;
+SELECT oid FROM pg_catalog.pg_class WHERE oid=1259;
+UPDATE pg_class SET id=8 WHERE id=7;
+CREATE INDEX rp_key ON pg_class(id);
+SELECT id FROM rp.pg_class WHERE id=8;
+BEGIN;
+SET LOCAL search_path TO pg_catalog, rp, public;
+SELECT oid FROM pg_class WHERE oid=1259;
+ROLLBACK;
+SELECT id FROM pg_class;
+CREATE TABLE public.rp_key(id int);
+--error 42809
+SELECT id FROM rp_key;
+--error 42809
+DROP TABLE rp_key;
+DROP INDEX rp_key;
+INSERT INTO rp_key VALUES (5);
+SELECT id FROM rp_key;
+ALTER TABLE pg_class RENAME TO local_class;
+SELECT oid FROM pg_class WHERE oid=1259;
+SELECT id FROM local_class;
+DROP TABLE local_class;
+DROP TABLE rp_key;
+SET search_path TO missing;
+--error 3F000
+CREATE TABLE no_target(id int);
+SET search_path TO '';
+SHOW search_path;
+SELECT oid FROM pg_class WHERE oid=1259;
+RESET search_path;
+DROP SCHEMA rp;

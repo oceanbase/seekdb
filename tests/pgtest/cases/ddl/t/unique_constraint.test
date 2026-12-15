@@ -1,0 +1,69 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $empty = $catalog_state
+CREATE TABLE readings(id BIGINT PRIMARY KEY, v INT);
+INSERT INTO readings VALUES (1,5),(2,5),(3,NULL),(4,NULL);
+--source include/catalog_state.inc
+--let $before = $catalog_state
+--error 23505
+ALTER TABLE readings ADD CONSTRAINT one_value UNIQUE(v);
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die duplicate backfill left catalog changes
+}
+DELETE FROM readings WHERE id=2;
+BEGIN;
+SAVEPOINT a;
+ALTER TABLE readings ADD CONSTRAINT one_value UNIQUE(v);
+ROLLBACK TO a;
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die savepoint rollback left a constraint or index
+}
+ALTER TABLE readings ADD CONSTRAINT one_value UNIQUE(v);
+COMMIT;
+SELECT contype FROM pg_constraint WHERE conname='one_value';
+--error 2BP01
+DROP INDEX one_value;
+--error 23505
+INSERT INTO readings VALUES (2,5);
+BEGIN;
+ALTER TABLE readings DROP CONSTRAINT one_value;
+INSERT INTO readings VALUES (2,5);
+ROLLBACK;
+--kill
+--start
+--error 23505
+INSERT INTO readings VALUES (2,5);
+ALTER TABLE readings DROP CONSTRAINT one_value;
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die dropping the unique constraint left owned objects
+}
+INSERT INTO readings VALUES (2,5);
+SELECT id,v FROM readings ORDER BY id;
+DROP TABLE readings;
+
+CREATE TABLE sensors(k INT, v INT, CONSTRAINT only_v UNIQUE(v));
+INSERT INTO sensors VALUES (1,2);
+--error 23505
+INSERT INTO sensors VALUES (3,2);
+ALTER TABLE sensors DROP COLUMN v;
+SELECT oid FROM pg_constraint WHERE conname='only_v';
+DROP TABLE sensors;
+
+CREATE TABLE named(k INT, v INT CONSTRAINT uq UNIQUE, CONSTRAINT pk PRIMARY KEY(k));
+INSERT INTO named VALUES(1,8);
+--error 23505
+INSERT INTO named VALUES(2,8);
+ALTER TABLE named DROP CONSTRAINT uq;
+ALTER TABLE named ADD UNIQUE(v);
+ALTER TABLE named DROP CONSTRAINT named_v_key;
+ALTER TABLE named DROP CONSTRAINT pk;
+INSERT INTO named VALUES(1,8);
+SELECT k,v FROM named;
+DROP TABLE named;
+--source include/catalog_state.inc
+if ($empty != $catalog_state) {
+  --die table cleanup left catalog changes
+}

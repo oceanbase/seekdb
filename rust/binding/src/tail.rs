@@ -14,12 +14,12 @@
 
 use crate::namespace::LookupError;
 use parser::{
-    query::{Limit, NullPlacement, SortDirection, SortKey},
+    query::{Limit as ParsedLimit, NullPlacement, SortDirection, SortKey as ParsedSortKey},
     LiteralKind, NodeKind,
 };
 
 use crate::namespace::Namespace;
-use crate::{ColumnScope, BoundExpr, OperandInput, BindingContext};
+use crate::{ColumnScope, Expr, OperandInput, BindingContext};
 
 #[derive(Clone, Copy)]
 pub enum OrderParameter {
@@ -28,15 +28,15 @@ pub enum OrderParameter {
     Constant,
 }
 
-pub use crate::bound::BoundOrder;
+pub use query::SortKey;
 
-pub use crate::bound::BoundLimit;
+pub use query::Limit;
 
-pub use crate::bound::LimitValue;
+pub use query::LimitValue;
 
 pub struct BoundTail {
-    pub order: Vec<BoundOrder>,
-    pub limit: Option<BoundLimit>,
+    pub order: Vec<SortKey>,
+    pub limit: Option<Limit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,15 +62,15 @@ enum OrderInput<'sql> {
 }
 
 pub(crate) enum OutputReference {
-    Found(BoundExpr),
+    Found(Expr),
     Missing,
     NeedsParameterEquality,
 }
 
 impl<'sql> TailInput<'sql> {
     pub(crate) fn read(
-        order: impl ExactSizeIterator<Item = SortKey<'sql>>,
-        limit: Option<Limit<'sql>>,
+        order: impl ExactSizeIterator<Item = ParsedSortKey<'sql>>,
+        limit: Option<ParsedLimit<'sql>>,
         context: BindingContext<'_>,
         scope: TailScope,
     ) -> Option<Self> {
@@ -100,7 +100,7 @@ impl<'sql> TailInput<'sql> {
                             OrderInput::Expression(OperandInput::read(sort.expression, context)?)
                         }
                         OrderParameter::Constant => {
-                            OrderInput::Expression(OperandInput::Constant(BoundExpr::Null))
+                            OrderInput::Expression(OperandInput::Constant(Expr::Null))
                         }
                     }
                 }
@@ -152,7 +152,7 @@ impl<'sql> TailInput<'sql> {
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
                             ColumnScope::Order).into());
                     };
-                    BoundExpr::OutputColumn {
+                    Expr::OutputRef {
                         index: crate::OutputOrdinal(index),
                         ty: column.expression.scalar_type(),
                     }
@@ -177,7 +177,7 @@ impl<'sql> TailInput<'sql> {
                     }
                 }
             };
-            order.push(BoundOrder {
+            order.push(SortKey {
                 expression,
                 descending: key.descending,
                 nulls_first: key.nulls_first,
@@ -213,7 +213,7 @@ impl<'sql> TailInput<'sql> {
                 }
                 None => None,
             };
-            Some(BoundLimit { count, offset })
+            Some(Limit { count, offset })
         } else {
             None
         };
@@ -264,9 +264,9 @@ fn find_output_column(
             // Shared expressions with equal bound operands can carry plan cache constraints.
             if matches!(
                 (left, right),
-                (BoundExpr::Arithmetic(_), BoundExpr::Arithmetic(_))
-                    | (BoundExpr::Bitwise { .. }, BoundExpr::Bitwise { .. })
-                    | (BoundExpr::Predicate(_), BoundExpr::Predicate(_))
+                (Expr::Arithmetic(_), Expr::Arithmetic(_))
+                    | (Expr::Bitwise { .. }, Expr::Bitwise { .. })
+                    | (Expr::Predicate(_), Expr::Predicate(_))
             ) && (left.uses_parameter() || right.uses_parameter())
             {
                 return Ok(OutputReference::NeedsParameterEquality);
@@ -280,13 +280,13 @@ fn find_output_column(
             column.explicit_alias
                 && matches!(
                     column.expression,
-                    BoundExpr::Column(crate::BoundColumnRef::Column(_))
+                    Expr::Column(crate::ColumnRef::Column(_))
                 )
                 && names_equal(&column.source_name, name)
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found(BoundExpr::OutputColumn {
+        Some((index, column)) => OutputReference::Found(Expr::OutputRef {
             index: crate::OutputOrdinal(index),
             ty: column.expression.scalar_type(),
         }),

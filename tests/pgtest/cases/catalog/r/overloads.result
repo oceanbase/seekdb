@@ -1,0 +1,28 @@
+s	b	n	flag
+4	5	42	f
+total	quotient	rem
+5	-3	1
+a	b	c
+42	1	55
+chars	bytes	lc	uc
+3	9	abc	ABC
+clipped	chars	padded	empty_value
+示例	2	4	NULL
+i	b	s
+1	t	true
+exact_sum	rounded	half	ratio
+6.5	1.3	1.5	0.50000000000000000000
+l	r	gt	f
+3	6	t	5
+eq	small_value	binary_value
+t	123	12
+absent
+NULL
+total	wide	n8	label	magnitude	len	uc
+3	5	1	Hi	1	2	HI
+7	9	3	abc	3	3	ABC
+n	v
+2	4
+3	abc
+n	v
+1	Hi

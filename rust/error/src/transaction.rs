@@ -35,4 +35,8 @@ pub enum Failure {
     ReadOnly,
     #[error("transaction timed out")]
     TimedOut,
+    #[error("statement timeout")]
+    StatementTimedOut,
+    #[error("canceling statement due to user request")]
+    Cancelled,
 }

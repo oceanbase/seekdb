@@ -20,6 +20,7 @@ pub mod declaration;
 pub mod collation;
 pub mod expression;
 pub mod query;
+pub mod postgres;
 mod ddl_history;
 
 pub use ddl_history::is_table_ddl_operation;
@@ -140,7 +141,7 @@ impl FloatingType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum IntegerWidth {
     Bits8 = 8,
     Bits16 = 16,
@@ -166,7 +167,7 @@ impl IntegerWidth {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum IntegerType {
     Signed(IntegerWidth),
     Unsigned(IntegerWidth),
@@ -359,7 +360,7 @@ impl CharacterSet {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextCollation {
     Utf8mb4Bin,
     Utf8mb4GeneralCi,

@@ -359,12 +359,9 @@ impl Column {
         let mut data_type = self.data_type;
         data_type.children.extend(self.tail.collation);
         let mut children = vec![self.name, data_type];
-        let last_default = self.tail.attributes.iter().rposition(|attr| attr.kind == Kind::ColumnDefault);
-        let attributes: Vec<_> = self.tail.attributes.into_iter().enumerate()
-            .filter_map(|(index, attr)| {
-                (attr.kind != Kind::Missing
-                    && (attr.kind != Kind::ColumnDefault || Some(index) == last_default)).then_some(attr)
-            }).collect();
+        let attributes: Vec<_> = self.tail.attributes.into_iter()
+            .filter(|attr| attr.kind != Kind::Missing)
+            .collect();
         if !attributes.is_empty() {
             children.push(Node::new(Kind::ColumnAttributes, attributes));
         }
@@ -1013,6 +1010,20 @@ impl Node {
         (self.kind == Kind::UseDatabase).then(|| database_name(self).as_text())
     }
 
+    pub fn schema_change(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
+        matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema)
+            .then(|| (self.children[0].as_text(),self.children.get(1).map(Node::as_text), self.value & 1 != 0))
+    }
+
+    pub fn drop_targets(&self) -> Option<(&[Node], bool)> {
+        matches!(self.kind, Kind::DropNamedIndex | Kind::DropSchema)
+            .then(|| (&self.children[..], self.value & 1 != 0))
+    }
+
+    pub fn drop_cascade(&self) -> bool {
+        self.value & 2 != 0
+    }
+
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
             name: database_name(self).as_text(),
@@ -1088,15 +1099,15 @@ pub(crate) fn drop_relations(node: &Node) -> &[Node] {
 }
 pub struct TableNameSyntax<'a> {
     pub table: &'a Node,
-    pub database: Option<&'a Node>,
+    pub schema: Option<&'a Node>,
 }
 
 impl<'a> TableNameSyntax<'a> {
     pub fn from_relation(relation: &'a Node) -> Self {
-        use crate::query::{relation_database, relation_has_database, relation_name};
+        use crate::query::{relation_schema, relation_has_schema, relation_name};
         Self {
             table: relation_name(relation),
-            database: relation_has_database(relation).then(|| relation_database(relation)),
+            schema: relation_has_schema(relation).then(|| relation_schema(relation)),
         }
     }
 }
@@ -1439,6 +1450,8 @@ impl Node {
 pub enum AlterColumnMutationSyntax<'a> {
     Drop { column: &'a Node, cascade: bool },
     Rename { original: &'a Node, replacement: &'a Node },
+    NotNull { column: &'a Node, enabled: bool },
+    Type { column: &'a Node, data_type: &'a Node },
     Default { column: &'a Node, value: Option<&'a Node> },
     Force,
 }
@@ -1449,6 +1462,8 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::ColumnDrop, [column]) => Some(Drop { column, cascade: self.value == 2 }),
             (Kind::ColumnRename, [original, replacement]) => Some(Rename { original, replacement }),
+            (Kind::ColumnAlter, [column]) => Some(NotNull { column, enabled: self.value == 1 }),
+            (Kind::ColumnAlter, [column, data_type]) if self.value == 1 => Some(Type { column, data_type }),
             (Kind::ColumnAlter, [column, value]) => Some(Default {
                 column,
                 value: (value.kind == Kind::ColumnDefault).then_some(value),
@@ -1634,7 +1649,7 @@ pub enum AlterIndexSyntax<'a> {
     Rename { original: &'a [u8], replacement: &'a [u8] },
     Visibility { name: &'a [u8], visible: bool },
     Parallel { name: &'a [u8], degree: u64 },
-    AddPrimary(&'a [Node]),
+    AddPrimary(&'a [Node], Option<&'a [u8]>),
     DropPrimary,
 }
 
@@ -1655,7 +1670,8 @@ impl Node {
                 name: name.as_text(),
                 degree: degree.value,
             }),
-            (Kind::PrimaryKey, [columns, ..]) => Some(AddPrimary(&columns.children)),
+            (Kind::PrimaryKey, [columns, options, name]) if options.children.is_empty() =>
+                Some(AddPrimary(&columns.children, (name.kind != Kind::Missing).then(|| name.as_text()))),
             (Kind::PrimaryKeyDrop, []) => Some(DropPrimary),
             _ => None,
         }

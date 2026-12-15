@@ -592,6 +592,9 @@ impl Engine {
                 isolation: tx.isolation,
                 read_only: tx.read_only,
                 deadline: tx.deadline,
+                lock_timeout: tx.lock_timeout,
+                cancelled: tx.cancelled.clone(),
+                statement_deadline: tx.statement_deadline,
                 operation: Arc::clone(&tx.operation),
             },
             statement: Statement {

@@ -1,0 +1,26 @@
+--disable_query_log
+SELECT typname,typcollation FROM pg_type WHERE oid IN (16,19,23,25,1042,1043) ORDER BY oid;
+CREATE TABLE identities(i int4 PRIMARY KEY, s varchar(8), c char(4), t text);
+SELECT a.attname,a.atttypid,a.atttypmod,a.attcollation FROM pg_attribute a JOIN pg_class r ON a.attrelid=r.oid WHERE r.relname='identities' AND a.attnum>0 ORDER BY a.attnum;
+BEGIN;
+ALTER TABLE identities RENAME COLUMN s TO renamed;
+ALTER TABLE identities ALTER COLUMN i TYPE int8;
+SELECT a.attname,a.atttypid,a.atttypmod,a.attcollation FROM pg_attribute a JOIN pg_class r ON a.attrelid=r.oid WHERE r.relname='identities' AND a.attnum>0 ORDER BY a.attnum;
+ROLLBACK;
+--kill
+--start
+SELECT a.attname,a.atttypid,a.atttypmod,a.attcollation FROM pg_attribute a JOIN pg_class r ON a.attrelid=r.oid WHERE r.relname='identities' AND a.attnum>0 ORDER BY a.attnum;
+DROP TABLE identities;
+SELECT o.oid, o.oprleft, o.oprright, p.proname, p.proargtypes, o.oprresult FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='<' AND o.oprleft IN (20,21,23) AND o.oprright IN (20,21,23) ORDER BY o.oid;
+CREATE TABLE widths (a int2, b int4, c int8);
+INSERT INTO widths VALUES (1,32768,2147483648),(-1,-32769,-2147483649),(2,2,2);
+SELECT a, a<b AS ab, b<c AS bc, c<a AS ca, a=c AS ac FROM widths ORDER BY a;
+SELECT a FROM widths WHERE a<b AND b<c ORDER BY a;
+SELECT a FROM widths WHERE c<b AND b<a ORDER BY a;
+DROP TABLE widths;
+--error 22003
+SELECT 2147483647+1;
+--error 22003
+SELECT (2147483647+1)>0;
+--error 22003
+SELECT (2147483647+1)-1;

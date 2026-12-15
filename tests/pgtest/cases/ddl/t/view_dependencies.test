@@ -1,0 +1,36 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE SCHEMA app;
+CREATE TABLE app.t(k INT PRIMARY KEY, v INT, name VARCHAR(11));
+CREATE VIEW totals AS SELECT count(*) FROM app.t;
+CREATE VIEW pair AS SELECT a.v AS left_v,b.v AS right_v FROM app.t a JOIN app.t b ON a.k=b.k;
+CREATE VIEW filtered AS SELECT 1 AS n FROM app.t WHERE v>1;
+CREATE VIEW labels AS SELECT name FROM app.t;
+CREATE VIEW literals AS SELECT 1, abs(-1);
+CREATE VIEW metadata AS SELECT relname FROM pg_catalog.pg_class;
+SELECT c.relname, a.attname, a.atttypid, a.atttypmod FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relkind='v' ORDER BY c.relname, a.attnum;
+SELECT d.refobjsubid,r.rulename FROM pg_depend d JOIN pg_rewrite r ON d.objid=r.oid WHERE d.classid=2618 AND d.deptype='n' ORDER BY d.refobjsubid;
+--kill
+--start
+--error 42P01
+DROP VIEW literals,missing;
+SELECT relname FROM pg_class WHERE relkind='v' ORDER BY relname;
+DROP VIEW IF EXISTS literals,missing,literals CASCADE;
+--error 2BP01
+DROP TABLE app.t;
+BEGIN;
+ALTER TABLE app.t DROP COLUMN v CASCADE;
+SELECT relname FROM pg_class WHERE relkind='v' ORDER BY relname;
+ROLLBACK;
+DROP VIEW pair,filtered RESTRICT;
+ALTER TABLE app.t DROP COLUMN v;
+--error 2BP01
+DROP TABLE app.t;
+DROP SCHEMA app CASCADE;
+SELECT relname FROM pg_class WHERE relkind='v' ORDER BY relname;
+DROP VIEW metadata;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die view dependencies or row types still present
+}

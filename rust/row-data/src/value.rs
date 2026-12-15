@@ -161,6 +161,8 @@ impl ValueRef<'_> {
             (Self::Float32(left), ValueRef::Float32(right)) => {
                 compare_float(f64::from(left), f64::from(right))
             }
+            (Self::Float32(left), ValueRef::Float64(right)) => compare_float(left.into(), right),
+            (Self::Float64(left), ValueRef::Float32(right)) => compare_float(left, right.into()),
             (Self::Float64(left), ValueRef::Float64(right)) => compare_float(left, right),
             (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),

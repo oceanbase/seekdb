@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE SCHEMA s;
+CREATE TABLE s.t(id int primary key, v int);
+CREATE TABLE public.t(id int primary key, a int);
+INSERT INTO s.t VALUES (1,8),(2,7);
+INSERT INTO public.t VALUES (1,10);
+SET search_path TO s,public;
+--error 42712
+SELECT i.id FROM t i JOIN public.t i ON i.id=i.id;
+--error 42P09
+SELECT t.a FROM t JOIN public.t ON s.t.id=public.t.id;
+SELECT s.t.id FROM t JOIN public.t ON s.t.id=public.t.id;
+--error 42P01
+SELECT s.i.id FROM t i;
+--error 42P01
+SELECT i.* FROM t AS x;
+SELECT v AS id FROM t ORDER BY id;
+--error 42703
+SELECT a.id FROM t a WHERE EXISTS(SELECT 1 FROM public.t a WHERE a.v=8);
+--error 42P01
+SELECT a.id FROM t a WHERE EXISTS(SELECT 1 FROM public.t b WHERE no.col=8);
+CREATE TABLE "Camel"("Mixed" int primary key,mixed int);
+INSERT INTO "Camel" ("Mixed",mixed) VALUES(2,3);
+SELECT "Mixed", mixed FROM "Camel";
+--error 42P01
+SELECT mixed FROM camel;
+SELECT mixed FROM "Camel" AS "Alias";
+SELECT "Alias"."Mixed" FROM "Camel" AS "Alias";
+--error 42P01
+SELECT alias."Mixed" FROM "Camel" AS "Alias";
+UPDATE "Camel" SET mixed=8 WHERE "Mixed"=2;
+SELECT * FROM "Camel";
+--error 42703
+SELECT mixed AS "Sort" FROM "Camel" ORDER BY sort;
+SELECT mixed AS "Sort" FROM "Camel" ORDER BY "Sort";
+CREATE TABLE "has space" ("a b" int);
+INSERT INTO "has space" VALUES (1);
+SELECT "a b" FROM "has space";
+--error 42P01
+SELECT t.id FROM t AS hidden;
+--error 42702
+SELECT id FROM t q JOIN public.t r ON q.id=r.id;
+--error 42702
+SELECT q.id AS n, r.id AS n FROM t q JOIN public.t r ON q.id=r.id ORDER BY n;
+RESET search_path;
+DROP TABLE s."has space";
+DROP TABLE s."Camel";
+DROP TABLE s.t;
+DROP TABLE public.t;
+DROP SCHEMA s;

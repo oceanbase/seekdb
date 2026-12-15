@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
+use catalog_types::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
@@ -29,8 +29,17 @@ use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
 
-use crate::{parse_statement, prepare_select, ReadCatalog, ReadTable, StackBounds, Statement,
+use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
+
+fn prepare_select<C: ReadCatalog>(
+    schema: &[u8], query: crate::QuerySource<'_>, parameters: bool,
+    catalog: impl FnOnce() -> error::Result<C>,
+) -> error::Result<crate::CompiledQuery<C::Table, C::Index>> {
+    use crate::catalog::Parameters;
+    let types = if parameters { Parameters::Prepared(&[]) } else { Parameters::Simple };
+    crate::prepare_select(None, schema, query, types, catalog)
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 enum StorageError {
@@ -65,13 +74,14 @@ impl ReadCatalog for LocalCatalog {
         assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
             handle: source.name == b"sample",
-            database: b"test".to_vec(),
             name: source.name.to_vec(),
             columns: Table {
-                id: 1,
-                version: 1,
+                schema: b"test".to_vec(),
+                id: catalog_types::Oid(1),
+                version: std::num::NonZeroU64::MIN,
                 has_triggers: false,
                 columns: vec![Column {
+                    logical_type: Some(sql_types::postgres::Builtin::Int4.type_ref()),
                     id: 16,
                     name: b"id".to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -163,10 +173,16 @@ impl ScanReader for PointReader {
 
 impl IndexReader for PointReader {
     type Index = ();
+    type Probe = std::convert::Infallible;
     fn invalid_row() -> StorageError { StorageError::Storage }
 
-    fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &Value) -> Result<PointCursor<'a>, StorageError> {
+    fn prepare_index(&self, _: &RowLayout, _: &()) -> Result<Self::Probe, StorageError> {
         panic!("unexpected index lookup")
+    }
+
+    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &Value)
+        -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
+        Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
 }
 
@@ -238,7 +254,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
         Ok(())
     }).unwrap();
     assert_eq!(plan.columns()[0].name, b"n");
-    assert_eq!(plan.columns()[0].database, b"test");
+    assert_eq!(plan.columns()[0].schema, b"test");
     assert_eq!(plan.columns()[0].original_table, b"sample");
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
@@ -304,7 +320,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
 
     let ordered = compile(b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec());
-    let key_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let key_type = sql_types::postgres::Builtin::Int4.type_ref();
     assert_eq!(ordered.parameter_types(2), [Some(key_type), Some(key_type)]);
     assert_eq!(
         run(&ordered, [Value::Signed(1), Value::Signed(3)]),

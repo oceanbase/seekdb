@@ -25,6 +25,13 @@ use crate::{
 #[error("row lock conflict")]
 pub struct RowConflict(pub Option<LockRelease>);
 
+/// Distinguish a retryable lock watch from a terminal tablet failure.
+#[derive(Debug)]
+pub enum WriteError {
+    Conflict(Option<LockRelease>),
+    Tablet(TabletError),
+}
+
 impl StorageEngine {
     pub fn begin(
         &self,
@@ -58,6 +65,24 @@ impl StorageEngine {
         self.engine.update_idle_isolation(tx, isolation)
     }
 
+    pub fn with_savepoint<T, E: From<TransactionError>>(
+        &self,
+        tx: &Transaction,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let point = self.engine.savepoint(tx)?;
+        let result = operation();
+        if result.is_err() {
+            match self.engine.rollback_to(tx, &point) {
+                // A chosen deadlock victim has already lost the whole transaction.
+                Err(TransactionError::Finished | TransactionError::Outcome(TxFailure::Deadlock)) => return result,
+                rollback => rollback?,
+            }
+        }
+        self.engine.release_savepoint(tx, &point)?;
+        result
+    }
+
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
         self.engine.savepoint_named(tx, name)
     }
@@ -76,6 +101,54 @@ impl StorageEngine {
 
     pub fn abort(&self, tx: &Transaction) -> Result<(), TransactionError> {
         self.engine.abort(tx)
+    }
+
+    pub fn invalidate_on_commit(
+        &self,
+        tx: &Transaction,
+        slots: &[u16],
+    ) -> Result<(), TransactionError> {
+        self.engine.invalidate_on_commit(tx, slots)
+    }
+
+    pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot, TransactionError> {
+        self.engine.catalog_snapshot(tx)
+    }
+
+    pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
+        self.engine.client_is_blocked_by(client, candidates)
+    }
+
+    pub fn lock_object(
+        &self,
+        tx: &Transaction,
+        object: transaction::LockObject,
+        mode: transaction::ObjectLockMode,
+        nowait: bool,
+    ) -> Result<(), TransactionError> {
+        use transaction::ObjectLockOwner;
+        let (timeout, expired) = if nowait {
+            (std::time::Duration::ZERO, TransactionError::Outcome(TxFailure::Conflict))
+        } else {
+            tx.wait_limit(std::time::Instant::now())
+        };
+        self.engine
+            .wait_for_object_locks(
+                tx,
+                vec![(object, mode)],
+                ObjectLockOwner { category: 0, id: 0 },
+                false,
+                None,
+                0,
+                timeout,
+            )
+            .map_err(|error| {
+                if error == TransactionError::Outcome(TxFailure::Conflict) {
+                    expired
+                } else {
+                    error
+                }
+            })
     }
 
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
@@ -164,15 +237,56 @@ impl StorageEngine {
         statement: &Statement,
         target: WriteTarget,
         mutation: Mutation<'_>,
-    ) -> error::Result<()> {
+    ) -> Result<(), WriteError> {
         match self.write_in_statement(tx, statement, target, mutation) {
             Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
                 let release = self
                     .engine
-                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])?;
-                Err(RowConflict(release).into())
+                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])
+                    .map_err(|err| WriteError::Tablet(TabletError::Transaction(err)))?;
+                Err(WriteError::Conflict(release))
             }
-            result => result.map_err(error::Error::from),
+            result => result.map_err(WriteError::Tablet),
+        }
+    }
+}
+
+impl StorageEngine {
+    /// Allocate from an installed root. A rejected batch leaves the final
+    /// partial range available for a smaller request, including after restart.
+    pub fn reserve_bounded_ids(
+        &self,
+        tablet: TabletId,
+        count: std::num::NonZeroU64,
+        exclusive_end: u64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<std::ops::Range<u64>>, TabletError> {
+        self.tablets
+            .reserve_bounded_sequence(&self.engine, tablet, count, exclusive_end, deadline)
+    }
+
+    pub fn reserve_row_ids(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        count: std::num::NonZeroU64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<std::ops::Range<u64>, TabletError> {
+        match self
+            .tablets
+            .reserve_sequence(&self.engine, tablet, count, deadline)
+        {
+            Err(error @ TabletError::UnregisteredTablet(_)) => self
+                .engine
+                .reserve_pending_sequence(
+                    tx,
+                    tablet,
+                    count,
+                    crate::tablet::effects::RESERVE_SEQUENCE,
+                )
+                .map_err(TabletError::Transaction)?
+                .ok_or(error),
+            result => result,
         }
     }
 }

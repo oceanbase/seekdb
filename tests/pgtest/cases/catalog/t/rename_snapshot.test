@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE events(id BIGINT PRIMARY KEY, payload VARCHAR(30) DEFAULT 'kept');
+INSERT INTO events(id) VALUES(1);
+CREATE TABLE taken(id BIGINT PRIMARY KEY);
+--let $oid = `SELECT oid FROM pg_class WHERE relname='events'`
+--error 42P07
+ALTER TABLE events RENAME TO taken;
+--connect reader
+SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+--eval SELECT relname,relnamespace,relkind FROM pg_class WHERE oid=$oid
+--switch default
+ALTER TABLE events RENAME TO renamed_events;
+--switch reader
+-- SQL sees the pinned catalog snapshot. Name binding sees the committed rename.
+--eval SELECT relname,relnamespace,relkind FROM pg_class WHERE oid=$oid
+--error 42P01
+SELECT payload FROM events;
+ROLLBACK;
+--eval SELECT relname,relnamespace,relkind FROM pg_class WHERE oid=$oid
+SELECT payload FROM renamed_events WHERE id=1;
+--disconnect reader
+--kill
+--start
+--eval SELECT relname,relnamespace,relkind FROM pg_class WHERE oid=$oid
+SELECT payload FROM renamed_events WHERE id=1;
+DROP TABLE renamed_events;
+CREATE TABLE renamed_events(id BIGINT PRIMARY KEY, payload VARCHAR(30));
+--let $new_oid = `SELECT oid FROM pg_class WHERE relname='renamed_events'`
+if ($new_oid <= $oid) {
+  --die recreated relation reused an old OID
+}
+DROP TABLE taken, renamed_events;

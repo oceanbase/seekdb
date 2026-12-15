@@ -24,7 +24,7 @@ use crate::{
 pub const BINARY_COLLATION: u16 = 63;
 pub const UTF8MB4_GENERAL_CI: u16 = 45;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnType {
     pub scalar: ScalarType,
     pub nullable: bool,
@@ -39,6 +39,8 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `SqlType`.
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
+            ScalarType::Float32 => SqlType::Floating(crate::FloatingType::SINGLE),
+            ScalarType::Float64 => SqlType::Floating(crate::FloatingType::DOUBLE),
             ScalarType::Integer(ty) => SqlType::Integer(ty),
             ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
@@ -106,7 +108,7 @@ impl ColumnType {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScalarType {
     Untyped,
     Integer(IntegerType),
@@ -146,7 +148,7 @@ pub enum ScalarType {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArrayElement {
     Integer(IntegerType),
     Float32,

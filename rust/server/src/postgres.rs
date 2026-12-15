@@ -11,19 +11,24 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+mod catalog_value;
 mod errors;
 mod numeric;
 mod output;
 mod types;
 
+use futures_channel::oneshot;
+use pgwire::api::cancel::{CancelHandler, DefaultCancelHandler};
+use pgwire::api::{ConnectionGuard, ConnectionHandle, ConnectionManager};
 use std::io;
 use std::net::{IpAddr, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+
+static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::default);
+type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
 use async_trait::async_trait;
-use sql::RowStore;
-use sql_error::SqlState;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
@@ -33,17 +38,22 @@ use pgwire::api::auth::{
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{FieldInfo, Response, Tag};
-use pgwire::api::stmt::QueryParser;
+use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
-    ClientInfo, ClientPortalStore, NoopHandler, PgWireServerHandlers, Type, DEFAULT_NAME,
+    ClientInfo, ClientPortalStore, ErrorHandler, NoopHandler, PgWireServerHandlers, Type, DEFAULT_NAME,
 };
 use pgwire::error::{PgWireError, PgWireResult};
-use pgwire::messages::extendedquery::Execute;
+use pgwire::messages::extendedquery::{
+    Close, CloseComplete, Execute, Parse, ParseComplete, TARGET_TYPE_BYTE_PORTAL,
+    TARGET_TYPE_BYTE_STATEMENT,
+};
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use row_data::Value;
+use sql::RowStore;
+use sql_error::SqlState;
 use variables::instance::Config;
 
 use sql::{PreparedMetadata, Reply, Session};
@@ -58,32 +68,6 @@ impl Authentication {
         match self {
             Self::Local(_) => peer.is_loopback(),
             Self::Scram(_) => true,
-        }
-    }
-}
-
-#[async_trait]
-impl StartupHandler for Authentication {
-    async fn on_startup<C>(
-        &self,
-        client: &mut C,
-        message: PgWireFrontendMessage,
-    ) -> PgWireResult<()>
-    where
-        C: ClientInfo + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-        C::Error: std::fmt::Debug,
-        PgWireError: From<C::Error>,
-    {
-        match self {
-            Self::Scram(handler) => handler.on_startup(client, message).await,
-            Self::Local(instance) => {
-                if let PgWireFrontendMessage::Startup(startup) = &message {
-                    let user = startup.parameters.get("user").map(String::as_str);
-                    let database = startup.parameters.get("database").map(String::as_str);
-                    validate_account(instance, user, database)?;
-                }
-                NoopHandler.on_startup(client, message).await
-            }
         }
     }
 }
@@ -119,7 +103,7 @@ fn validate_account(
     if user != Some("root") {
         return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
     }
-    let database = database.unwrap_or(native_catalog::DEFAULT_DATABASE);
+    let database = database.unwrap_or(catalog::DEFAULT_DATABASE);
     if !instance.database_exists(database).map_err(errors::query_error)? {
         let mut diagnostic = sql_error::Diagnostic::error(
             SqlState::INVALID_CATALOG_NAME,
@@ -131,10 +115,7 @@ fn validate_account(
     Ok(())
 }
 
-pub(crate) fn authentication(
-    password: Option<&str>,
-    instance: RowStore,
-) -> Arc<Authentication> {
+pub(crate) fn authentication(password: Option<&str>, instance: RowStore) -> Arc<Authentication> {
     let Some(password) = password else {
         return Arc::new(Authentication::Local(instance));
     };
@@ -162,14 +143,26 @@ pub(crate) fn serve(
     stream.set_nonblocking(true)?;
     stream.set_nodelay(true)?;
     let peer = stream.try_clone()?;
+    let signal: CancelSignal = Arc::default();
     let query = Arc::new(QueryHandler {
+        signal: signal.clone(),
+        registration: Arc::default(),
         session: Arc::new(Mutex::new(Session::new(
             instance,
             config,
-            move || crate::shutdown::requested() || closed(&peer),
+            move || {
+                crate::shutdown::requested()
+                    || closed(&peer)
+                    || signal
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
+            },
             id,
         ))),
         output: Arc::new(stream.try_clone()?),
+        statements: Default::default(),
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -193,13 +186,77 @@ struct Connection {
     query: Arc<QueryHandler>,
 }
 
+struct Login {
+    authentication: Arc<Authentication>,
+    session: Arc<Mutex<Session>>,
+    scram_challenge: std::sync::atomic::AtomicBool,
+}
+
+impl Login {
+    fn admit(&self, database: Option<&str>) -> PgWireResult<()> {
+        self.session
+            .lock()
+            .unwrap()
+            .start(database)
+            .map_err(errors::query_error)
+    }
+}
+
+#[async_trait]
+impl StartupHandler for Login {
+    async fn on_startup<C>(
+        &self,
+        client: &mut C,
+        message: PgWireFrontendMessage,
+    ) -> PgWireResult<()>
+    where
+        C: ClientInfo + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        // Acquire the database guard before pgwire can send ReadyForQuery.
+        // A failed handshake drops the session along with the connection.
+        match self.authentication.as_ref() {
+            Authentication::Local(instance) => {
+                if let PgWireFrontendMessage::Startup(startup) = &message {
+                    let user = startup.parameters.get("user").map(String::as_str);
+                    let database = startup.parameters.get("database").map(String::as_str);
+                    validate_account(instance, user, database)?;
+                    self.admit(database)?;
+                }
+                NoopHandler.on_startup(client, message).await
+            }
+            Authentication::Scram(handler) => {
+                // The first SCRAM message requests a challenge and checks the
+                // account. The second supplies the proof and finishes login.
+                if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
+                    && self
+                        .scram_challenge
+                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    self.admit(client.metadata().get("database").map(String::as_str))?;
+                }
+                handler.on_startup(client, message).await
+            }
+        }
+    }
+}
+
 impl PgWireServerHandlers for Connection {
-    fn error_handler(&self) -> Arc<impl pgwire::api::ErrorHandler> {
-        Arc::new(errors::ProtocolErrors)
+    fn error_handler(&self) -> Arc<impl ErrorHandler> {
+        Arc::clone(&self.query)
+    }
+
+    fn cancel_handler(&self) -> Arc<impl CancelHandler> {
+        Arc::new(DefaultCancelHandler::new(CANCELLATIONS.clone()))
     }
 
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
-        Arc::clone(&self.authentication)
+        Arc::new(Login {
+            authentication: self.authentication.clone(),
+            session: self.query.session.clone(),
+            scram_challenge: Default::default(),
+        })
     }
 
     fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
@@ -212,6 +269,11 @@ impl PgWireServerHandlers for Connection {
 }
 
 struct QueryHandler {
+    registration: Arc<OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>>,
+    signal: CancelSignal,
+    // PortalStore exposes removal by name only. This set tracks live names,
+    // including empty statements, for SQL DEALLOCATE ALL.
+    statements: Arc<Mutex<std::collections::HashSet<String>>>,
     session: Arc<Mutex<Session>>,
     output: Arc<TcpStream>,
 }
@@ -222,17 +284,29 @@ struct Prepared {
     metadata: PreparedMetadata,
 }
 
+impl ErrorHandler for QueryHandler {
+    fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
+        if client.transaction_status() == TransactionStatus::Transaction {
+            if let Err(failure) = self.session.lock().unwrap().abort_failed_scope() {
+                *error = errors::query_error(failure);
+            }
+        }
+        errors::ProtocolErrors.on_error(client, error);
+    }
+}
+
 impl QueryHandler {
-    fn with_session<T>(
-        &self,
-        database: Option<&str>,
-        execute: impl FnOnce(&mut Session) -> error::Result<T>,
-    ) -> PgWireResult<T> {
-        let mut session = self.session.lock().unwrap();
-        session
-            .start(database)
-            .and_then(|_| execute(&mut session))
-            .map_err(errors::query_error)
+    // A dedicated connection delivers the cancel while the session worker
+    // waits synchronously. Replace the signal before each frontend operation.
+    async fn start_query(&self, client: &impl ClientInfo) {
+        let (handle, _) = self.registration.get_or_init(|| {
+            let (pid, secret) = client.pid_and_secret_key();
+            let application = client.metadata().get("application_name").map_or("", String::as_str);
+            self.session.lock().unwrap().register_backend(pid, application);
+            CANCELLATIONS.register(pid, secret)
+        });
+        let signal = handle.start_query().await;
+        *self.signal.lock().unwrap() = Some(signal);
     }
 
     fn resume_at_savepoint(&self, client: &mut impl ClientInfo, sql: &str) {
@@ -256,20 +330,28 @@ impl QueryHandler {
         database: Option<&str>,
         format: &Format,
         failed: bool,
+        store: &impl PortalStore,
     ) -> PgWireResult<Response> {
-        self.with_session(database, |session| {
-            let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
-            let mut output = output::Rows::new(&self.output, format, expected);
-            let parameters = prepared.map(|(statement, values)| (&statement.metadata, values));
-            match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
-                output.write(columns, batch)
-            })? {
-                Reply::Rows => Ok(Response::Execution(
-                    Tag::new("SELECT").with_rows(output.count()),
-                )),
-                reply => Ok(response(reply)),
+        let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
+        let mut output = output::Rows::new(&self.output, format, expected);
+        let mut session = self.session.lock().unwrap();
+        session.start(database).map_err(errors::query_error)?;
+        let parameters = prepared.map(|(statement, values)| (&statement.metadata, values));
+        match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
+            output.write(columns, batch)
+        }) {
+            Ok(Reply::Rows) => Ok(Response::Execution(
+                Tag::new("SELECT").with_rows(output.count()),
+            )),
+            Ok(Reply::DeallocateAll) => {
+                for name in self.statements.lock().unwrap().drain() {
+                    store.rm_statement(&name);
+                }
+                Ok(Response::Execution(Tag::new("DEALLOCATE ALL")))
             }
-        })
+            Ok(reply) => Ok(response(reply)),
+            Err(error) => Err(errors::query_error(error)),
+        }
     }
 }
 
@@ -279,7 +361,10 @@ fn response(reply: Reply) -> Response {
     };
     let tag = Tag::new(command);
     match (command, rows) {
-        ("BEGIN" | "ROLLBACK TO", _) => Response::TransactionStart(tag),
+        ("BEGIN", _) => Response::TransactionStart(tag),
+        // PostgreSQL reports ROLLBACK for both forms. A savepoint rollback
+        // keeps the transaction open for the next ReadyForQuery message.
+        ("ROLLBACK TO", _) => Response::TransactionStart(Tag::new("ROLLBACK")),
         ("COMMIT" | "ROLLBACK", _) => Response::TransactionEnd(tag),
         ("INSERT", Some(rows)) => Response::Execution(tag.with_oid(0).with_rows(rows as usize)),
         (_, Some(rows)) => Response::Execution(tag.with_rows(rows as usize)),
@@ -301,6 +386,7 @@ impl SimpleQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
+        self.start_query(client).await;
         self.resume_at_savepoint(client, &query.query);
         self._on_query(client, query).await
     }
@@ -325,6 +411,7 @@ impl SimpleQueryHandler for QueryHandler {
             client.metadata().get("database").map(String::as_str),
             &Format::UnifiedText,
             failed,
+            client.portal_store(),
         )?;
         Ok(vec![response])
     }
@@ -338,25 +425,33 @@ impl QueryParser for QueryHandler {
         &self,
         client: &C,
         sql: &str,
-        _: &[Option<Type>],
+        supplied: &[Option<Type>],
     ) -> PgWireResult<Option<Prepared>>
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
         let database = client.metadata().get("database").map(String::as_str);
-        self.with_session(database, |session| {
-            let metadata = session.describe_prepared(sql.as_bytes())?;
-            Ok(Some(Prepared { sql: sql.to_owned(), metadata }))
-        })
+        let mut session = self.session.lock().unwrap();
+        session.start(database).map_err(errors::query_error)?;
+        let hints = supplied.iter().map(|ty| {
+            ty.as_ref().and_then(|ty| sql_types::postgres::Builtin::from_oid(
+                sql_types::postgres::Oid(ty.oid()),
+            )).map(|ty| ty.type_ref())
+        }).collect::<Vec<_>>();
+        let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;
+        if supplied.len() > metadata.parameters.len() {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));
+        }
+        Ok(Some(Prepared { sql: sql.to_owned(), metadata }))
     }
 
     fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {
-        Ok(statement
+        statement
             .metadata
             .parameters
             .iter()
             .map(|ty| types::parameter_type(*ty))
-            .collect())
+            .collect()
     }
 
     fn get_result_schema(
@@ -380,8 +475,65 @@ impl ExtendedQueryHandler for QueryHandler {
     fn query_parser(&self) -> Arc<Self::QueryParser> {
         Arc::new(Self {
             session: Arc::clone(&self.session),
+            signal: self.signal.clone(),
+            registration: self.registration.clone(),
             output: Arc::clone(&self.output),
+            statements: Arc::clone(&self.statements),
         })
+    }
+
+    async fn on_parse<C>(&self, client: &mut C, message: Parse) -> PgWireResult<()>
+    where
+        C: ClientInfo
+            + ClientPortalStore
+            + futures_util::Sink<PgWireBackendMessage>
+            + Unpin
+            + Send
+            + Sync,
+        C::PortalStore: PortalStore<Statement = Self::Statement>,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        self.start_query(client).await;
+        types::check_parameter_oids(&message.type_oids)?;
+        let parsed = StoredStatement::parse(client, &message, self.query_parser()).await?;
+        let name = message.name.unwrap_or_else(|| DEFAULT_NAME.to_owned());
+        match parsed {
+            Some(stmt) => client.portal_store().put_statement(Arc::new(stmt)),
+            None => client.portal_store().put_empty_statement(&name),
+        }
+        self.statements.lock().unwrap().insert(name);
+        client
+            .send(PgWireBackendMessage::ParseComplete(ParseComplete::new()))
+            .await?;
+        Ok(())
+    }
+
+    async fn on_close<C>(&self, client: &mut C, message: Close) -> PgWireResult<()>
+    where
+        C: ClientInfo
+            + ClientPortalStore
+            + futures_util::Sink<PgWireBackendMessage>
+            + Unpin
+            + Send
+            + Sync,
+        C::PortalStore: PortalStore<Statement = Self::Statement>,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
+        match message.target_type {
+            TARGET_TYPE_BYTE_STATEMENT => {
+                client.portal_store().rm_statement(name);
+                self.statements.lock().unwrap().remove(name);
+            }
+            TARGET_TYPE_BYTE_PORTAL => client.portal_store().rm_portal(name),
+            _ => return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "invalid Close target")),
+        }
+        client
+            .send(PgWireBackendMessage::CloseComplete(CloseComplete::new()))
+            .await?;
+        Ok(())
     }
 
     async fn on_execute<C>(&self, client: &mut C, message: Execute) -> PgWireResult<()>
@@ -396,6 +548,7 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
+        self.start_query(client).await;
         if let Some(Entry::Value(portal)) = client
             .portal_store()
             .get_portal(message.name.as_deref().unwrap_or(DEFAULT_NAME))
@@ -437,6 +590,7 @@ impl ExtendedQueryHandler for QueryHandler {
             client.metadata().get("database").map(String::as_str),
             &portal.result_column_format,
             client.transaction_status() == TransactionStatus::Error,
+            client.portal_store(),
         )?;
         *portal.state().lock().await = PortalExecutionState::Finished;
         Ok(response)

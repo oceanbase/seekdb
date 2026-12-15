@@ -17,7 +17,7 @@ use crate::scalar::ExpressionScope;
 use std::cell::RefCell;
 
 use parser::{
-    query::{Grouping, NullPlacement, SortDirection, SortKey},
+    query::{Grouping as ParsedGrouping, NullPlacement, SortDirection, SortKey as ParsedSortKey},
     LiteralKind, Node,
 };
 
@@ -25,20 +25,20 @@ use crate::namespace::bind_catalog_column;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
-    matches_qualifiers, qualified_name, BoundOrder, ColumnScope, BoundExpr, Namespace,
-    OutputColumn, BindingContext, BoundColumnRef,
+    matches_qualifiers, qualified_name, SortKey, ColumnScope, Expr, Namespace,
+    TargetEntry, BindingContext, ColumnRef,
 };
 
-pub use crate::bound::{BindingWarning, BoundGrouping};
+pub use query::{BindingWarning, Grouping};
 
 #[derive(Clone, Copy)]
 pub(crate) struct GroupScope<'a> {
     pub(crate) warnings: &'a RefCell<Vec<BindingWarning>>,
-    pub(crate) keys: &'a [BoundOrder],
+    pub(crate) keys: &'a [SortKey],
 }
 
 pub(crate) struct GroupingInput<'sql> {
-    keys: Vec<(SortKey<'sql>, GroupKey<'sql>)>,
+    keys: Vec<(ParsedSortKey<'sql>, GroupKey<'sql>)>,
     rollup: bool,
 }
 
@@ -49,7 +49,7 @@ enum GroupKey<'sql> {
 }
 
 impl<'sql> GroupingInput<'sql> {
-    pub(crate) fn read(grouping: Grouping<'sql>, context: BindingContext<'_>) -> Option<Self> {
+    pub(crate) fn read(grouping: ParsedGrouping<'sql>, context: BindingContext<'_>) -> Option<Self> {
         let mut keys = Vec::new();
         for sort in grouping.keys() {
             let mut pending = vec![(sort.expression, 0)];
@@ -71,7 +71,7 @@ impl<'sql> GroupingInput<'sql> {
                 } else {
                     GroupKey::Expression(OperandInput::read(node, context)?)
                 };
-                keys.push((SortKey { ..sort }, key));
+                keys.push((ParsedSortKey { ..sort }, key));
             }
         }
         Some(Self {
@@ -85,7 +85,7 @@ impl<'sql> GroupingInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog,
-    ) -> error::Result<Option<BoundGrouping>> {
+    ) -> error::Result<Option<Grouping>> {
         let mut keys = Vec::with_capacity(self.keys.len());
         let mut explicit_direction = false;
         let projection = scope.output.unwrap_or_default();
@@ -119,7 +119,7 @@ impl<'sql> GroupingInput<'sql> {
             }
             let descending = sort.direction == SortDirection::Descending;
             explicit_direction |= sort.direction != SortDirection::Unspecified;
-            keys.push(BoundOrder {
+            keys.push(SortKey {
                 expression,
                 descending,
                 nulls_first: sort.direction == SortDirection::Unspecified
@@ -127,7 +127,7 @@ impl<'sql> GroupingInput<'sql> {
                     || (sort.nulls == NullPlacement::Default && !descending),
             });
         }
-        Ok(Some(BoundGrouping {
+        Ok(Some(Grouping {
             keys,
             explicit_direction,
             rollup: self.rollup,
@@ -135,8 +135,8 @@ impl<'sql> GroupingInput<'sql> {
     }
 }
 
-fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
-    BoundExpr::OutputColumn {
+fn output(index: usize, column: &TargetEntry<'_>) -> Expr {
+    Expr::OutputRef {
         index: crate::OutputOrdinal(index),
         ty: column.expression.scalar_type(),
     }
@@ -148,7 +148,7 @@ pub(crate) fn bind_column_reference(
     context: BindingContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog,
-) -> error::Result<Option<BoundExpr>> {
+) -> error::Result<Option<Expr>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -172,10 +172,10 @@ pub(crate) fn bind_column_reference(
         bind_catalog_column(path, scope, context, location, catalog)
     };
     if matches!(&table_value, Err(LookupError::QualifiedUsingColumn)) {
-        return table_value.map(|value| Some(BoundExpr::Column(value))).map_err(Into::into);
+        return table_value.map(|value| Some(Expr::Column(value))).map_err(Into::into);
     }
     if location == ColumnScope::HavingAggregate && table_value.is_ok() {
-        return table_value.map(|value| Some(BoundExpr::Column(value))).map_err(Into::into);
+        return table_value.map(|value| Some(Expr::Column(value))).map_err(Into::into);
     }
     let alias = if qualifier.is_empty() {
         catalog_output_column(scope, name, location, catalog)?
@@ -196,10 +196,10 @@ pub(crate) fn bind_column_reference(
         OutputReference::NeedsParameterEquality => return Ok(None),
     };
     let rejects_alias =
-        |expression: &BoundExpr| location == ColumnScope::Group && expression.has_aggregate(scope);
+        |expression: &Expr| location == ColumnScope::Group && expression.has_aggregate(scope);
     match table_value {
         Ok(value) => {
-            let table = BoundExpr::Column(value);
+            let table = Expr::Column(value);
             if let Some(alias) = &alias {
                 if location != ColumnScope::HavingAggregate
                     && !rejects_alias(alias)
@@ -231,27 +231,27 @@ pub(crate) fn bind_column_reference(
 }
 
 fn matched_column(
-    expression: &BoundExpr,
+    expression: &Expr,
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     catalog: &impl crate::BindingCatalog,
-) -> Option<BoundColumnRef> {
-    let BoundExpr::Column(value) = scope.target(expression) else {
+) -> Option<ColumnRef> {
+    let Expr::Column(value) = scope.target(expression) else {
         return None;
     };
     let [qualifier @ .., name] = path else {
         return None;
     };
     match *value {
-        BoundColumnRef::Column(reference) => {
+        ColumnRef::Column(reference) => {
             let table = &scope.tables[reference.relation.0];
             let column = table.columns.iter()
                 .find(|column| catalog.identifier_names_equal(&column.name, name.as_text()))?;
             (table.column_ref(column).identity == reference.identity && matches_qualifiers(qualifier, &table.relation, context))
                 .then_some(*value)
         }
-        BoundColumnRef::Coalesced { .. } => {
+        ColumnRef::Coalesced { .. } => {
             (bind_catalog_column(path, scope, context, ColumnScope::Having, catalog).ok() == Some(*value))
                 .then_some(*value)
         }

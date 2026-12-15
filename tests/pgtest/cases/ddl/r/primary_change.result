@@ -1,0 +1,16 @@
+label	k	v
+two	2	20
+label	k
+two	2
+label	v
+two	20
+label	k	v
+one	1	10
+two	2	20
+three	NULL	30
+relname
+swaps_pkey
+k
+2
+k
+1

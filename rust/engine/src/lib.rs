@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub use transaction::catalog_step;
+
 mod access;
-pub use access::RowConflict;
+pub use access::{RowConflict, WriteError};
 pub use transaction::{
     Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Snapshot, Statement,
-    TabletId, Transaction, WriteTarget,
+    TabletId, Transaction, WriteTarget, ObjectLockMode, LockObject, ObjectLockKind, StatementLocks,
 };
 
 pub mod kv;
@@ -105,7 +107,6 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
-    tablet_lifecycle: Mutex<()>,
     tablets: TabletStore,
     stream: Stream,
     wal: Env,

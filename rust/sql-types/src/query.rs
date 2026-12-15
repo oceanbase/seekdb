@@ -16,13 +16,13 @@
 
 //! Query operator and option identities shared by SQL compilation stages.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FrameUnit {
     Rows,
     Range,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FrameBound {
     CurrentRow,
     UnboundedPreceding,
@@ -31,7 +31,7 @@ pub enum FrameBound {
     Following,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FrameIntervalUnit {
     Absent,
     Microsecond,
@@ -87,7 +87,7 @@ pub enum SampleScope {
     Incremental,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SetOperator {
     None,
     Union,

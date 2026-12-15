@@ -84,10 +84,11 @@ dependencies = [
 name = "binding"
 version = "0.1.0"
 dependencies = [
- "catalog-metadata",
+ "catalog-types",
  "error",
  "json",
  "parser",
+ "query",
  "sql-decimal",
  "sql-error",
  "sql-types",
@@ -154,9 +155,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
-name = "catalog-metadata"
+name = "catalog"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
+ "engine",
+ "error",
+ "kv",
+ "query",
+ "row-store",
+ "sql-types",
+ "storage-row",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "catalog-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "sql-types",
 ]
 
@@ -222,11 +240,11 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "codegen"
 version = "0.1.0"
 dependencies = [
- "binding",
- "catalog-metadata",
+ "catalog-types",
  "error",
  "executor",
  "optimizer",
+ "query",
  "row-data",
  "scalar",
  "sql-error",
@@ -300,6 +318,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
+]
+
+[[package]]
+name = "ddl"
+version = "0.1.0"
+dependencies = [
+ "catalog",
+ "catalog-types",
+ "engine",
+ "error",
+ "query",
+ "row-store",
 ]
 
 [[package]]
@@ -379,6 +409,7 @@ dependencies = [
 name = "executor"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
  "error",
  "fulltext",
  "row-data",
@@ -768,16 +799,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "native-catalog"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "engine",
- "error",
- "thiserror",
-]
-
-[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -828,8 +849,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "optimizer"
 version = "0.1.0"
 dependencies = [
- "binding",
  "error",
+ "query",
  "sql-error",
  "sql-types",
 ]
@@ -1007,6 +1028,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "query"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "serde",
+ "serde_json",
+ "sql-types",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1112,7 +1143,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "rewrite"
 version = "0.1.0"
 dependencies = [
- "binding",
+ "query",
 ]
 
 [[package]]
@@ -1135,6 +1166,19 @@ version = "0.1.0"
 dependencies = [
  "sql-decimal",
  "sql-types",
+]
+
+[[package]]
+name = "row-store"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "engine",
+ "error",
+ "row-data",
+ "sql-types",
+ "storage-row",
+ "thiserror",
 ]
 
 [[package]]
@@ -1235,6 +1279,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -1276,13 +1321,14 @@ version = "2.0.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "catalog",
  "engine",
  "error",
+ "futures-channel",
  "futures-util",
  "kv",
  "libc",
  "logger",
- "native-catalog",
  "pgwire",
  "postgres-types",
  "rand",
@@ -1397,18 +1443,21 @@ name = "sql"
 version = "0.1.0"
 dependencies = [
  "binding",
- "catalog-metadata",
+ "catalog",
+ "catalog-types",
  "codegen",
+ "ddl",
  "engine",
  "error",
  "executor",
  "fulltext",
  "kv",
- "native-catalog",
  "optimizer",
  "parser",
+ "query",
  "rewrite",
  "row-data",
+ "row-store",
  "scalar",
  "sql-error",
  "sql-types",
@@ -1438,6 +1487,7 @@ dependencies = [
 name = "sql-types"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sql-decimal",
 ]
 

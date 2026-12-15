@@ -1,0 +1,56 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE evolve(id BIGINT PRIMARY KEY);
+INSERT INTO evolve VALUES(1);
+--let $old = `SELECT oid FROM pg_class WHERE relname='evolve'`
+
+-- The second ALTER must rebind to the layout committed while it waited.
+BEGIN;
+ALTER TABLE evolve ADD COLUMN first_col BIGINT DEFAULT 12;
+--switch waiter
+--send
+ALTER TABLE evolve ADD COLUMN second_col BIGINT DEFAULT 34;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM evolve;
+INSERT INTO evolve(id) VALUES(2);
+SELECT * FROM evolve ORDER BY id;
+
+-- DROP must not follow a stale OID past a rename.
+--switch default
+BEGIN;
+ALTER TABLE evolve RENAME TO evolved;
+--switch waiter
+--error 42P01
+--send
+DROP TABLE evolve;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--eval SELECT relname FROM pg_class WHERE oid=$old
+SELECT * FROM evolved ORDER BY id;
+
+-- A waiting read must instead follow the name to the new table.
+--switch default
+BEGIN;
+DROP TABLE evolved;
+CREATE TABLE evolved(id BIGINT PRIMARY KEY);
+INSERT INTO evolved VALUES(55);
+--switch waiter
+--send
+SELECT id FROM evolved;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--eval SELECT relname FROM pg_class WHERE oid=$old
+--eval SELECT relname FROM pg_class WHERE relname='evolved' AND oid<>$old
+SELECT * FROM evolved;
+--disconnect waiter
+--disconnect observer
+--switch default
+DROP TABLE evolved;

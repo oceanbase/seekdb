@@ -5,15 +5,18 @@ edition = "2021"
 publish = false
 
 [dependencies]
+query = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
-catalog-metadata = { workspace = true }
+catalog-types = { workspace = true }
 codegen = { workspace = true }
 engine = { workspace = true }
 executor = { workspace = true }
 fulltext = { workspace = true }
-native-catalog = { workspace = true }
+ddl = { workspace = true }
+row-store = { workspace = true }
+catalog = { workspace = true }
 optimizer = { workspace = true }
 parser = { workspace = true }
 rewrite = { workspace = true }
@@ -25,6 +28,7 @@ storage-row = { workspace = true }
 variables = { workspace = true }
 
 [dev-dependencies]
+catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"
 kv = { workspace = true }
 wal = { workspace = true }

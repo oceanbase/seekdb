@@ -1,0 +1,100 @@
+--disable_query_log
+CREATE DATABASE cache_a;
+CREATE DATABASE cache_b;
+--connect (writer,,,,cache_a)
+--connect (reader,,,,cache_a)
+-- Cache a miss before CREATE, then repeat during the private change.
+--error 42P01
+SELECT * FROM cached;
+--switch writer
+BEGIN;
+CREATE TABLE cached(id INT PRIMARY KEY);
+INSERT INTO cached VALUES(1);
+--switch reader
+--error 42P01
+SELECT * FROM cached;
+SELECT relname FROM pg_class WHERE relname='cached';
+--switch writer
+COMMIT;
+--switch reader
+SELECT * FROM cached WHERE id=1;
+--let $oid = `SELECT oid FROM pg_class WHERE relname='cached'`
+--error 42P01
+SELECT * FROM renamed;
+
+-- Use the same local table OID, name and key in an unrelated database.
+--connect (peer,,,,cache_b)
+CREATE TABLE cached(id INT PRIMARY KEY);
+INSERT INTO cached VALUES(9);
+if ($oid != `SELECT oid FROM pg_class WHERE relname='cached'`) {
+  --die expected equal local OIDs
+}
+SELECT * FROM cached;
+--switch writer
+BEGIN;
+ALTER TABLE cached RENAME TO renamed;
+ALTER TABLE renamed ADD COLUMN v INT DEFAULT 7;
+SAVEPOINT keep;
+ALTER TABLE renamed ADD COLUMN discarded INT;
+ROLLBACK TO keep;
+--switch reader
+--eval SELECT relname,relnatts FROM pg_class WHERE oid=$oid
+--switch writer
+COMMIT;
+--switch reader
+--error 42P01
+SELECT * FROM cached;
+SELECT * FROM renamed WHERE id=1;
+--eval SELECT relname,relnatts FROM pg_class WHERE oid=$oid
+--switch peer
+SELECT * FROM cached WHERE id=9;
+--error 42P01
+SELECT * FROM renamed;
+
+-- Cached descriptors must follow committed constraints, indexes and
+-- defaults. Rolled-back changes must leave the previous descriptor usable.
+--switch writer
+ALTER TABLE renamed ADD CONSTRAINT cached_v UNIQUE(v);
+--switch reader
+--error 23505
+INSERT INTO renamed(id) VALUES(2);
+SELECT id FROM renamed WHERE v=7;
+--switch writer
+BEGIN;
+ALTER TABLE renamed DROP CONSTRAINT cached_v;
+ALTER TABLE renamed ALTER COLUMN v SET DEFAULT 8;
+ROLLBACK;
+--switch reader
+--error 23505
+INSERT INTO renamed(id) VALUES(2);
+--switch writer
+ALTER TABLE renamed DROP CONSTRAINT cached_v;
+ALTER TABLE renamed ALTER COLUMN v SET DEFAULT 8;
+--switch reader
+INSERT INTO renamed(id) VALUES(2);
+INSERT INTO renamed VALUES(3,7);
+SELECT * FROM renamed ORDER BY id;
+--switch writer
+DROP TABLE renamed;
+--switch reader
+--error 42P01
+SELECT * FROM renamed;
+--eval SELECT relname FROM pg_class WHERE oid=$oid
+--switch writer
+CREATE TABLE renamed(id INT PRIMARY KEY, fresh INT DEFAULT 99);
+INSERT INTO renamed(id) VALUES(4);
+--switch reader
+if ($oid == `SELECT oid FROM pg_class WHERE relname='renamed'`) {
+  --die replacement retained the dropped table OID
+}
+SELECT * FROM renamed WHERE id=4;
+--error 42703
+SELECT v FROM renamed;
+--switch peer
+SELECT * FROM cached;
+--disconnect peer
+--disconnect reader
+--disconnect writer
+--switch default
+DROP DATABASE cache_a;
+DROP DATABASE cache_b;

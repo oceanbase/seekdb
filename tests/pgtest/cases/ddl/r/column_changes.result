@@ -2,18 +2,20 @@ payload
 old
 id	payload
 1	old
+payload
+old
 id	payload	score
 1	old	7
 id	payload	score
 1	old	7
 2	new	19
 3	default	7
+score
+19
 id	score
 1	7
 2	19
 3	7
-payload
-old
 payload
 NULL
 id
@@ -29,3 +31,5 @@ id	payload	score
 3	NULL	7
 4	44	8
 id
+id	n
+2	42

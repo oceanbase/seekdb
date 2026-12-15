@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_metadata::Table;
-use executor::{ExecContext, QueryBatches, StatementReader};
-use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
-use catalog_metadata::{AnnIndex, FulltextIndex};
-use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+use catalog_types::Table;
+use executor::{ExecContext, StatementReader};
+pub use executor::QueryBatches;
+use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
+use catalog_types::{AnnIndex, FulltextIndex};
+use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
-use sql_types::SqlType;
+use sql_types::postgres::TypeRef;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -45,7 +46,6 @@ pub trait ReadCatalog {
 /// Resolved table and the snapshot offered to the binder.
 pub struct ReadTable<T> {
     pub handle: T,
-    pub database: Vec<u8>,
     pub name: Vec<u8>,
     pub columns: Table,
     pub slots: Vec<u64>,
@@ -57,9 +57,9 @@ pub struct ReadTable<T> {
 
 impl<M> ReadTable<M> {
     fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> error::Result<ReadTable<C::Table>> {
-        let Self { handle, database, name, columns, slots, primary_key, ann_indexes, ordinary_columns, fulltext_columns } = self;
+        let Self { handle, name, columns, slots, primary_key, ann_indexes, ordinary_columns, fulltext_columns } = self;
         Ok(ReadTable {
-            handle: catalog.authorize_select(handle)?, database, name, columns, slots, primary_key,
+            handle: catalog.authorize_select(handle)?, name, columns, slots, primary_key,
             ann_indexes, ordinary_columns, fulltext_columns,
         })
     }
@@ -67,11 +67,14 @@ impl<M> ReadTable<M> {
 
 #[derive(Clone)]
 pub struct SelectColumn {
+    /// Present for SQL types supported by the PostgreSQL frontend. The
+    /// internal evaluator also handles values without a registered PG type.
+    pub logical_type: Option<TypeRef>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
     pub primary_key: bool,
-    pub database: Vec<u8>,
+    pub schema: Vec<u8>,
     pub table: Vec<u8>,
     pub original_table: Vec<u8>,
     pub name: Vec<u8>,
@@ -80,7 +83,7 @@ pub struct SelectColumn {
 
 pub struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    parameter_types: BTreeMap<usize, SqlType>,
+    parameter_types: BTreeMap<usize, sql_types::postgres::TypeRef>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
@@ -100,7 +103,7 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::postgres::TypeRef>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 
@@ -153,7 +156,7 @@ fn scan_explanation<'a, I>(
     match access {
         ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
-        ScanAccess::Table(PrimaryScan::Partitioned(_)) => (b"PARALLEL TABLE SCAN", None),
+        ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => (b"PARALLEL TABLE SCAN", None),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
@@ -189,6 +192,17 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
         PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
+        PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+            writeln!(description, "Subquery filter")?;
+            describe_node(description, outer, indent + 2, table_name, index_name)?;
+            write!(description, "\n{:width$}TABLE SCAN on {}", "", name(table_name(inner)), width = indent+2)
+        }
+        PhysicalNode::NestedLoop { outer, inner, probe } => {
+            writeln!(description, "Nested loop join")?;
+            describe_node(description, outer, indent + 2, table_name, index_name)?;
+            write!(description, "\n{:width$}{} on {}", "", if probe.is_some() {"PRIMARY KEY PROBE"} else {"TABLE SCAN"},
+                name(table_name(inner)), width = indent+2)
+        }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
             describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
@@ -203,34 +217,92 @@ fn describe_node<'a, T, I>(
     Ok(())
 }
 
-/// Admit the SQL clauses implemented by the native read pipeline.
-/// Compile a SELECT against catalog metadata and the caller's SELECT privileges.
-pub fn prepare_select<C: ReadCatalog>(
-    database: &[u8], query: QuerySource<'_>, parameters: bool,
+pub(crate) enum SelectPurpose<'a> {
+    Execute(crate::catalog::Parameters<'a>),
+    View,
+}
+
+pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
+    pub(crate) query: query::Query<'sql>,
+    catalog: C,
+    tables: Vec<ReadTable<C::Table>>,
+    parallel: bool,
+    timeout_hint_us: Option<u64>,
+}
+
+/// Resolve and authorize one SELECT. A view stores this tree before rewrite.
+pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
+    resolver: Option<::catalog::Resolver<'_, '_>>,
+    schema: &'sql [u8],
+    query: QuerySource<'sql>,
+    purpose: SelectPurpose<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
-) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    let QuerySource { node, source: sql, settings } = query;
+) -> error::Result<AnalyzedSelect<'sql, C>> {
+    let QuerySource {
+        node,
+        source: sql,
+        settings,
+    } = query;
     let query = node.as_query().ok_or_else(sql_error::unsupported)?;
-    let (parallel, timeout_hint_us) = binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
-    let context = settings.binding(database, parallel);
+    let (parallel, timeout_hint_us) =
+        binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
+    let mut context = settings.binding(schema, parallel);
+    let parameters = match purpose {
+        SelectPurpose::Execute(parameters) => parameters,
+        SelectPurpose::View => {
+            context.view_definition = true;
+            crate::catalog::Parameters::Simple
+        }
+    };
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
     let bound = {
-        let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
-            let table = catalog.lookup_table(TableReference {
-                database: (!name.database.is_empty()).then_some(name.database), name: name.name,
-            })?;
-            let schema = table.columns.clone();
-            tables.push(table);
-            Ok::<_, error::Error>(catalog_metadata::RelationLookup::Table(schema))
-        }, parameters);
+        let snapshot = Snapshot::new(
+            |name: &catalog_types::TableName<'_>| {
+                let table = catalog.lookup_table(TableReference {
+                    schema: name.schema_explicit.then_some(name.schema),
+                    name: name.name,
+                })?;
+                let schema = table.columns.clone();
+                tables.push(table);
+                Ok(catalog_types::RelationLookup::Table(schema))
+            },
+            parameters,
+            resolver,
+        );
         binding::bind_native_read(node, sql, context, &snapshot)
     };
     // Check privilege even when binding rejected a column on a table it resolved.
-    let tables = tables.into_iter().map(|table| table.authorize(&mut catalog))
+    let tables = tables
+        .into_iter()
+        .map(|table| table.authorize(&mut catalog))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut bound = bound?
-        .ok_or_else(sql_error::unsupported)?;
+    let bound = bound?.ok_or_else(sql_error::unsupported)?;
+    Ok(AnalyzedSelect {
+        query: bound,
+        catalog,
+        tables,
+        parallel,
+        timeout_hint_us,
+    })
+}
+
+/// Admit the SQL clauses implemented by the native read pipeline.
+/// Compile a SELECT against catalog metadata and the caller's SELECT privileges.
+pub fn prepare_select<C: ReadCatalog>(
+    resolver: Option<::catalog::Resolver<'_, '_>>,
+    schema: &[u8],
+    query: QuerySource<'_>,
+    parameters: crate::catalog::Parameters<'_>,
+    catalog: impl FnOnce() -> error::Result<C>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    let AnalyzedSelect {
+        query: mut bound,
+        mut catalog,
+        tables,
+        parallel,
+        timeout_hint_us,
+    } = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
     rewrite::query(&mut bound);
     let logical = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { catalog: &mut catalog, tables };
@@ -251,7 +323,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
-    fn take_table(&mut self, source: &BoundTable<'_>) -> error::Result<ScanTable<C::Table>> {
+    fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or_else(sql_error::unsupported)?;
         let table = self.tables.remove(index);
@@ -259,8 +331,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns, ann_indexes: table.ann_indexes,
             origin: ColumnOrigin {
-                database: table.database, table: table.name, primary_key: table.primary_key,
-                alias: source.alias.unwrap_or(&source.name).to_vec(),
+                schema: table.columns.schema, table: table.name, primary_key: table.primary_key,
+                alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
             },
         })
     }
@@ -285,28 +357,31 @@ fn make_plan<T, I>(
 ) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
-        let ColumnOrigin { database, alias, table, primary_key } =
+        let ColumnOrigin { schema, alias, table, primary_key } =
             origins.get(item.source_relation()).cloned().unwrap_or_default();
         let catalog_id = match item.expression {
-            BoundExpr::Column(BoundColumnRef::Column(column)) => column.catalog_id(),
+            Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
             _ => None,
         };
         let display_length = match &item.expression {
-            BoundExpr::Predicate(_) | BoundExpr::UnixTimestamp { decimal: None, .. } => {
+            Expr::Predicate(_) | Expr::UnixTimestamp { decimal: None, .. } => {
                 item.expression.scalar_type().and_then(|ty| u32::try_from(ty.precision).ok())
             }
             _ => None,
         };
+        let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
+        let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
         Ok(SelectColumn {
+            logical_type: item.logical_type,
             descriptor: *descriptor,
             display_length,
-            computed: !matches!(item.expression, BoundExpr::Column(_) | BoundExpr::OutputColumn { .. }),
+            computed,
             primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
-            database,
+            schema,
             table: alias,
             original_table: table,
             name: item.display_name.into_owned(),
-            original_name: item.original_name.map_or_else(Vec::new, |name| name.into_owned()),
+            original_name,
         })
     }).collect::<error::Result<_>>()?;
     Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None })

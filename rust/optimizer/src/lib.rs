@@ -16,12 +16,12 @@
 
 mod logical_plan;
 
-pub use logical_plan::{LogicalPlan, Unsupported};
+pub use logical_plan::{LogicalPlan, SubqueryTest, Unsupported};
 
-use binding::bound::{BoundExpr, BoundQuery, BoundRelation, JoinKind, RelationId, SetInput, Source};
+use query::{Expr, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
 
-pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.lock.is_some()
@@ -46,6 +46,8 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
             _ => return Err(Unsupported),
         };
         LogicalPlan::Values { cells: rows }
+    } else if !query.subqueries.is_empty() && !query.sources.roots.is_empty() {
+        subquery_filter(&mut query)?
     } else if let Some(child) = query.subqueries.pop() {
         let [column] = query.projection.as_slice() else {
             return Err(Unsupported);
@@ -53,7 +55,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
         if !query.subqueries.is_empty()
             || !matches!(
                 column.expression,
-                BoundExpr::Subquery {
+                Expr::Subquery {
                     index: 0,
                     width: 1,
                     set: false,
@@ -89,7 +91,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
     let mut root = if query.grouping.is_some()
         || columns
             .iter()
-            .any(|c| matches!(c.expression, BoundExpr::Aggregate(_)))
+            .any(|c| matches!(c.expression, Expr::Aggregate(_)))
     {
         LogicalPlan::Aggregate {
             input,
@@ -98,7 +100,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
         }
     } else if columns
         .iter()
-        .any(|c| matches!(c.expression, BoundExpr::Window(_)))
+        .any(|c| matches!(c.expression, Expr::Window(_)))
     {
         LogicalPlan::Window { input, columns }
     } else {
@@ -121,8 +123,8 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
             return Err(Unsupported);
         }
         let count = match limit.count.expression {
-            BoundExpr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported)?,
-            BoundExpr::UnsignedInteger { value, .. } => value,
+            Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported)?,
+            Expr::UnsignedInteger { value, .. } => value,
             _ => return Err(Unsupported),
         };
         root = LogicalPlan::Limit {
@@ -133,14 +135,62 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
     Ok(root)
 }
 
-fn singleton(query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+// A set predicate in WHERE only needs to know whether the outer row
+// survives. Keep both blocks' column identities intact until slot assignment.
+fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
+    use query::Predicate;
+    let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
+    if child.limit.is_some() || child.grouping.is_some() || !child.having.is_empty()
+        || child.lock.is_some() || child.set.is_some() || child.ann.is_some()
+        || !child.order.is_empty() || !child.subqueries.is_empty() || !child.common_tables.is_empty()
+        || child.output_target.is_some() || child.options.calc_found_rows
+    {
+        return Err(Unsupported);
+    }
+    let LogicalPlan::Scan { table: inner, .. } = source(&mut child)? else {
+        return Err(Unsupported);
+    };
+    let mut test = None;
+    let mut remaining = Vec::new();
+    for predicate in std::mem::take(&mut query.filter) {
+        let check = match predicate {
+            Predicate::Exists { query: Expr::Subquery { index: 0, .. }, negated } => {
+                // A plain EXISTS never evaluates its target list. An aggregate
+                // could change the number of rows even without GROUP BY.
+                if !child.projection.iter().all(|c| matches!(c.expression,
+                    Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Null
+                    | Expr::Boolean(_) | Expr::SignedInteger { .. }
+                    | Expr::UnsignedInteger { .. } | Expr::Literal(_))) {
+                    return Err(Unsupported);
+                }
+                SubqueryTest::Exists { negated }
+            }
+            Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
+                if matches!(*query, Expr::Subquery { index: 0, width: 1, .. }) => {
+                let right = child.projection.pop().ok_or(Unsupported)?.expression;
+                SubqueryTest::Quantified { left, operator, right, any }
+            }
+            other => { remaining.push(other); continue; }
+        };
+        if test.replace(check).is_some() { return Err(Unsupported); }
+    }
+    query.filter = remaining;
+    Ok(LogicalPlan::SubqueryFilter {
+        outer: Box::new(source(query)?),
+        inner,
+        predicates: child.filter,
+        test: Box::new(test.ok_or(Unsupported)?),
+    })
+}
+
+fn singleton(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if !query.sources.roots.is_empty() || query.ann.is_some() {
         return Err(Unsupported);
     }
     optimize(query)
 }
 
-fn source<'sql>(query: &mut BoundQuery<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
+fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
     let Some(root) = query.sources.root_id() else {
         return if query.sources.roots.is_empty() && query.relations.is_empty() {
             Ok(LogicalPlan::OneRow)
@@ -161,7 +211,7 @@ fn source<'sql>(query: &mut BoundQuery<'sql>) -> Result<LogicalPlan<'sql>, Unsup
                 .try_into()
                 .map_err(|_| Unsupported)?;
             match relation {
-                BoundRelation::Derived {
+                RangeTableEntry::Derived {
                     query,
                     snapshot: None,
                     hybrid_search: false,
@@ -173,7 +223,7 @@ fn source<'sql>(query: &mut BoundQuery<'sql>) -> Result<LogicalPlan<'sql>, Unsup
                     name: alias.to_vec(),
                     alias: alias.into_owned(),
                 }),
-                BoundRelation::CommonTable {
+                RangeTableEntry::CommonTable {
                     reference,
                     name,
                     alias,
@@ -189,38 +239,36 @@ fn source<'sql>(query: &mut BoundQuery<'sql>) -> Result<LogicalPlan<'sql>, Unsup
                 relation => scan(id, relation),
             }
         }
-        Source::Join {
-            left,
-            right,
-            kind,
-            conditions,
-            keys,
-        } => {
-            if !matches!(kind, JoinKind::Inner | JoinKind::Straight) || !keys.is_empty() {
+        Source::Join { .. } => {
+            // Lower a left-deep chain in binding order. A relation's ordinal
+            // determines its slot range in the joined row.
+            let mut right_inputs = Vec::new();
+            let mut current = node;
+            while let Source::Join {left, right, kind, conditions, keys} = current {
+                if !matches!(kind, JoinKind::Inner | JoinKind::Straight) || !keys.is_empty() {
+                    return Err(Unsupported);
+                }
+                let Some(Source::Table(id)) = query.sources.get(right) else {return Err(Unsupported)};
+                right_inputs.push((*id, conditions));
+                let pos = query.sources.nodes.iter().position(|(id,_)| *id==left).ok_or(Unsupported)?;
+                current = query.sources.nodes.swap_remove(pos).1;
+            }
+            if !matches!(current, Source::Table(RelationIndex(0))) || right_inputs.len()+1 != query.relations.len() {
                 return Err(Unsupported);
             }
-            let (Some(Source::Table(l)), Some(Source::Table(r))) =
-                (query.sources.get(left), query.sources.get(right))
-            else {
-                return Err(Unsupported);
-            };
-            if *l != RelationId(0) || *r != RelationId(1) {
-                return Err(Unsupported);
+            let mut tables=std::mem::take(&mut query.relations).into_iter();
+            let mut plan=scan(RelationIndex(0), tables.next().ok_or(Unsupported)?)?;
+            for (n,((id,conditions),relation)) in right_inputs.into_iter().rev().zip(tables).enumerate() {
+                if id!=RelationIndex(n+1) {return Err(Unsupported);}
+                plan=LogicalPlan::Join { left:Box::new(plan),right:Box::new(scan(id,relation)?),conditions };
             }
-            let [outer, inner] = std::mem::take(&mut query.relations)
-                .try_into()
-                .map_err(|_| Unsupported)?;
-            Ok(LogicalPlan::Join {
-                left: Box::new(scan(*l, outer)?),
-                right: Box::new(scan(*r, inner)?),
-                conditions,
-            })
+            Ok(plan)
         }
     }
 }
 
-fn scan(id: RelationId, relation: BoundRelation<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    let BoundRelation::Table(table) = relation else {
+fn scan(id: RelationIndex, relation: RangeTableEntry<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    let RangeTableEntry::Table(table) = relation else {
         return Err(Unsupported);
     };
     if table.snapshot.is_some() || table.sampling.is_some() || table.partitions.is_some() {

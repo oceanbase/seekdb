@@ -5,10 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
+query = { workspace = true }
 thiserror = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
-catalog-metadata = { workspace = true }
+catalog-types = { workspace = true }
 json = { workspace = true }
 parser = { workspace = true }
 sql-decimal = { workspace = true }

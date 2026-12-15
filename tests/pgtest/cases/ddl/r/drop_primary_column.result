@@ -1,0 +1,24 @@
+id	v
+4	10
+v	note
+10	7
+20	7
+v	id	note
+10	4	7
+20	2	7
+conname
+entries_v_key
+attnum	attisdropped	attnotnull	atthasdef
+1	f	f	f
+2	t	f	f
+3	f	f	f
+indkey
+1
+v	note
+10	7
+20	7
+30	8
+40	9
+50	9
+id	note
+5	8

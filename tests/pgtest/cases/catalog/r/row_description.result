@@ -1,0 +1,48 @@
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+magnitude	0	0	1700	-1	3	-1	0
+literal	0	0	25	-1	3	-1	0
+magnitude	literal
+1.5	abc
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+kind	0	0	2206	4	8	-1	0
+f	0	0	700	4	1	-1	0
+n	0	0	1700	-1	4	262150	0
+kind	f	n
+smallint	1	1.00
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+k	0	0	26	4	4	-1	0
+relname	0	0	19	64	8	-1	0
+relkind	0	0	18	1	1	-1	0
+relhasindex	0	0	16	1	1	-1	0
+relnatts	0	0	21	2	2	-1	0
+k	relname	relkind	relhasindex	relnatts
+1259	pg_class	r	t	13
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oprcode	0	0	24	4	6	-1	0
+proargtypes	0	0	30	-1	5	-1	0
+oprcode	proargtypes
+int4eq	23 23
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+i	0	0	21	2	1	-1	0
+j	0	0	23	4	1	-1	0
+k	0	0	20	8	1	-1	0
+v	0	0	1043	-1	5	12	0
+c	0	0	1042	-1	4	8	0
+t	0	0	25	-1	4	-1	0
+i	j	k	v	c	t
+1	2	3	value	test	text
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+constant	0	0	23	4	1	-1	0
+flag	0	0	16	1	1	-1	0
+next_j	0	0	23	4	1	-1	0
+comparison	0	0	16	1	1	-1	0
+renamed	0	0	1043	-1	5	12	0
+constant	flag	next_j	comparison	renamed
+1	t	3	t	value
+attname	atttypid	atttypmod	typlen
+i	21	-1	2
+j	23	-1	4
+k	20	-1	8
+v	1043	12	-1
+c	1042	8	-1
+t	25	-1	-1

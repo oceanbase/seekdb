@@ -1,0 +1,20 @@
+relname	relkind	relfilenode	relhasrules	relhasindex	relispartition	relnatts
+stats	v	0	t	f	f	2
+typname	typtype
+stats	c
+attname	attnum	atttypid	attnotnull
+k	1	23	f
+next_value	2	23	f
+rulename	ev_type	ev_enabled	is_instead	ev_qual
+_RETURN	1	O	t	<>
+relname	refobjsubid	deptype
+src	1	n
+src	3	n
+stats	0	i
+rulename
+rulename
+relname	attname	attnum
+stats	k	1
+stats	next_value	2
+relname
+rulename

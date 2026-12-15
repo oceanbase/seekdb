@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use parser::Node;
 
-pub use crate::bound::PartitionSelection;
+pub use query::PartitionSelection;
 
 /// Each catalog lookup returns the selected partition's physical leaf IDs in schema order.
 pub(crate) fn bind_partition_selection<E>(

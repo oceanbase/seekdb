@@ -49,6 +49,10 @@ impl Default for SqlMode {
 }
 
 impl SqlMode {
+    pub(crate) fn with_pipes_as_concat(self) -> Self {
+        Self(self.0 | (1 << 1))
+    }
+
     pub fn from_bits(bits: u64) -> Result<Self, SqlModeError> {
         let known = MODE_NAMES.iter().enumerate().filter(|(_, name)| !name.is_empty())
             .fold(0u64, |mask, (bit, _)| mask | (1 << bit));
@@ -104,6 +108,7 @@ impl SqlMode {
 
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
+            postgres: false,
             ansi_quotes: self.has(2),
             no_backslash_escapes: self.has(20),
             pipes_as_concat: self.has(1),
@@ -140,8 +145,8 @@ impl CompileSettings {
             && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
     }
 
-    pub(crate) fn binding(self, database: &[u8], parallel: bool) -> BindingContext<'_> {
-        let mut context = BindingContext::for_session(database, parallel);
+    pub(crate) fn binding(self, schema: &[u8], parallel: bool) -> BindingContext<'_> {
+        let mut context = BindingContext::for_session(schema, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
         context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
         context.connection_collation = self.connection_collation.map_or(BINARY_COLLATION, TextCollation::catalog_id);

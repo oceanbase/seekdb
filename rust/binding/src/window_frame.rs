@@ -20,7 +20,7 @@ use parser::{
 use crate::scalar::OperandInput;
 use crate::BindingContext;
 
-pub use crate::bound::Frame;
+pub use query::Frame;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExplicitFrame {
@@ -35,9 +35,9 @@ pub(crate) struct BoundFrame {
     pub offsets: [Option<Box<BoundFrameOffset>>; 2],
 }
 
-pub use crate::bound::BoundFrameOffset;
+pub use query::BoundFrameOffset;
 
-pub use crate::bound::BoundIntervalUnit;
+pub use query::BoundIntervalUnit;
 
 pub(crate) struct FrameInput<'sql> {
     pub shape: ExplicitFrame,

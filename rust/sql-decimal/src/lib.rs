@@ -367,6 +367,18 @@ impl Decimal {
         Self::quantize(coefficient, self.scale, ty)
     }
 
+    /// Discard digits toward zero at a signed position without rounding twice.
+    pub fn truncate(&self, places: i64, ty: DecimalType) -> Result<Self, DecimalError> {
+        if places >= i64::from(self.scale) {
+            return self.cast(ty);
+        }
+        if places < -i64::from(MAX_PRECISION) {
+            return Self::from_coefficient(BigInt::from(0), ty);
+        }
+        let divisor = power((i64::from(self.scale) - places) as u8);
+        Self::quantize(&self.coefficient / &divisor * divisor, self.scale, ty)
+    }
+
     /// Round at a signed decimal position and preserve the declared output scale.
     pub fn round(&self, places: i64, ty: DecimalType) -> Result<Self, DecimalError> {
         if places >= i64::from(ty.scale()) {

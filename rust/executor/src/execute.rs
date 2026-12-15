@@ -185,20 +185,17 @@ impl<E: From<scalar::Error>> BatchSource for PipelineBatches<'_, '_, '_, E> {
 fn index_rows<'a, R: IndexReader>(
     reader: &'a R,
     table: &'a R::Storage,
-    index: &'a R::Index,
+    probe: &'a R::Probe,
     key: &Value,
     control: ExecContext<'a>,
     mut consume: impl FnMut(&dyn Row) -> Result<Option<Vec<Value>>, R::Error> + 'a,
 ) -> Result<impl BatchSource<Row = Vec<Value>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
-    let mut keys = reader.lookup(table, index, key)?;
+    let mut keys = reader.lookup(table, probe, key)?;
     Ok(Scan(move || loop {
         control.check()?;
-        let Some(entry) = keys.advance()? else {
+        let Some(key) = keys.next().transpose()? else {
             return Ok(None);
-        };
-        let ValueRef::Signed(key) = entry.value(1).map_err(scalar::Error::from)? else {
-            return Err(R::invalid_row());
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
         let row = point.advance()?;
@@ -323,6 +320,86 @@ fn instantiate<R: StatementReader>(
             PhysicalNode::Scan { table, access } => {
                 return scan(table, access, &pipeline, reader, control, run);
             }
+            PhysicalNode::SubqueryFilter { outer, inner, predicates, test } => {
+                use crate::plan::SubqueryTest;
+                return instantiate(outer, parameters, reader, control, eval, memory, &mut |input| {
+                    let storage = reader.prepare(inner)?;
+                    run(&mut FilterProject {
+                        input,
+                        evaluate: |left: Vec<Value>| {
+                            let mut rows = reader.scan(&storage, ScanBounds::Full)?;
+                            let accept = 'probe: loop {
+                                control.check()?;
+                                let Some(right) = rows.advance()? else {
+                                    break match test {
+                                        SubqueryTest::Exists { negated } => *negated,
+                                        SubqueryTest::Quantified { any, .. } => !*any,
+                                    };
+                                };
+                                let row = RowValues::Borrowed {
+                                    width: left.len() + right.layout().len(),
+                                    get: &|slot| match left.get(slot) {
+                                        Some(value) => Ok(value.as_ref()),
+                                        None => Ok(right.value(slot - left.len())?),
+                                    },
+                                };
+                                for predicate in predicates {
+                                    if row.evaluate(predicate, parameters, eval)?.truth().map_err(scalar::Error::from)? != Truth::True {
+                                        continue 'probe;
+                                    }
+                                }
+                                match test {
+                                    SubqueryTest::Exists { negated } => break !*negated,
+                                    SubqueryTest::Quantified { comparison, any } => {
+                                        // In a WHERE clause UNKNOWN never qualifies. For ALL
+                                        // it rules out success, for ANY keep searching.
+                                        let pass = row.evaluate(comparison, parameters, eval)?.truth().map_err(scalar::Error::from)? == Truth::True;
+                                        if pass == *any { break pass; }
+                                    }
+                                }
+                            };
+                            if !accept { return Ok(None); }
+                            pipeline.evaluate(RowValues::Owned(left)).map_err(R::Error::from)
+                        }
+                    })
+                });
+            }
+            PhysicalNode::NestedLoop {outer,inner,probe} => {
+                return instantiate(outer,parameters,reader,control,eval,memory,&mut |child|{
+                    let storage=reader.prepare(inner)?;
+                    let lookup=|left:Vec<Value>|{
+                        let bounds=match probe {
+                            None=>ScanBounds::Full,
+                            Some(slot)=>match left.get(slot.0) {
+                                Some(Value::Signed(key))=>ScanBounds::PrimaryKey(*key),
+                                Some(Value::Null)=>return Ok(None),
+                                _=>return Err(R::invalid_row()),
+                            }
+                        };
+                        let mut rows=reader.scan(&storage,bounds)?;
+                        let pipeline=&pipeline;
+                        let mut reservation=memory.reserve();
+                        reservation.grow(row_bytes(&left))?;
+                        Ok(Some(Scan(move ||{
+                            let _hold=&reservation;
+                            loop {
+                                control.check()?;
+                                let Some(right)=rows.advance()? else {return Ok(None)};
+                                let joined=pipeline.evaluate(RowValues::Borrowed{
+                                    width:left.len()+right.layout().len(),
+                                    get:&|slot|match left.get(slot){
+                                        Some(v)=>Ok(v.as_ref()),
+                                        None=>Ok(right.value(slot-left.len())?),
+                                    },
+                                })?;
+                                if joined.is_some(){return Ok(joined);}
+                            }
+                        })))
+                    };
+                    let result=run(&mut IndexNestedLoop::new(child,lookup));
+                    result
+                });
+            }
             PhysicalNode::IndexNestedLoopJoin(join) => {
                 return join_rows(join, &pipeline, reader, control, memory, run);
             }
@@ -371,6 +448,10 @@ fn validate_tables<R: StatementReader>(
         | PhysicalNode::OneRow | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;
+        }
+        PhysicalNode::NestedLoop { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+            validate_tables(outer, reader)?;
+            reader.prepare(inner)?;
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             validate_tables(&join.outer, reader)?;
@@ -430,12 +511,13 @@ fn scan<R: StatementReader>(
         }
         ScanAccess::Secondary { index, key } => {
             storage = prepare()?;
-            let mut source = index_rows(reader, &storage, index, key, control, |row| {
+            let probe = reader.prepare_index(&storage, index)?;
+            let mut source = index_rows(reader, &storage, &probe, key, control, |row| {
                 pipeline.borrowed(row).map_err(R::Error::from)
             })?;
             run(&mut source)
         }
-        ScanAccess::Table(PrimaryScan::Partitioned(partitions)) => {
+        ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             storage = reader.prepare(table)?;
             let snapshot = reader.snapshot(&storage)?;
             let layout = R::layout(&storage);
@@ -501,6 +583,7 @@ fn join_rows<R: StatementReader>(
     instantiate(&join.outer, pipeline.parameters, reader, control, pipeline.eval, memory, &mut |outer| {
         let inner = reader.prepare(&join.inner.table)?;
         let inner = &inner;
+        let index = reader.prepare_index(inner, &join.inner.index)?;
         let probe = |row: Vec<Value>| {
             let key = row.get(join.outer_slot.0).ok_or_else(R::invalid_row)?;
             if key.is_null() {
@@ -509,7 +592,7 @@ fn join_rows<R: StatementReader>(
             let key = key.clone();
             let mut reservation = memory.reserve();
             reservation.grow(row_bytes(&row))?;
-            index_rows(reader, inner, &join.inner.index, &key, control, move |base| {
+            index_rows(reader, inner, &index, &key, control, move |base| {
                 let _hold = &reservation;
                 let width = row.len() + base.layout().len();
                 pipeline.evaluate(RowValues::Borrowed {

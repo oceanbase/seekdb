@@ -306,13 +306,13 @@ impl Engine {
                 .is_some_and(|effects| effects.len() > effect_count))
     }
 
-    fn set_named_savepoint(&self, tx: &Transaction, name: &[u8], replace: bool) -> Result<()> {
+    fn set_named_savepoint(&self, tx: &Transaction, name: &[u8], shadow: bool) -> Result<()> {
         validate_savepoint_name(name)?;
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        if !replace
+        if !shadow
             && state.transactions[&tx.id]
                 .read_state()
                 .savepoints
@@ -377,9 +377,8 @@ impl Engine {
         let mut read = entry.read_state();
         let points = read.savepoints.get_or_insert_with(Default::default);
         let index = points.view_clock.checked_add(1).ok_or(Error::Exhausted)?;
-        if let Some(previous) = name.and_then(|name| points.named_point(name)) {
-            points.boundaries.remove(&previous);
-        }
+        // A new SAVEPOINT shadows earlier boundaries with this name.
+        // RELEASE must make the previous one accessible again.
         points.view_clock = index;
         points.boundaries.insert(
             index,

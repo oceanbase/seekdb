@@ -46,6 +46,12 @@ impl AssignmentDiagnostic {
 
 fn diagnostic(error: Eval) -> Diagnostic {
     let (state, message) = match error {
+        Eval::Assignment(AssignmentDiagnostic {
+            issue: AssignmentIssue::TypeMismatch,
+            ..
+        }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
+        Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
+        Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }

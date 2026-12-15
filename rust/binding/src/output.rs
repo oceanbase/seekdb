@@ -30,7 +30,7 @@ pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Optio
     }
 }
 
-pub use crate::bound::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
+pub use query::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
 pub(crate) fn variable_error(target: &OutputTarget<'_>) -> Option<error::Error> {
     match target {

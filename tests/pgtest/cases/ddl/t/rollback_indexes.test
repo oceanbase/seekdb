@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE events(id INT PRIMARY KEY, v INT DEFAULT 42);
+INSERT INTO events VALUES (1,33),(2,44);
+--let $probe = SELECT * FROM events
+--let $ddl = CREATE INDEX lookup_v ON events(v)
+--source include/check_ddl_rollback.inc
+--let $ddl = CREATE UNIQUE INDEX lookup_v ON events(v)
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events ADD CONSTRAINT uv UNIQUE(v)
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events DROP CONSTRAINT events_pkey
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events DROP CONSTRAINT events_pkey, ADD PRIMARY KEY(v)
+--source include/check_ddl_rollback.inc
+CREATE INDEX lookup_v ON events(v);
+--let $ddl = DROP INDEX lookup_v
+--source include/check_ddl_rollback.inc
+CREATE INDEX lookup_id ON events(id);
+CREATE TABLE aux(k INT);
+CREATE INDEX lookup_aux ON aux(k);
+--let $ddl = DROP INDEX lookup_v, lookup_aux, lookup_id CASCADE
+--source include/check_ddl_rollback.inc
+DROP TABLE aux;
+DROP INDEX lookup_v, lookup_id;
+
+ALTER TABLE events ADD CONSTRAINT uv UNIQUE(v);
+--let $ddl = ALTER TABLE events DROP COLUMN v
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events DROP CONSTRAINT uv
+--source include/check_ddl_rollback.inc
+CREATE INDEX lookup_id ON events(id);
+--let $ddl = ALTER TABLE events DROP COLUMN id
+--source include/check_ddl_rollback.inc
+ALTER TABLE events DROP CONSTRAINT uv;
+DROP INDEX lookup_id;
+ALTER TABLE events DROP CONSTRAINT events_pkey;
+--let $ddl = ALTER TABLE events ADD PRIMARY KEY(v)
+--source include/check_ddl_rollback.inc
+SELECT * FROM events ORDER BY id;
+DROP TABLE events;

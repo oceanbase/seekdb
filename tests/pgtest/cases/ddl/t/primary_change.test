@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TABLE metrics (label VARCHAR(10), k BIGINT, v INT UNIQUE);
+INSERT INTO metrics VALUES ('one', 1, 10), ('two', 2, 20);
+ALTER TABLE metrics ADD CONSTRAINT series PRIMARY KEY(k);
+SELECT label, k, v FROM metrics WHERE k=2;
+--error 23505
+INSERT INTO metrics VALUES ('bad', 2, 30);
+--error 23502
+INSERT INTO metrics VALUES ('bad', NULL, 30);
+BEGIN;
+SAVEPOINT swap;
+ALTER TABLE metrics DROP CONSTRAINT series, ADD PRIMARY KEY(v);
+UPDATE metrics SET v=40 WHERE k=2;
+SELECT label, k FROM metrics WHERE v=40;
+ROLLBACK TO swap;
+SELECT label, v FROM metrics WHERE k=2;
+COMMIT;
+ALTER TABLE metrics ALTER COLUMN k TYPE SMALLINT;
+--error 22003
+INSERT INTO metrics VALUES ('wide', 32768, 30);
+ALTER TABLE metrics DROP CONSTRAINT series;
+ALTER TABLE metrics ALTER COLUMN k DROP NOT NULL;
+INSERT INTO metrics VALUES ('three', NULL, 30);
+--error 23502
+ALTER TABLE metrics ALTER COLUMN k SET NOT NULL;
+SELECT * FROM metrics ORDER BY v;
+DROP TABLE metrics;
+
+CREATE TABLE swaps(k INT PRIMARY KEY, v INT);
+INSERT INTO swaps VALUES (1,11),(2,11);
+--source include/catalog_state.inc
+--let $before = $catalog_state
+--error 23505
+ALTER TABLE swaps DROP CONSTRAINT swaps_pkey, ADD PRIMARY KEY(v);
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die failed key replacement changed catalog
+}
+UPDATE swaps SET v=22 WHERE k=2;
+--let $pk = `SELECT oid FROM pg_class WHERE relname='swaps_pkey'`
+ALTER TABLE swaps DROP CONSTRAINT swaps_pkey, ADD PRIMARY KEY(v);
+--eval SELECT relname FROM pg_class WHERE relname='swaps_pkey' AND oid<>$pk
+SELECT k FROM swaps WHERE v=22;
+--error 23502
+INSERT INTO swaps VALUES(NULL,33);
+--error 23505
+INSERT INTO swaps VALUES(3,22);
+--kill
+--start
+SELECT k FROM swaps WHERE v=11;
+ALTER TABLE swaps DROP CONSTRAINT swaps_pkey, ADD CONSTRAINT swaps_pkey PRIMARY KEY(k);
+DROP TABLE swaps;

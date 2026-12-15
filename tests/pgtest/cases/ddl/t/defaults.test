@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE scoring(id BIGINT PRIMARY KEY);
+INSERT INTO scoring VALUES (1);
+ALTER TABLE scoring ADD COLUMN score BIGINT DEFAULT 3;
+CREATE INDEX by_score ON scoring(score);
+ALTER TABLE scoring ALTER COLUMN score SET DEFAULT 7;
+ALTER TABLE scoring RENAME COLUMN score TO points;
+INSERT INTO scoring(id) VALUES (2);
+BEGIN;
+ALTER TABLE scoring ALTER COLUMN points SET DEFAULT 9;
+INSERT INTO scoring(id) VALUES (3);
+SELECT * FROM scoring ORDER BY id;
+ROLLBACK;
+INSERT INTO scoring(id) VALUES (4);
+--kill
+--start
+SELECT * FROM scoring ORDER BY id;
+SELECT id FROM scoring WHERE points=7 ORDER BY id;
+SELECT a.attname FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname='by_score';
+ALTER TABLE scoring ALTER COLUMN points DROP DEFAULT;
+INSERT INTO scoring(id) VALUES (5);
+SELECT * FROM scoring ORDER BY id;
+DROP TABLE scoring;

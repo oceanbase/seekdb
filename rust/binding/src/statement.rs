@@ -14,29 +14,29 @@
 
 //! Bound statements, relation metadata and expressions produced by name and type resolution.
 
-use crate::{BoundCommonTable, BoundDelete, BoundInsert, BoundUpdate, BoundPredicate};
+use crate::{CommonTableExpr, BoundDelete, BoundInsert, BoundUpdate, Predicate};
 
-pub type Source = crate::bound::Source<BoundPredicate>;
-pub type Sources = crate::bound::Sources<BoundPredicate>;
+pub type Source = query::Source<Predicate>;
+pub type Sources = query::Sources<Predicate>;
 
 pub enum BoundStatement<'sql> {
-    Query(BoundQuery<'sql>),
+    Query(Query<'sql>),
     Delete(BoundDelete<'sql>),
     Insert(BoundInsert<'sql>),
     Update(BoundUpdate<'sql>),
 }
 
 pub struct BoundWriteFrom<'sql> {
-    pub common_tables: Vec<BoundCommonTable<'sql>>,
-    pub relations: Vec<BoundRelation<'sql>>,
+    pub common_tables: Vec<CommonTableExpr<'sql>>,
+    pub relations: Vec<RangeTableEntry<'sql>>,
     pub sources: Sources,
-    pub subqueries: Vec<BoundQuery<'sql>>,
+    pub subqueries: Vec<Query<'sql>>,
 }
 
-pub use crate::bound::{BoundQuery, BoundValuesColumn, BoundRelation, BoundTable};
+pub use query::{Query, ValuesColumn, RangeTableEntry, RelationRef};
 
-pub use crate::bound::OutputColumn;
+pub use query::TargetEntry;
 
-pub use crate::bound::ConcatSyntax;
+pub use query::ConcatSyntax;
 
-pub use crate::bound::BitwiseOperator;
+pub use query::BitwiseOperator;

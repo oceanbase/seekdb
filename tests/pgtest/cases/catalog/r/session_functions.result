@@ -1,0 +1,20 @@
+oid	proname	prorettype	pronargs	proargtypes
+3378	pg_isolation_test_session_is_blocked	16	2	23 1007
+typname
+_int4
+set_config
+reader
+set_config
+reader/outer
+set_config
+inner
+current_setting
+inner
+current_setting
+reader/outer
+current_setting
+reader
+blocked
+f
+oid
+2026

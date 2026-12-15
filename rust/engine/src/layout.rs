@@ -50,7 +50,7 @@ impl StorageEngine {
             .write_statement_batch(tx, &stmt, METADATA_TABLET, &[mutation]);
         let end = self.engine.end_statement(tx, &stmt, written.is_err());
         written.map_err(Error::Transaction)?;
-        end.map_err(Error::Transaction)
+        end.map_err(Error::Transaction).inspect(|_| crate::catalog_step("layout"))
     }
 
     /// Read with the job's pinned snapshot. The returned description owns its bytes.

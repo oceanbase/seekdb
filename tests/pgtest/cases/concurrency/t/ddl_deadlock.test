@@ -1,0 +1,60 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE contested(id BIGINT PRIMARY KEY);
+CREATE TABLE independent(id BIGINT PRIMARY KEY);
+INSERT INTO independent VALUES(1);
+
+-- Rolling back the savepoint alone releases the conflicting read lock.
+BEGIN;
+SAVEPOINT before_read;
+SELECT * FROM contested;
+--switch waiter
+--send
+ALTER TABLE contested ADD COLUMN v BIGINT;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK TO before_read;
+--switch waiter
+--reap
+--switch default
+ROLLBACK;
+
+-- The failed owner must release its locks before explicit ROLLBACK.
+BEGIN;
+SELECT * FROM contested;
+--switch waiter
+BEGIN;
+SELECT * FROM independent;
+--send
+DROP TABLE contested;
+--source include/wait_for_ddl_lock.inc
+--error 40P01
+DROP TABLE independent;
+--error 25P02
+SELECT * FROM independent;
+--switch waiter
+--reap
+ROLLBACK;
+--switch default
+ROLLBACK;
+SELECT * FROM contested;
+
+-- This cycle contains one relation wait and one row wait.
+BEGIN;
+SELECT * FROM contested;
+--switch waiter
+BEGIN;
+DELETE FROM independent WHERE id=1;
+--send
+TRUNCATE TABLE contested;
+--source include/wait_for_ddl_lock.inc
+--error 40P01
+DELETE FROM independent WHERE id=1;
+--switch waiter
+--reap
+ROLLBACK;
+SELECT * FROM independent;
+--disconnect waiter
+--disconnect observer
+--switch default
+ROLLBACK;
+DROP TABLE contested, independent;

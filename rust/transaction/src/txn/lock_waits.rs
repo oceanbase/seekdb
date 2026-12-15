@@ -15,14 +15,17 @@
 use error::transaction::Failure as TxFailure;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Condvar, Mutex, Weak, atomic::{AtomicBool, Ordering}},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, Weak,
+    },
     time::{Duration, Instant},
 };
 
 use super::{
-    Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockMode, ObjectLockOwner,
-    ObjectLockUpdate, Outcome, Result, SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, OperationHandle, TransactionOperation,
-    TxId,
+    Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind,
+    ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, OperationHandle, Outcome, Result,
+    SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, TransactionOperation, TxId,
 };
 
 /// Observe a live writer's next release. Recheck the write after a release.
@@ -31,7 +34,9 @@ pub struct LockRelease(Arc<WaitEdge>);
 
 impl std::fmt::Debug for LockRelease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LockRelease").field("holder", &self.holder()).finish()
+        f.debug_struct("LockRelease")
+            .field("holder", &self.holder())
+            .finish()
     }
 }
 
@@ -56,14 +61,14 @@ impl LockRelease {
     pub fn is_ready(&self) -> bool {
         // SQL already parked this statement with its own lock deadline.
         // Expiring its transaction rolls back writes without shortening that wait.
-        self.0.cancelled.load(Ordering::Acquire)
-            || self.0.released.is_ready()
+        self.0.cancelled.load(Ordering::Acquire) || self.0.released.is_ready()
     }
     /// Wait for the holder to release locks or the watch to be cancelled.
     pub fn wait(&self, timeout: Duration) -> bool {
-        self.0.released.wait_until(timeout, || self.0.cancelled.load(Ordering::Acquire))
+        self.0
+            .released
+            .wait_until(timeout, || self.0.cancelled.load(Ordering::Acquire))
     }
-
 }
 
 #[derive(Default)]
@@ -88,7 +93,10 @@ impl LockReleaseSignal {
 
     fn wait_until(&self, timeout: Duration, cancelled: impl Fn() -> bool) -> bool {
         let notified = self.released.lock().unwrap();
-        let (ready, _) = self.ready.wait_timeout_while(notified, timeout, |ready| !*ready && !cancelled()).unwrap();
+        let (ready, _) = self
+            .ready
+            .wait_timeout_while(notified, timeout, |ready| !*ready && !cancelled())
+            .unwrap();
         *ready || cancelled()
     }
 }
@@ -114,7 +122,11 @@ impl LockWaits {
     }
 
     pub(super) fn notify_release(&mut self, holder: TxId) {
-        if let Some(signal) = self.release_watches.remove(&holder).and_then(|weak| weak.upgrade()) {
+        if let Some(signal) = self
+            .release_watches
+            .remove(&holder)
+            .and_then(|weak| weak.upgrade())
+        {
             signal.notify();
         }
         self.notify_write_admission_waiters(holder);
@@ -138,7 +150,7 @@ impl LockWaits {
         self.notify_schema_lock_waiters();
     }
 
-    fn notify_object_lock_waiters(&mut self) {
+    pub(super) fn notify_object_lock_waiters(&mut self) {
         if !self.object_lock_waiters.is_empty() {
             std::mem::take(&mut self.object_locks_changed).notify();
         }
@@ -164,17 +176,27 @@ impl LockWaits {
     }
 
     pub(super) fn needs_finish(&self, tx: TxId) -> bool {
-        !self.object_lock_waiters.is_empty() || self.schema_lock_waiters.contains(&tx)
-            || self.release_watches.contains_key(&tx) || self.waits.contains_key(&tx)
+        !self.object_lock_waiters.is_empty()
+            || self.schema_lock_waiters.contains(&tx)
+            || self.release_watches.contains_key(&tx)
+            || self.waits.contains_key(&tx)
     }
 
     pub(super) fn objects_idle(&self) -> bool {
         self.object_lock_waiters.is_empty()
     }
 
-    pub(super) fn has_conflicting_request(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> bool {
+    pub(super) fn has_conflicting_request(
+        &self,
+        tx: TxId,
+        object: LockObject,
+        mode: ObjectLockMode,
+    ) -> bool {
         self.object_lock_waiters.values().any(|(owner, locks)| {
-            *owner != tx && locks.iter().any(|&(target, requested)| target == object && !requested.compatible(mode))
+            *owner != tx
+                && locks
+                    .iter()
+                    .any(|&(target, requested)| target == object && !requested.compatible(mode))
         })
     }
 
@@ -197,6 +219,70 @@ impl LockWaits {
 }
 
 impl State {
+    // A transaction can be waiting for either a row or a batch of objects.
+    // Follow live owners and earlier incompatible queue entries under State.
+    fn reader_blockers<'a>(
+        &'a self,
+        requests: &'a [(LockObject, ObjectLockMode)],
+    ) -> impl Iterator<Item = TxId> + 'a {
+        requests
+            .iter()
+            .filter_map(|&(obj, mode)| {
+                (obj.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive)
+                    .then_some(obj)
+            })
+            .flat_map(|obj| self.first_readers(obj))
+    }
+
+    // Report immediate owners from the same graph used by deadlock detection.
+    fn blockers(&self, id: TxId, owners: &mut Vec<TxId>) {
+        let waits = &self.live.lock_waits;
+        if let Some(child) = self.suspended_child(id) {
+            owners.push(child);
+        }
+        if let Some(edge) = waits.waiting_edge(id) {
+            owners.push(edge.holder);
+        }
+        if let Some((order, (_, requests))) = waits
+            .object_lock_waiters
+            .iter()
+            .find(|(_, (tx, _))| *tx == id)
+        {
+            let conflicts = |held: &[(LockObject, ObjectLockMode)]| {
+                requests.iter().any(|&(obj, mode)| {
+                    held.iter()
+                        .any(|&(other, granted)| obj == other && !mode.compatible(granted))
+                })
+            };
+            owners.extend(self.reader_blockers(requests).filter(|&owner| owner != id));
+            for (&owner, held) in &self.live.transient_object_locks {
+                if owner != id && conflicts(held) {
+                    owners.push(owner);
+                }
+            }
+            for (_, (owner, earlier)) in waits.object_lock_waiters.range(..*order) {
+                if *owner != id && conflicts(earlier) {
+                    owners.push(*owner);
+                }
+            }
+        }
+    }
+
+    fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
+        let mut pending = vec![first];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if id == target {
+                return true;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            self.blockers(id, &mut pending);
+        }
+        false
+    }
+
     fn deadlock_victim(
         &self,
         waiter: TxId,
@@ -227,6 +313,22 @@ impl State {
 }
 
 impl Engine {
+    pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
+        let state = self.reader.state.read().unwrap();
+        let mut owners = Vec::new();
+        for (&id, entry) in state.transactions.active_entries() {
+            if entry.outcome() == Outcome::Active && entry.workspace().client_id == client {
+                state.blockers(id, &mut owners);
+            }
+        }
+        owners.into_iter().any(|owner| {
+            state.transactions.get(&owner).is_some_and(|entry| {
+                let holder = entry.workspace().client_id;
+                holder != client && candidates.contains(&holder)
+            })
+        })
+    }
+
     /// Reserve a schema resource until the transaction is decided, waiting at
     /// most `timeout` for a conflicting holder to release.
     pub fn wait_for_schema_lock(
@@ -267,7 +369,9 @@ impl Engine {
             })();
             match attempt {
                 Ok(Some(signal)) => {
-                    if !signal.wait(timeout.saturating_sub(started.elapsed())) || started.elapsed() >= timeout {
+                    if !signal.wait(timeout.saturating_sub(started.elapsed()))
+                        || started.elapsed() >= timeout
+                    {
                         break Err(Error::Outcome(TxFailure::Conflict));
                     }
                 }
@@ -276,7 +380,14 @@ impl Engine {
             }
         };
         if registered {
-            self.reader.state.write().unwrap().live.lock_waits.schema_lock_waiters.remove(&tx.id);
+            self.reader
+                .state
+                .write()
+                .unwrap()
+                .live
+                .lock_waits
+                .schema_lock_waiters
+                .remove(&tx.id);
         }
         result
     }
@@ -290,16 +401,26 @@ impl Engine {
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
         if parent >= child.id
-            || state.transactions.get(&parent).is_none_or(|entry| entry.outcome() != Outcome::Active)
+            || state
+                .transactions
+                .get(&parent)
+                .is_none_or(|entry| entry.outcome() != Outcome::Active)
             || state.transactions[&child.id].outcome() != Outcome::Active
             || state.live.lock_waits.waiting_edge(parent).is_some()
             || state.live.lock_waits.waiting_edge(child.id).is_some()
             || state.suspended_child(child.id).is_some()
-            || state.suspended_child(parent).is_some_and(|existing| existing != child.id)
+            || state
+                .suspended_child(parent)
+                .is_some_and(|existing| existing != child.id)
         {
             return Err(TxFailure::Conflict.into());
         }
-        state.transactions.get_mut(&parent).unwrap().workspace_mut().suspended_on = Some(child.id);
+        state
+            .transactions
+            .get_mut(&parent)
+            .unwrap()
+            .workspace_mut()
+            .suspended_on = Some(child.id);
         Ok(())
     }
 
@@ -326,6 +447,13 @@ impl Engine {
                 };
             }
             match state.deadlock_victim(tx.id, holder) {
+                None if !state.live.lock_waits.objects_idle()
+                    && state.reaches_waiter(tx.id, holder) =>
+                {
+                    drop(state);
+                    self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
+                    return Err(Error::Outcome(TxFailure::Deadlock));
+                }
                 None => return Ok(Some(state.live.lock_waits.register(tx, holder))),
                 Some((victim, None)) => {
                     drop(state);
@@ -335,9 +463,16 @@ impl Engine {
                 Some((victim, Some(edge))) => {
                     // The waiting transaction ordinarily has no operation in flight.
                     // Do not wait for its operation lock while holding the state lock.
-                    let mut operation = edge.waiter_operation.state.try_lock().map_err(|_| TxFailure::Conflict)?;
-                    if !matches!(*operation, TransactionOperation::Idle | TransactionOperation::Unmodified(_)) {
-                        return Err(TxFailure::Conflict.into());
+                    let mut operation = edge
+                        .waiter_operation
+                        .state
+                        .try_lock()
+                        .map_err(|_| Error::Outcome(TxFailure::Conflict))?;
+                    if !matches!(
+                        *operation,
+                        TransactionOperation::Idle | TransactionOperation::Unmodified(_)
+                    ) {
+                        return Err(Error::Outcome(TxFailure::Conflict));
                     }
                     drop(state);
                     self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
@@ -346,6 +481,49 @@ impl Engine {
                 }
             }
         }
+    }
+
+    // The shared state guard excludes a conflicting grant or queue change.
+    // A later savepoint cannot roll back this earlier acquisition. Further
+    // relations and upgrades use the ordinary queue and its undo records.
+    fn try_first_reader(&self, tx: &Transaction, object: LockObject) -> Result<bool> {
+        let operation = tx.operation.state.lock().unwrap();
+        if !matches!(
+            *operation,
+            TransactionOperation::Unmodified(_) | TransactionOperation::Idle
+        ) {
+            return Ok(false);
+        }
+        self.check_deadline_locked(tx)?;
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        let slot = &entry.workspace().first_relation;
+        let held = slot.load(Ordering::Acquire);
+        if held == object.id.get() {
+            return Ok(true);
+        }
+        if held != 0
+            || !matches!(*operation, TransactionOperation::Unmodified(_))
+            || entry.read_state().savepoints.is_some()
+            || state.live.lock_waits.has_conflicting_request(
+                tx.id,
+                object,
+                ObjectLockMode::AccessShare,
+            )
+            || !state.held_object_locks.is_empty()
+            || !state.live.object_lock_transactions.is_empty()
+            || state
+                .check_live_object_locks(tx.id, object, ObjectLockMode::AccessShare)
+                .is_err()
+        {
+            return Ok(false);
+        }
+        slot.store(object.id.get(), Ordering::Release);
+        Ok(true)
     }
 
     /// Wait for a batch until it can be granted atomically. Among overlapping
@@ -361,15 +539,35 @@ impl Engine {
         timeout: Duration,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
-            return Err(TxFailure::ReadOnly.into());
+        if tx.read_only
+            && (durable.is_some()
+                || locks
+                    .iter()
+                    .any(|(_, mode)| *mode != ObjectLockMode::AccessShare))
+        {
+            return Err(Error::Outcome(TxFailure::ReadOnly));
         }
         if locks.is_empty() {
             return Err(Error::InvalidBatch);
         }
+        if let [(object, ObjectLockMode::AccessShare)] = locks.as_slice() {
+            if durable.is_none()
+                && object.kind == ObjectLockKind::Table
+                && self.try_first_reader(tx, *object)?
+            {
+                return Ok(());
+            }
+        }
         let started = Instant::now();
         let effect = if let Some(action) = durable {
-            let durable_locks: Vec<_> = locks.iter().map(|&(object, mode)| ObjectLock { object, owner, mode }).collect();
+            let durable_locks: Vec<_> = locks
+                .iter()
+                .map(|&(object, mode)| ObjectLock {
+                    object,
+                    owner,
+                    mode,
+                })
+                .collect();
             Some(ObjectLockUpdate::encode(&durable_locks, action)?)
         } else {
             None
@@ -386,29 +584,88 @@ impl Engine {
                 let waits = &state.live.lock_waits;
                 let order = ticket.unwrap_or((priority, waits.object_lock_ticket));
                 let release = durable == Some(ObjectLockAction::Release);
-                let blocked = !release && waits.object_lock_waiters.range(..order).any(|(_, (other, waiting))| {
-                    *other != tx.id && locks.iter().any(|&(object, mode)| {
-                        let already_held = durable.is_none() && state.live.transient_object_locks.get(&tx.id).is_some_and(|held| {
-                            held.iter().any(|&(target, granted)| target == object && granted.covers(mode))
+                let blocked = !release
+                    && waits
+                        .object_lock_waiters
+                        .range(..order)
+                        .any(|(_, (other, waiting))| {
+                            *other != tx.id
+                                && locks.iter().any(|&(object, mode)| {
+                                    let already_held = durable.is_none()
+                                        && state
+                                            .live
+                                            .transient_object_locks
+                                            .get(&tx.id)
+                                            .is_some_and(|held| {
+                                                held.iter().any(|&(target, granted)| {
+                                                    target == object && granted.covers(mode)
+                                                })
+                                            });
+                                    !already_held
+                                        && waiting.iter().any(|&(target, requested)| {
+                                            target == object && !mode.compatible(requested)
+                                        })
+                                })
                         });
-                        !already_held && waiting.iter().any(|&(target, requested)| {
-                            target == object && !mode.compatible(requested)
-                        })
-                    })
-                });
                 let result = if blocked {
                     Err(Error::Outcome(TxFailure::Conflict))
                 } else if let Some(effect) = &effect {
-                    self.stage_effect(&mut state, tx.id, StorageEffect { kind: effect.kind, payload: &effect.payload })
+                    self.stage_effect(
+                        &mut state,
+                        tx.id,
+                        StorageEffect {
+                            kind: effect.kind,
+                            payload: &effect.payload,
+                        },
+                    )
                 } else {
-                    Self::acquire_transient_locks(&mut state, tx.id, &locks, match_held_owner.then_some(owner))
+                    Self::acquire_transient_locks(
+                        &mut state,
+                        tx.id,
+                        &locks,
+                        match_held_owner.then_some(owner),
+                    )
                 };
                 if result != Err(Error::Outcome(TxFailure::Conflict)) || timeout.is_zero() {
                     return result.map(|()| None);
                 }
+                let conflicts = |held: &[(LockObject, ObjectLockMode)]| {
+                    locks.iter().any(|&(obj, mode)| {
+                        held.iter()
+                            .any(|&(other, granted)| obj == other && !mode.compatible(granted))
+                    })
+                };
+                let cycle = state
+                    .reader_blockers(&locks)
+                    .any(|other| other != tx.id && state.reaches_waiter(tx.id, other))
+                    || state
+                        .live
+                        .transient_object_locks
+                        .iter()
+                        .any(|(&other, held)| {
+                            other != tx.id && conflicts(held) && state.reaches_waiter(tx.id, other)
+                        })
+                    || state
+                        .live
+                        .lock_waits
+                        .object_lock_waiters
+                        .range(..order)
+                        .any(|(_, (other, earlier))| {
+                            *other != tx.id
+                                && conflicts(earlier)
+                                && state.reaches_waiter(tx.id, *other)
+                        });
+                if cycle {
+                    drop(state);
+                    self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
+                    return Err(Error::Outcome(TxFailure::Deadlock));
+                }
                 let waits = &mut state.live.lock_waits;
                 if ticket.is_none() {
-                    waits.object_lock_ticket = waits.object_lock_ticket.checked_add(1).ok_or(Error::Exhausted)?;
+                    waits.object_lock_ticket = waits
+                        .object_lock_ticket
+                        .checked_add(1)
+                        .ok_or(Error::Exhausted)?;
                     let claims = if release { Vec::new() } else { locks.clone() };
                     waits.object_lock_waiters.insert(order, (tx.id, claims));
                     ticket = Some(order);
@@ -417,7 +674,10 @@ impl Engine {
             })();
             match attempt {
                 Ok(Some(signal)) => {
-                    signal.wait(timeout.saturating_sub(started.elapsed()));
+                    let remaining = timeout.saturating_sub(started.elapsed());
+                    if let Err(error) = tx.wait_interruptible(remaining, |time| signal.wait(time)) {
+                        break Err(error);
+                    }
                 }
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),

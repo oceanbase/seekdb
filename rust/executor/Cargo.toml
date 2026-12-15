@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+catalog-types = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
 fulltext = { workspace = true }

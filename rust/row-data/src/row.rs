@@ -32,6 +32,10 @@ impl RowLayout {
         Self { columns }
     }
 
+    pub fn heap_bytes(&self) -> usize {
+        self.columns.capacity() * size_of::<ColumnDesc>()
+    }
+
     pub fn len(&self) -> usize {
         self.columns.len()
     }

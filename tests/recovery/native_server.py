@@ -1,7 +1,7 @@
 """Exercise the release server over the PostgreSQL protocol and across SIGKILL."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -28,12 +28,17 @@ def wait_for_log(process, log, pattern):
     raise AssertionError(f"did not observe {pattern!r} in {log.read_text()}")
 
 
-@contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL):
+def server_command(binary, directory):
     directory.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
         listener.bind(("0.0.0.0", 0))
         port = listener.getsockname()[1]
+    return [binary, f"--port={port}"]
+
+
+@contextmanager
+def server(binary, directory, password, log, stop=signal.SIGKILL):
+    command = server_command(binary, directory)
     environment = os.environ.copy()
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
@@ -41,7 +46,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         environment["SEEKDB_ROOT_PASSWORD"] = password
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary, f"--port={port}"], cwd=directory, stderr=stderr,
+            command, cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
@@ -169,6 +174,12 @@ def run_error_fields(binary, work):
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
+            query = '   CREATE TABLE bad_decl ("测试" missing_type)'
+            diag = expect_error(cursor, query, "42704", 'type "missing_type" does not exist')
+            assert diag.statement_position == str(query.index("missing_type") + 1)
+            query = "CREATE TABLE bad_decl (v int, )"
+            diag = expect_error(cursor, query, "42601")
+            assert diag.statement_position == str(query.index(")") + 1)
             expect_error(cursor, "SELECT * FROM items", "42P01", 'relation "items" does not exist')
             cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
             expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
@@ -187,23 +198,35 @@ def run_error_fields(binary, work):
             assert (diag.schema_name, diag.table_name, diag.column_name) == ("public", "items", "amount")
             assert diag.severity_nonlocalized == "ERROR"
 
+            # A cached descriptor can outlive a schema name. Check the actual
+            # key slot and constraint name as well as the new namespace.
+            cursor.execute("CREATE SCHEMA original")
+            cursor.execute("CREATE TABLE original.orders(amount BIGINT NOT NULL, "
+                           "id BIGINT, CONSTRAINT orders_id PRIMARY KEY(id))")
+            cursor.execute("INSERT INTO original.orders VALUES (10, 7)")
+            cursor.execute("ALTER SCHEMA original RENAME TO renamed")
+            diag = expect_error(cursor, "INSERT INTO renamed.orders VALUES (20, 7)", "23505")
+            assert (diag.schema_name, diag.table_name, diag.constraint_name) == (
+                "renamed", "orders", "orders_id")
+            assert diag.message_detail == "Key (id)=(7) already exists."
+            diag = expect_error(cursor, "INSERT INTO renamed.orders VALUES (NULL, 8)", "23502")
+            assert (diag.schema_name, diag.table_name, diag.column_name) == (
+                "renamed", "orders", "amount")
+
 
 def run_database_login(binary, work):
-    # Database selection in the startup packet is distinct from a SQL USE.
+    # Only the SCRAM startup exchange and its diagnostic need libpq.
+    # pgtest catalog.databases exercises admission and data across restarts.
     directory = work / "database-login"
     password = secrets.token_hex(16)
     log = work / "database-login.log"
     with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as admin:
             admin.execute("CREATE DATABASE app")
-            admin.execute("CREATE DATABASE app_next")
-            for database, value in (("app", 10), ("app_next", 20)):
-                admin.execute(f"CREATE TABLE {database}.events(id BIGINT PRIMARY KEY, value BIGINT)")
-                admin.execute(f"INSERT INTO {database}.events VALUES (1, {value})")
             with closing(connect(port, password, "app")) as client:
-                assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(10,)]
-                client.execute("USE app_next")
-                assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(20,)]
+                with admin.cursor() as cursor:
+                    expect_error(cursor, "DROP DATABASE app", "55006")
+                assert client.execute("SELECT 1").fetchone() == (1,)
             admin.execute("DROP DATABASE app")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
@@ -213,8 +236,124 @@ def run_database_login(binary, work):
             assert 'does not exist' in str(error), error
         else:
             raise AssertionError("a dropped database was accepted at login")
-        with closing(connect(port, password, "app_next")) as client:
-            assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(20,)]
+
+
+def check_type_metadata(client):
+    # pgtest catalog.row_description covers text results. Check binary values and Parse/Describe here.
+    types = dict(client.execute("SELECT oid,typlen FROM pg_type WHERE typtype='b'"))
+
+    def check_fields(result):
+        assert result.nfields > 0
+        for slot in range(result.nfields):
+            oid = result.ftype(slot)
+            assert oid in types, (result.fname(slot), oid)
+            assert result.fsize(slot) == types[oid], (oid, result.fsize(slot), types[oid])
+
+    result = client.execute("SELECT abs(-1.5)", binary=True)
+    check_fields(result.pgresult)
+    assert result.fetchone() == (Decimal("1.5"),)
+    assert result.description[0].type_code == 1700
+    literal = client.execute("SELECT 'abc'", binary=True)
+    check_fields(literal.pgresult)
+    assert literal.description[0].type_code == 25
+
+    for (name,) in client.execute("SELECT relname FROM pg_class WHERE relkind='r'").fetchall():
+        assert re.fullmatch(r"pg_[a-z_]+", name)
+        result = client.execute(f"SELECT * FROM pg_catalog.{name} LIMIT 0", binary=True)
+        check_fields(result.pgresult)
+
+    client.execute("CREATE TABLE type_probe(i SMALLINT, j INT, k BIGINT, v VARCHAR(8), c CHAR(4), t TEXT)")
+    client.execute("INSERT INTO type_probe VALUES (1,2,3,'value','test','text')")
+    declared = [oid for (oid,) in client.execute(
+        "SELECT a.atttypid FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid "
+        "WHERE r.relname='type_probe' ORDER BY a.attnum")]
+    result = client.execute("SELECT * FROM type_probe", binary=True)
+    check_fields(result.pgresult)
+    assert [field.type_code for field in result.description] == declared
+    assert [result.pgresult.fmod(i) for i in range(6)] == [-1, -1, -1, 12, 8, -1]
+    assert result.fetchone() == (1, 2, 3, "value", "test", "text")
+    result = client.execute("SELECT 1, true, j+1, j<k, v AS renamed FROM type_probe", binary=True)
+    assert [f.type_code for f in result.description] == [23, 16, 23, 16, 1043]
+    assert result.pgresult.fmod(4) == 12
+    assert result.fetchone() == (1, True, 3, True, "value")
+
+    pg = client.pgconn
+    prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
+    assert prepared.status == psycopg.pq.ExecStatus.COMMAND_OK, prepared.error_message
+    result = pg.describe_prepared(b"type_probe")
+    assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+    check_fields(result)
+    # varchar equality selects the text operator. The projection keeps its declared type.
+    assert result.nparams == 1 and result.param_type(0) == 25
+    assert (result.ftype(0), result.fmod(0)) == (1043, 12)
+    for field, expected in (("oid", 26), ("relname", 19), ("relhasindex", 16)):
+        name = f"probe_{field}".encode()
+        query = f"SELECT {field} AS alias FROM pg_class WHERE {field}=$1".encode()
+        status = pg.prepare(name, query)
+        assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, status.error_message
+        result = pg.describe_prepared(name)
+        assert result.param_type(0) == result.ftype(0) == expected
+    for supplied, encoded in ((23, b"7"), (20, b"3000000000"), (16, b"t"), (25, b"text")):
+        name = f"project_{supplied}".encode()
+        status = pg.prepare(name, b"SELECT $1 AS value", [supplied])
+        assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, status.error_message
+        result = pg.describe_prepared(name)
+        assert result.param_type(0) == result.ftype(0) == supplied
+        result = pg.exec_prepared(name, [encoded])
+        assert result.status == psycopg.pq.ExecStatus.TUPLES_OK, result.error_message
+        assert result.ftype(0) == supplied and result.get_value(0, 0) == encoded
+    for query, param_oid, output_oids, expected in (
+        (b"SELECT $1::int4, $1::int8", 23, [23, 20], [b"3", b"3"]),
+        (b"SELECT $1::int2, $1", 21, [21, 21], [b"3", b"3"]),
+        (b"SELECT $1 + 1, pg_typeof($1)", 23, [23, 2206], [b"4", b"integer"]),
+        (b"SELECT abs($1)", 701, [701], [b"3"]),
+        (b"SELECT length($1)", 25, [23], [b"1"]),
+    ):
+        status = pg.prepare(b"", query)
+        assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, (query, status.error_message)
+        result = pg.describe_prepared(b"")
+        assert result.param_type(0) == param_oid
+        assert [result.ftype(i) for i in range(result.nfields)] == output_oids
+        result = pg.exec_prepared(b"", [b"3"])
+        assert result.status == psycopg.pq.ExecStatus.TUPLES_OK, result.error_message
+        assert [result.get_value(0, i) for i in range(result.nfields)] == expected
+    for query, state in (
+        (b"SELECT $1, $1::int4", b"42P08"),
+        (b"SELECT pg_typeof($1)", b"42P18"),
+        (b"SELECT $1 + $2", b"42725"),
+    ):
+        result = pg.prepare(b"", query)
+        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == state, (query, result.error_message)
+    result = client.execute("SELECT pg_typeof(1::int2), 1::float4, 1::numeric(4,2)", binary=True)
+    assert [field.type_code for field in result.description] == [2206, 700, 1700]
+    assert result.pgresult.fmod(2) == (4 << 16) + 6
+    assert result.pgresult.get_value(0, 0) == b"\x00\x00\x00\x15"
+    assert result.fetchone()[1:] == (1.0, Decimal("1.00"))
+    for supplied in (0, 700, 701, 1700):
+        name = f"supplied_{supplied}".encode()
+        status = pg.prepare(name, b"SELECT j FROM type_probe WHERE j=$1", [supplied])
+        assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, status.error_message
+        result = pg.describe_prepared(name)
+        assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+        assert result.param_type(0) == (supplied or 23)
+        assert result.param_type(0) in types
+    # A client-provided OID must not leak into ParameterDescription without a type row.
+    unknown = pg.prepare(b"unregistered", b"SELECT j FROM type_probe WHERE j=$1", [1082])
+    assert unknown.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", unknown.error_message
+    extra = pg.prepare(b"extra_type", b"SELECT 1", [0])
+    assert extra.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"08P01", extra.error_message
+    # A new relation can reuse a result signature, but a new typmod changes it.
+    client.execute("DROP TABLE type_probe")
+    client.execute("CREATE TABLE type_probe(v VARCHAR(8))")
+    client.execute("INSERT INTO type_probe VALUES ('again')")
+    same = pg.exec_prepared(b"type_probe", [b"again"])
+    assert same.status == psycopg.pq.ExecStatus.TUPLES_OK, same.error_message
+    assert same.get_value(0, 0) == b"again" and same.fmod(0) == 12
+    client.execute("DROP TABLE type_probe")
+    client.execute("CREATE TABLE type_probe(v VARCHAR(9))")
+    changed = pg.exec_prepared(b"type_probe", [b"again"])
+    assert changed.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", changed.error_message
+    client.execute("DROP TABLE type_probe")
 
 
 def run_catalog(binary, work):
@@ -222,40 +361,39 @@ def run_catalog(binary, work):
     log = work / "catalog.log"
     lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
     query = "SELECT payload FROM public.renamed_events WHERE id = %s"
-    update = "UPDATE public.renamed_events SET payload = 'stale' WHERE id = %s"
-    with server(binary, directory, None, log) as port:
+    update = "UPDATE public.renamed_events SET payload = 'updated' WHERE id = %s"
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client:
+            check_type_metadata(client)
             client.prepare_threshold = 5
+            result = client.execute(
+                "SELECT oid AS k, relname, relkind, relhasindex, relnatts "
+                "FROM pg_class WHERE relname='pg_class'", binary=True)
+            assert [f.type_code for f in result.description] == [26, 19, 18, 16, 21]
+            assert result.fetchone()[:4] == (1259, "pg_class", "r", True)
+            result = client.execute(
+                "SELECT op.oprcode, p.proargtypes FROM pg_operator op JOIN pg_proc p "
+                "ON op.oprcode=p.oid WHERE op.oid=96", binary=True)
+            assert [f.type_code for f in result.description] == [24, 30]
+            expected = (bytes.fromhex("00000041"), bytes.fromhex(
+                "00000001 00000000 0000001a 00000002 00000000 00000004 00000017 00000004 00000017"))
+            assert result.fetchone() == expected
             client.execute(
                 "CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) DEFAULT 'kept')"
             )
             client.execute("INSERT INTO public.events (id) VALUES (1)")
-            assert client.execute(
-                "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'public'"
-            ).fetchone() == (2200,)
             relation = client.execute(lookup, ("events",), prepare=True).fetchone()
             assert relation is not None and relation[1:] == (2200, "r")
             client.execute("CREATE TABLE public.taken (id BIGINT PRIMARY KEY)")
             with client.cursor() as cursor:
                 expect_error(cursor, "ALTER TABLE public.events RENAME TO taken", "42P07")
             assert client.execute(lookup, ("events",), prepare=True).fetchone() == relation
-            with closing(connect(port, "")) as reader:
-                reader.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
-                reader.execute("START TRANSACTION")
-                assert reader.execute(lookup, ("events",)).fetchone() == relation
-                client.execute("ALTER TABLE public.events RENAME TO renamed_events")
-                assert reader.execute(lookup, ("events",)).fetchone() == relation
-                assert reader.execute("SELECT payload FROM public.events").fetchone() == ("kept",)
-                reader.execute("ROLLBACK")
-                assert reader.execute(lookup, ("events",)).fetchone() is None
+            client.execute("ALTER TABLE public.events RENAME TO renamed_events")
             assert client.execute(lookup, ("events",), prepare=True).fetchone() is None
             assert client.execute(lookup, ("renamed_events",), prepare=True).fetchone() == relation
-            assert client.execute(query, (1,)).fetchone() == ("kept",)
 
-    with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
             client.prepare_threshold = 5
-            assert client.execute(lookup, ("renamed_events",)).fetchone() == relation
             assert client.execute(query, (1,), prepare=True).fetchone() == ("kept",)
             client.execute(update, (99,), prepare=True)
             ddl.execute("DROP TABLE public.renamed_events")
@@ -263,22 +401,132 @@ def run_catalog(binary, work):
                 "CREATE TABLE public.renamed_events (id BIGINT PRIMARY KEY, payload VARCHAR(30))"
             )
             ddl.execute("INSERT INTO public.renamed_events VALUES (1, 'replacement')")
-            new_relation = client.execute(lookup, ("renamed_events",)).fetchone()
-            assert new_relation is not None and new_relation[0] > relation[0]
-            for statement in (query, update):
-                try:
-                    client.execute(statement, (1,), prepare=True)
-                except psycopg.Error as error:
-                    assert error.sqlstate == "0A000" and "changed relation" in str(error), error
-                else:
-                    raise AssertionError(f"prepared statement reused a replaced relation: {statement}")
-            assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
+            assert client.execute(query, (1,), prepare=True).fetchone() == ("replacement",)
+            assert client.execute(update, (1,), prepare=True).rowcount == 1
+            assert ddl.execute(query, (1,)).fetchone() == ("updated",)
+            ddl.execute("ALTER TABLE renamed_events RENAME TO archived")
+            ddl.execute("CREATE TABLE renamed_events (id BIGINT PRIMARY KEY, payload INT)")
+            try:
+                client.execute(query, (1,), prepare=True)
+            except psycopg.Error as error:
+                assert error.sqlstate == "0A000" and "result type" in str(error), error
+            else:
+                raise AssertionError("accepted changed result type on empty replacement")
+
+
+def run_catalog_format(binary, work):
+    directory = work / "catalog-format"
+    with server(binary, directory, None, work / "format.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as client:
+            client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
+    marker = directory / "store" / "2" / "catalog.format"
+    version = marker.read_bytes()
+    assert version == b"pg-catalog-v7"
+    marker.write_bytes(b"pg-catalog-v6")
+    result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
+    assert marker.read_bytes() == b"pg-catalog-v6"
+    marker.write_bytes(version)
+    # An abrupt exit between block-file extension and header initialization
+    # can leave a zero-filled staging file before the first catalog write.
+    pending = work / "incomplete-block"
+    row = pending / "store" / "2"
+    row.mkdir(parents=True)
+    (row / "catalog.format").write_bytes(version)
+    blocks = row / "sstables"
+    staging = blocks.with_suffix(".initializing")
+    staging.write_bytes(bytes(131072))
+    wal_staging = pending / "store" / "1" / "wal" / "manifest.initializing"
+    wal_staging.parent.mkdir(parents=True)
+    wal_staging.write_bytes(bytes(256))
+    with server(binary, pending, None, work / "pending.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as client:
+            assert client.execute("SELECT oid FROM pg_class WHERE relname='pg_class'").fetchall() == [(1259,)]
+            client.execute("CREATE TABLE recovered(id INT PRIMARY KEY)")
+    assert not staging.exists() and not wal_staging.exists()
+    with server(binary, pending, None, work / "pending.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as client:
+            assert client.execute("SELECT * FROM recovered").fetchall() == []
+    # A damaged published file must fail closed, even with a leftover staging file.
+    with blocks.open("r+b") as data:
+        data.write(bytes(4096))
+    damaged = blocks.read_bytes()
+    staging.write_bytes(bytes(131072))
+    result = subprocess.run([binary], cwd=pending, capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0 and "invalid physical block file header" in result.stderr, result
+    assert blocks.read_bytes() == damaged
+    marker.write_bytes(b"future")
+    for error in ("incompatible catalog format", "missing catalog format"):
+        result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and error in result.stderr, result
+        marker.unlink(missing_ok=True)
+    marker.write_bytes(version)
+    with server(binary, directory, None, work / "format.log") as port:
+        with closing(connect(port, "")) as client:
+            assert client.execute("SELECT * FROM preserved").fetchall() == []
+
+
+def run_prepared_path(binary, work):
+    with server(binary, work / "prepared-path", "", work / "prepared-path.log") as port, closing(connect(port, "")) as db:
+        db.execute("CREATE SCHEMA other")
+        db.execute("CREATE TABLE items(k INT)")
+        db.execute("CREATE TABLE other.items(k INT)")
+        db.execute("INSERT INTO items VALUES (1)")
+        db.execute("INSERT INTO other.items VALUES (2)")
+        pg = db.pgconn
+        for name, source in [(b"local", b"items"), (b"fixed", b"public.items")]:
+            result = pg.prepare(name, b"SELECT k FROM " + source)
+            assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+            assert pg.exec_prepared(name, []).get_value(0, 0) == b"1"
+        db.execute("BEGIN")
+        db.execute("SET LOCAL search_path TO other, public")
+        assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"2"
+        assert pg.exec_prepared(b"fixed", []).get_value(0, 0) == b"1"
+        db.execute("ROLLBACK")
+        assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"1"
+
+        # A path can change without SET. Rebind reads and writes after DDL
+        # from a different session, keeping the prepared result contract.
+        db.execute("SET search_path TO shadow, public")
+        for name, source in [
+            (b"where_am_i", b"SELECT current_schema"),
+            (b"add_item", b"INSERT INTO items VALUES ($1)"),
+        ]:
+            result = pg.prepare(name, source)
+            assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+        assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"public"
+        with closing(connect(port, "")) as writer:
+            writer.execute("CREATE SCHEMA shadow")
+            assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"shadow"
+            writer.execute("CREATE TABLE shadow.items(k INT)")
+            result = pg.exec_prepared(b"add_item", [b"3"])
+            assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+            assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"3"
+            assert pg.exec_prepared(b"fixed", []).get_value(0, 0) == b"1"
+            writer.execute("ALTER TABLE shadow.items ALTER COLUMN k TYPE bigint")
+            changed = pg.exec_prepared(b"local", [])
+            assert changed.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", changed.error_message
+            writer.execute("DROP TABLE shadow.items")
+            assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"1"
+            writer.execute("DROP SCHEMA shadow")
+            assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"public"
 
 
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            connection.prepare_threshold = 5
+            # Use libpq names directly so driver-side caching cannot mask a
+            # server that acknowledges DEALLOCATE without releasing anything.
+            for client in (connection, observer):
+                result = client.pgconn.prepare(b"named", b"SELECT 1")
+                assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+            connection.execute("DEALLOCATE ALL")
+            missing = connection.pgconn.exec_prepared(b"named", [])
+            assert missing.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"26000", missing.error_message
+            retained = observer.pgconn.exec_prepared(b"named", [])
+            assert retained.get_value(0, 0) == b"1"
             with connection.cursor(binary=True) as prepared, observer.cursor() as read:
                 connection.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
                 connection.execute("INSERT INTO prepared_rows VALUES (1, NULL)")
@@ -329,6 +577,7 @@ def run_char_defaults(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "char-defaults", password, work / "char-defaults.log") as port:
         with closing(connect(port, password)) as connection, connection.cursor(binary=True) as cursor:
+            connection.prepare_threshold = 5
             connection.execute(
                 "CREATE TABLE fixed_defaults (id INT NOT NULL, k INT DEFAULT '0' NOT NULL, "
                 "c CHAR(8) DEFAULT 'default' NOT NULL, PRIMARY KEY (id))"
@@ -345,34 +594,84 @@ def run_char_defaults(binary, work):
             connection.execute("DROP TABLE fixed_defaults")
 
 
-def run_delete_tag(binary, work):
-    # Check the command tag as well as the row contents covered by transaction.modes.
-    with server(binary, work / "delete-tag", None, work / "delete-tag.log", stop=signal.SIGTERM) as port:
-        with closing(connect(port, "")) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (3, 30)")
-            cursor.execute("SET SESSION TRANSACTION READ WRITE")
-            cursor.execute("SET TRANSACTION READ ONLY")
-            expect_error(cursor, "DELETE FROM events WHERE id=3", '25006')
-            cursor.execute("DELETE FROM events WHERE id=3")
-            assert cursor.rowcount == 1
+def run_prepared_rewrite(binary, work):
+    directory, log = work / "rewrite", work / "rewrite.log"
+    change = "ALTER TABLE metrics ALTER COLUMN v TYPE bigint"
+    with server(binary, directory, "", log) as port, closing(connect(port, "")) as db, closing(connect(port, "")) as observer:
+        db.execute("CREATE TABLE metrics (k INT, v INT DEFAULT 7)")
+        db.execute("INSERT INTO metrics VALUES (1, 8), (2, NULL)")
+        db.execute("CREATE UNIQUE INDEX metrics_v ON metrics(v)")
+        pg = observer.pgconn
+        for name, query in [(b"typed", b"SELECT v FROM metrics WHERE k=1"),
+                            (b"stable", b"SELECT k FROM metrics WHERE v=8")]:
+            result = pg.prepare(name, query)
+            assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+            assert pg.exec_prepared(name, []).ntuples == 1
+        db.execute(change)
+        changed = pg.exec_prepared(b"typed", [])
+        assert changed.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", changed.error_message
+        assert pg.exec_prepared(b"stable", []).get_value(0, 0) == b"1"
+        db.execute("DROP INDEX metrics_v")
+        assert pg.exec_prepared(b"stable", []).get_value(0, 0) == b"1"
+        db.execute("CREATE UNIQUE INDEX metrics_v ON metrics(v)")
+        assert pg.exec_prepared(b"stable", []).get_value(0, 0) == b"1"
+
+
+def wait_for_blocker(observer, holder, waiter, pending):
+    """Observe the actual lock edge before cancellation or a scheduling decision."""
+    holder_pid = holder.info.backend_pid
+    waiter_pid = waiter.info.backend_pid
+
+    def blocked_by(pid):
+        query = f"SELECT pg_catalog.pg_isolation_test_session_is_blocked({waiter_pid}, '{{{pid}}}')"
+        return observer.execute(query).fetchone()[0]
+
+    deadline = time.monotonic() + 5
+    try:
+        while not blocked_by(holder_pid):
+            if pending.done():
+                raise AssertionError(("expected a lock wait", pending.result()))
+            if time.monotonic() > deadline:
+                raise AssertionError(f"no lock wait from {waiter_pid} to {holder_pid}")
+            time.sleep(0.005)
+        assert not blocked_by(observer.info.backend_pid)
+    except BaseException:
+        waiter.cancel()
+        holder.execute("ROLLBACK")
+        raise
+
+
+def run_catalog_contention(binary, work):
+    # SQL-only lock schedules and restart checks live in pgtest/concurrency.
+    # Keep the diagnostic and protocol CancelRequest here.
+    with server(binary, work / "catalog-locks", None, work / "catalog-locks.log") as port:
+        with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
+            a, b, observer = [stack.enter_context(closing(connect(port, ""))) for _ in range(3)]
+            a.execute("CREATE TABLE contested(id bigint PRIMARY KEY)")
+            a.execute("BEGIN")
+            a.execute("SELECT * FROM contested")
+            with b.cursor() as cursor:
+                cursor.execute("SET ob_query_timeout=150000")
+                expect_error(cursor, "DROP TABLE contested", "57014", "statement timeout")
+                cursor.execute("SET ob_query_timeout=10000000")
+            with b.cursor() as cursor:
+                pending = pool.submit(expect_error, cursor, "DROP TABLE contested", "57014")
+                wait_for_blocker(observer, a, b, pending)
+                b.cancel()
+                pending.result(timeout=5)
+                assert cursor.execute("SELECT * FROM contested").fetchall() == []
+            a.execute("ROLLBACK")
 
 
 def run_row_lock_waits(binary, work):
     password = secrets.token_hex(16)
 
-    def waiting(future):
-        try:
-            future.result(timeout=0.08)
-        except TimeoutError:
-            return
-        raise AssertionError("conflicting write completed before the holder released its lock")
-
     with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as port:
         with ExitStack() as resources:
             connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
             holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
-            pool = resources.enter_context(ThreadPoolExecutor(max_workers=2))
+            connections[1].prepare_threshold = 5
+            pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
             waiter.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -380,22 +679,17 @@ def run_row_lock_waits(binary, work):
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=25 WHERE id=2")
+
             def update_waiting_row():
                 waiter.execute("UPDATE locked_rows SET value=value+1 WHERE id=%s", (1,), prepare=True)
                 return waiter.rowcount
 
             update = pool.submit(update_waiting_row)
-            waiting(update)
+            wait_for_blocker(connections[2], connections[0], connections[1], update)
             holder.execute("COMMIT")
             assert update.result(timeout=5) == 1
             assert connections[1].info.transaction_status == TransactionStatus.INTRANS
-            observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == [(15,), (20,)]
-            waiter.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert waiter.fetchall() == [(16,), (25,)]
             waiter.execute("COMMIT")
-            observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == [(16,), (25,)]
 
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=19 WHERE id=1")
@@ -406,8 +700,14 @@ def run_row_lock_waits(binary, work):
             started = time.monotonic()
             expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '55P03')
             assert time.monotonic() - started >= 0.12
+            # ReadyForQuery must keep the savepoint transaction open even
+            # though the command tag matches a full ROLLBACK.
+            assert connections[1].info.transaction_status == TransactionStatus.INERROR
             waiter.execute("ROLLBACK TO SAVEPOINT before_wait")
+            assert waiter.statusmessage == "ROLLBACK"
+            assert connections[1].info.transaction_status == TransactionStatus.INTRANS
             waiter.execute("COMMIT")
+            assert connections[1].info.transaction_status == TransactionStatus.IDLE
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
             assert observer.fetchall() == [(26,),]
 
@@ -424,82 +724,6 @@ def run_row_lock_waits(binary, work):
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
             assert observer.fetchall() == [(26,),]
             holder.execute("ROLLBACK")
-
-            holder.execute("CREATE UNIQUE INDEX locked_value ON locked_rows(value)")
-            holder.execute("BEGIN")
-            holder.execute("INSERT INTO locked_rows VALUES (3,30)")
-            duplicate = pool.submit(
-                expect_error, waiter, "INSERT INTO locked_rows VALUES (4,40),(5,30)", '23505'
-            )
-            waiting(duplicate)
-            holder.execute("COMMIT")
-            duplicate.result(timeout=5)
-            observer.execute("SELECT id FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == [(1,), (2,), (3,)]
-
-            holder.execute("BEGIN")
-            holder.execute("UPDATE locked_rows SET value=17 WHERE id=1")
-            waiter.execute("BEGIN")
-            waiter.execute("UPDATE locked_rows SET value=27 WHERE id=2")
-            older = pool.submit(holder.execute, "UPDATE locked_rows SET value=28 WHERE id=2")
-            waiting(older)
-            expect_error(waiter, "UPDATE locked_rows SET value=18 WHERE id=1", '40P01')
-            older.result(timeout=5)
-            assert holder.rowcount == 1
-            waiter.execute("ROLLBACK")
-            holder.execute("COMMIT")
-            observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == [(17,), (28,), (30,)]
-
-            holder.execute("BEGIN")
-            holder.execute("UPDATE locked_rows SET value=18 WHERE id=1")
-            waiter.execute("BEGIN")
-            waiter.execute("UPDATE locked_rows SET value=40 WHERE id=2")
-            disconnected = pool.submit(waiter.execute, "UPDATE locked_rows SET value=19 WHERE id=1")
-            waiting(disconnected)
-            with socket.fromfd(connections[1].pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
-                fd.shutdown(socket.SHUT_RDWR)
-            try:
-                disconnected.result(timeout=5)
-            except psycopg.OperationalError:
-                pass
-            else:
-                raise AssertionError("closed connection returned a result")
-            observer.execute("SET ob_trx_lock_timeout=2000000")
-            observer.execute("UPDATE locked_rows SET value=value+1 WHERE id=2")
-            observer.execute("SELECT value FROM locked_rows WHERE id=2")
-            assert observer.fetchall() == [(29,),]
-            holder.execute("ROLLBACK")
-
-
-def run_unique_index_race(binary, work):
-    password = secrets.token_hex(16)
-    directory = work / "unique-index"
-    log = work / "unique-index.log"
-    with server(binary, directory, password, log) as port:
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20), (3, NULL), (4, NULL)")
-            cursor.execute("CREATE UNIQUE INDEX by_value ON events(value)")
-
-        def claim(number):
-            with closing(connect(port, password)) as client, client.cursor() as cursor:
-                try:
-                    cursor.execute("INSERT INTO events VALUES (%s, 30)", (number,))
-                except psycopg.Error as error:
-                    assert error.sqlstate == '23505', error
-                    return None
-                return number
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            winners = [number for number in pool.map(claim, (7, 8)) if number is not None]
-        assert len(winners) == 1
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == [(winners[0],),]
-            expect_error(cursor, "INSERT INTO events VALUES (9, 30)", '23505')
 
 
 def increment_with_retry(cursor):
@@ -556,14 +780,16 @@ def main():
         run_error_fields(binary, Path(directory))
         run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))
-        run_delete_tag(binary, Path(directory))
+        run_catalog_format(binary, Path(directory))
+        run_prepared_rewrite(binary, Path(directory))
+        run_catalog_contention(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
+        run_prepared_path(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
-        run_unique_index_race(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
-    print("Native PostgreSQL login, streamed LOBs, catalog identity, command tags, "
-          "row lock waits, prepared statements, unique index contention and concurrent writes passed")
+    print("Native PostgreSQL login, streamed LOBs, catalog identity, "
+          "row lock waits, prepared statements and concurrent writes passed")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+[package]
+name = "ddl"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+error = { workspace = true }
+row-store = { workspace = true }
+engine = { workspace = true }
+catalog-types = { workspace = true }
+catalog = { workspace = true }
+query = { workspace = true }

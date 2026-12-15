@@ -1,0 +1,44 @@
+--disable_query_log
+--let $probe = SELECT relname FROM pg_class
+--let $ddl = CREATE SCHEMA app
+--source include/check_ddl_rollback.inc
+CREATE SCHEMA app;
+--let $ddl = ALTER SCHEMA app RENAME TO next_app
+--source include/check_ddl_rollback.inc
+--let $ddl = DROP SCHEMA app RESTRICT
+--source include/check_ddl_rollback.inc
+CREATE TABLE app.t(k INT PRIMARY KEY, v INT DEFAULT 1);
+INSERT INTO app.t(k) VALUES(1);
+--let $probe = SELECT * FROM app.t
+--let $ddl = DROP SCHEMA app CASCADE
+--source include/check_ddl_rollback.inc
+DROP SCHEMA app CASCADE;
+
+CREATE SCHEMA left_ns;
+CREATE SCHEMA right_ns;
+CREATE TABLE left_ns.t(k INT PRIMARY KEY, v INT DEFAULT 2 UNIQUE);
+CREATE TABLE right_ns.t(k INT PRIMARY KEY, v INT NOT NULL);
+CREATE INDEX by_v ON right_ns.t(v);
+INSERT INTO left_ns.t(k) VALUES(1);
+INSERT INTO right_ns.t VALUES(2,3);
+--let $probe = SELECT a.k,a.v,b.k,b.v FROM left_ns.t a JOIN right_ns.t b ON a.v=b.k
+--let $ddl = DROP SCHEMA left_ns, right_ns CASCADE
+--source include/check_ddl_rollback.inc
+DROP SCHEMA left_ns, right_ns CASCADE;
+
+-- A view adds dependencies on both the relation and its referenced columns.
+CREATE TABLE events(id INT PRIMARY KEY, v INT DEFAULT 42);
+INSERT INTO events VALUES (1,33),(2,44);
+--let $probe = SELECT * FROM events
+--let $ddl = CREATE VIEW readings AS SELECT id, v+1 AS amount FROM events WHERE v>0
+--source include/check_ddl_rollback.inc
+CREATE VIEW readings AS SELECT id, v+1 AS amount FROM events WHERE v>0;
+--let $ddl = DROP VIEW readings
+--source include/check_ddl_rollback.inc
+--let $ddl = ALTER TABLE events DROP COLUMN v CASCADE
+--source include/check_ddl_rollback.inc
+--let $ddl = DROP TABLE events CASCADE
+--source include/check_ddl_rollback.inc
+DROP VIEW readings;
+SELECT * FROM events ORDER BY id;
+DROP TABLE events;

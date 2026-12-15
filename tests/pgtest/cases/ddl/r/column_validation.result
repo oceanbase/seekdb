@@ -1,0 +1,10 @@
+id
+3
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+id	0	0	20	8	1	-1	0
+v	0	0	21	2	6	-1	0
+id	v
+1	-32768
+2	32767
+v
+NULL

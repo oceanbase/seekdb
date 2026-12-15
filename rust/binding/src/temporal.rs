@@ -14,7 +14,7 @@
 
 use parser::LiteralKind;
 
-pub use crate::bound::{BoundTemporalLiteral, TemporalKind, TemporalLiteralValue};
+pub use query::{BoundTemporalLiteral, TemporalKind, TemporalLiteralValue};
 
 pub enum TemporalValue {
     Valid { value: i64, scale: i16 },

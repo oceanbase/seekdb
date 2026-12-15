@@ -17,6 +17,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+mod postgres;
 mod diagnostic;
 mod assignment;
 mod diagnostics;
@@ -88,30 +89,30 @@ fn compare_with_collation(
     }
 }
 
-fn equals_in_choice(
+fn compare_choice(
     left: ValueRef<'_>,
     right: ValueRef<'_>,
     collation: Option<TextCollation>,
     fixed_scale: Option<u8>,
     zone: Option<&dyn TimestampTimeZone>,
-) -> Result<bool, Error> {
+) -> Result<Ordering, Error> {
     if let Some(scale) = fixed_scale {
-        return Ok(compare_fixed_double(left, right, scale)?.is_eq());
+        return Ok(compare_fixed_double(left, right, scale)?);
     }
     use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
     Ok(match (left, right) {
         (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
-            ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?.is_eq()
+            ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?
         }
         (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            Decimal::from_integer(i128::from(value)).compare(decimal)
         }
         (Unsigned(value) | Bit(value), DecimalValue(decimal))
         | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            Decimal::from_integer(i128::from(value)).compare(decimal)
         }
-        (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?.is_eq(),
-        _ => compare_with_collation(left, right, collation)?.is_eq(),
+        (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?,
+        _ => compare_with_collation(left, right, collation)?,
     })
 }
 
@@ -184,6 +185,8 @@ pub enum Error {
     MissingInput,
     InvalidRow,
     TypeMismatch,
+    InvalidText,
+    InvalidIntegerText,
     InvalidTemporal,
     Assignment(AssignmentDiagnostic),
     SpillMemory,
@@ -252,6 +255,14 @@ impl From<row_data::Error> for Error {
 pub fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
     match value {
         Value::Null => Ok(Value::Null),
+        Value::Text(bytes, _) => {
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidIntegerText)?.trim_ascii();
+            let value = text.parse::<i128>().map_err(|e| match e.kind() {
+                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => Error::IntegerDomainOutOfRange,
+                _ => Error::InvalidIntegerText,
+            })?;
+            exact_to_integer(target, value, overflow)
+        }
         Value::Signed(value) => exact_to_integer(target, i128::from(*value), overflow),
         Value::Unsigned(value) => exact_to_integer(target, i128::from(*value), overflow),
         Value::Bit(value) => {
@@ -432,6 +443,10 @@ pub enum BinaryOp {
     Unsigned(IntegerOperation, DivisionByZero),
     BitDivision(DivisionByZero),
     Floating(FloatingOperation, DivisionByZero),
+    RoundDecimal,
+    TruncateDecimal,
+    NullIf(Comparison),
+    Numeric(sql_types::postgres::routines::Arithmetic),
     Decimal(DecimalOp, DecimalType),
     Bitwise(BitwiseOp),
     Compare(Comparison),
@@ -439,29 +454,7 @@ pub enum BinaryOp {
     CompareFixedDouble(Comparison, u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Comparison {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    NullSafeEq,
-}
-
-impl Comparison {
-    fn test(self, ordering: Ordering) -> bool {
-        match self {
-            Self::Eq | Self::NullSafeEq => ordering.is_eq(),
-            Self::Ne => ordering.is_ne(),
-            Self::Lt => ordering.is_lt(),
-            Self::Le => ordering.is_le(),
-            Self::Gt => ordering.is_gt(),
-            Self::Ge => ordering.is_ge(),
-        }
-    }
-}
+pub use sql_types::postgres::Comparison;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DecimalOp {
@@ -581,7 +574,19 @@ impl BinaryOp {
 
         match self {
             Compare(_) | CompareText(..) | CompareFixedDouble(..) => self.compare(left.as_ref(), right.as_ref()),
+            NullIf(op) => match Compare(op).apply(left, right)? {
+                Value::Signed(1) => Ok(Value::Null),
+                _ => Ok(left.clone()),
+            },
             _ if left.is_null() || right.is_null() => Ok(Value::Null),
+            RoundDecimal | TruncateDecimal => {
+                use sql_types::postgres::routines::Implementation;
+                let op = if self == RoundDecimal { Implementation::Round } else { Implementation::Trunc };
+                let (Value::Decimal(n), Value::Signed(places)) = (left, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                postgres::quantize(op, n, *places)
+            }
             Floating(operation, zero) => operation.apply(left, right, zero),
             BitDivision(zero) => {
                 Unsigned(IntegerOperation::Div, zero).apply(left, right).map_err(|error| {
@@ -604,6 +609,7 @@ impl BinaryOp {
                 };
                 Ok(Value::Unsigned(bits))
             }
+            Numeric(operation) => postgres::numeric(operation, left, right),
             Decimal(operation, ty) => {
                 let left = decimal_operand(left)?;
                 let right = decimal_operand(right)?;
@@ -905,6 +911,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         negated: bool,
     },
     Between {
+        operators: [Comparison; 2],
         input: T,
         lower: T,
         upper: T,
@@ -913,15 +920,23 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         negated: bool,
     },
     In {
+        operator: Comparison,
         input: T,
         members: Vec<T>,
         collation: Option<TextCollation>,
         fixed_scales: Vec<Option<u8>>,
-        negated: bool,
+        /// NOT IN uses <> ALL, IN uses = ANY.
+        all: bool,
     },
     FirstNonNull {
         inputs: Vec<T>,
         text_type: Option<TextType>,
+    },
+    Unary {
+        input: T,
+        function: sql_types::postgres::routines::Implementation,
+        source: sql_types::postgres::Builtin,
+        result: sql_types::postgres::TypeRef,
     },
     Absolute { input: T, result: SqlType },
     Round { input: T, places: Option<T>, result: SqlType },
@@ -1059,7 +1074,8 @@ impl<T> PhysicalExprKind<T> {
                 expected,
                 negated,
             },
-            Self::Between { input, lower, upper, collations, fixed_scales, negated } => PhysicalExprKind::Between {
+            Self::Between { operators, input, lower, upper, collations, fixed_scales, negated } => PhysicalExprKind::Between {
+                operators,
                 input: map(input)?,
                 lower: map(lower)?,
                 upper: map(upper)?,
@@ -1067,16 +1083,20 @@ impl<T> PhysicalExprKind<T> {
                 fixed_scales,
                 negated,
             },
-            Self::In { input, members, collation, fixed_scales, negated } => PhysicalExprKind::In {
+            Self::In { operator, input, members, collation, fixed_scales, all } => PhysicalExprKind::In {
+                operator,
                 input: map(input)?,
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 collation,
                 fixed_scales,
-                negated,
+                all,
             },
             Self::FirstNonNull { inputs, text_type } => PhysicalExprKind::FirstNonNull {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
+            },
+            Self::Unary { input, function, source, result } => PhysicalExprKind::Unary {
+                input: map(input)?, function, source, result,
             },
             Self::Absolute { input, result } => PhysicalExprKind::Absolute { input: map(input)?, result },
             Self::Round { input, places, result } => PhysicalExprKind::Round {
@@ -1221,6 +1241,7 @@ impl<T> PhysicalExprKind<T> {
                 visit(value);
             }
             Self::IsTruth { input, .. }
+            | Self::Unary { input, .. }
             | Self::Absolute { input, .. }
             | Self::ToFloat { input, .. }
             | Self::AssignFloating { input, .. }
@@ -1624,7 +1645,7 @@ impl PhysicalExpr {
                 let matches = operand(input)?.as_ref().truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
-            PhysicalExprKind::Between { input, lower, upper, collations, fixed_scales, negated } => {
+            PhysicalExprKind::Between { operators, input, lower, upper, collations, fixed_scales, negated } => {
                 let value = operand(input)?;
                 let value = value.as_ref();
                 if value.is_null() {
@@ -1636,9 +1657,9 @@ impl PhysicalExpr {
                 let upper = operand(upper)?;
                 let upper = upper.as_ref();
                 let result = if (!lower.is_null()
-                    && compare_bound(value, lower, collations[0], fixed_scales[0])?.is_lt())
+                    && !operators[0].test(compare_bound(value, lower, collations[0], fixed_scales[0])?))
                     || (!upper.is_null()
-                        && compare_bound(value, upper, collations[1], fixed_scales[1])?.is_gt())
+                        && !operators[1].test(compare_bound(value, upper, collations[1], fixed_scales[1])?))
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {
@@ -1648,7 +1669,7 @@ impl PhysicalExpr {
                 };
                 Ok(if *negated { result.negated() } else { result }.into())
             }
-            PhysicalExprKind::In { input, members, collation, fixed_scales, negated } => {
+            PhysicalExprKind::In { operator, input, members, collation, fixed_scales, all } => {
                 let value = operand(input)?;
                 let value = value.as_ref();
                 if value.is_null() {
@@ -1661,13 +1682,17 @@ impl PhysicalExpr {
                     let member = member.as_ref();
                     if member.is_null() {
                         contains_null = true;
-                    } else if equals_in_choice(
-                        value, member, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
-                    )? {
-                        return Ok(Truth::from(!*negated).into());
+                    } else {
+                        let ordering = compare_choice(
+                            value, member, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
+                        )?;
+                        let matched = operator.test(ordering);
+                        if matched != *all {
+                            return Ok(Truth::from(matched).into());
+                        }
                     }
                 }
-                Ok(if contains_null { Truth::Unknown } else { Truth::from(*negated) }.into())
+                Ok(if contains_null { Truth::Unknown } else { Truth::from(*all) }.into())
             }
             PhysicalExprKind::FirstNonNull { inputs, text_type } => {
                 for (index, id) in inputs.iter().enumerate() {
@@ -1681,6 +1706,9 @@ impl PhysicalExpr {
                     }
                 }
                 Ok(Value::Null)
+            }
+            PhysicalExprKind::Unary { input, function, source, result } => {
+                postgres::unary(*function, *source, *result, child(input)?)
             }
             PhysicalExprKind::Absolute { input, result } => {
                 let value = child(input)?;
@@ -1980,8 +2008,8 @@ impl PhysicalExpr {
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
-                        Some((selector, collation)) => equals_in_choice(
-                            selector.as_ref(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
+                        Some((selector, collation)) => compare_choice(
+                            selector.as_ref(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?.is_eq(),
                     };
                     if matches {
                         selected = Some(value);

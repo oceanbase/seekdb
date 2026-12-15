@@ -1,0 +1,62 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE during_build(id INT PRIMARY KEY, v INT);
+INSERT INTO during_build VALUES(1,42);
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+
+-- Each writer starts while a different uncommitted build holds Share.
+-- After abort it must resume against a table with no secondary index.
+BEGIN;
+CREATE INDEX pending ON during_build(v);
+--switch waiter
+BEGIN;
+--send
+INSERT INTO during_build VALUES(2,8);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM during_build ORDER BY id;
+ROLLBACK;
+
+--switch default
+BEGIN;
+CREATE INDEX pending ON during_build(v);
+--switch waiter
+BEGIN;
+--send
+UPDATE during_build SET v=0 WHERE id=1;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM during_build WHERE v=0;
+ROLLBACK;
+
+--switch default
+BEGIN;
+CREATE INDEX pending ON during_build(v);
+--switch waiter
+BEGIN;
+--send
+DELETE FROM during_build WHERE id=1;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM during_build;
+ROLLBACK;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die aborted index build changed the catalog
+}
+--disconnect waiter
+--disconnect observer
+--switch default
+CREATE INDEX pending ON during_build(v);
+SELECT id FROM during_build WHERE v=42;
+DROP TABLE during_build;

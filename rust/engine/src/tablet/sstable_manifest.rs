@@ -79,6 +79,38 @@ struct State {
     uncertain: Option<ViewChanges>,
 }
 
+/// The metadata owner holds the directory lock. Only the staging name
+/// can contain a partially extended file after a crash. Never replace a
+/// published file, even if its header is unreadable.
+fn prepare_block_file(
+    path: &Path,
+    config: BlockConfig,
+    budget: SpaceBudget,
+    durability: file_io::DirectoryDurability,
+    summary: &mut file_io::DirectorySyncSummary,
+) -> std::result::Result<(), BlockError> {
+    let parent = path.parent().ok_or(BlockError::InvalidInput("missing block directory"))?;
+    match file_io::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let staging = path.with_added_extension("initializing");
+            match file_io::remove_file(&staging) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            drop(UnmarkedBlockFile::open(&staging, config, budget, durability, summary)?);
+            file_io::publish_file(&staging, path)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // The last process may have stopped between rename and directory sync.
+    durability.sync_directory(parent, summary).map_err(|source| BlockError::DirectorySync {
+        path: parent.to_owned(),
+        source,
+    })
+}
+
 impl Store {
     pub fn open(
         metadata: crate::kv::Store,
@@ -90,11 +122,10 @@ impl Store {
     ) -> Result<Self> {
         let snapshot = metadata.snapshot()?;
         let live = snapshot.scan_keys(Key::Manifest.range())?.next().transpose()?.is_some();
-        let mut file = if !live && snapshot.get(allocation::HEADER)?.is_none() {
-            UnmarkedBlockFile::open(path, config, budget, durability, summary)?
-        } else {
-            UnmarkedBlockFile::open_existing(path, config)?
-        };
+        if !live && snapshot.get(allocation::HEADER)?.is_none() {
+            prepare_block_file(path, config, budget, durability, summary)?;
+        }
+        let mut file = UnmarkedBlockFile::open_existing(path, config)?;
         let space = Space::open(&metadata, &snapshot, &mut file, live)?;
         let data = file.finish_marking()?;
         Ok(Self {

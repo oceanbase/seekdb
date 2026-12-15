@@ -3,7 +3,7 @@
 resolver = "2"
 members = [
     "rust/binding",
-    "rust/catalog-metadata",
+    "rust/catalog-types",
     "rust/checksum",
     "rust/codegen",
     "rust/compression",
@@ -18,12 +18,15 @@ members = [
     "rust/local",
     "rust/logger",
     "rust/math",
-    "rust/native-catalog",
+    "rust/catalog",
+    "rust/ddl",
+    "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
     "rust/parser",
     "rust/path-utils",
     "rust/pl-runtime",
+    "rust/query",
     "rust/rewrite",
     "rust/row-data",
     "rust/scalar",
@@ -46,10 +49,11 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
 thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 binding = { path = "rust/binding" }
-catalog-metadata = { path = "rust/catalog-metadata" }
+catalog-types = { path = "rust/catalog-types" }
 checksum = { path = "rust/checksum" }
 codegen = { path = "rust/codegen" }
 compression = { path = "rust/compression" }
@@ -61,9 +65,12 @@ fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 logger = { path = "rust/logger" }
-native-catalog = { path = "rust/native-catalog" }
 optimizer = { path = "rust/optimizer" }
+catalog = { path = "rust/catalog" }
+ddl = { path = "rust/ddl" }
+row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
+query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }
 row-data = { path = "rust/row-data" }
 scalar = { path = "rust/scalar" }

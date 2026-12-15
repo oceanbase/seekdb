@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE public.wallet(k int PRIMARY KEY, v int);
+INSERT INTO public.wallet VALUES(1,10);
+SET search_path TO cp,public;
+SELECT current_schema FROM wallet WHERE k=1;
+SELECT v FROM WALLET WHERE k=1;
+--connect (writer,,,,test)
+CREATE SCHEMA cp;
+--switch default
+SELECT current_schema FROM wallet WHERE k=1;
+SELECT v FROM WALLET WHERE k=1;
+--switch writer
+BEGIN;
+CREATE TABLE cp.wallet(k int PRIMARY KEY,v int);
+INSERT INTO cp.wallet VALUES (1,20);
+--switch default
+SELECT v FROM WALLET WHERE k=1;
+--switch writer
+COMMIT;
+--switch default
+SELECT v FROM WALLET WHERE k=1;
+BEGIN;
+SET LOCAL search_path TO public;
+SELECT v FROM WALLET WHERE k=1;
+ROLLBACK;
+SELECT v FROM WALLET WHERE k=1;
+--switch writer
+DROP TABLE cp.wallet;
+DROP SCHEMA cp;
+--disconnect writer
+--switch default
+SELECT v FROM WALLET WHERE k=1;
+SELECT current_schema FROM wallet WHERE k=1;
+RESET search_path;
+DROP TABLE public.wallet;

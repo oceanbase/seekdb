@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE SCHEMA catalog_path;
+--error 42704
+CREATE TABLE catalog_path.bad(k catalog_path.int4);
+--error 3F000
+CREATE TABLE catalog_path.bad(k gone.int4);
+--error 42704
+CREATE TABLE catalog_path.bad(k doesnotexist);
+CREATE TABLE catalog_path.good(id pg_catalog.int4 PRIMARY KEY,v pg_catalog.text);
+ALTER TABLE catalog_path.good ADD COLUMN small pg_catalog.int2;
+--error 42704
+ALTER TABLE catalog_path.good ADD COLUMN bad catalog_path.int4;
+--error 3F000
+ALTER TABLE catalog_path.good ADD COLUMN bad gone.int4;
+ALTER TABLE catalog_path.good ALTER COLUMN small TYPE pg_catalog.int8;
+--error 42704
+ALTER TABLE catalog_path.good ALTER COLUMN small TYPE catalog_path.int8;
+--error 3F000
+ALTER TABLE catalog_path.good ALTER COLUMN small TYPE gone.int8;
+INSERT INTO catalog_path.good VALUES (1,'hi',12345);
+SELECT id,v,small FROM catalog_path.good;
+DROP TABLE catalog_path.good;
+CREATE TABLE catalog_path."Row.Type"(k int);
+SELECT 'catalog_path."Row.Type"'::regtype::oid=reltype AS matches FROM pg_class WHERE relname='Row.Type';
+DROP TABLE catalog_path."Row.Type";
+DROP SCHEMA catalog_path;

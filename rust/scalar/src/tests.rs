@@ -25,7 +25,7 @@ fn membership_stops_on_cancellation_and_disconnect() {
     let member = PhysicalExpr::input(InputSlot(1));
     let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
         input: PhysicalExpr::input(InputSlot(0)), members: vec![member; 200],
-        collation: None, fixed_scales: Vec::new(), negated: false,
+        collation: None, fixed_scales: Vec::new(), operator: Comparison::Eq, all: false,
     }).unwrap();
     let cancelled = AtomicBool::new(false);
     let disconnected = AtomicBool::new(false);
@@ -689,7 +689,8 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
             input: 0,
             members: vec![1, 2],
             collation: None,
-            negated: false,
+            operator: Comparison::Eq,
+            all: false,
             fixed_scales: Vec::new(),
         },
         Node::Case {
