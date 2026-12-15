@@ -18,14 +18,14 @@ use crate::{
     bind_write_from, bound_write_target, supported_identifier, table_name_matches,
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
-    BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
-    ParameterFacts, BoundPredicate, BindingContext, RelationId, Scope, StatementContext, WriteScope,
+    RangeTableEntry, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
+    ParameterFacts, Predicate, BindingContext, RelationIndex, Scope, StatementContext, WriteScope,
 };
 
 pub struct BoundDelete<'sql> {
     pub from: BoundWriteFrom<'sql>,
-    pub targets: Vec<RelationId>,
-    pub filter: error::Result<Option<Vec<BoundPredicate>>>,
+    pub targets: Vec<RelationIndex>,
+    pub filter: error::Result<Option<Vec<Predicate>>>,
     pub tail: error::Result<Option<BoundTail>>,
 }
 
@@ -68,11 +68,11 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(targets) = delete_write_targets(delete.targets(), &from.scope, context.query)? else {
         return Ok(None);
     };
-    let implicit_target = [RelationId(0)];
+    let implicit_target = [RelationIndex(0)];
     let target_ids = if explicit_targets { targets.as_slice() } else { &implicit_target };
     for id in target_ids {
         let relation = &from.scope[id.0].relation;
-        if matches!(relation, BoundRelation::CommonTable { .. }) {
+        if matches!(relation, RangeTableEntry::CommonTable { .. }) {
             return Err(crate::diagnostic::unsupported_relation(relation.visible_name(), "cannot delete from this relation"));
         }
     }
@@ -96,7 +96,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         if !bound_write_target(&target.relation, WriteTargetMode::DeleteRows) {
             return Ok(None);
         }
-        if matches!(target.relation, BoundRelation::Table(_)) {
+        if matches!(target.relation, RangeTableEntry::Table(_)) {
             let (Some(conditions), Some(order)) = (filter?, tail?) else {
                 return Ok(None);
             };
@@ -122,19 +122,19 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 pub(crate) enum DeleteTargetAction {
     Unique,
-    UseDefaultDatabase,
-    NoDatabase,
+    UseDefaultSchema,
+    NoSchema,
     Unknown,
 }
 
 pub(crate) fn classify_delete_target(
-    matches: usize, qualified: bool, has_default_database: bool,
+    matches: usize, qualified: bool, has_default_schema: bool,
 ) -> DeleteTargetAction {
-    match (matches, qualified, has_default_database) {
+    match (matches, qualified, has_default_schema) {
         (1, _, _) => DeleteTargetAction::Unique,
         (_, true, _) => DeleteTargetAction::Unknown,
-        (_, false, true) => DeleteTargetAction::UseDefaultDatabase,
-        (_, false, false) => DeleteTargetAction::NoDatabase,
+        (_, false, true) => DeleteTargetAction::UseDefaultSchema,
+        (_, false, false) => DeleteTargetAction::NoSchema,
     }
 }
 
@@ -142,37 +142,37 @@ fn delete_write_targets<'sql>(
     targets: impl ExactSizeIterator<Item = RelationName<'sql>>,
     scope: &Scope<'sql>,
     context: BindingContext<'_>,
-) -> error::Result<Option<Vec<RelationId>>> {
+) -> error::Result<Option<Vec<RelationIndex>>> {
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {
-        let database = target.database.map(Node::as_text);
+        let schema = target.schema.map(Node::as_text);
         let name = target.name.as_text();
-        if !supported_identifier(name) || database.is_some_and(|db| !supported_identifier(db)) {
+        if !supported_identifier(name) || schema.is_some_and(|qualifier| !supported_identifier(qualifier)) {
             return Ok(None);
         }
         let mut matches = scope.iter().filter(|table| {
             table_name_matches(name, table.relation.visible_name(), context)
-                && database
-                    .is_none_or(|db| table_name_matches(db, table.relation.database(), context))
+                && schema
+                    .is_none_or(|qualifier| table_name_matches(qualifier, table.relation.schema(), context))
         });
         let first = matches.next();
         let second = matches.next();
         let action = classify_delete_target(
             usize::from(first.is_some()) + usize::from(second.is_some()),
-            database.is_some(),
-            !context.default_database.is_empty(),
+            schema.is_some(),
+            !context.default_schema.is_empty(),
         );
         let selected = match action {
             DeleteTargetAction::Unique => first,
-            DeleteTargetAction::UseDefaultDatabase => {
+            DeleteTargetAction::UseDefaultSchema => {
                 let mut selected = None;
                 for candidate in [first, second].into_iter().flatten().chain(matches) {
                     let Some(table) = candidate.relation.named_table() else {
                         return Ok(None);
                     };
                     if context
-                        .default_database
-                        .eq_ignore_ascii_case(&table.database)
+                        .default_schema
+                        .eq_ignore_ascii_case(&table.schema)
                         && table.name.eq_ignore_ascii_case(name)
                     {
                         selected = Some(candidate);
@@ -181,11 +181,11 @@ fn delete_write_targets<'sql>(
                 }
                 selected
             }
-            DeleteTargetAction::NoDatabase => return Err(crate::diagnostic::no_database()),
+            DeleteTargetAction::NoSchema => return Err(crate::diagnostic::no_schema()),
             DeleteTargetAction::Unknown => None,
         };
         let unknown_target = || {
-            let mut target = database.map_or_else(|| name.to_vec(), |db| [db, b".", name].concat());
+            let mut target = schema.map_or_else(|| name.to_vec(), |qualifier| [qualifier, b".", name].concat());
             if context.lowercase_table_names {
                 target.make_ascii_lowercase();
             }
@@ -195,14 +195,14 @@ fn delete_write_targets<'sql>(
             return Err(unknown_target());
         };
         let (base_name, has_alias) = match &selected.relation {
-            BoundRelation::CommonTable { name, alias, .. } => (*name, alias.is_some()),
+            RangeTableEntry::CommonTable { name, alias, .. } => (name.as_ref(), alias.is_some()),
             relation if bound_write_target(relation, WriteTargetMode::DeleteRows) => {
                 let Some(table) = relation.named_table() else { return Ok(None) };
                 (table.name.as_slice(), table.alias.is_some())
             }
             _ => return Ok(None),
         };
-        if database.is_some() && has_alias {
+        if schema.is_some() && has_alias {
             return Err(unknown_target());
         }
         if bound.contains(&selected.id) {

@@ -1,0 +1,89 @@
+--disable_query_log
+CREATE TABLE keys_test(k INT, v INT);
+CREATE UNIQUE INDEX keys_v ON keys_test(v);
+INSERT INTO keys_test VALUES(1,10),(1,20),(NULL,30);
+--source include/catalog_state.inc
+--let $original = $catalog_state
+--error 23505
+ALTER TABLE keys_test ADD CONSTRAINT stable PRIMARY KEY(k);
+--source include/catalog_state.inc
+if ($original != $catalog_state) {
+  --die failed primary backfill left catalog changes
+}
+
+BEGIN;
+DELETE FROM keys_test WHERE v=20;
+SAVEPOINT before_key;
+--error 23502
+ALTER TABLE keys_test ADD CONSTRAINT stable PRIMARY KEY(k);
+--error 25P02
+SELECT * FROM keys_test;
+ROLLBACK TO before_key;
+DELETE FROM keys_test WHERE v=30;
+INSERT INTO keys_test VALUES(2,20);
+--let $base = `SELECT oid FROM pg_class WHERE relname='keys_test'`
+--let $index = `SELECT oid FROM pg_class WHERE relname='keys_v'`
+--let $base_root = `SELECT relfilenode FROM pg_class WHERE relname='keys_test'`
+--let $index_root = `SELECT relfilenode FROM pg_class WHERE relname='keys_v'`
+ALTER TABLE keys_test ADD CONSTRAINT stable PRIMARY KEY(k);
+--eval SELECT relname FROM pg_class WHERE oid=$base AND relfilenode<>$base_root
+--eval SELECT relname FROM pg_class WHERE oid=$index AND relfilenode<>$index_root
+COMMIT;
+--error 2BP01
+DROP INDEX stable;
+--error 23505
+INSERT INTO keys_test VALUES(2,40);
+--error 42P16
+ALTER TABLE keys_test ADD CONSTRAINT stable PRIMARY KEY(k);
+--source include/catalog_state.inc
+--let $original = $catalog_state
+BEGIN;
+ALTER TABLE keys_test DROP CONSTRAINT stable;
+INSERT INTO keys_test VALUES(2,40);
+ROLLBACK;
+--source include/catalog_state.inc
+if ($original != $catalog_state) {
+  --die primary key rollback lost catalog rows
+}
+BEGIN;
+ALTER TABLE keys_test DROP CONSTRAINT stable;
+ALTER TABLE keys_test ADD PRIMARY KEY(k);
+COMMIT;
+SELECT k FROM keys_test WHERE v=20;
+ALTER TABLE keys_test DROP CONSTRAINT keys_test_pkey;
+INSERT INTO keys_test VALUES(2,40);
+--error 23502
+INSERT INTO keys_test VALUES(NULL,50);
+--error 23505
+INSERT INTO keys_test VALUES(3,40);
+--source include/catalog_state.inc
+--let $original = $catalog_state
+--kill
+--start
+--source include/catalog_state.inc
+if ($original != $catalog_state) {
+  --die hidden row ID table changed across restart
+}
+INSERT INTO keys_test VALUES(2,50);
+SELECT * FROM keys_test ORDER BY v;
+ALTER TABLE keys_test ADD PRIMARY KEY(v);
+SELECT * FROM keys_test WHERE v=50;
+UPDATE keys_test SET k=3 WHERE v=50;
+UPDATE keys_test SET v=60 WHERE k=3;
+SELECT k FROM keys_test WHERE v=60;
+DELETE FROM keys_test WHERE k=2;
+SELECT * FROM keys_test ORDER BY v;
+--source include/catalog_state.inc
+--let $original = $catalog_state
+--kill
+--start
+--source include/catalog_state.inc
+if ($original != $catalog_state) {
+  --die nonleading primary key changed across restart
+}
+SELECT * FROM keys_test WHERE v=60;
+ALTER TABLE keys_test DROP CONSTRAINT keys_test_pkey, ADD PRIMARY KEY(k);
+INSERT INTO keys_test VALUES(4,70);
+--error 23505
+INSERT INTO keys_test VALUES(4,80);
+DROP TABLE keys_test;

@@ -1,0 +1,20 @@
+attname	atttypid
+id	23
+enabled	16
+optional	16
+id	enabled	optional	flag_type
+1	t	NULL	boolean
+2	t	t	boolean
+3	f	f	boolean
+id
+1
+2
+both_set	either_set
+NULL	t
+t	t
+f	f
+id	enabled	optional	added
+1	t	NULL	f
+2	t	t	f
+3	f	f	f
+5	f	NULL	f

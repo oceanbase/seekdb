@@ -1,0 +1,104 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE pinned(id INT PRIMARY KEY, v INT);
+INSERT INTO pinned VALUES(1,42);
+--source include/catalog_state.inc
+--let $before = $catalog_state
+
+-- Each DDL must wait for the existing reader. Verify the private change
+-- after wakeup and restore the original layout for the next operation.
+BEGIN;
+SELECT * FROM pinned;
+--switch waiter
+BEGIN;
+--send
+ALTER TABLE pinned ADD COLUMN extra INT DEFAULT 7;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM pinned;
+ROLLBACK;
+
+--switch default
+BEGIN;
+SELECT * FROM pinned;
+--switch waiter
+BEGIN;
+--send
+TRUNCATE TABLE pinned;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT * FROM pinned;
+ROLLBACK;
+
+--switch default
+BEGIN;
+SELECT * FROM pinned;
+--switch waiter
+BEGIN;
+--send
+ALTER TABLE pinned ALTER COLUMN v TYPE BIGINT;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+INSERT INTO pinned VALUES(2,4000000000);
+SELECT * FROM pinned ORDER BY id;
+ROLLBACK;
+
+--switch default
+BEGIN;
+SELECT * FROM pinned;
+--switch waiter
+BEGIN;
+--send
+DROP TABLE pinned;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT relname FROM pg_class WHERE relname='pinned';
+ROLLBACK;
+-- An upgrade rolled back to a savepoint wakes an already queued reader.
+--switch default
+BEGIN;
+SELECT * FROM pinned;
+SAVEPOINT upgrade;
+ALTER TABLE pinned ADD COLUMN temporary_value INT;
+--switch waiter
+--send
+SELECT * FROM pinned;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK TO upgrade;
+--switch waiter
+--reap
+--switch default
+ROLLBACK;
+
+-- A disconnected exclusive waiter must not hold up compatible readers.
+BEGIN;
+SELECT * FROM pinned;
+--switch waiter
+--send
+DROP TABLE pinned;
+--source include/wait_for_ddl_lock.inc
+--dirty_close waiter
+--switch observer
+SET ob_trx_lock_timeout=2000000;
+SELECT * FROM pinned;
+--switch default
+ROLLBACK;
+--disconnect observer
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die rolling back a waiting DDL changed the catalog
+}
+SELECT * FROM pinned;
+DROP TABLE pinned;

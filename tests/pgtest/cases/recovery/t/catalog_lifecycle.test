@@ -1,0 +1,58 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $empty = $catalog_state
+BEGIN;
+CREATE TABLE transient(k INT PRIMARY KEY, v INT);
+INSERT INTO transient VALUES (1,2);
+ALTER TABLE transient ALTER COLUMN v TYPE BIGINT;
+DROP TABLE transient,transient;
+CREATE TABLE series(k INT PRIMARY KEY, v INT, n INT UNIQUE);
+CREATE INDEX lookup_v ON series(v);
+--let $rel = `SELECT oid FROM pg_class WHERE relname='series'`
+--let $idx = `SELECT oid FROM pg_class WHERE relname='lookup_v'`
+INSERT INTO series VALUES (1,8,9),(2,8,10);
+ALTER TABLE series DROP CONSTRAINT series_pkey, ADD PRIMARY KEY(n);
+ALTER TABLE series ALTER COLUMN v TYPE BIGINT;
+SAVEPOINT before_truncate;
+TRUNCATE TABLE series;
+INSERT INTO series VALUES (1,99,30);
+ALTER TABLE series DROP CONSTRAINT series_pkey;
+ROLLBACK TO before_truncate;
+SELECT k,n FROM series WHERE v=8 ORDER BY k;
+TRUNCATE TABLE series;
+INSERT INTO series VALUES (4,20,11),(5,20,12);
+ALTER TABLE series DROP CONSTRAINT series_pkey, ADD PRIMARY KEY(k);
+ALTER TABLE series ALTER COLUMN v TYPE INT;
+RELEASE SAVEPOINT before_truncate;
+COMMIT;
+--source include/catalog_state.inc
+--let $committed = $catalog_state
+--kill
+--start
+--source include/catalog_state.inc
+if ($committed != $catalog_state) {
+  --die restart changed repeated rewrite and truncate
+}
+--eval SELECT relname FROM pg_class WHERE oid=$rel OR oid=$idx ORDER BY relname
+SELECT k,n FROM series WHERE v=20 ORDER BY k;
+--error 23505
+INSERT INTO series VALUES(4,30,13);
+--error 23505
+INSERT INTO series VALUES(6,30,12);
+BEGIN;
+ALTER TABLE series DROP COLUMN k;
+TRUNCATE TABLE series;
+ALTER TABLE series ADD PRIMARY KEY(n);
+ROLLBACK;
+--kill
+--start
+--source include/catalog_state.inc
+if ($committed != $catalog_state) {
+  --die full rollback failed to restore original roots and constraints
+}
+SELECT k,n FROM series WHERE v=20 ORDER BY k;
+DROP TABLE series;
+--source include/catalog_state.inc
+if ($empty != $catalog_state) {
+  --die repeated rewrite left catalog rows
+}

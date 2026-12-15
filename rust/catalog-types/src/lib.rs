@@ -1,0 +1,103 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Catalog relation metadata and historical record interpretation.
+
+pub mod change;
+pub mod column_history;
+pub mod grants;
+pub mod integer_defaults;
+pub mod native_table;
+pub mod revision;
+
+use std::num::NonZeroU64;
+
+pub use sql_types::column::ColumnType;
+pub use sql_types::postgres::Oid;
+
+#[derive(Clone, Copy)]
+pub struct TableName<'a> {
+    pub schema_explicit: bool,
+    pub schema: &'a [u8],
+    pub name: &'a [u8],
+}
+
+pub enum RelationLookup {
+    Table(Table),
+    View(View),
+    Missing,
+    Unsupported,
+}
+
+#[derive(Clone)]
+pub struct Table {
+    pub schema: Vec<u8>,
+    pub id: Oid,
+    pub version: NonZeroU64,
+    pub has_triggers: bool,
+    pub columns: Vec<Column>,
+}
+
+pub struct AnnIndex {
+    pub id: Oid,
+    pub version: NonZeroU64,
+    pub name: Vec<u8>,
+    pub column: u64,
+    pub dimension: u16,
+}
+
+pub struct FulltextIndex {
+    pub id: Oid,
+    pub version: NonZeroU64,
+    pub name: Vec<u8>,
+    pub column: u64,
+}
+
+pub struct View {
+    pub id: Oid,
+    pub version: NonZeroU64,
+    pub definition: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ColumnVisibility {
+    Visible,
+    Invisible,
+    Hidden,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Column {
+    pub logical_type: Option<sql_types::postgres::TypeRef>,
+    pub id: u64,
+    pub name: Vec<u8>,
+    pub visibility: ColumnVisibility,
+    pub not_null_for_read: bool,
+    pub auto_increment: bool,
+    pub generated: bool,
+    pub ty: ColumnType,
+}
+
+pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
+    if sensitive {
+        name == other
+    } else {
+        sql_types::collation::compare_no_pad(
+            sql_types::TextCollation::Utf8mb4GeneralCi,
+            name,
+            other,
+        )
+        .is_eq()
+    }
+}

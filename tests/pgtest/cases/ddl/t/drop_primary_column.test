@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE entries (v INT UNIQUE, id INT PRIMARY KEY DEFAULT 9, note INT);
+INSERT INTO entries VALUES (10,1,7),(20,2,7);
+CREATE INDEX extra_key ON entries(id);
+ALTER TABLE entries ADD CONSTRAINT id_unique UNIQUE(id);
+UPDATE entries SET id=4 WHERE v=10;
+SELECT id,v FROM entries WHERE id=4;
+--source include/catalog_state.inc
+--let $before = $catalog_state
+BEGIN;
+SAVEPOINT original;
+ALTER TABLE entries DROP COLUMN id;
+SELECT * FROM entries ORDER BY v;
+ROLLBACK TO original;
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die primary column rollback changed catalog
+}
+SELECT * FROM entries ORDER BY v;
+INSERT INTO entries VALUES (30,3,8);
+ALTER TABLE entries DROP COLUMN id;
+COMMIT;
+--let $rel = `SELECT oid FROM pg_class WHERE relname='entries'`
+--eval SELECT conname FROM pg_constraint WHERE conrelid=$rel ORDER BY conname
+--eval SELECT attnum,attisdropped,attnotnull,atthasdef FROM pg_attribute WHERE attrelid=$rel ORDER BY attnum
+--eval SELECT indkey FROM pg_index WHERE indrelid=$rel
+--error 23505
+INSERT INTO entries VALUES (30,8);
+INSERT INTO entries VALUES (40,9);
+--kill
+--start
+INSERT INTO entries VALUES (50,9);
+SELECT * FROM entries ORDER BY v;
+ALTER TABLE entries ADD COLUMN id INT DEFAULT 5;
+SELECT id,note FROM entries WHERE v=30;
+DROP TABLE entries;

@@ -22,7 +22,6 @@ pub struct PointRead<'a> {
     sql: &'a [u8],
     prefix: &'a [u8],
     suffix: &'a [u8],
-    table: &'a [u8],
     value: i64,
 }
 
@@ -35,7 +34,7 @@ impl<'a> PointRead<'a> {
         keyword(&mut rest, b"select")?;
         identifier(&mut rest)?;
         keyword(&mut rest, b"from")?;
-        let table = identifier(&mut rest)?;
+        identifier(&mut rest)?;
         keyword(&mut rest, b"where")?;
         identifier(&mut rest)?;
         rest = rest
@@ -53,17 +52,12 @@ impl<'a> PointRead<'a> {
             sql,
             prefix,
             suffix,
-            table,
             value,
         })
     }
 
     pub fn sql(&self) -> &'a [u8] {
         self.sql
-    }
-
-    pub fn table(&self) -> &'a [u8] {
-        self.table
     }
 
     pub fn value(&self) -> i64 {

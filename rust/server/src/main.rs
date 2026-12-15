@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use variables::{instance::Config, Key};
-use native_catalog::Catalog;
+use catalog::ClusterCatalog;
 use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
@@ -92,8 +92,9 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let instance = Instance::start(data_directory)?;
     let database = &instance.main;
-    Catalog::new(database.engine())
-        .validate_storage_references()
+    ClusterCatalog::new(database.engine())
+        .initialize()
+        .and_then(|()| ClusterCatalog::new(database.engine()).validate_storage_references())
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);

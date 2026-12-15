@@ -18,6 +18,57 @@ use bytes::{Buf, BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
 
+/// Retain the native binary codec while using PostgreSQL's thresholds
+/// for scientific notation and omitting a redundant fractional zero.
+#[derive(Debug)]
+pub(super) struct Float<T>(pub T);
+
+impl<T: ToSql> ToSql for Float<T> {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        self.0.to_sql(ty, out)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        T::accepts(ty)
+    }
+
+    to_sql_checked!();
+}
+
+impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSqlText for Float<T> {
+    fn to_sql_text(
+        &self,
+        _: &Type,
+        out: &mut BytesMut,
+        _: &FormatOptions,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        let value: f64 = self.0.into();
+        let limit = if std::mem::size_of::<T>() == 4 {
+            1e6
+        } else {
+            1e15
+        };
+        if value.is_infinite() {
+            out.put_slice(if value.is_sign_negative() {
+                b"-Infinity"
+            } else {
+                b"Infinity"
+            });
+        } else if value != 0.0 && !value.is_nan() && !(1e-4..limit).contains(&value.abs()) {
+            let s = format!("{:e}", self.0);
+            let (mantissa, exp) = s.split_once('e').ok_or("invalid float exponent")?;
+            write!(out, "{mantissa}e{:+03}", exp.parse::<i32>()?)?;
+        } else {
+            write!(out, "{}", self.0)?;
+        }
+        Ok(IsNull::No)
+    }
+}
+
 const POSITIVE: u16 = 0;
 const NEGATIVE: u16 = 0x4000;
 const GROUP_DIGITS: usize = 4;

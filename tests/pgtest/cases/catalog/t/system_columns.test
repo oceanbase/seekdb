@@ -1,0 +1,12 @@
+--disable_query_log
+-- Check the text RowDescription of every stored system table, even empty ones.
+--let $tables = SELECT relname FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace=11 ORDER BY relname
+--let $count = `SELECT count(*) FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace=11`
+--let $i = 1
+--enable_metadata
+while ($i <= $count) {
+  --let $table = query_get_value("$tables",relname,$i)
+  --echo $table
+  --eval SELECT * FROM pg_catalog.$table LIMIT 0
+  --inc $i
+}

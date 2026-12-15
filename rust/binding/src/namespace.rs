@@ -25,8 +25,8 @@ use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
     bind_query_block, matches_qualifiers, qualified_name, BindingCatalog,
-    BoundQuery, ColumnScope, BoundExpr, OutputColumn, BindingContext, QueryUse, RelationId, Scope,
-    ScopedTable, BoundColumnRef,
+    Query, ColumnScope, Expr, TargetEntry, BindingContext, QueryUse, RelationIndex, Scope,
+    ScopedTable, ColumnRef,
 };
 
 /// A failed lookup can still be resolved by an outer scope, an alias or a
@@ -37,6 +37,10 @@ pub(crate) enum LookupError {
     UnknownColumn(Vec<u8>, ColumnScope),
     #[error("ambiguous column in {1:?}")]
     AmbiguousColumn(Vec<u8>, ColumnScope),
+    #[error("missing column of a resolved table")]
+    MissingField(Vec<u8>),
+    #[error("ambiguous table")]
+    AmbiguousTable(Vec<u8>),
     #[error("unresolved table")]
     MissingTable(Vec<u8>),
     #[error("qualified USING column")]
@@ -59,10 +63,14 @@ impl LookupError {
 pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
     use sql_error::{Diagnostic, SqlState};
     match error.downcast::<LookupError>() {
-        Ok(LookupError::UnknownColumn(name, _)) => sql_error::undefined_column(&name),
+        Ok(LookupError::UnknownColumn(name, _) | LookupError::MissingField(name)) => sql_error::undefined_column(&name),
         Ok(LookupError::AmbiguousColumn(name, _)) => Diagnostic::error(
             SqlState::AMBIGUOUS_COLUMN,
             format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
+        ).into(),
+        Ok(LookupError::AmbiguousTable(name)) => Diagnostic::error(
+            SqlState::AMBIGUOUS_ALIAS,
+            format!("table reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
         ).into(),
         Ok(LookupError::MissingTable(name)) => crate::diagnostic::undefined_table(&name),
         Ok(LookupError::QualifiedUsingColumn) => sql_error::syntax(),
@@ -82,7 +90,7 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) fulltext: &'scope Cell<FulltextMatches>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
-    pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
+    pub(crate) subqueries: &'scope RefCell<Vec<Query<'sql>>>,
     pub(crate) view: crate::ViewScope<'scope, 'sql>,
 }
 
@@ -131,8 +139,8 @@ impl ParentScope<'_, '_> {
 #[derive(Clone)]
 pub(crate) struct RowColumn {
     pub(crate) name: Vec<u8>,
-    pub(crate) value: BoundColumnRef,
-    pub(crate) star_value: BoundColumnRef,
+    pub(crate) value: ColumnRef,
+    pub(crate) star_value: ColumnRef,
     pub(crate) visible: bool,
 }
 
@@ -143,7 +151,7 @@ pub(crate) struct FullJoinKeys {
 }
 
 impl FullJoinKeys {
-    fn contains(&self, relation: RelationId, name: &[u8]) -> bool {
+    fn contains(&self, relation: RelationIndex, name: &[u8]) -> bool {
         self.tables.contains(&relation.0)
             && self.names.iter().any(|key| key.eq_ignore_ascii_case(name))
     }
@@ -155,7 +163,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) hidden_tables: Option<(usize, usize)>,
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
-    pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
+    pub(crate) output: Option<&'scope [TargetEntry<'sql>]>,
     pub(crate) grouping: Option<GroupScope<'scope>>,
     pub(crate) query_aggregates: bool,
     pub(crate) query_windows: bool,
@@ -185,8 +193,8 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
         }
     }
 
-    pub(crate) fn target<'a>(&'a self, expression: &'a BoundExpr) -> &'a BoundExpr {
-        if let BoundExpr::OutputColumn { index, .. } = expression {
+    pub(crate) fn target<'a>(&'a self, expression: &'a Expr) -> &'a Expr {
+        if let Expr::OutputRef { index, .. } = expression {
             &self.output.expect("bound output namespace")[index.0].expression
         } else {
             expression
@@ -218,7 +226,7 @@ pub(crate) fn bind_subquery<'sql>(
     catalog: &impl BindingCatalog,
     usage: QueryUse,
     expected: Option<usize>,
-) -> error::Result<Option<BoundExpr>> {
+) -> error::Result<Option<Expr>> {
     let Some(frame) = scope.query else {
         return Ok(None);
     };
@@ -268,8 +276,10 @@ pub(crate) fn bind_subquery<'sql>(
         });
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
+    let logical_type = query.projection.first().filter(|_| width == 1).and_then(|c| c.logical_type);
     children.push(query);
-    Ok(Some(BoundExpr::Subquery {
+    Ok(Some(Expr::Subquery {
+        logical_type,
         index,
         width,
         ty,
@@ -277,7 +287,7 @@ pub(crate) fn bind_subquery<'sql>(
     }))
 }
 
-pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<bool>) {
+pub(crate) fn defer_host_group_checks(query: &Query<'_>, pending: &Cell<bool>) {
     if !pending.get() {
         let output = Namespace {
             output: Some(&query.projection),
@@ -300,6 +310,25 @@ pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<boo
     }
 }
 
+// Resolve a qualifier before looking at column names. A matching local
+// alias hides every outer occurrence, even when it lacks the requested column.
+fn qualified_table<'a, 'sql>(
+    qualifier: &[Node],
+    scope: &'a Namespace<'_, 'sql>,
+    context: BindingContext<'_>,
+) -> Result<Option<&'a ScopedTable<'sql>>, LookupError> {
+    let mut tables = scope.tables.iter()
+        .filter(|table| scope.hidden_tables.is_none_or(|(start, end)| {
+            !(start..end).contains(&table.id.0)
+        }))
+        .filter(|table| matches_qualifiers(qualifier, &table.relation, context));
+    let first = tables.next();
+    if let Some(other) = tables.next() {
+        return Err(LookupError::AmbiguousTable(other.relation.visible_name().to_vec()));
+    }
+    Ok(first)
+}
+
 pub(crate) fn bind_outer_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
@@ -307,7 +336,9 @@ pub(crate) fn bind_outer_column(
     location: ColumnScope,
     missing: impl Into<error::Error>,
     catalog: &impl crate::BindingCatalog,
-) -> error::Result<Option<BoundExpr>> {
+) -> error::Result<Option<Expr>> {
+    let qualifier = &path[..path.len() - 1];
+    let qualified = context.catalog_types && !qualifier.is_empty();
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
     while let Some(current) = parent {
@@ -320,19 +351,19 @@ pub(crate) fn bind_outer_column(
             bind_column(path, current.namespace, context, location)
         };
         match binding {
-            Ok(value) => return Ok(Some(BoundExpr::OuterColumn { levels, value })),
+            Ok(value) => return Ok(Some(Expr::OuterColumn { levels, value })),
             Err(LookupError::UnknownColumn(..)) => (),
             Err(error) => return Err(error.into()),
         }
-        if let [name] = path {
+        if let (false, [name]) = (context.catalog_types, path) {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(BoundExpr::OutputColumn { index, ty }) => {
+                OutputReference::Found(Expr::OutputRef { index, ty }) => {
                     let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
                         || expression.has_window(current.namespace) {
                         return Ok(None);
                     }
-                    return Ok(Some(BoundExpr::OuterOutput { levels, index, ty }));
+                    return Ok(Some(Expr::OuterOutput { levels, index, ty }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),
@@ -342,6 +373,9 @@ pub(crate) fn bind_outer_column(
         parent = current.namespace.query.and_then(|frame| frame.parent);
         levels += 1;
     }
+    if qualified {
+        return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context)).into());
+    }
     Err(missing.into())
 }
 
@@ -350,8 +384,8 @@ pub(crate) fn bind_column(
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-) -> Result<BoundColumnRef, LookupError> {
-    bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
+) -> Result<ColumnRef, LookupError> {
+    bind_column_matching(path, scope, context, location, &context.identifier_names_equal)
 }
 
 pub(crate) fn bind_catalog_column(
@@ -360,7 +394,7 @@ pub(crate) fn bind_catalog_column(
     context: BindingContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog,
-) -> Result<BoundColumnRef, LookupError> {
+) -> Result<ColumnRef, LookupError> {
     bind_column_matching(path, scope, context, location, &|left, right| {
         catalog.identifier_names_equal(left, right)
     })
@@ -372,7 +406,7 @@ fn bind_column_matching(
     context: BindingContext<'_>,
     location: ColumnScope,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
-) -> Result<BoundColumnRef, LookupError> {
+) -> Result<ColumnRef, LookupError> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -410,6 +444,17 @@ fn bind_column_matching(
             );
         }
     }
+    if context.catalog_types && !qualifier.is_empty() {
+        let table = qualified_table(qualifier, scope, context)?
+            .ok_or_else(|| LookupError::UnknownColumn(diagnostic(), location))?;
+        let value = unique(table.columns.iter().filter(|column| names_equal(&column.name, name))
+            .map(|column| table.column_ref(column)), diagnostic, location)
+            .map_err(|error| match error {
+                LookupError::UnknownColumn(name, _) => LookupError::MissingField(name),
+                other => other,
+            })?;
+        return Ok(ColumnRef::Column(value));
+    }
     let (table, value) = unique(
         scope.tables.iter()
             .filter(|table| scope.hidden_tables.is_none_or(|(start, end)| {
@@ -417,7 +462,7 @@ fn bind_column_matching(
             }))
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
-                let limit = if matches!(table.relation, crate::BoundRelation::Unnest { .. }) {
+                let limit = if matches!(table.relation, crate::RangeTableEntry::Unnest { .. }) {
                     usize::MAX
                 } else {
                     1
@@ -427,10 +472,10 @@ fn bind_column_matching(
                     .take(limit)
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
-                        if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
+                        if matches!(table.relation, crate::RangeTableEntry::Generator { .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                                    matches!(column.expression, BoundExpr::Column(BoundColumnRef::Column(output))
+                                    matches!(column.expression, Expr::Column(ColumnRef::Column(output))
                                         if output.relation == reference.relation && output.identity == reference.identity)
                                 }));
                             if !projected {
@@ -446,7 +491,7 @@ fn bind_column_matching(
     if !qualifier.is_empty() {
         scope.check_qualifier(table, name)?;
     }
-    Ok(BoundColumnRef::Column(value))
+    Ok(ColumnRef::Column(value))
 }
 
 pub(crate) fn unique<T>(

@@ -639,6 +639,10 @@ impl Scanner<'_> {
                 }
             }
             b'?' => self.placeholder(start)?,
+            b':' if self.byte(start + 1) == b':' => {
+                self.pos += 2;
+                self.normal(start, false);
+            }
             b':' if self.byte(start + 1).is_ascii_alphanumeric()
                 || self.byte(start + 1) >= 0x80 =>
             {

@@ -21,7 +21,7 @@ use std::{
 };
 
 use crate::{Source, SourceId, Sources};
-use crate::bound::{CoalescedColumn, JoinKey};
+use query::{CoalescedColumn, JoinKey};
 
 use parser::{
     query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
@@ -29,14 +29,14 @@ use parser::{
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
-use crate::predicate::{Comparison, Conditions, BoundPredicate};
+use crate::predicate::{Comparison, Conditions, Predicate};
 use crate::type_rules::comparable_columns;
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
-    BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext, QueryUse, RelationId, Scope, ScopedTable,
-    BoundColumnRef,
+    table_name_matches, RangeTableEntry, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
+    Expr, OperandInput, TargetEntry, ParameterFacts, BindingContext, QueryUse, RelationIndex, Scope, ScopedTable,
+    ColumnRef,
 };
 
 #[derive(Clone, Copy)]
@@ -73,7 +73,7 @@ impl GeneratedSourceKind {
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
-pub use crate::bound::{JsonTableName, JsonTableColumn, BoundJsonTable};
+pub use query::{JsonTableName, JsonTableColumn, BoundJsonTable};
 
 pub(crate) fn bind_json_table_columns(
     table: &Node,
@@ -147,11 +147,11 @@ impl<'sql> BoundUnnest<'sql> {
     }
 }
 
-fn coalesced_column_type(left: BoundColumnRef, right: BoundColumnRef, collation: u16) -> Option<ColumnType> {
+fn coalesced_column_type(left: ColumnRef, right: ColumnRef, collation: u16) -> Option<ColumnType> {
     let mut ty = left.ty();
     let other = right.ty();
     if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
-        let values = [BoundExpr::Column(left), BoundExpr::Column(right)];
+        let values = [Expr::Column(left), Expr::Column(right)];
         return crate::scalar::conditional_label_type(values.iter(), collation);
     }
     ty.precision = ty.precision.max(other.precision);
@@ -232,7 +232,7 @@ struct LateralScope {
 pub(crate) struct JoinRow {
     pub(crate) columns: Vec<RowColumn>,
     pub(crate) full_keys: Vec<FullJoinKeys>,
-    star_merges: HashMap<Vec<u8>, BoundColumnRef>,
+    star_merges: HashMap<Vec<u8>, ColumnRef>,
     joined: bool,
 }
 
@@ -244,8 +244,8 @@ impl JoinRow {
                 .iter()
                 .map(|column| RowColumn {
                     name: column.name.clone(),
-                    value: BoundColumnRef::Column(table.column_ref(column)),
-                    star_value: BoundColumnRef::Column(table.column_ref(column)),
+                    value: ColumnRef::Column(table.column_ref(column)),
+                    star_value: ColumnRef::Column(table.column_ref(column)),
                     visible: column.visibility == ColumnVisibility::Visible,
                 })
                 .collect(),
@@ -255,7 +255,7 @@ impl JoinRow {
 
     fn using_value(
         &self, name: &[u8], catalog: &impl crate::BindingCatalog,
-    ) -> Result<BoundColumnRef, LookupError> {
+    ) -> Result<ColumnRef, LookupError> {
         unique(
             self.columns
                 .iter()
@@ -476,7 +476,7 @@ impl<'sql> SourceInput<'sql> {
         let Some(named): Option<Vec<_>> = self.names.into_iter().map(|table| {
             let source = source_names(table, context)?;
             let name = table.name.as_text();
-            let cte = if table.database.is_none() {
+            let cte = if table.schema.is_none() {
                 frame.ctes.and_then(|ctes| ctes.find(name, context))
             } else {
                 None
@@ -508,16 +508,16 @@ impl<'sql> SourceInput<'sql> {
                         }
                         let relation = match reference {
                             crate::cte::CteReference::Definition(reference) => {
-                                BoundRelation::CommonTable { reference, name, alias: source.alias }
+                                RangeTableEntry::CommonTable { reference, name: name.into(), alias: source.alias.map(Into::into) }
                             }
-                            crate::cte::CteReference::WorkingTable => BoundRelation::WorkingTable {
-                                database: source.database,
+                            crate::cte::CteReference::WorkingTable => RangeTableEntry::WorkingTable {
+                                schema: source.schema,
                                 name: source.name,
-                                alias: source.alias,
+                                alias: source.alias.map(Into::into),
                             },
                         };
-                        let id = RelationId(scope.len());
-                        check_table_alias(&scope, relation.database(), relation.visible_name(), context)?;
+                        let id = RelationIndex(scope.len());
+                        check_table_alias(&scope, relation.schema(), relation.visible_name(), context)?;
                         scope.push(ScopedTable {
                             id,
                             relation,
@@ -547,7 +547,7 @@ impl<'sql> SourceInput<'sql> {
                                 return Ok(None);
                             };
                             match &mut scope[relation.0].relation {
-                                BoundRelation::Table(table) | BoundRelation::View { table, .. } => {
+                                RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
                                     table.snapshot = Some(Box::new(snapshot));
                                 }
                                 _ => unreachable!("catalog relation"),
@@ -568,10 +568,10 @@ impl<'sql> SourceInput<'sql> {
                         let Some((id, name)) = allocate_scoped_source_name(GeneratedSourceKind::Values, sequence, &scope) else {
                             return Ok(None);
                         };
-                        let BoundRelation::Values { generated, .. } = &mut value_table else { unreachable!() };
+                        let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
                         *generated = Some((id, name));
                     }
-                    let relation = RelationId(scope.len());
+                    let relation = RelationIndex(scope.len());
                     scope.push(ScopedTable { id: relation, relation: value_table, columns, has_triggers: false, null_extended: false });
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
@@ -601,11 +601,12 @@ impl<'sql> SourceInput<'sql> {
                         }) else { return Ok(None) };
                         (Cow::Owned(name), Some(id))
                     };
-                    let relation = RelationId(scope.len());
+                    let relation = RelationIndex(scope.len());
                     scope.push(ScopedTable {
                         id: relation,
-                        relation: BoundRelation::Generator { argument, alias, name: table.name, generated_id },
+                        relation: RangeTableEntry::Generator { argument, alias, name: table.name, generated_id },
                         columns: vec![Column {
+                            logical_type: Some(sql_types::postgres::Builtin::Int8.type_ref()),
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
                             auto_increment: false,
@@ -621,23 +622,23 @@ impl<'sql> SourceInput<'sql> {
                     let Some(relation) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
-                    let relation_id = relation.id;
+                    let relation_index = relation.id;
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&relation));
                     }
                     scope.push(relation);
-                    Source::Table(relation_id)
+                    Source::Table(relation_index)
                 }
                 SourceInputNode::Unnest(table) => {
                     let Some(relation) = bind_unnest_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
-                    let relation_id = relation.id;
+                    let relation_index = relation.id;
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&relation));
                     }
                     scope.push(relation);
-                    Source::Table(relation_id)
+                    Source::Table(relation_index)
                 }
                 SourceInputNode::Derived(table, prefix) => {
                     let lateral_scope = prefix.map(|prefix| {
@@ -714,7 +715,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<RelationId>> {
+) -> error::Result<Option<RelationIndex>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
@@ -758,7 +759,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<RelationId>> {
+) -> error::Result<Option<RelationIndex>> {
     let alias = table.alias.map(Node::as_text);
     if frame.view.inside_definition() || alias.is_some_and(|name| !ordinary_identifier(name)) {
         return Ok(None);
@@ -781,15 +782,15 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
 }
 
 fn append_derived_table<'sql>(
-    query: crate::BoundQuery<'sql>,
+    query: crate::Query<'sql>,
     alias: Option<&'sql [u8]>,
     aliases: Vec<&'sql [u8]>,
-    snapshot: Option<Box<BoundExpr>>,
+    snapshot: Option<Box<Expr>>,
     hybrid_search: bool,
     lateral: bool,
     scope: &mut Vec<ScopedTable<'sql>>,
     context: BindingContext<'_>,
-) -> error::Result<Option<RelationId>> {
+) -> error::Result<Option<RelationIndex>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
         return Err(crate::diagnostic::query_width());
     }
@@ -821,14 +822,14 @@ fn append_derived_table<'sql>(
     } else {
         (Cow::Borrowed(&[][..]), None)
     };
-    let id = RelationId(scope.len());
+    let id = RelationIndex(scope.len());
     scope.push(ScopedTable {
         id,
-        relation: BoundRelation::Derived {
+        relation: RangeTableEntry::Derived {
             query: Box::new(query),
             alias,
             anonymous_id,
-            column_aliases: aliases,
+            column_aliases: aliases.into_iter().map(Into::into).collect(),
             snapshot,
             hybrid_search,
             lateral,
@@ -845,7 +846,7 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
-) -> error::Result<Option<BoundExpr>> {
+) -> error::Result<Option<Expr>> {
     use crate::{Arithmetic, ArithmeticOperator, OperandInput};
 
     if depth >= crate::scalar::MAX_EXPRESSION_DEPTH {
@@ -853,13 +854,13 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some(name) = syntax.user_variable_reference() {
         return Ok((context.creating_view.is_none() && !context.view_definition)
-            .then(|| BoundExpr::UserVariable(name.to_vec())));
+            .then(|| Expr::UserVariable(name.to_vec())));
     }
     if let Some((operator, left, right)) = syntax.binary_expression() {
         if let Some(operator) = ArithmeticOperator::from_syntax(operator) {
             if let (Some(left), Some(right)) = (bind_snapshot(left, context, catalog, depth + 1)?,
                                                bind_snapshot(right, context, catalog, depth + 1)?) {
-                return Ok(Some(BoundExpr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
+                return Ok(Some(Expr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
             }
         }
     }
@@ -871,13 +872,14 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
 
 pub(crate) fn check_table_alias(
     scope: &Scope<'_>,
-    database: &[u8],
+    schema: &[u8],
     name: &[u8],
     context: BindingContext<'_>,
 ) -> error::Result<()> {
     if scope.iter().any(|other| {
-        table_name_matches(database, other.relation.database(), context)
-            && table_name_matches(name, other.relation.visible_name(), context)
+        table_name_matches(name, other.relation.visible_name(), context)
+            && (table_name_matches(schema, other.relation.schema(), context)
+                || (context.catalog_types && (schema.is_empty() || !crate::is_unaliased_relation(&other.relation))))
     }) {
         return Err(crate::diagnostic::duplicate_table(name));
     }
@@ -958,6 +960,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
     let columns = layout.iter()
         .filter_map(|column| column.ty.map(|ty| Column {
+            logical_type: None,
             id: column.output as u64,
             name: column.name.to_vec(),
             visibility: ColumnVisibility::Visible,
@@ -970,8 +973,8 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     // SQL type construction and path validation can fail before a projection diagnostic.
     frame.deferred_child_checks.set(true);
     Ok(Some(ScopedTable {
-        id: RelationId(scope.len()),
-        relation: BoundRelation::JsonTable(BoundJsonTable { name, document, path: crate::source_range(table.path), columns: layout }),
+        id: RelationIndex(scope.len()),
+        relation: RangeTableEntry::JsonTable(BoundJsonTable { name, document, path: crate::source_range(table.path), columns: layout }),
         columns,
         has_triggers: false,
         null_extended: false,
@@ -1054,6 +1057,7 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             length_in_characters: false,
         });
         columns.push(Column {
+            logical_type: None,
             id: index as u64 + 1,
             name: name.to_vec(),
             visibility: ColumnVisibility::Visible,
@@ -1067,8 +1071,8 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     // Lowering still checks the physical collection shape before projection diagnostics.
     frame.deferred_child_checks.set(true);
     Ok(Some(ScopedTable {
-        id: RelationId(scope.len()),
-        relation: BoundRelation::Unnest { name: table_name, columns: arguments },
+        id: RelationIndex(scope.len()),
+        relation: RangeTableEntry::Unnest { name: table_name, columns: arguments },
         columns,
         has_triggers: false,
         null_extended: false,
@@ -1104,7 +1108,7 @@ impl<'a> OutputNames<'a> {
 }
 
 pub(crate) fn query_output_column(
-    output: &OutputColumn<'_>,
+    output: &TargetEntry<'_>,
     index: usize,
     name: &[u8],
     rollup: bool,
@@ -1120,6 +1124,7 @@ pub(crate) fn query_output_column(
     });
     ty.nullable |= rollup;
     Column {
+        logical_type: output.logical_type,
         id: index as u64,
         name: name.to_vec(),
         visibility: ColumnVisibility::Visible,
@@ -1145,7 +1150,7 @@ impl<'sql> JoinInput<'sql> {
         let right = self.right;
         if matches!(self.constraint, ConstraintInput::Natural)
             && scope[self.tables.clone()].iter().any(|source| {
-                matches!(source.relation, BoundRelation::Derived { lateral: true, .. })
+                matches!(source.relation, RangeTableEntry::Derived { lateral: true, .. })
             })
         {
             return Err(sql_error::unsupported());
@@ -1231,11 +1236,11 @@ impl<'sql> JoinInput<'sql> {
             table.null_extended = true;
         }
         let kind = match kind {
-            JoinKind::Inner => crate::bound::JoinKind::Inner,
-            JoinKind::Straight => crate::bound::JoinKind::Straight,
-            JoinKind::Left => crate::bound::JoinKind::Left,
-            JoinKind::Right => crate::bound::JoinKind::Right,
-            JoinKind::Full => crate::bound::JoinKind::Full,
+            JoinKind::Inner => query::JoinKind::Inner,
+            JoinKind::Straight => query::JoinKind::Straight,
+            JoinKind::Left => query::JoinKind::Left,
+            JoinKind::Right => query::JoinKind::Right,
+            JoinKind::Full => query::JoinKind::Full,
         };
         Ok(Some(Source::Join {
             kind,
@@ -1302,11 +1307,12 @@ impl<'sql> JoinInput<'sql> {
             if !comparable_columns(left, right) {
                 return Ok(None);
             }
-            let left_expr = BoundExpr::Column(left);
-            let right_expr = BoundExpr::Column(right);
+            let left_expr = Expr::Column(left);
+            let right_expr = Expr::Column(right);
             let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
-            conditions.push(BoundPredicate::Compare {
-                operator: Comparison::Equal, comparison_type, left: left_expr, right: right_expr,
+            let operator = crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?;
+            conditions.push(Predicate::Compare {
+                operator, comparison_type, left: left_expr, right: right_expr,
             });
             let coalesced = if self.kind == JoinKind::Full {
                 let Some(ty) = coalesced_column_type(left, right, context.connection_collation) else {
@@ -1328,9 +1334,9 @@ impl<'sql> JoinInput<'sql> {
 }
 
 fn set_star_merge(
-    merges: &mut HashMap<Vec<u8>, BoundColumnRef>,
+    merges: &mut HashMap<Vec<u8>, ColumnRef>,
     name: Vec<u8>,
-    value: BoundColumnRef,
+    value: ColumnRef,
     unicode_keys: bool,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
 ) {
@@ -1343,7 +1349,7 @@ fn set_star_merge(
     merges.insert(name, value);
 }
 
-type JoinConstraintBinding = (Vec<BoundPredicate>, Vec<JoinKey>);
+type JoinConstraintBinding = (Vec<Predicate>, Vec<JoinKey>);
 
 fn natural_names<'a>(
     scope: &'a Scope<'_>,

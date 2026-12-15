@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE SCHEMA "Foo";
+CREATE SCHEMA root;
+SET search_path TO "$user", public;
+SELECT current_schema AS active_schema;
+SET search_path TO "Foo", public;
+SELECT current_schema AS active_schema;
+CREATE TABLE marks(id int PRIMARY KEY, val int);
+INSERT INTO "Foo".marks VALUES(1,2),(2,3);
+SELECT * FROM marks ORDER BY id;
+WITH marks AS (SELECT 10 AS id) SELECT marks.id FROM marks;
+SELECT m.id FROM (SELECT 1 AS id) AS m WHERE m.id=1;
+SELECT i.id FROM marks i WHERE i.id OPERATOR(pg_catalog.=) 1;
+--error 42883
+SELECT pg_catalog."ABS"(1);
+SELECT 1::pg_catalog."int4" AS v;
+SELECT pg_catalog.current_schema() AS active_schema;
+SELECT '"Foo".marks'::regtype::oid=reltype AS matches FROM pg_class WHERE relname='marks';
+BEGIN;
+SET LOCAL search_path TO foo,public;
+SELECT current_schema AS active_schema;
+--error 42P01
+SELECT id FROM marks;
+ROLLBACK;
+SELECT val FROM marks WHERE id=2;
+RESET search_path;
+DROP TABLE "Foo".marks;
+DROP SCHEMA "Foo";
+DROP SCHEMA root;

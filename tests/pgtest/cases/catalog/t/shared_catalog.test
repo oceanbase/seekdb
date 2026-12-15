@@ -1,0 +1,51 @@
+--disable_query_log
+-- Shared rows and fixed ownership identities must survive restart.
+SELECT * FROM pg_catalog.pg_database ORDER BY oid;
+SELECT * FROM pg_catalog.pg_authid ORDER BY oid;
+SELECT * FROM pg_catalog.pg_auth_members ORDER BY oid;
+SELECT * FROM pg_catalog.pg_shdepend ORDER BY objid;
+--error 42703
+SELECT _key FROM pg_shdepend;
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE DATABASE shared_probe;
+--let $db = `SELECT oid FROM pg_database WHERE datname='shared_probe'`
+--let $ownership = SELECT d.datname,d.datallowconn,s.dbid,s.classid,s.refclassid,r.rolname,s.deptype FROM pg_database d JOIN pg_shdepend s ON d.oid=s.objid JOIN pg_authid r ON s.refobjid=r.oid WHERE d.datdba=r.oid ORDER BY d.datname
+--eval $ownership
+--source include/all_catalog_state.inc
+--let $shared = $shared_state
+--let $created = $all_catalog_state
+--connect (peer,,,,shared_probe)
+--switch default
+--error 55006
+DROP DATABASE shared_probe;
+--switch peer
+--source include/all_catalog_state.inc
+if ($shared != $shared_state) {
+  --die database login changed the shared catalog or selected a private copy
+}
+--eval $ownership
+--kill
+--start
+--source include/all_catalog_state.inc
+if ($created != $all_catalog_state) {
+  --die restart changed catalog rows after database creation
+}
+DROP DATABASE shared_probe;
+--eval SELECT objid FROM pg_shdepend WHERE objid=$db
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die database drop did not restore the catalog
+}
+--kill
+--start
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die restart resurrected a database or its ownership edge
+}
+CREATE DATABASE shared_probe;
+if ($db == `SELECT oid FROM pg_database WHERE datname='shared_probe'`) {
+  --die recreated database reused its old OID
+}
+--eval $ownership
+DROP DATABASE shared_probe;

@@ -15,12 +15,12 @@
 use parser::{Node, NodeKind, VectorMetric, query};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
-use crate::{ArrayFunction, BoundOrder, BoundExpr, OutputColumn, BoundColumnRef};
+use crate::{ArrayFunction, SortKey, Expr, TargetEntry, ColumnRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
-pub use crate::bound::VectorFunction;
+pub use ::query::VectorFunction;
 
-pub use crate::bound::{VectorQueryOptions, VectorQueryOptionError, ApproximateSortStatus, ApproximateSort, BoundApproximate};
+pub use ::query::{VectorQueryOptions, VectorQueryOptionError, ApproximateSortStatus, ApproximateSort, BoundApproximate};
 
 pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
     !query.is_approximate()
@@ -130,18 +130,18 @@ pub(crate) fn classify_approximate_sort(
 }
 
 pub(crate) fn classify_bound_approximate_sort(
-    order: &[BoundOrder],
-    projection: &[OutputColumn<'_>],
+    order: &[SortKey],
+    projection: &[TargetEntry<'_>],
 ) -> Option<ApproximateSort> {
     let [order_item] = order else {
         return Some(classify_approximate_sort(order.len(), ApproximateFunction::Unsupported, []));
     };
-    let expression = if let BoundExpr::OutputColumn { index, .. } = &order_item.expression {
+    let expression = if let Expr::OutputRef { index, .. } = &order_item.expression {
         &projection.get(index.0)?.expression
     } else {
         &order_item.expression
     };
-    let BoundExpr::VectorCall { function, operands, .. } = expression else {
+    let Expr::VectorCall { function, operands, .. } = expression else {
         return Some(classify_approximate_sort(1, ApproximateFunction::Unsupported, []));
     };
     let function = match function {
@@ -154,8 +154,8 @@ pub(crate) fn classify_bound_approximate_sort(
     Some(classify_approximate_sort(1, function, [bound_approximate_operand(left)?, bound_approximate_operand(right)?]))
 }
 
-fn bound_approximate_operand(expression: &BoundExpr) -> Option<ApproximateOperand> {
-    if matches!(expression, BoundExpr::Column(BoundColumnRef::Column(_))) {
+fn bound_approximate_operand(expression: &Expr) -> Option<ApproximateOperand> {
+    if matches!(expression, Expr::Column(ColumnRef::Column(_))) {
         Some(ApproximateOperand::Column)
     } else if is_bound_vector_constant(expression) {
         Some(ApproximateOperand::Constant)
@@ -165,11 +165,11 @@ fn bound_approximate_operand(expression: &BoundExpr) -> Option<ApproximateOperan
     }
 }
 
-fn is_bound_vector_constant(expression: &BoundExpr) -> bool {
+fn is_bound_vector_constant(expression: &Expr) -> bool {
     match expression {
-        BoundExpr::Null | BoundExpr::Literal(_) | BoundExpr::SignedInteger { .. }
-        | BoundExpr::UnsignedInteger { .. } | BoundExpr::Parameter(_) => true,
-        BoundExpr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
+        Expr::Null | Expr::Literal(_) | Expr::SignedInteger { .. }
+        | Expr::UnsignedInteger { .. } | Expr::Parameter(_) => true,
+        Expr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_bound_vector_constant)
         }
         _ => false,
@@ -209,13 +209,13 @@ impl BindVector for VectorFunction {
 pub(crate) fn bind_vector_call(
     function: VectorFunction,
     metric: VectorMetric,
-    mut operands: Vec<BoundExpr>,
-) -> Option<BoundExpr> {
+    mut operands: Vec<Expr>,
+) -> Option<Expr> {
     if !operands.iter().all(is_vector_operand) {
         return None;
     }
     if let Some(metric) = metric_code(metric) {
-        operands.push(BoundExpr::SignedInteger { value: metric, length: 1, precision: 1 });
+        operands.push(Expr::SignedInteger { value: metric, length: 1, precision: 1 });
     }
     let (scalar, precision, scale, length) = if function == VectorFunction::Dimensions {
         (ScalarType::Integer(Signed(Bits64)), 20, 0, 20)
@@ -231,13 +231,13 @@ pub(crate) fn bind_vector_call(
         length_in_characters: false,
         collation: BINARY_COLLATION,
     });
-    Some(BoundExpr::VectorCall { function, operands: operands.into_boxed_slice(), ty })
+    Some(Expr::VectorCall { function, operands: operands.into_boxed_slice(), ty })
 }
 
-fn is_vector_operand(expression: &BoundExpr) -> bool {
+fn is_vector_operand(expression: &Expr) -> bool {
     match expression {
-        BoundExpr::Null | BoundExpr::Parameter(_) => true,
-        BoundExpr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
+        Expr::Null | Expr::Parameter(_) => true,
+        Expr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_numeric_array_element)
         }
         _ => expression.scalar_type().is_some_and(|ty| {
@@ -252,10 +252,10 @@ fn is_vector_operand(expression: &BoundExpr) -> bool {
     }
 }
 
-fn is_numeric_array_element(expression: &BoundExpr) -> bool {
+fn is_numeric_array_element(expression: &Expr) -> bool {
     match expression {
-        BoundExpr::Null | BoundExpr::Parameter(_) => true,
-        BoundExpr::Negate(inner) => is_numeric_array_element(inner),
+        Expr::Null | Expr::Parameter(_) => true,
+        Expr::Negate(inner) => is_numeric_array_element(inner),
         _ => expression.scalar_type().is_some_and(|ty| ty.scalar.is_numeric()),
     }
 }
@@ -277,8 +277,8 @@ pub(crate) enum AnnBindingError {
 }
 
 pub(crate) fn bind_native_ann(
-    query: &crate::BoundQuery<'_>,
-) -> Result<crate::bound::AnnOrder, AnnBindingError> {
+    query: &crate::Query<'_>,
+) -> Result<::query::AnnOrder, AnnBindingError> {
     use AnnBindingError::{InvalidArgument, Unsupported};
     let approximate = query.approximate.as_ref().ok_or(Unsupported)?;
     if !approximate.sort.as_ref().is_some_and(|sort| {
@@ -291,20 +291,20 @@ pub(crate) fn bind_native_ann(
         return Err(Unsupported);
     }
     let expression = match &order.expression {
-        BoundExpr::OutputColumn { index, .. } => &query.projection.get(index.0).ok_or(Unsupported)?.expression,
+        Expr::OutputRef { index, .. } => &query.projection.get(index.0).ok_or(Unsupported)?.expression,
         expression => expression,
     };
-    let BoundExpr::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
+    let Expr::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
         return Err(Unsupported);
     };
     let [left, right] = operands.as_ref() else { return Err(Unsupported) };
     let (column, literal) = match (left, right) {
-        (BoundExpr::Column(BoundColumnRef::Column(column)), BoundExpr::Literal(literal))
-        | (BoundExpr::Literal(literal), BoundExpr::Column(BoundColumnRef::Column(column))) => (*column, literal),
+        (Expr::Column(ColumnRef::Column(column)), Expr::Literal(literal))
+        | (Expr::Literal(literal), Expr::Column(ColumnRef::Column(column))) => (*column, literal),
         _ => return Err(Unsupported),
     };
     let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
-    if literal.form != crate::bound::LiteralForm::Text {
+    if literal.form != ::query::LiteralForm::Text {
         return Err(Unsupported);
     }
     let json::Document::Array(values) = json::parse(
@@ -328,5 +328,5 @@ pub(crate) fn bind_native_ann(
     if options.refine_k.is_some() || options.drop_ratio_search.is_some() || options.similarity.is_some() {
         return Err(Unsupported);
     }
-    Ok(crate::bound::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
+    Ok(::query::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
 }

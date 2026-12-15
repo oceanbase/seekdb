@@ -1,0 +1,11 @@
+-- Snapshot the local DDL catalogs without assuming fixed user OIDs or scan order.
+--let $namespaces = query_digest("SELECT * FROM pg_namespace")
+--let $classes = query_digest("SELECT * FROM pg_class")
+--let $types = query_digest("SELECT * FROM pg_type")
+--let $attributes = query_digest("SELECT * FROM pg_attribute")
+--let $indexes = query_digest("SELECT * FROM pg_index")
+--let $constraints = query_digest("SELECT * FROM pg_constraint")
+--let $defaults = query_digest("SELECT * FROM pg_attrdef")
+--let $rules = query_digest("SELECT * FROM pg_rewrite")
+--let $dependencies = query_digest("SELECT * FROM pg_depend")
+--let $catalog_state = $namespaces$classes$types$attributes$indexes$constraints$defaults$rules$dependencies

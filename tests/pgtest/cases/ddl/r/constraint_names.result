@@ -1,0 +1,24 @@
+conname	contype
+a_id_not_null	n
+a_pk	p
+b_id_not_null	n
+b_v_key	u
+bb	p
+c_key1	u
+d_key1	u
+vv	u
+conname
+a_id_not_null
+a_pk
+a_v_key
+a_v_key1
+b_id_not_null
+b_v_key
+bb
+c_key1
+d_key1
+series_v_key1
+vv
+conname
+r_k_not_null
+r_k_not_null1

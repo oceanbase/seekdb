@@ -1,0 +1,42 @@
+--disable_query_log
+SELECT 4::int2 AS s, CAST(5 AS int8) AS b, '42'::pg_catalog.int4 AS n, 'false'::boolean AS flag;
+SELECT 2::int2+3::int8 AS total, -7/2 AS quotient, 17::int4%4::int8 AS rem;
+SELECT abs(-42) AS a, abs(-1::int2) AS b, pg_catalog.abs(-55::bigint) AS c;
+SELECT length('数据库') AS chars, octet_length('数据库') AS bytes, lower('ABC') AS lc, upper('abc') AS uc;
+SELECT '示例值'::varchar(2) AS clipped, length('ab'::char(4)) AS chars, octet_length('ab'::char(4)) AS padded, NULL::int4 AS empty_value;
+SELECT true::int4 AS i, 42::boolean AS b, 3::boolean::text AS s;
+SELECT 4::int2 + 2.5 AS exact_sum, 1.25::numeric(4,1) AS rounded, 6::float8/4::float8 AS half, 1.0/2.0 AS ratio;
+SELECT 1::int4 + '2' AS l, '4' + 2::bigint AS r, 3::float4 > 2::float8 AS gt, 2::float4+3::float8 AS f;
+SELECT 1 = '1' AS eq, '123'::text::int2 AS small_value, 12::bytea::int4 AS binary_value;
+SELECT current_setting('missing.test', true) AS absent;
+--error 22P02
+SELECT 'abc'::int4;
+--error 22003
+SELECT 32768::int2;
+--error 22003
+SELECT abs('-32768'::int2);
+--error 22003
+SELECT 32767::int2+1::int2;
+--error 22012
+SELECT 1::int2/0::int8;
+--error 42846
+SELECT 1::int8::bool;
+--error 42883
+SELECT pg_catalog.length(1);
+--error 42883
+SELECT 1 = true;
+--error 42725
+SELECT '3' + '4';
+--error 42704
+SELECT 'x'::unknown_type;
+CREATE TABLE overloads (n int2, i int, b bigint, v varchar(8));
+INSERT INTO overloads VALUES ('3'::int4, 4, 5, 'abc'), (1, 2, 3, 'Hi');
+SELECT n+i AS total, i+b AS wide, n::int8 AS n8, v::text AS label, abs(n) AS magnitude, length(v) AS len, upper(v) AS uc FROM overloads ORDER BY i;
+BEGIN;
+UPDATE overloads SET v=b+1, n='2' WHERE i='2';
+SELECT n,v FROM overloads ORDER BY i;
+ROLLBACK;
+--kill
+--start
+SELECT n,v FROM overloads WHERE i='2';
+DROP TABLE overloads;

@@ -16,9 +16,8 @@ use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
 use crate::rows::Access;
-use native_catalog::Catalog;
 
-use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
+use catalog_types::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
@@ -26,23 +25,18 @@ use executor::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
+use sql_types::postgres::Builtin;
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
 use crate::session::QueryRows;
 
-const INFORMATION_SCHEMA: &[u8] = b"information_schema";
 const PG_CATALOG: &[u8] = b"pg_catalog";
-const PUBLIC_NAMESPACE_OID: i64 = 2200;
-const PG_CATALOG_NAMESPACE_OID: i64 = 11;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Relation {
     Settings,
     FileSettings,
-    Class,
-    Namespace,
 }
 
 impl Relation {
@@ -50,8 +44,6 @@ impl Relation {
         match self {
             Self::Settings => b"pg_settings",
             Self::FileSettings => b"pg_file_settings",
-            Self::Class => b"pg_class",
-            Self::Namespace => b"pg_namespace",
         }
     }
 
@@ -74,71 +66,40 @@ impl Relation {
                 b"applied",
                 b"error",
             ],
-            Self::Class => &[b"oid", b"relname", b"relnamespace", b"relkind"],
-            Self::Namespace => &[b"oid", b"nspname"],
         }
     }
 
-    fn field_type(self, slot: usize) -> ColumnType {
-        let width = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => IntegerWidth::Bits8,
-            b"sourceline" | b"seqno" => IntegerWidth::Bits32,
-            b"oid" | b"relnamespace" => IntegerWidth::Bits64,
-            b"setting" | b"error" if self == Self::FileSettings => return text_type(true),
-            _ => return text_type(false),
+    fn field_type(self, slot: usize) -> (Builtin, ColumnType) {
+        let (builtin, width) = match self.fields()[slot] {
+            b"pending_restart" | b"applied" => (Builtin::Bool, IntegerWidth::Bits8),
+            b"sourceline" | b"seqno" => (Builtin::Int4, IntegerWidth::Bits32),
+            b"setting" | b"error" if self == Self::FileSettings => return (Builtin::Text, text_type(true)),
+            _ => return (Builtin::Text, text_type(false)),
         };
-        ColumnType {
+        (builtin, ColumnType {
             scalar: ScalarType::Integer(IntegerType::Signed(width)),
             ..text_type(false)
-        }
+        })
     }
 
     fn layout(self) -> &'static RowLayout {
         static SETTINGS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Settings));
         static FILE_SETTINGS: LazyLock<RowLayout> =
             LazyLock::new(|| row_layout(Relation::FileSettings));
-        static CLASS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Class));
-        static NAMESPACE: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Namespace));
         match self {
             Self::Settings => &SETTINGS,
             Self::FileSettings => &FILE_SETTINGS,
-            Self::Class => &CLASS,
-            Self::Namespace => &NAMESPACE,
         }
     }
 }
 
-pub(crate) fn reserved_schema(schema: &[u8]) -> bool {
-    schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) || schema.eq_ignore_ascii_case(PG_CATALOG)
-}
-
 pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
-    if source
-        .database
-        .is_some_and(|schema| !schema.eq_ignore_ascii_case(PG_CATALOG))
-    {
+    if source.schema.is_some_and(|schema| schema != PG_CATALOG) {
         return None;
     }
-    [
-        Relation::Settings,
-        Relation::FileSettings,
-        Relation::Class,
-        Relation::Namespace,
-    ]
-    .into_iter()
-    .find(|relation| source.name.eq_ignore_ascii_case(relation.name()))
-}
-
-impl SelectColumn {
-    // The executor represents catalog booleans as signed bytes.
-    pub fn is_catalog_boolean(&self) -> bool {
-        self.database == PG_CATALOG
-            && !self.computed
-            && matches!(
-                self.original_name.as_slice(),
-                b"pending_restart" | b"applied"
-            )
-    }
+    [Relation::Settings, Relation::FileSettings]
+        .into_iter()
+        .find(|relation| source.name == relation.name())
 }
 
 fn text_type(nullable: bool) -> ColumnType {
@@ -153,10 +114,6 @@ fn text_type(nullable: bool) -> ColumnType {
     }
 }
 
-fn integer_type() -> SqlType {
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64))
-}
-
 pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
     let SqlType::Varchar(kind) = text_type(false)
         .sql_type(CollationCoercibility::Implicit)
@@ -167,24 +124,17 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
     Value::Text(value.as_ref().into(), kind.text)
 }
 
-pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
-    let ty = match value {
-        Value::Signed(_) => integer_type(),
-        Value::Unsigned(_) => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
-        Value::Decimal(value) => SqlType::Decimal(value.exact_type()),
-        _ => text_type(false)
-            .sql_type(CollationCoercibility::Implicit)
-            .unwrap(),
-    };
+pub(crate) fn column(name: &[u8], ty: Builtin) -> SelectColumn {
     SelectColumn {
+        logical_type: Some(ty.type_ref()),
         display_length: None,
         computed: true,
         primary_key: false,
         descriptor: ColumnDesc {
-            ty,
-            nullable: matches!(value, Value::Null),
+            ty: ty.value_type(),
+            nullable: false,
         },
-        database: Vec::new(),
+        schema: Vec::new(),
         table: Vec::new(),
         original_table: Vec::new(),
         name: name.to_vec(),
@@ -193,11 +143,12 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
 }
 
 pub(crate) fn select_plan(
+    access: &Access<'_>,
     query: QuerySource<'_>,
     relation: Relation,
-    parameters: bool,
+    parameters: crate::catalog::Parameters<'_>,
 ) -> error::Result<crate::CompiledQuery<Relation, ()>> {
-    crate::prepare_select(PG_CATALOG, query, parameters, || {
+    crate::prepare_select(Some(access.resolver()?), PG_CATALOG, query, parameters, || {
         Ok(View {
             relation,
             rows: Vec::new(),
@@ -252,40 +203,19 @@ pub(crate) fn file_settings(config: &Config) -> error::Result<Vec<Vec<Value>>> {
         .collect())
 }
 
-pub(crate) fn classes(access: &Access<'_>) -> error::Result<Vec<Vec<Value>>> {
-    let database = std::str::from_utf8(access.database).map_err(|_| sql_error::syntax())?;
-    Ok(Catalog::new(access.instance.engine())
-        .list_tables(&access.snapshot, database)?
-        .into_iter()
-        .map(|(name, oid)| {
-            vec![
-                Value::Signed(i64::from(oid)),
-                text(name),
-                Value::Signed(PUBLIC_NAMESPACE_OID),
-                text("r"),
-            ]
-        })
-        .collect())
-}
-
-pub(crate) fn namespaces() -> Vec<Vec<Value>> {
-    vec![
-        vec![Value::Signed(PUBLIC_NAMESPACE_OID), text("public")],
-        vec![Value::Signed(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
-    ]
-}
-
 pub(crate) fn select(
+    access: &Access<'_>,
     query: QuerySource<'_>,
     relation: Relation,
-    parameters: Option<&[Value]>,
     rows: Vec<Vec<Value>>,
+    types: crate::catalog::Parameters<'_>,
+    parameters: &[Value],
 ) -> error::Result<QueryRows> {
-    let plan = select_plan(query, relation, parameters.is_some())?;
+    let plan = select_plan(access, query, relation, types)?;
     let view = View { relation, rows };
     let mut rows = Vec::new();
     plan.execute(
-        parameters.unwrap_or_default(),
+        parameters,
         &view,
         Default::default(),
         Default::default(),
@@ -321,8 +251,9 @@ impl ReadCatalog for View {
             .iter()
             .enumerate()
             .map(|(slot, name)| {
-                let ty = self.relation.field_type(slot);
+                let (builtin, ty) = self.relation.field_type(slot);
                 Column {
+                    logical_type: Some(builtin.type_ref()),
                     id: slot as u64,
                     name: name.to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -335,11 +266,11 @@ impl ReadCatalog for View {
             .collect();
         Ok(ReadTable {
             handle: self.relation,
-            database: PG_CATALOG.to_vec(),
             name: self.relation.name().to_vec(),
             columns: Table {
-                id: 0,
-                version: 0,
+                schema: PG_CATALOG.to_vec(),
+                id: catalog_types::Oid::INVALID,
+                version: std::num::NonZeroU64::MIN,
                 has_triggers: false,
                 columns,
             },
@@ -392,7 +323,7 @@ fn row_layout(relation: Relation) -> RowLayout {
     RowLayout::new(
         (0..relation.fields().len())
             .map(|slot| {
-                let column = relation.field_type(slot);
+                let (_, column) = relation.field_type(slot);
                 ColumnDesc {
                     ty: column.sql_type(CollationCoercibility::Implicit).unwrap(),
                     nullable: column.nullable,
@@ -434,15 +365,16 @@ impl ScanReader for View {
 
 impl IndexReader for View {
     type Index = ();
+    type Probe = std::convert::Infallible;
     fn invalid_row() -> error::Error { sql_error::invalid_row() }
 
-    fn lookup<'a>(
-        &'a self,
-        _: &'a Relation,
-        _: &'a (),
-        _: &Value,
-    ) -> error::Result<ViewCursor<'a>> {
+    fn prepare_index(&self, _: &Relation, _: &()) -> error::Result<Self::Probe> {
         Err(sql_error::unsupported())
+    }
+
+    fn lookup(&self, _: &Relation, _: &Self::Probe, _: &Value)
+        -> error::Result<impl Iterator<Item = error::Result<i64>> + use<>> {
+        Err::<std::iter::Empty<_>, _>(sql_error::unsupported())
     }
 }
 

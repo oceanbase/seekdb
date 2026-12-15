@@ -1,0 +1,103 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{ClusterCatalog, DatabaseId, Error, Result};
+use engine::StorageEngine;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Session admission and database retirement share the same lifetime fence.
+/// Catalog I/O never holds the directory mutex.
+#[derive(Default)]
+pub struct Directory {
+    state: Mutex<HashMap<String, Admission>>,
+    disconnected: std::sync::Condvar,
+}
+
+enum Admission {
+    Connected(usize),
+    Dropping,
+}
+
+pub struct Connection {
+    guard: AdmissionGuard,
+    pub(super) db: DatabaseId,
+}
+
+impl Connection {
+    pub fn name(&self) -> &str {
+        &self.guard.name
+    }
+}
+
+pub struct AdmissionGuard {
+    directory: Arc<Directory>,
+    name: String,
+}
+
+impl Directory {
+    pub fn connect(self: &Arc<Self>, engine: &StorageEngine, name: &str) -> Result<Connection> {
+        {
+            let mut states = self.state.lock().unwrap();
+            let Admission::Connected(count) = states
+                .entry(name.to_owned())
+                .or_insert(Admission::Connected(0))
+            else {
+                return Err(Error::DatabaseNotFound);
+            };
+            *count += 1;
+        }
+        let guard = AdmissionGuard {
+            directory: self.clone(),
+            name: name.to_owned(),
+        };
+        let snapshot = engine.snapshot(None)?;
+        let db = ClusterCatalog::new(engine).shared(&snapshot).database(name)?.db;
+        Ok(Connection { guard, db })
+    }
+    pub fn start_drop(self: &Arc<Self>, name: &str) -> Option<AdmissionGuard> {
+        // A client close and the next connection's DROP can arrive on
+        // different workers. Give a closing session time to release its guard.
+        let (mut states, _) = self
+            .disconnected
+            .wait_timeout_while(
+                self.state.lock().unwrap(),
+                std::time::Duration::from_millis(100),
+                |states| matches!(states.get(name), Some(Admission::Connected(_))),
+            )
+            .unwrap();
+        if states.contains_key(name) {
+            return None;
+        }
+        states.insert(name.to_owned(), Admission::Dropping);
+        Some(AdmissionGuard {
+            directory: self.clone(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl Drop for AdmissionGuard {
+    fn drop(&mut self) {
+        let mut states = self.directory.state.lock().unwrap();
+        if let Some(Admission::Connected(count)) = states.get_mut(&self.name) {
+            *count -= 1;
+            if *count != 0 {
+                return;
+            }
+        }
+        states.remove(&self.name);
+        self.directory.disconnected.notify_all();
+    }
+}

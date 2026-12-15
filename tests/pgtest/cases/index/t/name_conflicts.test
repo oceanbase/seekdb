@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE ci(k INT PRIMARY KEY, v INT);
+INSERT INTO ci VALUES(1,1),(2,1);
+CREATE TABLE ci_other(k INT);
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+--error 42P07
+CREATE UNIQUE INDEX ci_other ON ci(v);
+CREATE UNIQUE INDEX IF NOT EXISTS ci_other ON ci(v);
+--error 42703
+CREATE INDEX IF NOT EXISTS ci_other ON ci(missing);
+--error 42809
+DROP TABLE IF EXISTS ci_pkey;
+--error 42809
+DROP INDEX IF EXISTS ci;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die name resolution failure changed catalog
+}
+SELECT k FROM ci WHERE v=1 ORDER BY k;
+DROP TABLE ci,ci_other;

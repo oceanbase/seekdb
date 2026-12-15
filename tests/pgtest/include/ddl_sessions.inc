@@ -1,0 +1,8 @@
+-- The default session holds locks, waiter sends a conflicting command,
+-- and observer checks the wait graph without changing either transaction.
+--let $holder_pid = `SELECT pg_backend_pid()`
+--connect waiter
+--let $waiter_pid = `SELECT pg_backend_pid()`
+--connect observer
+--let $observer_pid = `SELECT pg_backend_pid()`
+--switch default

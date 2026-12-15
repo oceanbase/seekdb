@@ -1,0 +1,24 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Definitions used to create catalog objects.
+
+pub const FIRST_USER_COLUMN_ID: i64 = 16;
+
+/// A constraint name supplied with a CREATE TABLE or ADD COLUMN declaration.
+/// The name is persisted exclusively in pg_constraint.
+pub struct NotNullName {
+    pub column: Vec<u8>,
+    pub constraint: String,
+}

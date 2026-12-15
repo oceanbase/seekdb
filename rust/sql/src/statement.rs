@@ -42,9 +42,11 @@ enum ParsedSyntax {
 pub struct ParsedStatement<'sql> {
     syntax: ParsedSyntax,
     settings: CompileSettings,
+    leading: usize,
     source: &'sql [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct QuerySource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
@@ -75,23 +77,35 @@ pub enum Statement<'sql> {
 }
 
 pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
+    parse_with_mode(sql, bounds, settings, settings.sql_mode.parser_mode())
+}
+
+pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
+    let mode = parser::SqlMode { postgres: true, ansi_quotes: true, ..settings.sql_mode.parser_mode() };
+    parse_with_mode(sql, bounds, settings, mode)
+}
+
+// Parser and binder spans are byte offsets in the trimmed statement.
+// PostgreSQL reports a one-based character position in the original SQL.
+fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<usize> {
+    let prefix = std::str::from_utf8(source.get(..offset)?).ok()?;
+    Some(leading + prefix.chars().count() + 1)
+}
+
+fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, mode: parser::SqlMode) -> Result<ParsedStatement<'_>, SyntaxError> {
+    let leading = sql.len() - sql.trim_ascii_start().len();
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
             let parsed = parser::parse(
                 source,
-                settings.sql_mode.parser_mode(),
+                mode,
                 ParseMode::Sql,
                 parser::StackBounds { low: bounds.low, high: bounds.high },
             ).map_err(|failure| {
-                // Parser offsets are bytes in the trimmed input. PostgreSQL
-                // reports a one-based character position in the original SQL.
                 let position = if failure.expanded_sql.is_empty() {
-                    let leading = sql.len() - sql.trim_ascii_start().len();
-                    source.get(..failure.diagnostic.span.start)
-                        .and_then(|prefix| std::str::from_utf8(prefix).ok())
-                        .map(|prefix| leading + prefix.chars().count() + 1)
+                    character_position(source, leading, failure.diagnostic.span.start)
                 } else {
                     None
                 };
@@ -103,7 +117,7 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
             }
         }
     };
-    Ok(ParsedStatement { syntax, source, settings })
+    Ok(ParsedStatement { syntax, source, settings, leading })
 }
 
 fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
@@ -121,6 +135,10 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub(crate) fn position(&self, offset: usize) -> Option<usize> {
+        character_position(self.source, self.leading, offset)
+    }
+
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {
         let ParsedSyntax::Sql(parsed) = &self.syntax else {
             return Ok(0);
@@ -147,7 +165,7 @@ impl ParsedStatement<'_> {
                 explain,
             });
         }
-        if let Some(command) = ddl::prepare_ddl(node)? {
+        if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
@@ -162,13 +180,13 @@ pub enum PrepareError {
 
 #[derive(Clone, Copy)]
 pub struct TableReference<'sql> {
-    pub database: Option<&'sql [u8]>,
+    pub schema: Option<&'sql [u8]>,
     pub name: &'sql [u8],
 }
 
 impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     fn from(table: &parser::query::NamedTable<'sql>) -> Self {
-        Self { database: table.database.map(Node::as_text), name: table.name.as_text() }
+        Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }
     }
 }
 
@@ -178,6 +196,7 @@ pub enum RoleActivation {
     All,
 }
 
+#[derive(Clone, Copy)]
 pub enum SavepointCommand<'sql> {
     Create(&'sql [u8]),
     Rollback(&'sql [u8]),
@@ -185,6 +204,16 @@ pub enum SavepointCommand<'sql> {
 }
 
 pub enum SessionCommand<'sql> {
+    LockRelation(parser::RelationLock<'sql>),
+    Function {
+        procedure: &'static sql_types::postgres::Procedure,
+        args: &'sql [Node],
+        label: &'sql [u8],
+    },
+    SetSearchPath { names: &'sql [Node], local: bool },
+    ShowSearchPath,
+    ResetSearchPath,
+    DeallocateAll,
     UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
@@ -225,6 +254,20 @@ pub enum SessionValue<'sql> {
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    match root.kind() {
+        NodeKind::LockRelation => return root.relation_lock().map(SessionCommand::LockRelation),
+        NodeKind::SetSearchPath | NodeKind::SetLocalSearchPath =>
+            return Some(SessionCommand::SetSearchPath {
+                names: parser::setting_assignments(root),
+                local: root.kind() == NodeKind::SetLocalSearchPath,
+            }),
+        NodeKind::ResetSearchPath => return Some(SessionCommand::ResetSearchPath),
+        NodeKind::ShowSearchPath => return Some(SessionCommand::ShowSearchPath),
+        _ => {}
+    }
+    if root.kind() == NodeKind::Deallocate && root.as_text().is_empty() {
+        return Some(SessionCommand::DeallocateAll);
+    }
     if let Some(database) = root.use_database() {
         return Some(SessionCommand::UseDatabase(database));
     }

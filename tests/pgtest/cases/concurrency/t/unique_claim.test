@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO events VALUES (1,10),(2,20),(3,NULL),(4,NULL);
+CREATE UNIQUE INDEX by_value ON events(value);
+--connect claimant
+--switch default
+--error 0,23505
+--send
+INSERT INTO events VALUES (7,30);
+--switch claimant
+--error 0,23505
+--send
+INSERT INTO events VALUES (8,30);
+--switch default
+--reap
+--let $first = $sqlstate
+--switch claimant
+--reap
+--let $second = $sqlstate
+if ($first == $second) {
+  --die exactly one insert must succeed, got $first and $second
+}
+--let $winner = 7
+if ($first == 23505) {
+  --let $winner = 8
+}
+--kill
+--start
+--eval SELECT id=$winner AS winner FROM events WHERE value=30
+--error 23505
+INSERT INTO events VALUES (9,30);
+SELECT count(*) AS surviving_rows FROM events;
+DROP TABLE events;

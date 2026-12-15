@@ -12,91 +12,184 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+mod alter;
+mod create;
+pub use create::CreateTable;
+use parser::{DatabaseDefinitionSyntax, Node, NodeKind, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
-use catalog_metadata::column_history::ColumnDefinition;
 
-use crate::{TableReference};
+use crate::TableReference;
+use ::ddl::DropBehavior;
+
+fn drop_behavior(node: &Node) -> DropBehavior {
+    if node.drop_cascade() {
+        DropBehavior::Cascade
+    } else {
+        DropBehavior::Restrict
+    }
+}
+
+pub enum DropKind {
+    View,
+    Table,
+    Index,
+}
 
 pub enum DdlStatement<'sql> {
+    TruncateTable(TableReference<'sql>),
     CreateTable(CreateTable<'sql>),
-    RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
-    AlterColumn { table: TableReference<'sql>, change: ColumnChange<'sql> },
-    DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
+    CreateView {
+        target: TableReference<'sql>,
+        columns: &'sql [Node],
+        query: crate::QuerySource<'sql>,
+    },
+    RenameTable {
+        from: TableReference<'sql>,
+        to: TableReference<'sql>,
+    },
+    AlterColumn {
+        table: TableReference<'sql>,
+        change: ColumnChange<'sql>,
+    },
+    DropRelations {
+        kind: DropKind,
+        behavior: DropBehavior,
+        relations: Vec<TableReference<'sql>>,
+        if_exists: bool,
+    },
     CreateIndex(CreateIndex<'sql>),
-    DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
-    CreateDatabase { name: &'sql [u8], if_not_exists: bool },
-    DropDatabase { name: &'sql [u8], if_exists: bool },
+    AddUnique {
+        index: CreateIndex<'sql>,
+        generated: bool,
+    },
+    DropConstraint {
+        behavior: DropBehavior,
+        table: TableReference<'sql>,
+        name: &'sql [u8],
+    },
+    DropIndex {
+        table: TableReference<'sql>,
+        name: &'sql [u8],
+    },
+    CreateSchema {
+        name: &'sql str,
+        if_absent: bool,
+    },
+    RenameSchema {
+        name: &'sql str,
+        dest: &'sql str,
+    },
+    DropSchema {
+        names: Vec<&'sql str>,
+        behavior: DropBehavior,
+        if_exists: bool,
+    },
+    CreateDatabase {
+        name: &'sql str,
+        if_not_exists: bool,
+    },
+    DropDatabase {
+        name: &'sql str,
+        if_exists: bool,
+    },
 }
 
 pub enum ColumnChange<'sql> {
-    Add(ColumnDefinition),
-    Drop(&'sql [u8]),
+    Add(&'sql [u8], &'sql Node),
+    Drop(&'sql [u8], DropBehavior),
+    Rename(&'sql [u8], &'sql [u8]),
+    Type(&'sql [u8], &'sql Node),
+    NotNull(&'sql [u8], bool),
+    Primary {
+        column: &'sql [u8],
+        name: Option<&'sql str>,
+        drop: Option<(&'sql [u8], DropBehavior)>,
+    },
+    Default(&'sql [u8], Option<&'sql Node>),
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
-pub(crate) fn prepare_ddl(node: &Node) -> error::Result<Option<DdlStatement<'_>>> {
+pub(crate) fn prepare_ddl<'a>(
+    node: &'a Node,
+    source: &'a [u8],
+    settings: crate::CompileSettings,
+) -> error::Result<Option<DdlStatement<'a>>> {
     let ddl = match node.kind() {
-        NodeKind::CreateTable => {
-            let ddl = binding::ddl::create_table(node).map_err(|error| match error {
-                binding::ddl::CreateTableError::Unsupported => sql_error::unsupported(),
-                binding::ddl::CreateTableError::InvalidEngine => sql_error::syntax(),
-            })?;
-            let syntax = ddl.syntax;
-            DdlStatement::CreateTable(CreateTable {
+        NodeKind::CreateView => {
+            let view = node.view_definition().ok_or_else(sql_error::unsupported)?;
+            if view.alter
+                || view.replace
+                || !view.definer.is_empty()
+                || !matches!(view.check, parser::ViewCheck::None)
+            {
+                return Err(sql_error::unsupported());
+            }
+            let name = TableNameSyntax::from_relation(view.relation);
+            DdlStatement::CreateView {
                 target: TableReference {
-                    database: syntax.name.database.map(Node::as_text),
-                    name: syntax.name.table.as_text(),
+                    schema: name.schema.map(Node::as_text),
+                    name: name.table.as_text(),
                 },
-                if_not_exists: syntax.if_not_exists,
-                elements: syntax.elements,
+                columns: view.columns,
+                query: crate::QuerySource {
+                    node: view.query,
+                    source,
+                    settings,
+                },
+            }
+        }
+        NodeKind::CreateTable => DdlStatement::CreateTable(create::prepare(node)?),
+        NodeKind::AlterTable => alter::prepare(node)?,
+        NodeKind::TruncateTable => {
+            let Some(TableMutationSyntax::Truncate(name)) = node.table_mutation() else {
+                return Err(sql_error::unsupported());
+            };
+            DdlStatement::TruncateTable(TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
             })
         }
-        NodeKind::AlterTable => {
-            let alter = node.alter_table().ok_or_else(sql_error::unsupported)?;
-            let [action] = alter.actions else {
-                return Err(sql_error::unsupported());
-            };
-            if !alter.hints.is_empty() {
-                return Err(sql_error::unsupported());
-            }
-            let database = alter.name.database.map(Node::as_text);
-            let table = TableReference { database, name: alter.name.table.as_text() };
-            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
-                if to.database.is_some() {
-                    return Err(sql_error::unsupported());
-                }
-                DdlStatement::RenameTable {
-                    from: table,
-                    to: TableReference { database, name: to.table.as_text() },
-                }
-            } else if let Some(AlterColumnDeclarationSyntax::Add {
-                definitions: [definition], json_storage: None,
-            }) = action.alter_column_declarations() {
-                let column = binding::ddl::bind_added_column(definition)
-                    .map_err(|_| sql_error::unsupported())?;
-                DdlStatement::AlterColumn { table, change: ColumnChange::Add(column) }
-            } else if let Some(AlterColumnMutationSyntax::Drop { column, cascade: false }) = action.alter_column_mutation() {
-                let [name] = parser::name_parts(column) else {
+        NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex => {
+            let (kind, relations, if_exists) = if node.kind() == NodeKind::DropNamedIndex {
+                let (names, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
+                (DropKind::Index, names, optional)
+            } else {
+                let Some(TableMutationSyntax::Drop {
+                    relations,
+                    view,
+                    temporary: false,
+                    if_exists,
+                }) = node.table_mutation()
+                else {
                     return Err(sql_error::unsupported());
                 };
-                DdlStatement::AlterColumn { table, change: ColumnChange::Drop(name.as_text()) }
-            } else {
-                return Err(sql_error::unsupported());
-            }
-        }
-        NodeKind::DropTable => {
-            let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
-                node.table_mutation()
-            else {
-                return Err(sql_error::unsupported());
+                (
+                    if view {
+                        DropKind::View
+                    } else {
+                        DropKind::Table
+                    },
+                    relations,
+                    if_exists,
+                )
             };
-            let relations = relations.iter().map(|relation| {
-                let name = TableNameSyntax::from_relation(relation);
-                TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() }
-            }).collect();
-            DdlStatement::DropTables { relations, if_exists }
+            let relations = relations
+                .iter()
+                .map(|relation| {
+                    let name = TableNameSyntax::from_relation(relation);
+                    TableReference {
+                        schema: name.schema.map(Node::as_text),
+                        name: name.table.as_text(),
+                    }
+                })
+                .collect();
+            DdlStatement::DropRelations {
+                kind,
+                behavior: drop_behavior(node),
+                relations,
+                if_exists,
+            }
         }
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or_else(sql_error::unsupported)?,
@@ -105,89 +198,118 @@ pub(crate) fn prepare_ddl(node: &Node) -> error::Result<Option<DdlStatement<'_>>
             let syntax = node.drop_index().ok_or_else(sql_error::unsupported)?;
             DdlStatement::DropIndex {
                 table: TableReference {
-                    database: syntax.table.database.map(Node::as_text),
+                    schema: syntax.table.schema.map(Node::as_text),
                     name: syntax.table.table.as_text(),
                 },
                 name: syntax.index.as_text(),
             }
         }
+        NodeKind::CreateSchema | NodeKind::RenameSchema => {
+            let (name, dest, optional) = node.schema_change().ok_or_else(sql_error::unsupported)?;
+            let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
+            match node.kind() {
+                NodeKind::CreateSchema => DdlStatement::CreateSchema {
+                    name,
+                    if_absent: optional,
+                },
+                _ => DdlStatement::RenameSchema {
+                    name,
+                    dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)
+                        .map_err(|_| sql_error::syntax())?,
+                },
+            }
+        }
+        NodeKind::DropSchema => {
+            let (targets, if_exists) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
+            let names = targets
+                .iter()
+                .map(|n| std::str::from_utf8(n.as_text()).map_err(|_| sql_error::syntax()))
+                .collect::<Result<_, _>>()?;
+            DdlStatement::DropSchema {
+                names,
+                if_exists,
+                behavior: drop_behavior(node),
+            }
+        }
         NodeKind::CreateDatabase => {
-            let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) =
-                node.database_definition()
+            let Some(DatabaseDefinitionSyntax::Create {
+                name,
+                if_not_exists,
+                options,
+            }) = node.database_definition()
             else {
                 return Err(sql_error::unsupported());
             };
             if !options.is_empty() {
                 return Err(sql_error::unsupported());
             }
-            DdlStatement::CreateDatabase { name, if_not_exists }
+            DdlStatement::CreateDatabase {
+                name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
+                if_not_exists,
+            }
         }
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
-            DdlStatement::DropDatabase { name: syntax.name, if_exists: syntax.if_exists }
+            DdlStatement::DropDatabase {
+                name: std::str::from_utf8(syntax.name).map_err(|_| sql_error::syntax())?,
+                if_exists: syntax.if_exists,
+            }
         }
         _ => return Ok(None),
     };
     Ok(Some(ddl))
 }
 
-pub struct CreateTable<'sql> {
-    pub target: TableReference<'sql>,
-    pub if_not_exists: bool,
-    elements: &'sql [Node],
+#[derive(Debug, thiserror::Error)]
+#[error("type \"{name}\" does not exist")]
+pub(crate) struct MissingType {
+    name: String,
+    pub offset: usize,
 }
 
-pub struct CreateTableElements {
-    pub columns: Vec<ColumnDefinition>,
-    pub indexes: Vec<InlineIndex>,
-}
-
-pub struct InlineIndex {
-    pub name: Vec<u8>,
-}
-
-impl CreateTable<'_> {
-    /// Bind column and inline index declarations after the caller authorizes the target.
-    pub fn bind_elements_for_storage(&self, allow_lobs: bool) -> error::Result<CreateTableElements> {
-        let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
-            .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
-            binding::ddl::ColumnError::Unsupported => sql_error::unsupported(),
-            binding::ddl::ColumnError::UnknownColumn => sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_COLUMN, "column does not exist").into(),
+pub(crate) fn resolve_column_type(
+    resolver: catalog::Resolver<'_, '_>,
+    target: &Node,
+) -> error::Result<()> {
+    let Some((schema, name)) = parser::expression::declared_type_name(target) else {
+        return Ok(());
+    };
+    let oid = resolver
+        .type_oid(schema, name)?
+        .ok_or_else(|| MissingType {
+            name: name.to_owned(),
+            offset: target.span().start,
         })?;
-        let indexes = bind_inline_indexes(&indexes, &columns)?;
-        Ok(CreateTableElements { columns, indexes })
+    if sql_types::postgres::Builtin::from_oid(oid).is_none() {
+        return Err(sql_error::unsupported());
+    }
+    Ok(())
+}
+
+pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
+    use binding::ddl::ColumnError;
+    use catalog_types::integer_defaults::DecodeError;
+    match error {
+        ColumnError::Unsupported => sql_error::unsupported(),
+        ColumnError::UnknownColumn => crate::diagnostic::unknown_column(),
+        ColumnError::DuplicateColumn => crate::diagnostic::duplicate_column(),
+        ColumnError::MultiplePrimaryKeys => crate::diagnostic::invalid_definition(),
+        ColumnError::ConflictingAttributes => sql_error::syntax(),
+        ColumnError::InvalidBoolean => scalar::Error::InvalidText.into(),
+        ColumnError::TypeMismatch => sql_error::Diagnostic::error(
+            sql_error::SqlState::DATATYPE_MISMATCH,
+            "default expression has incompatible type",
+        )
+        .into(),
+        ColumnError::IntegerDefault(DecodeError::Invalid) => {
+            scalar::Error::InvalidIntegerText.into()
+        }
+        ColumnError::IntegerDefault(DecodeError::OutOfRange) => {
+            scalar::Error::IntegerDomainOutOfRange.into()
+        }
     }
 }
 
-fn bind_inline_indexes(elements: &[&Node], columns: &[ColumnDefinition]) -> error::Result<Vec<InlineIndex>> {
-    use catalog_metadata::name_matches;
-
-    let mut indexes = Vec::<InlineIndex>::new();
-    for element in elements {
-        let Some(TableIndexSource::Explicit(index)) = element.table_index_source() else {
-            return Err(sql_error::unsupported());
-        };
-        let name = index.name.filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
-            .ok_or_else(sql_error::unsupported)?;
-        let mut keys = index.columns();
-        let key = keys.next().ok_or_else(sql_error::unsupported)?;
-        if index.kind != IndexKind::Normal || index.method != IndexMethod::Default
-            || index.partition.is_some() || !index.options.is_empty() || keys.len() != 0
-            || key.prefix.is_some() || key.explicit_direction
-        {
-            return Err(sql_error::unsupported());
-        }
-        if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DUPLICATE_TABLE, "index already exists").into());
-        }
-        let column = key.plain_name.ok_or_else(sql_error::unsupported)?;
-        let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
-            .ok_or_else(|| sql_error::undefined_column(column))?;
-        if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
-            return Err(sql_error::unsupported());
-        }
-        indexes.push(InlineIndex { name: name.to_vec() });
-    }
-    Ok(indexes)
+fn unique_name(table: &[u8], column: &[u8], explicit: Option<&[u8]>) -> Vec<u8> {
+    explicit.map_or_else(|| [table, b"_", column, b"_key"].concat(), <[u8]>::to_vec)
 }

@@ -28,6 +28,15 @@ INSERT INTO checked_rows VALUES (3,'c',9), (4,NULL,10);
 UPDATE checked_rows SET label=NULL WHERE id=2;
 --error 22001
 INSERT INTO checked_rows VALUES (3,'abcd',9);
+BEGIN;
+INSERT INTO checked_rows VALUES (3,2,9);
+UPDATE checked_rows SET label=id WHERE id=2;
+SELECT id,label FROM checked_rows ORDER BY id;
+ROLLBACK;
+--error 42804
+INSERT INTO checked_rows VALUES (3,'c',true);
+--error 42804
+UPDATE checked_rows SET n=label WHERE id=2;
 --error 22001
 UPDATE checked_rows SET label='abcd' WHERE id=2;
 --error 23505

@@ -1,0 +1,21 @@
+attname	typname
+k	int2
+n	int8
+v	varchar
+note	text
+k
+1
+proname
+int4eq
+k	n
+1	10
+2	25
+setting
+inside
+nested
+inside/local
+operator_oid	function_oid	proname	proargtypes	prorettype
+96	65	int4eq	23 23	16
+k	n
+2	20
+3	30

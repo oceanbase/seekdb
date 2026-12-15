@@ -31,8 +31,8 @@ pub enum PrimaryKeySelection {
 
 /// Search a ready HNSW L2 index on the statement snapshot.
 pub struct AnnSearch {
-    pub index_id: u64,
-    pub index_version: i64,
+    pub index_id: catalog_types::Oid,
+    pub index_version: std::num::NonZeroU64,
     pub output_column: u64,
     pub index_name: Vec<u8>,
     pub vector: Box<[f32]>,
@@ -41,8 +41,8 @@ pub struct AnnSearch {
 }
 
 pub struct FulltextSearch {
-    pub index_id: u64,
-    pub index_version: i64,
+    pub index_id: catalog_types::Oid,
+    pub index_version: std::num::NonZeroU64,
     pub index_name: Vec<u8>,
     pub output_column: u64,
     pub search: Box<[u8]>,
@@ -59,7 +59,7 @@ pub enum ScanAccess<I> {
 /// ranges for the full signed primary-key space when parallel scan is enabled.
 pub enum PrimaryScan {
     Serial(PrimaryKeySelection),
-    Partitioned(Box<[RangeInclusive<i64>]>),
+    ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +101,12 @@ pub struct PhysicalPlan<T, I> {
     pub output: RowLayout,
 }
 
+/// The inner WHERE filters rows before the quantified comparison runs.
+pub enum SubqueryTest {
+    Exists { negated: bool },
+    Quantified { comparison: Arc<PhysicalExpr>, any: bool },
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
@@ -113,6 +119,13 @@ pub enum PhysicalNode<T, I> {
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
     RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
     Limit { input: Box<Self>, count: u64 },
+    SubqueryFilter {
+        outer: Box<Self>,
+        inner: T,
+        predicates: Vec<Arc<PhysicalExpr>>,
+        test: SubqueryTest,
+    },
+    NestedLoop { outer: Box<Self>, inner: T, probe: Option<InputSlot> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
@@ -123,7 +136,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
             Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
             | Self::RowNumber { input, .. } => Some(input),
-            Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
+            Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) | Self::NestedLoop { .. } | Self::SubqueryFilter { .. } => None,
         }
     }
 }

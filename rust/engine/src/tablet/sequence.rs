@@ -47,13 +47,27 @@ impl TabletStore {
         engine: &Arc<Engine>,
         tablet: TabletId,
         count: NonZeroU64,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<Range<u64>, Error> {
+        self.reserve_bounded_sequence(engine, tablet, count, u64::MAX, deadline.into())?
+            .ok_or(Error::InvalidExport)
+    }
+
+    pub(crate) fn reserve_bounded_sequence(
+        &self,
+        engine: &Arc<Engine>,
+        tablet: TabletId,
+        count: NonZeroU64,
+        exclusive_end:u64,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Range<u64>>, Error> {
         let _reservation = self.lock_sequence(tablet)?;
         let start = self.sequence_upper_bound(tablet)?;
-        let end = start.checked_add(count.get()).ok_or(Error::InvalidExport)?;
+        let Some(end) = start.checked_add(count.get()).filter(|end|*end<=exclusive_end) else {
+            return Ok(None);
+        };
         self.commit_sequence_upper_bound(engine, tablet, end, deadline)?;
-        Ok(start..end)
+        Ok(Some(start..end))
     }
 
     pub fn advance_sequence(
@@ -65,7 +79,7 @@ impl TabletStore {
     ) -> Result<(), Error> {
         let _reservation = self.lock_sequence(tablet)?;
         if upper_bound.get() > self.sequence_upper_bound(tablet)? {
-            self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), deadline)?;
+            self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), Some(deadline))?;
         }
         Ok(())
     }
@@ -76,7 +90,7 @@ impl TabletStore {
     }
 
     fn commit_sequence_upper_bound(
-        &self, engine: &Arc<Engine>, tablet: TabletId, end: u64, deadline: Instant,
+        &self, engine: &Arc<Engine>, tablet: TabletId, end: u64, deadline: Option<Instant>,
     ) -> Result<(), Error> {
         let mut payload = [0; 16];
         payload[..8].copy_from_slice(&tablet.0.to_be_bytes());

@@ -71,8 +71,8 @@ pub(crate) fn collation() -> error::Error {
     Diagnostic::error(SqlState::COLLATION_MISMATCH, "collation mismatch").into()
 }
 
-pub(crate) fn no_database() -> error::Error {
-    Diagnostic::error(SqlState::INVALID_CATALOG_NAME, "no database selected").into()
+pub(crate) fn no_schema() -> error::Error {
+    Diagnostic::error(SqlState::INVALID_SCHEMA_NAME, "no schema selected").into()
 }
 
 pub(crate) fn values_width() -> error::Error {

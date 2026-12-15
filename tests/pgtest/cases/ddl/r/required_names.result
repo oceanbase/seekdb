@@ -1,0 +1,18 @@
+conname
+req_id
+req_n
+req_v
+attname	atthasdef
+id	f
+v	f
+tag	f
+n	t
+missing	f
+conname
+req_id
+req_n
+id	renamed	tag	n	missing
+1	3	NULL	7	NULL
+2	NULL	NULL	7	NULL
+k	v
+2	NULL

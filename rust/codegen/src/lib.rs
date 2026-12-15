@@ -21,14 +21,14 @@ mod query;
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 
-use binding::bound::BoundWrite;
+use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            access::primary_access(filter, columns.first().map(|column| column.id))
+            access::primary_access(filter, columns.iter().find(|column| column.primary).map(|column| column.id))
         }
     };
     lower::generate_write(write, columns, selection)

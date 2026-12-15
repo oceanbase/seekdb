@@ -1,7 +1,8 @@
 --disable_query_log
 CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO locked_rows VALUES (1,10),(2,20);
---connect waiter
+--source include/ddl_sessions.inc
+--switch waiter
 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 --switch default
 BEGIN;
@@ -11,18 +12,18 @@ BEGIN;
 UPDATE locked_rows SET value=25 WHERE id=2;
 --send
 UPDATE locked_rows SET value=value+1 WHERE id=1;
---switch default
+--source include/wait_for_ddl_lock.inc
 COMMIT;
 --switch waiter
+--enable_command_tag ONCE
 --reap
---connect observer
+--switch observer
 SELECT value FROM locked_rows ORDER BY id;
 --switch waiter
 SELECT value FROM locked_rows ORDER BY id;
 COMMIT;
 --switch observer
 SELECT value FROM locked_rows ORDER BY id;
---disconnect observer
 
 -- An asynchronous failure is checked when its connection is reaped.
 --switch default
@@ -33,10 +34,52 @@ INSERT INTO locked_rows VALUES (3,30);
 --error 23505
 --send
 INSERT INTO locked_rows VALUES (4,40),(5,30);
---switch default
+--source include/wait_for_ddl_lock.inc
 COMMIT;
 --switch waiter
 --reap
 SELECT id FROM locked_rows ORDER BY id;
 
+-- Wait for the first edge before forming the deadlock. The surviving
+-- UPDATE must affect one row, and the victim must release its earlier lock.
+--switch waiter
+BEGIN;
+UPDATE locked_rows SET value=17 WHERE id=1;
+--switch default
+BEGIN;
+UPDATE locked_rows SET value=27 WHERE id=2;
+--switch waiter
+--send
+UPDATE locked_rows SET value=28 WHERE id=2;
+--source include/wait_for_ddl_lock.inc
+--error 40P01
+UPDATE locked_rows SET value=18 WHERE id=1;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+--switch default
+ROLLBACK;
+--switch waiter
+COMMIT;
+--switch observer
+SELECT value FROM locked_rows ORDER BY id;
+
+-- Disconnect a blocked writer. Its earlier update must release row 2.
+--switch default
+BEGIN;
+UPDATE locked_rows SET value=18 WHERE id=1;
+--switch waiter
+BEGIN;
+UPDATE locked_rows SET value=40 WHERE id=2;
+--send
+UPDATE locked_rows SET value=19 WHERE id=1;
+--source include/wait_for_ddl_lock.inc
+--dirty_close waiter
+--switch observer
+SET ob_trx_lock_timeout=2000000;
+UPDATE locked_rows SET value=value+1 WHERE id=2;
+SELECT value FROM locked_rows WHERE id=2;
+--switch default
+ROLLBACK;
+--disconnect observer
 DROP TABLE locked_rows;

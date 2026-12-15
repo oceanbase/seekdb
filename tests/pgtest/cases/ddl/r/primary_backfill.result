@@ -1,0 +1,20 @@
+relname
+keys_test
+relname
+keys_v
+k
+2
+k	v
+1	10
+2	20
+2	40
+2	50
+k	v
+2	50
+k
+3
+k	v
+1	10
+3	60
+k	v
+3	60

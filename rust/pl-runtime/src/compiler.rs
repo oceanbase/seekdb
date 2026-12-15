@@ -3849,6 +3849,7 @@ impl<'a> Binder<'a> {
                     let lower_bound = self.bind_input(lower, lower_type)?;
                     let upper_bound = self.bind_input(upper, upper_type)?;
                     return Ok(Expr::Between {
+                        operators: [Comparison::Ge, Comparison::Le],
                         input: self.coerce_numeric_comparison(input, value_type, domain)?,
                         lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain)?,
                         upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain)?,
@@ -3862,6 +3863,7 @@ impl<'a> Binder<'a> {
                 }
                 let ty = self.compound_comparison_type(operands.iter())?;
                 Expr::Between {
+                    operators: [Comparison::Ge, Comparison::Le],
                     input: self.bind_comparison_input(value, ty)?,
                     lower: self.bind_comparison_input(lower, ty)?,
                     upper: self.bind_comparison_input(upper, ty)?,
@@ -3908,7 +3910,8 @@ impl<'a> Binder<'a> {
                     members,
                     collation: Self::comparison_collation(ty)?,
                     fixed_scales,
-                    negated: *negated,
+                    operator: if *negated { Comparison::Ne } else { Comparison::Eq },
+                    all: *negated,
                 }
             }
         })

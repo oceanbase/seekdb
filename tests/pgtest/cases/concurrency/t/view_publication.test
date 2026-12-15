@@ -1,0 +1,56 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE TABLE src(id INT PRIMARY KEY, x INT);
+BEGIN;
+CREATE VIEW published AS SELECT x FROM src;
+--switch waiter
+SELECT relname FROM pg_class WHERE relname='published';
+SELECT rulename FROM pg_rewrite;
+--error 2BP01
+--send
+DROP TABLE src;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT relname FROM pg_class WHERE relname='published';
+SELECT rulename FROM pg_rewrite;
+--switch default
+BEGIN;
+DROP VIEW published;
+--switch waiter
+SELECT rulename FROM pg_rewrite;
+--switch default
+COMMIT;
+--switch waiter
+SELECT rulename FROM pg_rewrite;
+--switch default
+BEGIN;
+ALTER TABLE src RENAME COLUMN x TO y;
+--switch waiter
+--error 42703
+--send
+CREATE VIEW stale AS SELECT x FROM src;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+CREATE VIEW pending AS SELECT y FROM src;
+--switch waiter
+--send
+DROP TABLE src CASCADE;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--disconnect waiter
+--disconnect observer
+--switch default
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die stale dependency after concurrent view publication
+}

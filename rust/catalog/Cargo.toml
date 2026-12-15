@@ -1,0 +1,22 @@
+[package]
+name = "catalog"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+thiserror = { workspace = true }
+error = { workspace = true }
+row-store = { workspace = true }
+engine = { workspace = true }
+catalog-types = { workspace = true }
+query = { workspace = true }
+storage-row = { workspace = true }
+sql-types = { workspace = true }
+
+[dev-dependencies]
+kv = { workspace = true }
+tempfile = "3"
+
+[features]
+catalog-test = []

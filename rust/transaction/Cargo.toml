@@ -12,5 +12,8 @@ storage-row = { workspace = true }
 checksum = { workspace = true }
 wal = { workspace = true }
 
+[features]
+catalog-test = []
+
 [dev-dependencies]
 tempfile = "3"

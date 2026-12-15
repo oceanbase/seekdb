@@ -18,7 +18,7 @@ mod catalog;
 mod ddl;
 mod diagnostic;
 mod point_read;
-mod row_store;
+
 mod rows;
 mod select;
 mod session;
@@ -28,7 +28,42 @@ mod system_view;
 mod temporal;
 mod write;
 
-pub use row_store::RowStore;
+#[derive(Clone)]
+pub struct RowStore {
+    engine: std::sync::Arc<engine::StorageEngine>,
+    cache: std::sync::Arc<::catalog::Cache>,
+    directory: std::sync::Arc<::catalog::Directory>,
+    connection: Option<std::sync::Arc<::catalog::Connection>>,
+    environment: session::environment::SessionEnvironment,
+}
+impl RowStore {
+    pub fn open(
+        directory: engine::StorageDirectory,
+        metadata: engine::kv::Store,
+    ) -> Result<Self, engine::Error> {
+        Ok(Self {
+            cache: Default::default(),
+            engine: std::sync::Arc::new(row_store::open(directory, metadata)?),
+            directory: Default::default(),
+            connection: None,
+            environment: Default::default(),
+        })
+    }
+
+    fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
+        if let Some(connection) = &self.connection {
+            return Ok(connection.catalog(self.engine()).with_cache(&self.cache));
+        }
+        #[cfg(test)]
+        return Ok(::catalog::ClusterCatalog::new(self.engine()).database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
+        #[cfg(not(test))]
+        Err(::catalog::Error::DatabaseNotFound.into())
+    }
+
+    pub fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
+        &self.engine
+    }
+}
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
 pub use session::{PreparedMetadata, Reply, Session};
@@ -36,11 +71,13 @@ pub use session::{PreparedMetadata, Reply, Session};
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
-use row_store::{Error as RowStoreError, PinnedTable, RowCursor, Table};
+use row_store::{Error as RowStoreError, RowCursor};
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
+#[cfg(test)]
+use statement::parse_statement;
 use statement::{
-    parse_statement, ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
+    ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
     SessionValue, StackBounds, Statement, TableReference, TransactionCommand,
     VariableAssignment, VariableProjection, VariableValue, WriteSource,
 };

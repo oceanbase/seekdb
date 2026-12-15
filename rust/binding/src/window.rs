@@ -17,7 +17,7 @@ use crate::scalar::ExpressionScope;
 use crate::aggregate::BindAggregate;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
-use parser::{expression::WindowSpec, query::SortDirection};
+use parser::{expression::WindowSpec as ParsedWindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
@@ -27,11 +27,11 @@ use crate::window_frame::{
     FrameInput,
 };
 use crate::{
-    BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext,
-    BoundColumnRef,
+    BindingCatalog, SortKey, ColumnScope, Expr, Namespace, BindingContext,
+    ColumnRef,
 };
 
-pub use crate::bound::WindowFunction;
+pub use query::WindowFunction;
 
 pub(crate) trait BindWindow: Sized {
     fn accepts_arguments(self, count: usize) -> bool;
@@ -62,9 +62,9 @@ impl BindWindow for WindowFunction {
     }
 }
 
-pub use crate::bound::Window;
+pub use query::Window;
 
-pub use crate::bound::BoundWindowSpec;
+pub use query::WindowSpec;
 
 fn frame_error(error: FrameError) -> error::Error {
     crate::diagnostic::window(match error {
@@ -77,7 +77,7 @@ fn frame_error(error: FrameError) -> error::Error {
 pub(crate) trait WindowResultType: Sized {
     fn result_type(
         self,
-        arguments: &[BoundExpr],
+        arguments: &[Expr],
         context: BindingContext<'_>,
     ) -> Option<ColumnType>;
 }
@@ -85,7 +85,7 @@ pub(crate) trait WindowResultType: Sized {
 impl WindowResultType for WindowFunction {
     fn result_type(
         self,
-        arguments: &[BoundExpr],
+        arguments: &[Expr],
         context: BindingContext<'_>,
     ) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self {
@@ -128,7 +128,7 @@ pub(crate) struct WindowInput<'sql> {
 }
 
 struct ResolvedWindowSpec {
-    keys: BoundWindowSpec,
+    keys: WindowSpec,
     frame: BoundFrame,
 }
 
@@ -220,7 +220,7 @@ impl<'sql> WindowInput<'sql> {
         context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog,
-    ) -> error::Result<Option<BoundExpr>> {
+    ) -> error::Result<Option<Expr>> {
         if scope.query.is_none() || scope.set_output {
             return Ok(None);
         }
@@ -272,7 +272,7 @@ impl<'sql> WindowInput<'sql> {
         let mut unresolved_name = None;
         for argument in &self.arguments {
             match argument.bind(&inputs, context, location, catalog) {
-                Ok(Some(BoundExpr::Row(_))) => return Ok(None),
+                Ok(Some(Expr::Row(_))) => return Ok(None),
                 Ok(Some(argument)) => arguments.push(argument),
                 Ok(None) => return Ok(None),
                 Err(error) if is_name_error(&error) => {
@@ -303,7 +303,7 @@ impl<'sql> WindowInput<'sql> {
             self.function,
             WindowFunction::FirstValue | WindowFunction::LastValue
         ) {
-            arguments.push(BoundExpr::SignedInteger {
+            arguments.push(Expr::SignedInteger {
                 value: 1,
                 length: 1,
                 precision: 1,
@@ -319,7 +319,7 @@ impl<'sql> WindowInput<'sql> {
         } else {
             self.function.result_type(&arguments, context)
         };
-        Ok(Some(BoundExpr::Window(Box::new(Window {
+        Ok(Some(Expr::Window(Box::new(Window {
             function: self.function,
             arguments,
             distinct,
@@ -335,7 +335,7 @@ impl<'sql> WindowInput<'sql> {
 }
 
 fn offset_value_type(
-    arguments: &[BoundExpr],
+    arguments: &[Expr],
     connection_collation: u16,
 ) -> Option<Option<ColumnType>> {
     let [value, _, default] = arguments else {
@@ -347,7 +347,7 @@ fn offset_value_type(
         ty.nullable = true;
         return Some(Some(ty));
     }
-    let input = |value: &BoundExpr| {
+    let input = |value: &Expr| {
         if crate::set::is_null_output(value) {
             Some(None)
         } else {
@@ -384,7 +384,7 @@ fn is_name_error(error: &error::Error) -> bool {
 
 impl<'sql> WindowSpecInput<'sql> {
     fn read(
-        spec: WindowSpec<'sql>,
+        spec: ParsedWindowSpec<'sql>,
         context: BindingContext<'_>,
         depth: usize,
         allow_placeholder: bool,
@@ -432,7 +432,7 @@ impl<'sql> WindowSpecInput<'sql> {
         location: ColumnScope,
         catalog: &impl BindingCatalog,
     ) -> error::Result<Option<ResolvedWindowSpec>> {
-        let mut result = BoundWindowSpec::default();
+        let mut result = WindowSpec::default();
         let mut inherited_frame = None;
         if let Some(reference) = self.reference {
             let inherited = scope
@@ -463,7 +463,7 @@ impl<'sql> WindowSpecInput<'sql> {
         if self.order.iter().any(|(key, _)| {
             matches!(
                 key,
-                OperandInput::Constant(BoundExpr::SignedInteger { .. })
+                OperandInput::Constant(Expr::SignedInteger { .. })
             )
         }) {
             return Err(crate::diagnostic::window("positional ORDER BY is not allowed in a window definition"));
@@ -485,7 +485,7 @@ impl<'sql> WindowSpecInput<'sql> {
             ignores_frame,
         );
 
-        let bind = |input: &OperandInput<'sql>| -> error::Result<Option<BoundExpr>> {
+        let bind = |input: &OperandInput<'sql>| -> error::Result<Option<Expr>> {
             let expression = input
                 .bind(scope, context, location, catalog)
                 .map_err(|error| {
@@ -520,7 +520,7 @@ impl<'sql> WindowSpecInput<'sql> {
             let Some(expression) = bind(key)? else {
                 return Ok(None);
             };
-            result.order.push(BoundOrder {
+            result.order.push(SortKey {
                 expression,
                 descending: *descending,
                 nulls_first: !descending,
@@ -589,41 +589,41 @@ impl<'sql> WindowSpecInput<'sql> {
 
 pub(crate) struct NamedWindow<'sql> {
     name: &'sql [u8],
-    specification: BoundWindowSpec,
+    specification: WindowSpec,
     frame: Option<BoundFrame>,
 }
 
-pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColumnRef> {
-    fn collect(expression: &BoundExpr, columns: &mut Vec<BoundColumnRef>) {
+pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ColumnRef> {
+    fn collect(expression: &Expr, columns: &mut Vec<ColumnRef>) {
         match expression {
-            BoundExpr::Column(value) => columns.push(*value),
-            BoundExpr::Arithmetic(arithmetic) => {
+            Expr::Column(value) => columns.push(*value),
+            Expr::Arithmetic(arithmetic) => {
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
             }
-            BoundExpr::Bitwise { operands, .. } | BoundExpr::Round { operands, .. } | BoundExpr::IfNull { operands, .. } | BoundExpr::Coalesce { operands, .. } | BoundExpr::NullIf { operands, .. }
-            | BoundExpr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
-            | BoundExpr::ArrayCall { operands, .. }
-            | BoundExpr::MapCall { operands, .. }
-            | BoundExpr::ArrayLambda { operands, .. }
-            | BoundExpr::VectorCall { operands, .. } => {
+            Expr::Bitwise { operands, .. } | Expr::Round { operands, .. } | Expr::IfNull { operands, .. } | Expr::Coalesce { operands, .. } | Expr::NullIf { operands, .. }
+            | Expr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
+            | Expr::ArrayCall { operands, .. }
+            | Expr::MapCall { operands, .. }
+            | Expr::ArrayLambda { operands, .. }
+            | Expr::VectorCall { operands, .. } => {
                 for operand in operands {
                     collect(operand, columns);
                 }
             }
-            BoundExpr::Case(case) => {
+            Expr::Case(case) => {
                 for value in case.expressions() {
                     collect(value, columns);
                 }
             }
-            BoundExpr::Negate(value) | BoundExpr::Cast { value, .. } | BoundExpr::Collate { value, .. } => collect(value, columns),
-            BoundExpr::Predicate(predicate) => {
+            Expr::Negate(value) | Expr::Cast { value, .. } | Expr::Collate { value, .. } => collect(value, columns),
+            Expr::Predicate(predicate) => {
                 predicate.any_operand(|operand| {
                     collect(operand, columns);
                     false
                 });
             }
-            BoundExpr::Row(items) => {
+            Expr::Row(items) => {
                 for item in items {
                     collect(item, columns);
                 }
@@ -687,7 +687,7 @@ pub(crate) fn bind_named_windows<'sql>(
     Ok(Some(windows))
 }
 
-fn named_window(node: &Node) -> (&[u8], WindowSpec<'_>) {
+fn named_window(node: &Node) -> (&[u8], ParsedWindowSpec<'_>) {
     node.named_window()
         .expect("WINDOW definitions contain named windows")
 }

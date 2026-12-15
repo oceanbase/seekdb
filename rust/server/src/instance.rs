@@ -91,7 +91,9 @@ impl Instance {
         }
         let owner = File::open(data_directory)?;
         owner.try_lock().map_err(io::Error::from)?;
-        let row = StorageDirectory::open(&StoreId::DEFAULT_ROW.path(data_directory), create)?;
+        let row_path = StoreId::DEFAULT_ROW.path(data_directory);
+        let row = StorageDirectory::open(&row_path, create)?;
+        catalog::ClusterCatalog::check_format(&row_path, row.can_create_metadata())?;
         let kv_path = StoreId::KV.path(data_directory);
         // Never bootstrap a replacement metadata store for a live row WAL.
         let kv = if row.can_create_metadata() {

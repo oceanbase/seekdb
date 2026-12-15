@@ -1,0 +1,30 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE logs(v bigint, message varchar(20));
+INSERT INTO logs VALUES (1, 'a'), (1, 'b'), (2, 'c');
+CREATE INDEX by_v ON logs(v);
+SELECT * FROM logs WHERE v=1 ORDER BY message;
+COMMIT;
+UPDATE logs SET v=3 WHERE v=1;
+DELETE FROM logs WHERE v=2;
+SELECT * FROM logs ORDER BY message;
+SELECT a.attnum,a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname='logs' ORDER BY a.attnum;
+--error 42703
+SELECT __rowid FROM logs;
+--error 42703
+SELECT _revision FROM pg_catalog.pg_class;
+--error 0A000
+DELETE FROM pg_class;
+--kill
+--start
+INSERT INTO logs VALUES(4,'d');
+SELECT * FROM logs ORDER BY message;
+DROP TABLE logs;
+CREATE TABLE counters(n SMALLINT);
+INSERT INTO counters VALUES (' 12 '), ('-7');
+--error 22P02
+INSERT INTO counters VALUES ('4 444');
+--error 22003
+INSERT INTO counters VALUES ('100000');
+SELECT n FROM counters ORDER BY n;
+DROP TABLE counters;

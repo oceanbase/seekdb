@@ -1,0 +1,14 @@
+--disable_query_log
+--enable_metadata
+SELECT abs(-1.5) AS magnitude, 'abc' AS literal;
+SELECT pg_typeof(1::int2) AS kind, 1::float4 AS f, 1::numeric(4,2) AS n;
+SELECT oid AS k, relname, relkind, relhasindex, relnatts FROM pg_class WHERE relname='pg_class';
+SELECT op.oprcode, p.proargtypes FROM pg_operator op JOIN pg_proc p ON op.oprcode=p.oid WHERE op.oid=96;
+
+CREATE TABLE type_probe(i SMALLINT, j INT, k BIGINT, v VARCHAR(8), c CHAR(4), t TEXT);
+INSERT INTO type_probe VALUES (1,2,3,'value','test','text');
+SELECT * FROM type_probe;
+SELECT 1 AS constant, true AS flag, j+1 AS next_j, j<k AS comparison, v AS renamed FROM type_probe;
+--disable_metadata
+SELECT a.attname, a.atttypid, a.atttypmod, t.typlen FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid JOIN pg_type t ON a.atttypid=t.oid WHERE r.relname='type_probe' ORDER BY a.attnum;
+DROP TABLE type_probe;

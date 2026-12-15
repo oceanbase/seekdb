@@ -1,0 +1,28 @@
+relname	attname	atttypid	atttypmod
+filtered	n	23	-1
+labels	name	1043	15
+literals	?column?	23	-1
+literals	abs	23	-1
+metadata	relname	19	-1
+pair	left_v	23	-1
+pair	right_v	23	-1
+totals	count	20	-1
+refobjsubid	rulename
+0	_RETURN
+1	_RETURN
+2	_RETURN
+2	_RETURN
+3	_RETURN
+relname
+filtered
+labels
+literals
+metadata
+pair
+totals
+relname
+labels
+metadata
+totals
+relname
+metadata

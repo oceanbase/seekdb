@@ -1,0 +1,21 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+BEGIN;
+CREATE SCHEMA dep_ref;
+CREATE TABLE dep_ref.dep_items(k INT PRIMARY KEY, v INT NOT NULL DEFAULT 7 UNIQUE, w INT);
+CREATE INDEX extra_v ON dep_ref.dep_items(v);
+CREATE UNIQUE INDEX extra_w ON dep_ref.dep_items(w);
+SELECT classid,refclassid,refobjsubid,deptype FROM pg_depend WHERE refclassid=2615 AND refobjid IN (SELECT oid FROM pg_namespace WHERE nspname='dep_ref');
+SELECT classid,refclassid,refobjsubid,deptype FROM pg_depend WHERE refclassid=1259 AND refobjid IN (SELECT oid FROM pg_class WHERE relname='dep_items') ORDER BY classid,refobjsubid,deptype;
+SELECT classid,refclassid,refobjsubid,deptype FROM pg_depend WHERE refclassid=2606 AND refobjid IN (SELECT oid FROM pg_constraint WHERE conname IN ('dep_items_pkey','dep_items_v_key')) ORDER BY classid;
+ALTER TABLE dep_ref.dep_items DROP COLUMN v RESTRICT;
+SELECT classid,refclassid,refobjsubid,deptype FROM pg_depend WHERE refclassid=1259 AND refobjid IN (SELECT oid FROM pg_class WHERE relname='dep_items') ORDER BY classid,refobjsubid,deptype;
+ALTER TABLE dep_ref.dep_items ADD COLUMN v INT DEFAULT 15;
+CREATE INDEX extra_v ON dep_ref.dep_items(v);
+SELECT classid,refclassid,refobjsubid,deptype FROM pg_depend WHERE refclassid=1259 AND refobjid IN (SELECT oid FROM pg_class WHERE relname='dep_items') ORDER BY classid,refobjsubid,deptype;
+ROLLBACK;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die dependency rollback changed the catalog
+}

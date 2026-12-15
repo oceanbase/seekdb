@@ -18,7 +18,7 @@
 
 use crate::cast::CastTarget;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NumericFunction {
     Abs,
     Sign,
@@ -42,7 +42,7 @@ pub enum NumericFunction {
     Pi,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StringLengthKind {
     Bytes,
     Characters,
@@ -62,7 +62,7 @@ pub enum StringIntegerFunction {
     Coercibility,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StringEditFunction {
     Replace,
     Insert,

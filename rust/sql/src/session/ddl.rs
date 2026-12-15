@@ -12,359 +12,238 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use error::transaction::Failure as TxFailure;
-use std::num::NonZeroU64;
-
-use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
+use super::Session;
+use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
-use catalog_metadata::native_table::VersionedColumns;
-use crate::Table;
-use engine::{Isolation, TabletId, Transaction};
-
-use crate::rows::{table_name, Access};
-
-use super::{Session};
-
-mod column_changes;
-mod index_backfill;
+use ::ddl::Ddl;
+use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
+use catalog_types::native_table::VersionedColumns;
+
+mod column_changes;
+mod create;
+#[cfg(test)]
 mod tests;
+mod view;
+
+/// `IF [NOT] EXISTS` suppresses only the expected object error, never
+/// storage, permission or constraint failures from the same operation.
+fn conditional<T>(
+    result: error::Result<T>,
+    enabled: bool,
+    expected: impl FnOnce(&catalog::Error) -> bool,
+) -> error::Result<()> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if enabled && error.downcast_ref().is_some_and(expected) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
 
 impl Session {
-    pub(super) fn ddl(&mut self, command: DdlStatement<'_>) -> error::Result<()> {
-        match command {
-            DdlStatement::CreateDatabase {
+    pub(super) fn ddl<'s>(
+        &mut self,
+        command: DdlStatement<'s>,
+        parsed: &'s crate::ParsedStatement<'_>,
+    ) -> error::Result<&'static str> {
+        let database_command = matches!(
+            command,
+            DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
+        );
+        if database_command && self.active.is_some() {
+            return Err(error::Error::from(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                "transaction is in progress",
+            )));
+        }
+        let directory = self.instance.directory.clone();
+        let _dropping = if let DdlStatement::DropDatabase { name, .. } = &command {
+            Some(directory.start_drop(name).ok_or_else(|| {
+                error::Error::from(sql_error::Diagnostic::error(
+                    sql_error::SqlState::OBJECT_IN_USE,
+                    "database is being accessed by other users",
+                ))
+            })?)
+        } else {
+            None
+        };
+        let implicit = self.active.is_none() && (self.autocommit() || database_command);
+        if self.active.is_none() {
+            self.active = Some(self.begin_transaction(false)?);
+        }
+        let mut result = self.stage_ddl(command);
+        // A concurrent rename or rewrite can win while binding waits.
+        // Ddl::execute unwinds that attempt to its statement savepoint.
+        // Rebind from the original syntax, never the displaced descriptor.
+        for _ in 0..8 {
+            if result.as_ref().err().and_then(engine::transaction_failure)
+                != Some(TxFailure::StaleSchema)
+            {
+                break;
+            }
+            result = match parsed.classify() {
+                Ok(crate::Statement::Ddl(retry)) => self.stage_ddl(retry),
+                Ok(_) => Err(sql_error::invalid_row()),
+                Err(error) => Err(error),
+            };
+        }
+        if implicit {
+            self.transaction(if result.is_ok() {
+                TransactionCommand::Commit
+            } else {
+                TransactionCommand::Rollback
+            })?;
+        }
+        result.map_err(|error| match error.downcast::<crate::ddl::MissingType>() {
+            Ok(missing) => {
+                let mut diagnostic = sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_OBJECT,
+                    missing.to_string(),
+                );
+                diagnostic.position = parsed.position(missing.offset);
+                diagnostic.into()
+            }
+            Err(error) => error,
+        })
+    }
+
+    fn stage_ddl(&self, command: DdlStatement<'_>) -> error::Result<&'static str> {
+        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        if tx.is_read_only() {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        let ddl = Ddl::in_transaction(self.instance.catalog()?, tx);
+        use DdlStatement::*;
+        let tag = match command {
+            CreateDatabase {
                 name,
                 if_not_exists,
             } => {
-                let database = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
-                self.begin_ddl()?;
-                match Ddl::new(self.instance.engine()).create_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::DatabaseExists))
-                            && if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+                conditional(ddl.create_database(name), if_not_exists, |e| {
+                    matches!(e, catalog::Error::DatabaseExists)
+                })?;
+                "CREATE DATABASE"
             }
-            DdlStatement::DropDatabase { name, if_exists } => {
-                let database = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
-                if database == native_catalog::DEFAULT_DATABASE {
+            DropDatabase { name, if_exists } => {
+                if name == catalog::DEFAULT_DATABASE {
                     return Err(sql_error::unsupported());
                 }
-                self.begin_ddl()?;
-                match Ddl::new(self.instance.engine()).drop_database(database) {
-                    Ok(()) => Ok(()),
-                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::DatabaseNotFound))
-                            && if_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+                conditional(ddl.drop_database(name), if_exists, |e| {
+                    matches!(e, catalog::Error::DatabaseNotFound)
+                })?;
+                "DROP DATABASE"
             }
-            DdlStatement::CreateTable(table) => {
-                let columns = table.bind_elements_for_storage(true)?;
-                if !columns.indexes.is_empty() {
-                    return Err(sql_error::unsupported());
-                }
-                Table::validate_layout(&columns.columns)?;
-                let schema = VersionedColumns::initial(columns.columns);
-                self.begin_ddl()?;
-                let name = table_name(self.database.as_bytes(), table.target)?;
-                match Ddl::new(self.instance.engine()).create_table(name, &schema) {
-                    Ok(_) => Ok(()),
-                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::TableExists))
-                            && table.if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+            CreateSchema { name, if_absent } => {
+                ddl.create_schema(name, if_absent)?;
+                "CREATE SCHEMA"
             }
-            DdlStatement::RenameTable { from, to } => {
-                self.begin_ddl()?;
-                let from = table_name(self.database.as_bytes(), from)?;
-                let to = table_name(self.database.as_bytes(), to)?;
-                Ddl::new(self.instance.engine()).rename_table(from, to)
+            RenameSchema { name, dest } => {
+                ddl.rename_schema(name, dest)?;
+                "ALTER SCHEMA"
             }
-            DdlStatement::AlterColumn { table, change } => self.alter_column(table, change),
-            DdlStatement::CreateIndex(index) => {
-                self.begin_ddl()?;
-                let snapshot = self
-                    .instance.engine()
-                    .snapshot(None)?;
-                let access = Access {
-                    instance: &self.instance,
-                    snapshot,
-                    database: self.database.as_bytes(),
-                    dependencies: None,
-                };
-                let reference = crate::TableReference {
-                    database: index.database,
-                    name: index.table,
-                };
-                let table = access.table(reference)?;
-                let name = table_name(access.database, reference)?;
-                let column = table.index_column(&index.column)?;
-                match Ddl::new(self.instance.engine()).create_index(
-                    name,
-                    table.catalog_identity(),
-                    index.name,
-                    column,
-                    index.unique,
-                    |primary, row| table.backfill_key(column, index.unique, primary, row)
-                        .map_err(|_| error::Error::from(native_catalog::Error::InvalidCatalog)),
-                ) {
-                    Ok(()) => Ok(()),
-                    Err(error) if index.unique && matches!(
-                        engine::transaction_failure(&error), Some(TxFailure::DuplicateKey { .. })
-                    ) =>
-                    {
-                        Err(crate::diagnostic::duplicate_index(&table, index.name))
-                    }
-                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::IndexExists))
-                            && index.if_not_exists =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            DdlStatement::DropIndex { table, name } => {
-                self.begin_ddl()?;
-                let table = table_name(self.database.as_bytes(), table)?;
-                Ddl::new(self.instance.engine()).drop_index(table, name)
-            }
-            DdlStatement::DropTables {
-                relations,
+            DropSchema {
+                names,
+                behavior,
                 if_exists,
             } => {
-                let [table] = relations.as_slice() else {
-                    return Err(sql_error::unsupported());
+                ddl.drop_schemas(names, behavior, if_exists)?;
+                "DROP SCHEMA"
+            }
+            CreateView {
+                target,
+                columns,
+                query,
+            } => {
+                self.create_view(ddl, target, columns, query)?;
+                "CREATE VIEW"
+            }
+            CreateTable(table) => {
+                self.create_table(ddl, tx, table)?;
+                "CREATE TABLE"
+            }
+            TruncateTable(table) => {
+                ddl.truncate_table(self.existing_name(table)?)?;
+                "TRUNCATE TABLE"
+            }
+            RenameTable { from, to } => {
+                let from = self.existing_name(from)?;
+                let to = catalog::TableName {
+                    schema: from.schema,
+                    ..table_name(to)?
                 };
-                self.begin_ddl()?;
-                let name = table_name(self.database.as_bytes(), *table)?;
-                match Ddl::new(self.instance.engine()).drop_table(name) {
-                    Ok(_) => Ok(()),
-                    Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::TableNotFound)) && if_exists =>
-                    {
-                        Ok(())
+                ddl.rename_table(from, to)?;
+                "ALTER TABLE"
+            }
+            AlterColumn { table, change } => {
+                self.alter_column(ddl, table, change)?;
+                "ALTER TABLE"
+            }
+            DropConstraint {
+                table,
+                name,
+                behavior,
+            } => {
+                ddl.drop_constraint(self.existing_name(table)?, name, behavior)?;
+                "ALTER TABLE"
+            }
+            AddUnique { index, generated } => {
+                self.create_index(ddl, index, ::ddl::IndexKind::UniqueConstraint { generated })?;
+                "ALTER TABLE"
+            }
+            CreateIndex(index) => {
+                let kind = if index.unique {
+                    ::ddl::IndexKind::Unique
+                } else {
+                    ::ddl::IndexKind::Ordinary
+                };
+                self.create_index(ddl, index, kind)?;
+                "CREATE INDEX"
+            }
+            DropIndex { table, name } => {
+                ddl.drop_index(self.existing_name(table)?, name)?;
+                "DROP INDEX"
+            }
+            DropRelations {
+                relations,
+                kind,
+                if_exists,
+                behavior,
+            } => {
+                use crate::ddl::DropKind;
+                let mut names = Vec::with_capacity(relations.len());
+                for relation in relations {
+                    match self.existing_name(relation) {
+                        Err(e)
+                            if matches!(e.downcast_ref(), Some(catalog::Error::TableNotFound)) =>
+                        {
+                            if if_exists {
+                                continue;
+                            }
+                            if matches!(kind, DropKind::Index) {
+                                return Err(catalog::Error::IndexNotFound.into());
+                            }
+                            return Err(e);
+                        }
+                        name => names.push(name?),
                     }
-                    Err(error) => Err(error),
+                }
+                match kind {
+                    DropKind::View => {
+                        ddl.drop_views(names, if_exists, behavior)?;
+                        "DROP VIEW"
+                    }
+                    DropKind::Table => {
+                        ddl.drop_tables(names, if_exists, behavior)?;
+                        "DROP TABLE"
+                    }
+                    DropKind::Index => {
+                        ddl.drop_indexes(names, if_exists, behavior)?;
+                        "DROP INDEX"
+                    }
                 }
             }
-        }
-    }
-
-    fn begin_ddl(&mut self) -> error::Result<()> {
-        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
-        self.transaction(TransactionCommand::Commit)?;
-        // Catalog DDL commits separately and uses the session access mode.
-        self.next.read_only = None;
-        if active_read_only || self.read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
-        Ok(())
-    }
-}
-
-pub(super) struct Ddl<'a> {
-    storage: &'a engine::StorageEngine,
-}
-
-impl<'a> Ddl<'a> {
-    pub(super) fn new(storage: &'a engine::StorageEngine) -> Self {
-        Self { storage }
-    }
-
-    fn execute<T>(
-        &self,
-        stage: impl FnOnce(CatalogEdit<'_>, &Transaction) -> error::Result<T>,
-    ) -> error::Result<T> {
-        let _lifecycle = self
-            .storage
-            .lock_tablet_lifecycle()?;
-        let engine = self.storage;
-        let snapshot = engine.snapshot(None)?;
-        let tx = engine
-            .begin(Isolation::ReadCommitted, false)?;
-        match stage(Catalog::new(self.storage).edit(&tx, &snapshot), &tx) {
-            Ok(result) => {
-                self.storage.commit(&tx)?;
-                Ok(result)
-            }
-            Err(error) => {
-                engine.abort(&tx)?;
-                Err(error)
-            }
-        }
-    }
-
-    fn stage_layout(
-        &self,
-        tx: &Transaction,
-        tablet: TabletId,
-        schema: &VersionedColumns,
-    ) -> error::Result<()> {
-        let layout = Table::physical_layout(schema)?;
-        self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(error::Error::from)
-    }
-
-    fn retire(&self, tx: &Transaction, tablets: &[TabletId]) -> error::Result<()> {
-        self.storage.stage_retire_tablets(tx, tablets)?;
-        for &tablet in tablets {
-            self.storage.stage_layout(tx, tablet, None)?;
-        }
-        Ok(())
-    }
-
-    fn create_database(&self, name: &str) -> error::Result<()> {
-        self.execute(|catalog, _| {
-            catalog
-                .stage_create_database(name)
-                .map_err(error::Error::from)
-        })
-    }
-
-    fn drop_database(&self, name: &str) -> error::Result<()> {
-        self.execute(|catalog, tx| {
-            let drop = catalog
-                .prepare_drop_database(name)?;
-            self.retire(tx, drop.tablets())?;
-            catalog
-                .stage_drop_database(drop)
-                .map_err(error::Error::from)
-        })
-    }
-
-    pub(super) fn create_table<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        schema: &VersionedColumns,
-    ) -> error::Result<TabletId> {
-        self.execute(|catalog, tx| {
-            let name = name.into();
-            catalog
-                .require_vacant_table(name)?;
-            let tablet = self
-                .storage
-                .stage_create_tablet(tx)?
-                .id();
-            self.stage_layout(tx, tablet, schema)?;
-            catalog
-                .stage_create_table(name, schema, tablet)?;
-            Ok(tablet)
-        })
-    }
-
-    pub(super) fn drop_table<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-    ) -> error::Result<TabletId> {
-        self.execute(|catalog, tx| {
-            let edit = catalog.table(name.into())?;
-            let table = edit.table();
-            let base = table.tablet;
-            let tablets = table.tablets().collect::<Vec<_>>();
-            self.retire(tx, &tablets)?;
-            catalog
-                .stage_drop_table(edit)?;
-            Ok(base)
-        })
-    }
-
-    fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {
-        self.execute(|catalog, _| {
-            catalog
-                .stage_rename_table(from, to)
-                .map_err(error::Error::from)
-        })
-    }
-
-    #[allow(
-        dead_code,
-        reason = "native truncate has no PostgreSQL statement dispatch"
-    )]
-    fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<TabletId> {
-        self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into())?;
-            let table = edit.table();
-            let old = table.tablets().collect::<Vec<_>>();
-            self.retire(tx, &old)?;
-            let new = self
-                .storage
-                .stage_create_tablets(tx, table.indexes.len())?;
-            self.stage_layout(tx, new[0], &table.columns()?)?;
-            edit.replace_tablets(&new)?;
-            catalog.stage_table(edit)?;
-            Ok(new[0])
-        })
-    }
-
-    fn revise_table<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        expected: &native_catalog::Table,
-        schema: &VersionedColumns,
-        dropped_column: Option<u64>,
-    ) -> error::Result<()> {
-        self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into())?;
-            edit.require_identity((expected.id, expected.revision))?;
-            let retired = edit
-                .revise(schema, dropped_column)?;
-            let table = edit.table();
-            self.storage
-                .stage_tablet_write_revision(tx, table.tablet, table.revision)?;
-            self.stage_layout(tx, table.tablet, schema)?;
-            self.retire(tx, &retired)?;
-            catalog.stage_table(edit).map_err(error::Error::from)
-        })
-    }
-
-    fn create_index<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        expected: (RelationId, NonZeroU64),
-        index_name: &[u8],
-        column: u64,
-        unique: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
-    ) -> error::Result<()> {
-        self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into())?;
-            edit.require_identity(expected)?;
-            let target = self.storage.stage_create_tablet(tx)?;
-            let index = Index {
-                tablet: target.id(),
-                column,
-                name: index_name.to_vec(),
-                unique,
-            };
-            edit.add_index(index)?;
-            let table = edit.table();
-            self.backfill_index(&target, table.tablet, table.revision, unique, &mut project)?;
-            catalog.stage_table(edit).map_err(error::Error::from)
-        })
-    }
-
-    fn drop_index<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        index: &[u8],
-    ) -> error::Result<()> {
-        self.execute(|catalog, tx| {
-            let mut edit = catalog.table(name.into())?;
-            let retired = edit.drop_index(index)?;
-            let table = edit.table();
-            self.storage
-                .stage_tablet_write_revision(tx, table.tablet, table.revision)?;
-            self.retire(tx, &[retired])?;
-            catalog.stage_table(edit).map_err(error::Error::from)
-        })
+        };
+        Ok(tag)
     }
 }

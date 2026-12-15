@@ -1,0 +1,19 @@
+relname
+owned
+k	v	w
+1	5	7
+2	NULL	NULL
+k
+2
+ROLLBACK
+k	v	w
+1	5	7
+k	v
+2	9
+k	w
+1	7
+relname
+by_v
+by_w
+w
+7

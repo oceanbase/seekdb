@@ -17,11 +17,11 @@ use std::{cell::RefCell, collections::HashSet};
 
 use parser::{
     JoinKind, Node, SetOperator,
-    query::{CommonTable, Query, WithClause},
+    query::{CommonTable, Query as ParsedQuery, WithClause},
 };
 
 use crate::{
-    BindingCatalog, BoundQuery, BoundSet, Column, BoundExpr, OutputColumn,
+    BindingCatalog, Query, SetOperation, Column, Expr, TargetEntry,
     OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
     output::{bind_target, variable_projection_type},
@@ -32,7 +32,7 @@ use crate::{
     types::{ColumnType, ScalarType},
 };
 
-pub use crate::bound::{BoundCommonTable, CommonTableRef};
+pub use query::{CommonTableExpr, CommonTableRef};
 
 pub(crate) struct CteScope<'scope, 'sql> {
     entries: CteEntries<'scope, 'sql>,
@@ -40,7 +40,7 @@ pub(crate) struct CteScope<'scope, 'sql> {
 }
 
 enum CteEntries<'scope, 'sql> {
-    Definitions(&'scope [BoundCommonTable<'sql>]),
+    Definitions(&'scope [CommonTableExpr<'sql>]),
     WorkingTable(&'sql [u8], &'scope [Column]),
 }
 
@@ -51,7 +51,7 @@ pub(crate) enum CteReference {
 
 impl<'scope, 'sql> CteScope<'scope, 'sql> {
     pub(crate) fn definitions(
-        definitions: &'scope [BoundCommonTable<'sql>],
+        definitions: &'scope [CommonTableExpr<'sql>],
         parent: Option<&'scope Self>,
     ) -> Self {
         Self {
@@ -75,7 +75,7 @@ impl CteScope<'_, '_> {
                     if let Some((index, definition)) = definitions
                         .iter()
                         .enumerate()
-                        .find(|(_, definition)| table_name_matches(name, definition.name, context))
+                        .find(|(_, definition)| table_name_matches(name, &definition.name, context))
                     {
                         return Some((
                             CteReference::Definition(CommonTableRef { levels, index }),
@@ -102,9 +102,9 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<Vec<BoundCommonTable<'sql>>>> {
+) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
     let tables = clause.definitions();
-    let mut definitions: Vec<BoundCommonTable<'sql>> = Vec::with_capacity(tables.len());
+    let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
         let name = table.name.as_text();
         if !crate::supported_identifier(name) {
@@ -112,7 +112,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         }
         if definitions
             .iter()
-            .any(|definition| table_name_matches(name, definition.name, context))
+            .any(|definition| table_name_matches(name, &definition.name, context))
         {
             return Err(crate::diagnostic::duplicate_table(name));
         }
@@ -180,23 +180,23 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
         };
-        definitions.push(BoundCommonTable {
-            name,
+        definitions.push(CommonTableExpr {
+            name: name.into(),
             query,
-            column_aliases,
+            column_aliases: column_aliases.into_iter().map(Into::into).collect(),
             columns,
         });
     }
     Ok(Some(definitions))
 }
 
-fn has_variable_projection_casts(query: &BoundQuery<'_>) -> bool {
+fn has_variable_projection_casts(query: &Query<'_>) -> bool {
     matches!(query.output_target, Some(OutputTarget::Variables(_)))
         && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
 }
 
 fn table_columns(
-    query: &BoundQuery<'_>,
+    query: &Query<'_>,
     aliases: &[&[u8]],
     context: BindingContext<'_>,
 ) -> error::Result<Option<Vec<Column>>> {
@@ -238,18 +238,18 @@ fn table_columns(
     Ok(Some(columns))
 }
 
-fn self_references(query: Query<'_>, name: &[u8], context: BindingContext<'_>) -> usize {
+fn self_references(query: ParsedQuery<'_>, name: &[u8], context: BindingContext<'_>) -> usize {
     query
         .relations()
         .filter(|relation| {
-            relation.database.is_none()
+            relation.schema.is_none()
                 && table_name_matches(relation.name.as_text(), name, context)
         })
         .count()
 }
 
 fn working_table_sources(
-    query: Query<'_>,
+    query: ParsedQuery<'_>,
     name: &[u8],
     context: BindingContext<'_>,
 ) -> (usize, bool) {
@@ -271,7 +271,7 @@ fn working_table_sources(
                 matches!(join.kind, JoinKind::Left | JoinKind::Full),
             ));
         } else if source.table_relation().is_some_and(|table| {
-            table.database.is_none() && table_name_matches(table.name.as_text(), name, context)
+            table.schema.is_none() && table_name_matches(table.name.as_text(), name, context)
         }) {
             count += 1;
             illegal_join |= null_side;
@@ -287,7 +287,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
     output: Option<OutputTarget<'sql>>,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     let syntax = table.query.as_query().expect("CTE query");
     if !syntax.has_only_binding_clauses(output.is_some()) || syntax.contains_with_clause() {
         return Ok(None);
@@ -424,8 +424,9 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .into_iter()
         .zip(&anchor.projection)
         .enumerate()
-        .map(|(index, (column, output))| OutputColumn {
-            expression: BoundExpr::OutputColumn {
+        .map(|(index, (column, output))| TargetEntry {
+            logical_type: output.logical_type,
+            expression: Expr::OutputRef {
                 index: crate::OutputOrdinal(index),
                 ty: Some(column.ty),
             },
@@ -438,7 +439,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         })
         .collect();
     finish_set(
-        BoundSet {
+        SetOperation {
             operator: set.operator,
             input: SetInput::Recursive(Box::new([anchor, step])),
         },

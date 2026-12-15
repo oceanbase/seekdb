@@ -7,5 +7,5 @@ publish = false
 [dependencies]
 sql-error = { workspace = true }
 error = { workspace = true }
-binding = { workspace = true }
+query = { workspace = true }
 sql-types = { workspace = true }

@@ -1,0 +1,60 @@
+--disable_query_log
+CREATE TABLE locked_ddl(id INT PRIMARY KEY, v INT);
+INSERT INTO locked_ddl VALUES (1,42);
+--connect other
+SET ob_trx_lock_timeout=150000;
+--switch default
+BEGIN;
+SELECT * FROM locked_ddl;
+SAVEPOINT upgrade;
+ALTER TABLE locked_ddl ADD COLUMN transient_col INT;
+--switch other
+--error 55P03
+SELECT * FROM locked_ddl;
+--enable_command_tag ONCE
+CREATE TABLE independent_ddl(k INT);
+--switch default
+ROLLBACK TO upgrade;
+--switch other
+SELECT * FROM locked_ddl;
+--error 55P03
+DROP TABLE locked_ddl;
+SELECT * FROM locked_ddl;
+--switch default
+COMMIT;
+
+-- SHARE on the indexed table permits readers but conflicts with writers.
+BEGIN;
+CREATE INDEX locked_v ON locked_ddl(v);
+--switch other
+SELECT * FROM locked_ddl;
+--error 55P03
+INSERT INTO locked_ddl VALUES(2,8);
+--error 55P03
+UPDATE locked_ddl SET v=0 WHERE id=1;
+--error 55P03
+DELETE FROM locked_ddl WHERE id=1;
+--switch default
+COMMIT;
+--switch other
+INSERT INTO locked_ddl VALUES(2,8);
+UPDATE locked_ddl SET v=0 WHERE id=1;
+SELECT id FROM locked_ddl WHERE v=0;
+DELETE FROM locked_ddl WHERE id=1;
+SELECT * FROM locked_ddl;
+--switch default
+DROP TABLE locked_ddl, independent_ddl;
+
+-- The same lock timeout applies to a conflicting catalog key.
+BEGIN;
+CREATE TABLE reserved(id BIGINT);
+--switch other
+--error 55P03
+CREATE TABLE reserved(id BIGINT);
+--switch default
+ROLLBACK;
+--switch other
+CREATE TABLE reserved(id BIGINT);
+DROP TABLE reserved;
+--disconnect other
+--switch default

@@ -4,51 +4,85 @@ CREATE DATABASE app_next;
 --error 42P04
 CREATE DATABASE app;
 CREATE DATABASE IF NOT EXISTS app;
-CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT);
-CREATE TABLE app.archive(id BIGINT PRIMARY KEY);
-CREATE TABLE app_next.events(id BIGINT PRIMARY KEY, value BIGINT);
-CREATE UNIQUE INDEX event_value ON app.events(value);
-INSERT INTO app_next.events VALUES (1, 20);
+--error 0A000
 USE app;
+--error 3F000
+CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT);
+--connect (writer,,,,app)
+--switch default
+--error 55006
+DROP DATABASE app;
+--switch writer
+CREATE TABLE public.events(id BIGINT PRIMARY KEY, value BIGINT);
+--let $identity = query_digest("SELECT oid,relfilenode FROM pg_class WHERE relname='events'")
+CREATE TABLE archive(id BIGINT PRIMARY KEY);
+CREATE UNIQUE INDEX event_value ON events(value);
 INSERT INTO events VALUES (1, 10);
 INSERT INTO archive VALUES (7);
---connect reader
-USE app;
+--connect (neighbor,,,,app_next)
+--switch default
+--error 55006
+DROP DATABASE app_next;
+--switch neighbor
+CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
+if ($identity != query_digest("SELECT oid,relfilenode FROM pg_class WHERE relname='events'")) {
+  --die expected equal local OIDs and filenodes in fresh databases
+}
+INSERT INTO events VALUES (1, 20);
+--connect (reader,,,,app)
 SELECT value FROM events WHERE id=1;
-USE app_next;
+--switch neighbor
 SELECT value FROM events WHERE id=1;
-USE app;
+--switch reader
+BEGIN;
+SELECT value FROM events WHERE id=1;
+--switch neighbor
+SET ob_trx_lock_timeout=1000000;
+TRUNCATE TABLE events;
+INSERT INTO events VALUES(1,20);
+--switch reader
+SELECT value FROM events WHERE id=1;
+ROLLBACK;
+--error 42P01
+SELECT value FROM app_next.events;
 START TRANSACTION;
 UPDATE events SET value=11 WHERE id=1;
 --switch default
---error 55P03
+--error 55006
 DROP DATABASE app;
 --switch reader
 ROLLBACK;
 START TRANSACTION;
 SELECT id FROM events WHERE value=10;
 --switch default
+--error 55006
 DROP DATABASE app;
---error 3D000
-USE app;
 --switch reader
 SELECT id FROM archive WHERE id=7;
 SELECT id FROM events WHERE value=10;
 ROLLBACK;
+--disconnect writer
+--disconnect reader
+--switch default
+DROP DATABASE app;
 --error 3D000
-SELECT id FROM events;
+--connect (missing,,,,app)
 --kill
 --start
-USE app_next;
+--error 3D000
+--connect (dropped,,,,app)
+--connect (reopened,,,,app_next)
 SELECT value FROM events WHERE id=1;
+--disconnect reopened
+--switch default
 CREATE DATABASE app;
-USE app;
+--connect (fresh,,,,app)
 --error 42P01
 SELECT id FROM events;
 CREATE TABLE events(id BIGINT PRIMARY KEY);
 INSERT INTO events VALUES (1);
 SELECT id FROM events;
-
-USE test;
+--disconnect fresh
+--switch default
 DROP DATABASE app;
 DROP DATABASE app_next;

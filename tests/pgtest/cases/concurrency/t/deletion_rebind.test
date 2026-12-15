@@ -1,0 +1,44 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE SCHEMA growing;
+CREATE TABLE growing.t(k INT PRIMARY KEY, v INT);
+BEGIN;
+CREATE TABLE growing.new_member(k INT PRIMARY KEY, v INT UNIQUE DEFAULT 4);
+CREATE INDEX extra ON growing.new_member(v);
+--switch waiter
+--send
+DROP SCHEMA growing CASCADE;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die cascade missed a member committed during lock acquisition
+}
+CREATE TABLE change_owner(k INT PRIMARY KEY, v INT);
+CREATE INDEX first_idx ON change_owner(k);
+CREATE INDEX second_idx ON change_owner(v);
+BEGIN;
+DROP INDEX second_idx;
+ALTER TABLE change_owner ADD CONSTRAINT second_idx UNIQUE(v);
+--switch waiter
+--error 2BP01
+--send
+DROP INDEX first_idx, second_idx CASCADE;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--disconnect waiter
+--disconnect observer
+--switch default
+SELECT relname FROM pg_class WHERE relname IN ('first_idx','second_idx') ORDER BY relname;
+DROP TABLE change_owner;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die stale index owner or dependency after DROP TABLE
+}

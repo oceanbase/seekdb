@@ -13,13 +13,13 @@
 // limitations under the License.
 
 mod diagnostic;
+mod overload;
 mod aggregate;
 mod statement;
 mod arithmetic;
 mod array;
 mod case;
 mod constraint;
-pub mod bound;
 pub mod catalog;
 mod cte;
 mod defaults;
@@ -39,6 +39,7 @@ mod output;
 mod parameters;
 mod partition;
 pub mod partition_expression;
+mod comparison;
 mod predicate;
 mod projection;
 mod scalar;
@@ -68,7 +69,7 @@ use std::{
 
 use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
-pub use cte::{BoundCommonTable, CommonTableRef};
+pub use cte::{CommonTableExpr, CommonTableRef};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
 pub use temporal::{
@@ -77,8 +78,8 @@ pub use temporal::{
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
-pub use case::BoundCase;
-pub use grouping::{BindingWarning, BoundGrouping};
+pub use case::CaseExpr;
+pub use grouping::{BindingWarning, Grouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
@@ -98,18 +99,18 @@ pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
 };
 use predicate::Conditions;
-pub use predicate::{Comparison, LogicalOperator, BoundPredicate};
+pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
 pub use scalar::CastOutput;
-pub use set::{BoundSet, SetInput};
+pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use statement::BoundStatement;
 pub(crate) use statement::{
-    BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
-    BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
+    BitwiseOperator, Query, RangeTableEntry, RelationRef, ValuesColumn,
+    BoundWriteFrom, ConcatSyntax, TargetEntry, Source, Sources,
 };
-pub(crate) use crate::bound::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, BoundColumnRef};
-pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
+pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
+pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
 pub use lambda::LambdaFunction;
@@ -117,7 +118,7 @@ pub use map::MapFunction;
 pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
-pub use window::{BoundWindowSpec, Window, WindowFunction};
+pub use window::{WindowSpec, Window, WindowFunction};
 
 fn source_range(node: &Node) -> std::ops::Range<usize> {
     let span = node.span();
@@ -131,6 +132,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 #[derive(Clone, Copy)]
 pub struct BindingContext<'a> {
     pub(crate) native_parallel_hint: bool,
+    catalog_types: bool,
     defer_predicate_rewrite: bool,
     pub decimal_literals: bool,
     pub mysql_dates: bool,
@@ -145,7 +147,7 @@ pub struct BindingContext<'a> {
     pub inlist_rewrite_threshold: usize,
     pub order_parameter: OrderParameter,
     pub(crate) unicode_column_names: bool,
-    pub default_database: &'a [u8],
+    pub default_schema: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
     pub(crate) identifier_names_equal: fn(&[u8], &[u8]) -> bool,
@@ -178,8 +180,19 @@ pub struct BindingContext<'a> {
 }
 
 impl<'a> BindingContext<'a> {
-    pub fn for_session(default_database: &'a [u8], native_parallel_hint: bool) -> Self {
-        Self { default_database, native_parallel_hint, ..Self::default() }
+    fn set_catalog_mode(&mut self, native: bool) {
+        self.catalog_types = native;
+        if native {
+            // The PostgreSQL lexer has already folded unquoted identifiers.
+            self.case_sensitive_table_names = true;
+            self.lowercase_table_names = false;
+            self.unicode_column_names = true;
+            self.identifier_names_equal = <[u8]>::eq;
+        }
+    }
+
+    pub fn for_session(default_schema: &'a [u8], native_parallel_hint: bool) -> Self {
+        Self { default_schema, native_parallel_hint, ..Self::default() }
     }
 }
 
@@ -187,6 +200,7 @@ impl Default for BindingContext<'_> {
     fn default() -> Self {
         Self {
             native_parallel_hint: false,
+            catalog_types: false,
             defer_predicate_rewrite: false,
             decimal_literals: false,
             mysql_dates: false,
@@ -201,7 +215,7 @@ impl Default for BindingContext<'_> {
             inlist_rewrite_threshold: usize::MAX,
             order_parameter: OrderParameter::Unsupported,
             unicode_column_names: false,
-            default_database: &[],
+            default_schema: &[],
             case_sensitive_table_names: false,
             lowercase_table_names: false,
             identifier_names_equal: <[u8]>::eq_ignore_ascii_case,
@@ -276,6 +290,8 @@ fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: StatementContext<'sql>,
     catalog: &C,
 ) -> error::Result<Option<BoundStatement<'sql>>> {
+    let mut context = context;
+    context.query.set_catalog_mode(catalog.builtins().is_some());
     match syntax.kind() {
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
             .map(|query| query.map(BoundStatement::Query)),
@@ -321,7 +337,8 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     source: &'sql [u8],
     mut context: BindingContext<'sql>,
     catalog: &C,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
+    context.set_catalog_mode(catalog.builtins().is_some());
     context.defer_predicate_rewrite = true;
     let Some(mut bound) = bind_query(node, source, context, catalog)
         .map_err(namespace::finish_lookup)?
@@ -329,12 +346,27 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     if node.with_clause().is_recursive()
-        && matches!(bound.relations.as_slice(), [BoundRelation::CommonTable { .. }])
+        && matches!(bound.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
     {
         return Ok(None);
     }
     for column in &mut bound.projection {
-        type_rules::bind_projection_parameter(&mut column.expression);
+        if matches!(column.expression, Expr::Parameter(_)) {
+            if let (Some(builtins), Expr::Parameter(BoundParameter::Prepare { index, logical_type:None, .. }))
+                = (catalog.builtins(), &column.expression)
+            {
+                builtins.infer_parameter(*index, sql_types::postgres::Builtin::Text)?;
+            }
+            type_rules::bind_projection_parameter(&mut column.expression);
+            column.logical_type = column.expression.logical_type();
+        }
+        if column.logical_type.is_none() && (matches!(column.expression,
+            Expr::OutputRef { ty: None, .. }
+        ) || matches!(column.expression.result_type(),
+            query::ExprType::Resolved { ty: sql_types::SqlType::Null, .. }
+        )) {
+            column.logical_type = Some(sql_types::postgres::Builtin::Text.type_ref());
+        }
     }
     if bound.approximate.is_some() {
         bound.ann = match vector::bind_native_ann(&bound) {
@@ -358,7 +390,7 @@ fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     catalog: &C,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     bind_root_query(syntax, original_sql, context, catalog, None)
 }
 
@@ -368,7 +400,7 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     context: BindingContext<'sql>,
     catalog: &C,
     insert: Option<&mut insert::InsertSelect<'sql>>,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     let output_target = if context.allow_into && insert.is_none() {
         let Some(target) = output::bind_target(syntax, context) else {
             return Ok(None);
@@ -402,7 +434,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     view: ViewScope<'_, 'sql>,
     usage: QueryUse,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     bind_query_with_output(
         syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
         view, usage, None, None,
@@ -423,7 +455,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     usage: QueryUse,
     insert: Option<&mut insert::InsertSelect<'sql>>,
     output_target: Option<OutputTarget<'sql>>,
-) -> error::Result<Option<BoundQuery<'sql>>> {
+) -> error::Result<Option<Query<'sql>>> {
     if depth >= 32 {
         return Ok(None);
     }
@@ -598,8 +630,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
-                projection.push(OutputColumn {
-                    expression: BoundExpr::SignedInteger { value: 1, length: 1, precision: 1 },
+                projection.push(TargetEntry {
+                    logical_type: Some(sql_types::postgres::Builtin::Int4.type_ref()),
+                    expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,
                     display_name: Cow::Borrowed(b"1"),
@@ -647,10 +680,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let name = match (&input, &value) {
-                    (OperandInput::Column(path), BoundExpr::Column(BoundColumnRef::Column(_))) => {
+                    (OperandInput::Column(path), Expr::Column(ColumnRef::Column(_))) => {
                         path.last().map(Node::as_text)
                     }
-                    (OperandInput::Column(path), BoundExpr::OuterColumn { value: BoundColumnRef::Column(_), .. })
+                    (OperandInput::Column(path), Expr::OuterColumn { value: ColumnRef::Column(_), .. })
                         if parent.is_some_and(namespace::ParentScope::within_lateral) =>
                     {
                         path.last().map(Node::as_text)
@@ -682,6 +715,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     if !matches_qualifiers(qualifiers, &table.relation, context) {
                         continue;
                     }
+                    if matched && context.catalog_types && !qualifiers.is_empty() {
+                        return Err(namespace::LookupError::AmbiguousTable(
+                            table.relation.visible_name().to_vec()).into());
+                    }
                     matched = true;
                     for column in table
                         .columns
@@ -693,7 +730,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         }
                         projection.push(star_column(
                             &column.name,
-                            BoundColumnRef::Column(table.column_ref(column)),
+                            ColumnRef::Column(table.column_ref(column)),
                         ));
                     }
                 }
@@ -725,15 +762,21 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             .is_some_and(|template| template.null_literal);
         let names =
             projection::names(item, source, null_template);
-        projection.push(OutputColumn {
+        let label = if names.has_alias {
+            names.explicit_alias
+        } else if let Some(name) = column_name {
+            name
+        } else if context.catalog_types && context.view_definition {
+            projection::view_name(item.expression().as_node(), &expression)
+        } else {
+            names.alias
+        };
+        projection.push(TargetEntry {
+            logical_type: expression.logical_type(),
             expression,
             source_name: Cow::Borrowed(names.expression),
             original_name: column_name.map(Cow::Borrowed),
-            display_name: Cow::Borrowed(if names.has_alias {
-                names.explicit_alias
-            } else {
-                column_name.unwrap_or(names.alias)
-            }),
+            display_name: Cow::Borrowed(label),
             from_star: false,
             explicit_alias: names.has_alias,
             parameter_template,
@@ -793,7 +836,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         sort: vector::classify_bound_approximate_sort(&order, &projection),
         options: vector::bind_vector_query_options(query),
     });
-    Ok(Some(BoundQuery {
+    Ok(Some(Query {
         options,
         hints,
         lock: lock::bind_query_lock(query),
@@ -816,9 +859,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }))
 }
 
-fn star_column(name: &[u8], value: BoundColumnRef) -> OutputColumn<'static> {
-    OutputColumn {
-        expression: BoundExpr::Column(value),
+fn star_column(name: &[u8], value: ColumnRef) -> TargetEntry<'static> {
+    TargetEntry {
+        logical_type: value.logical_type(),
+        expression: Expr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
         original_name: Some(Cow::Owned(name.to_vec())),
         display_name: Cow::Owned(name.to_vec()),
@@ -831,21 +875,22 @@ fn star_column(name: &[u8], value: BoundColumnRef) -> OutputColumn<'static> {
 type Scope<'sql> = [ScopedTable<'sql>];
 
 struct ScopedTable<'sql> {
-    id: RelationId,
-    relation: BoundRelation<'sql>,
+    id: RelationIndex,
+    relation: RangeTableEntry<'sql>,
     columns: Vec<Column>,
     has_triggers: bool,
     null_extended: bool,
 }
 
 impl ScopedTable<'_> {
-    fn column_ref(&self, column: &Column) -> ColumnRef {
+    fn column_ref(&self, column: &Column) -> Var {
         let mut ty = column.ty;
         ty.nullable |= self.null_extended;
-        ColumnRef {
+        Var {
+            logical_type: column.logical_type,
             relation: self.id,
             identity: match self.relation {
-                BoundRelation::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),
+                RangeTableEntry::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),
                 _ => ColumnIdentity::Output(OutputOrdinal(column.id as usize)),
             },
             ty,
@@ -855,10 +900,10 @@ impl ScopedTable<'_> {
 }
 
 struct SourceName<'sql> {
-    database: Vec<u8>,
+    schema: Vec<u8>,
     name: Vec<u8>,
     alias: Option<&'sql [u8]>,
-    database_explicit: bool,
+    schema_explicit: bool,
     index_hints: Option<options::TableIndexHints<'sql>>,
     sampling: Option<options::Sampling>,
 }
@@ -868,7 +913,7 @@ struct WriteScope<'sql> {
     deferred_child_checks: Cell<bool>,
     deferred_fulltext_checks: Cell<bool>,
     fulltext: Cell<namespace::FulltextMatches>,
-    subqueries: RefCell<Vec<BoundQuery<'sql>>>,
+    subqueries: RefCell<Vec<Query<'sql>>>,
 }
 
 impl<'sql> WriteScope<'sql> {
@@ -878,7 +923,7 @@ impl<'sql> WriteScope<'sql> {
         frame: namespace::QueryScope<'_, 'sql>,
         context: BindingContext<'sql>,
         catalog: &C,
-    ) -> error::Result<Option<Vec<BoundCommonTable<'sql>>>> {
+    ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
         let definitions = cte::bind_common_tables(syntax.with_clause(), frame, context, catalog);
         if self.deferred_child_checks.get() { Ok(None) } else { definitions }
     }
@@ -910,8 +955,8 @@ impl<'sql> BoundFrom<'sql> {
 
     fn into_write_from(
         self,
-        common_tables: Vec<BoundCommonTable<'sql>>,
-        subqueries: Vec<BoundQuery<'sql>>,
+        common_tables: Vec<CommonTableExpr<'sql>>,
+        subqueries: Vec<Query<'sql>>,
     ) -> BoundWriteFrom<'sql> {
         BoundWriteFrom {
             common_tables,
@@ -956,10 +1001,10 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     }))
 }
 
-fn bound_write_target(relation: &BoundRelation<'_>, mode: view::WriteTargetMode) -> bool {
+fn bound_write_target(relation: &RangeTableEntry<'_>, mode: view::WriteTargetMode) -> bool {
     match relation {
-        BoundRelation::Table(_) => true,
-        BoundRelation::View { query, .. } => view::has_write_sources(query, mode),
+        RangeTableEntry::Table(_) => true,
+        RangeTableEntry::View { query, .. } => view::has_write_sources(query, mode),
         _ => false,
     }
 }
@@ -987,12 +1032,12 @@ fn bind_write_target<'sql, C: BindingCatalog>(
 }
 
 fn bind_source_partitions(
-    relation: &mut BoundRelation<'_>,
+    relation: &mut RangeTableEntry<'_>,
     partitions: &[Node],
     catalog: &impl CatalogSnapshot,
 ) -> Option<()> {
     if !partitions.is_empty() {
-        if let BoundRelation::Table(table) = relation {
+        if let RangeTableEntry::Table(table) = relation {
             table.partitions = Some(Box::new(partition::bind_partition_selection(
                 partitions,
                 |name| catalog.fold_partition_name(name),
@@ -1034,7 +1079,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
                 return Ok(None);
             }
             Ok(tables.pop().filter(|table| {
-                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_write_sources(query, mode))
+                matches!(&table.relation, RangeTableEntry::View { query, .. } if view::has_write_sources(query, mode))
             }))
         }
         lookup => {
@@ -1052,7 +1097,8 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
 ) -> Vec<error::Result<RelationLookup>> {
     let names: Vec<_> = sources.into_iter()
         .map(|source| TableName {
-            database: &source.database,
+            schema_explicit: source.schema_explicit,
+            schema: &source.schema,
             name: &source.name,
         })
         .collect();
@@ -1074,24 +1120,25 @@ fn append_relation<'sql>(
     source: SourceName<'sql>,
     lookup: error::Result<RelationLookup>,
     context: BindingContext<'_>,
-) -> error::Result<Option<RelationId>> {
+) -> error::Result<Option<RelationIndex>> {
     let SourceName {
-        database,
+        schema,
         name,
         alias,
-        database_explicit,
+        schema_explicit,
         index_hints,
         sampling,
     } = source;
-    if database.is_empty() {
-        return Err(crate::diagnostic::no_database());
-    }
     let table = match lookup? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(LookupError::MissingTable(name).into()),
         RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
-    if table
+    let schema = if table.schema.is_empty() { schema } else { table.schema };
+    if schema.is_empty() {
+        return Err(crate::diagnostic::no_schema());
+    }
+    if !context.catalog_types && table
         .columns
         .iter()
         .any(|column| !ordinary_identifier(&column.name)
@@ -1100,22 +1147,18 @@ fn append_relation<'sql>(
         return Ok(None);
     }
     let visible_name = alias.unwrap_or(&name);
-    if scope.iter().any(|other| {
-        table_name_matches(&database, other.relation.database(), context)
-            && table_name_matches(visible_name, other.relation.visible_name(), context)
-    }) {
-        return Err(crate::diagnostic::duplicate_table(visible_name));
-    }
-    let id = RelationId(scope.len());
+    let namespace = if context.catalog_types && alias.is_some() { &[][..] } else { &schema };
+    sources::check_table_alias(scope, namespace, visible_name, context)?;
+    let id = RelationIndex(scope.len());
     scope.push(ScopedTable {
         id,
-        relation: BoundRelation::Table(BoundTable {
+        relation: RangeTableEntry::Table(RelationRef {
             id: table.id,
             version: table.version,
-            database,
+            schema,
             name,
-            alias,
-            database_explicit,
+            alias: alias.map(Cow::Borrowed),
+            schema_explicit,
             index_hints,
             sampling,
             snapshot: None,
@@ -1132,27 +1175,27 @@ fn source_names<'sql>(
     source: NamedTable<'sql>,
     context: BindingContext<'_>,
 ) -> Option<SourceName<'sql>> {
-    let database = source
-        .database
-        .map_or(context.default_database, Node::as_text);
+    let schema = source
+        .schema
+        .map_or(context.default_schema, Node::as_text);
     let name = source.name.as_text();
     let alias = source.alias.map(Node::as_text);
-    if (!database.is_empty() && !supported_identifier(database))
+    if !context.catalog_types && ((!schema.is_empty() && !supported_identifier(schema))
         || !supported_identifier(name)
-        || alias.is_some_and(|name| !supported_identifier(name))
+        || alias.is_some_and(|name| !supported_identifier(name)))
     {
         return None;
     }
-    let (database, name) = if context.lowercase_table_names {
-        ((context.fold_identifier)(database), (context.fold_identifier)(name))
+    let (schema, name) = if context.lowercase_table_names {
+        ((context.fold_identifier)(schema), (context.fold_identifier)(name))
     } else {
-        (database.to_vec(), name.to_vec())
+        (schema.to_vec(), name.to_vec())
     };
     Some(SourceName {
-        database,
+        schema,
         name,
         alias,
-        database_explicit: source.database.is_some(),
+        schema_explicit: source.schema.is_some(),
         index_hints: options::bind_table_index_hints(source.index_hints),
         sampling: source.sampling.map(options::bind_sampling).transpose().ok()?,
     })
@@ -1223,9 +1266,14 @@ pub fn table_name_matches(a: &[u8], b: &[u8], context: BindingContext<'_>) -> bo
     }
 }
 
+fn is_unaliased_relation(relation: &RangeTableEntry<'_>) -> bool {
+    matches!(relation, RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. }
+        if table.alias.is_none())
+}
+
 fn matches_qualifiers(
     qualifier: &[Node],
-    relation: &BoundRelation<'_>,
+    relation: &RangeTableEntry<'_>,
     context: BindingContext<'_>,
 ) -> bool {
     let matches = |a: &[u8], b: &[u8]| table_name_matches(a, b, context);
@@ -1233,8 +1281,9 @@ fn matches_qualifiers(
     match qualifier {
         [] => true,
         [table] => matches(table.as_text(), visible_table),
-        [database, table] => {
-            matches(database.as_text(), relation.database())
+        [schema, table] => {
+            (!context.catalog_types || is_unaliased_relation(relation))
+                && matches(schema.as_text(), relation.schema())
                 && matches(table.as_text(), visible_table)
         }
         _ => unreachable!("column path has at most three parts"),

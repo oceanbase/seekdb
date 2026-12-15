@@ -20,6 +20,42 @@ use crate::{
     node::{Kind, Node},
 };
 
+#[derive(Clone, Copy)]
+pub enum RelationLockMode {
+    AccessShare,
+    RowShare,
+    RowExclusive,
+    ShareUpdateExclusive,
+    Share,
+    ShareRowExclusive,
+    Exclusive,
+    AccessExclusive,
+}
+
+pub struct RelationLock<'a> {
+    pub relation: crate::TableNameSyntax<'a>,
+    pub mode: RelationLockMode,
+    pub nowait: bool,
+}
+
+impl Node {
+    pub fn relation_lock(&self) -> Option<RelationLock<'_>> {
+        if self.kind != Kind::LockRelation {
+            return None;
+        }
+        use RelationLockMode::*;
+        let modes = [
+            AccessShare, RowShare, RowExclusive, ShareUpdateExclusive,
+            Share, ShareRowExclusive, Exclusive, AccessExclusive,
+        ];
+        Some(RelationLock {
+            relation: crate::TableNameSyntax::from_relation(&self.children[0]),
+            mode: modes[self.value as usize],
+            nowait: self.children[1].value != 0,
+        })
+    }
+}
+
 pub struct TableLockInput<'a> {
     pub table: &'a Node,
     pub write: bool,

@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE SCHEMA sales;
+CREATE SCHEMA IF NOT EXISTS sales;
+--error 42P06
+CREATE SCHEMA sales;
+CREATE TABLE sales.logs(id BIGINT PRIMARY KEY, n BIGINT);
+CREATE TABLE public.logs(id BIGINT PRIMARY KEY);
+INSERT INTO sales.logs VALUES(1,42);
+INSERT INTO logs VALUES(2);
+SELECT * FROM sales.logs;
+SELECT * FROM logs;
+CREATE INDEX by_n ON sales.logs(n);
+--error 2BP01
+DROP INDEX sales.logs_pkey;
+--error 2BP01
+DROP SCHEMA sales RESTRICT;
+ALTER SCHEMA sales RENAME TO events;
+--error 42P01
+SELECT * FROM sales.logs;
+DROP INDEX events.by_n;
+DROP INDEX IF EXISTS events.by_n;
+CREATE INDEX by_n ON events.logs(n);
+BEGIN;
+SAVEPOINT keep;
+DROP SCHEMA events CASCADE;
+ROLLBACK TO keep;
+SELECT * FROM events.logs WHERE n=42;
+COMMIT;
+--kill
+--start
+SELECT * FROM events.logs WHERE n=42;
+DROP SCHEMA events CASCADE;
+--error 42P01
+SELECT * FROM events.logs;
+SELECT * FROM logs;
+DROP TABLE logs;
+--error 42501
+DROP SCHEMA pg_catalog CASCADE;

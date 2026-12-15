@@ -31,6 +31,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 const MANIFEST_FILE: &str = "manifest";
+const INITIAL_MANIFEST: &str = "manifest.initializing";
 const STAGED_SEGMENT_FILE: &str = "segment.log.tmp";
 const MANIFEST_SIZE: usize = 128;
 const MANIFEST_FILE_SIZE: usize = MANIFEST_SIZE * 2;
@@ -638,7 +639,11 @@ impl Stream {
         };
         let mut has_manifest = false;
         for entry in entries {
-            if entry?.file_name() != MANIFEST_FILE {
+            let entry = entry?;
+            if entry.file_name() == INITIAL_MANIFEST && entry.file_type()?.is_file() {
+                continue;
+            }
+            if entry.file_name() != MANIFEST_FILE {
                 return Ok(false);
             }
             has_manifest = true;
@@ -649,6 +654,22 @@ impl Stream {
         let file = File::open(directory.join(MANIFEST_FILE))?;
         let (_, manifest) = ManifestWriter::read(&file)?;
         Ok(manifest.base_lsn == 0 && manifest.previous == BaseInfo::ORIGIN && manifest.ref_scn == 0)
+    }
+
+    /// The engine calls this only under its instance lock, with no
+    /// published tablet state. Any other WAL entry requires normal recovery.
+    pub fn discard_incomplete_creation(directory: &Path) -> Result<()> {
+        let mut entries = fs::read_dir(directory)?;
+        if let Some(single) = entries.next().transpose()? {
+            if single.file_name() == INITIAL_MANIFEST
+                && single.file_type()?.is_file()
+                && entries.next().transpose()?.is_none()
+            {
+                fs::remove_file(single.path())?;
+                sync_directory(directory)?;
+            }
+        }
+        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
@@ -2580,13 +2601,20 @@ impl ManifestWriter {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(directory.join(MANIFEST_FILE))?;
+            .open(directory.join(INITIAL_MANIFEST))?;
         file.set_len(MANIFEST_FILE_SIZE as u64)?;
         let mut writer = Self {
             file,
             generation: 0,
         };
         writer.write(manifest)?;
+        // Publish the first checksum-valid slot before create_state syncs
+        // the directory. Subsequent updates alternate slots in place.
+        let destination = directory.join(MANIFEST_FILE);
+        if destination.try_exists()? {
+            return Err(Error::Duplicate);
+        }
+        file_io::publish_file(&directory.join(INITIAL_MANIFEST), &destination)?;
         Ok(writer)
     }
 

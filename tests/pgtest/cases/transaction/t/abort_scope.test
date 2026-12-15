@@ -1,0 +1,62 @@
+--disable_query_log
+CREATE TABLE held(id INT PRIMARY KEY);
+INSERT INTO held VALUES(1);
+--connect observer
+SET ob_trx_lock_timeout=150000;
+--switch default
+BEGIN;
+ALTER TABLE held ADD COLUMN transient INT;
+INSERT INTO held VALUES(2,3);
+--error 42701
+ALTER TABLE held ADD COLUMN id INT;
+-- A failed top-level transaction has already released the exclusive lock.
+--switch observer
+SELECT * FROM held;
+--switch default
+--error 25P02
+SELECT * FROM held;
+--error 3B001
+ROLLBACK TO missing;
+COMMIT;
+
+BEGIN;
+SELECT * FROM held;
+SAVEPOINT shadow;
+ALTER TABLE held ADD COLUMN retained INT DEFAULT 9;
+SAVEPOINT shadow;
+ALTER TABLE held ADD COLUMN discarded INT;
+--error 42701
+ALTER TABLE held ADD COLUMN id INT;
+--switch observer
+--error 55P03
+SELECT * FROM held;
+--switch default
+ROLLBACK TO shadow;
+SELECT * FROM held;
+RELEASE SAVEPOINT shadow;
+ROLLBACK TO shadow;
+SELECT * FROM held;
+ALTER TABLE held ADD COLUMN discarded INT;
+--error 42P01
+SELECT * FROM absent;
+-- Only the outer read lock should remain, even before ROLLBACK TO.
+--switch observer
+SELECT * FROM held;
+--error 55P03
+DROP TABLE held;
+--switch default
+ROLLBACK TO shadow;
+COMMIT;
+--disconnect observer
+--error 25P01
+SAVEPOINT s;
+--error 25P01
+RELEASE SAVEPOINT s;
+--error 25P01
+ROLLBACK TO s;
+BEGIN;
+ALTER TABLE held ADD COLUMN transient INT;
+BEGIN;
+ROLLBACK;
+SELECT * FROM held;
+DROP TABLE held;

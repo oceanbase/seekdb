@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE SCHEMA ns;
+CREATE TABLE ns.objects(id int PRIMARY KEY);
+SET search_path TO missing, ns, public;
+SELECT current_schema AS selected, current_schema() AS again;
+SELECT 1402::regproc AS proc_name, 'current_schema'::regproc::oid AS proc_oid;
+SELECT current_setting('search_path') AS path;
+SELECT pg_catalog.abs(-2) AS val, 1::pg_catalog.int4 AS num;
+SELECT 2 OPERATOR(pg_catalog.+) 3 * 4 AS total, 1 OPERATOR(pg_catalog.=) 1 AS same;
+SELECT 'objects'::regtype::oid=reltype AS row_type FROM pg_class WHERE relname='objects';
+--error 3F000
+SELECT missing.abs(1);
+--error 42883
+SELECT ns.abs(1);
+--error 3F000
+SELECT 1::missing.int4;
+--error 42704
+SELECT 1::ns.int4;
+--error 3F000
+SELECT 1 OPERATOR(missing.+) 2;
+--error 42883
+SELECT 1 OPERATOR(ns.+) 2;
+BEGIN;
+SET LOCAL search_path TO pg_catalog, ns;
+SELECT current_schema AS selected;
+SAVEPOINT s;
+SET LOCAL search_path TO missing;
+SELECT current_schema() AS selected;
+ROLLBACK TO s;
+SELECT current_schema AS selected;
+ROLLBACK;
+SELECT current_schema() AS selected;
+SET search_path TO '';
+SELECT current_schema AS selected;
+SELECT 'ns.objects'::regtype::oid=reltype AS row_type FROM pg_class WHERE relname='objects';
+RESET search_path;
+DROP TABLE ns.objects;
+DROP SCHEMA ns;

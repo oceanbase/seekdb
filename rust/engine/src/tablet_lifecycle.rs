@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{num::NonZeroU64, sync::MutexGuard};
+use std::num::NonZeroU64;
 
 use crate::tablet::TabletStore;
 use transaction::{
@@ -68,40 +68,26 @@ impl StagedTablet<'_> {
 }
 
 impl StorageEngine {
-    /// Serialize tablet topology changes with capture of a physical baseline.
-    pub fn lock_tablet_lifecycle(&self) -> Result<MutexGuard<'_, ()>, Error> {
-        self.tablet_lifecycle
-            .lock()
-            .map_err(|_| Error::Io(std::io::Error::other("tablet lifecycle lock poisoned")))
-    }
-
     pub fn stage_create_tablet<'a>(&'a self, tx: &'a Transaction) -> Result<StagedTablet<'a>, Error> {
-        let id = self.stage_create_tablets(tx, 0)?[0];
-        Ok(StagedTablet { engine: &self.engine, tx, id })
+        let id = self.engine.allocate_object_id().map_err(Error::Transaction)?;
+        let tablet = id.get().checked_add(METADATA_TABLET.0).ok_or(Error::InvalidTabletEffect)?;
+        self.stage_root(tx, TabletId(tablet))
     }
 
-    pub fn stage_create_tablets(
-        &self,
-        tx: &Transaction,
-        additional: usize,
-    ) -> Result<Vec<TabletId>, Error> {
-        let tablet_id = |id: u64| {
-            id.checked_add(METADATA_TABLET.0)
-                .map(TabletId)
-                .ok_or(Error::InvalidTabletEffect)
-        };
-        let mut tablets = vec![tablet_id(tx.id().0)?];
-        for _ in 0..additional {
-            let id = self
-                .engine
-                .allocate_object_id()
-                .map_err(Error::Transaction)?;
-            tablets.push(tablet_id(id.get())?);
+    /// Stage roots chosen by the storage owner. Reserved roots must never be
+    /// allowed to reach the install phase of a durable commit.
+    pub fn stage_roots(&self, tx: &Transaction, ids: &[TabletId]) -> Result<(), Error> {
+        if ids.iter().any(|id| id.0 <= METADATA_TABLET.0) {
+            return Err(Error::InvalidTabletEffect);
         }
-        self.engine
-            .stage_tablet_creation(tx, &tablets)
-            .map_err(Error::Transaction)?;
-        Ok(tablets)
+        self.engine.stage_tablet_creation(tx, ids).map_err(Error::Transaction)?;
+        crate::catalog_step("roots");
+        Ok(())
+    }
+
+    pub fn stage_root<'a>(&'a self, tx: &'a Transaction, id: TabletId) -> Result<StagedTablet<'a>, Error> {
+        self.stage_roots(tx, &[id])?;
+        Ok(StagedTablet { engine: &self.engine, tx, id })
     }
 
     /// Reserve the tablets against writes and retire them at the commit version.
@@ -115,7 +101,9 @@ impl StorageEngine {
         }
         self.engine
             .stage_tablet_removal(tx, tablets)
-            .map_err(Error::Transaction)
+            .map_err(Error::Transaction)?;
+        crate::catalog_step("retire");
+        Ok(())
     }
 
     /// Reserve a tablet against writers and fence older write revisions at commit.
@@ -127,7 +115,9 @@ impl StorageEngine {
     ) -> Result<(), Error> {
         self.engine
             .stage_write_schema(tx, &[tablet], revision)
-            .map_err(Error::Transaction)
+            .map_err(Error::Transaction)?;
+        crate::catalog_step("revision");
+        Ok(())
     }
 
     /// Commit a transaction and install its durable storage effects before visibility.
@@ -135,17 +125,20 @@ impl StorageEngine {
         match self.engine.commit_with_storage(tx).map_err(Error::Transaction)? {
             CommitProgress::Published(version) => Ok(version),
             CommitProgress::Install(commit) => commit
-                .install(|commit| install_effects(
-                    &self.tablets, commit.effects(), commit.version(), commit.lsn(),
-                    |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
-                ))
+                .install(|commit| {
+                    crate::catalog_step("durable");
+                    install_effects(
+                        &self.tablets, commit.effects(), commit.version(), commit.lsn(),
+                        |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
+                    )
+                })
                 .map_err(|error| {
                     let cause = match error {
                         EffectCommitError::Install(error) => error,
                         EffectCommitError::Transaction(error) => Error::Transaction(error),
                     };
                     Error::CommitUnknown(Box::new(cause))
-                }),
+                }).inspect(|_| crate::catalog_step("published")),
         }
     }
 }

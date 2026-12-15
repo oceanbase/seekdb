@@ -1,0 +1,32 @@
+typname	typcategory	typispreferred
+bool	B	t
+int2	N	f
+int4	N	f
+text	S	t
+oid	N	t
+float8	N	t
+varchar	S	f
+numeric	N	f
+castsource	casttarget	castfunc	castcontext	castmethod
+23	16	2557	e	f
+23	20	481	i	f
+23	21	314	a	f
+23	26	0	i	b
+castsource	casttarget	proname	proargtypes
+16	23	int4	16
+20	23	int4	20
+21	23	int4	21
+oid	proname	oprresult
+692	int48pl	20
+castcontext	castmethod
+i	b
+invalid_proc	unassigned	equality	overloaded
+-	2	int4eq	pg_catalog.abs
+equality_oid	addition	pid_function
+65	int4pl	pg_backend_pid
+invalid_type	catalog_char	text_type
+-	"char"	text
+letter	initial	padded
+A	a	a
+pseudo_type	pseudo_oid
+"any"	2276

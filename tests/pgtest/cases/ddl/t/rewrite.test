@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE metrics(k INT, v INT DEFAULT 7);
+INSERT INTO metrics VALUES(1,8),(2,NULL);
+CREATE UNIQUE INDEX metrics_v ON metrics(v);
+--let $roots = SELECT oid,relfilenode FROM pg_class WHERE relname='metrics' OR relname='metrics_v'
+--let $original = query_digest("$roots")
+--let $base = `SELECT oid FROM pg_class WHERE relname='metrics'`
+--let $index = `SELECT oid FROM pg_class WHERE relname='metrics_v'`
+--let $base_root = `SELECT relfilenode FROM pg_class WHERE relname='metrics'`
+--let $index_root = `SELECT relfilenode FROM pg_class WHERE relname='metrics_v'`
+BEGIN;
+SAVEPOINT s;
+INSERT INTO metrics VALUES(3,10);
+ALTER TABLE metrics ALTER COLUMN v TYPE BIGINT;
+SELECT k FROM metrics WHERE v=10;
+ROLLBACK TO s;
+if ($original != query_digest("$roots")) {
+  --die rollback failed to restore table and index roots
+}
+ROLLBACK;
+ALTER TABLE metrics ALTER COLUMN v TYPE BIGINT;
+--eval SELECT relname FROM pg_class WHERE oid=$base AND relfilenode<>$base_root
+--eval SELECT relname FROM pg_class WHERE oid=$index AND relfilenode<>$index_root
+--enable_metadata
+SELECT k,v FROM metrics ORDER BY k;
+--disable_metadata
+DROP INDEX metrics_v;
+CREATE UNIQUE INDEX metrics_v ON metrics(v);
+INSERT INTO metrics(k) VALUES(4);
+INSERT INTO metrics VALUES(5,4000000000);
+--error 23505
+INSERT INTO metrics VALUES(6,8);
+--let $latest = query_digest("$roots")
+--kill
+--start
+if ($latest != query_digest("$roots")) {
+  --die restart changed rewritten table or index
+}
+SELECT k,v FROM metrics ORDER BY k;
+INSERT INTO metrics VALUES(6,-1);
+SELECT k FROM metrics WHERE v=-1;
+DROP TABLE metrics;

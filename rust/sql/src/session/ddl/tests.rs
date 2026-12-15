@@ -12,16 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use error::transaction::Failure as TxFailure;
-use super::{Catalog, Ddl};
-use crate::session::tests::Instance;
-use engine::StorageEngine;
+use super::{Ddl, TxFailure};
+use crate::session::tests::{database, run_in, run_ddl, Instance};
+use catalog::ClusterCatalog;
+use engine::{Isolation, Mutation, StorageEngine, TabletId};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use engine::{Isolation, Mutation, TabletId};
+
+fn base_tablet(catalog: catalog::DatabaseCatalog<'_>, name: &str) -> engine::TabletId {
+    let snapshot = catalog.engine().snapshot(None).unwrap();
+    catalog.find_table(&snapshot, name).unwrap().unwrap().tablet
+}
 
 fn schema(name: &[u8]) -> super::VersionedColumns {
-    use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+    use catalog_types::column_history::{ColumnDefinition, ColumnKind};
     super::VersionedColumns::initial(vec![
         ColumnDefinition::for_create(
             16, name.to_vec(), ColumnKind::Signed(sql_types::IntegerWidth::Bits64), 8, 1, false,
@@ -41,7 +45,7 @@ fn image(payload: &[u8]) -> Vec<u8> {
 }
 
 fn payload(image: &[u8]) -> Vec<u8> {
-    let layout = super::Table::physical_layout(&schema(b"id")).unwrap();
+    let layout = row_store::RowCodec::physical_layout(&schema(b"id")).unwrap();
     let mut result = None;
     layout.visit(image, storage_row::Selection::All, |id, field| {
         if id == 17 {
@@ -87,12 +91,12 @@ fn restart_combines_checkpoint_tablet_and_wal_tail() {
     assert_eq!(status.code(), Some(42));
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
-    let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
-    assert_eq!(table.columns().unwrap().columns[0].definition.name, b"event schema");
-    assert!(Catalog::new(&instance).find_table(&snapshot, "dropped").unwrap().is_none());
-    let tail = Catalog::new(&instance).find_table(&snapshot, "tail").unwrap().unwrap();
+    let table = database(&instance).find_table(&snapshot, "events").unwrap().unwrap();
+    assert_eq!(table.schema().columns[0].definition.name, b"event schema");
+    assert!(database(&instance).find_table(&snapshot, "dropped").unwrap().is_none());
+    let tail = database(&instance).find_table(&snapshot, "tail").unwrap().unwrap();
     assert_ne!(tail.tablet, table.tablet);
-    assert_eq!(tail.columns().unwrap().columns[0].definition.name, b"new schema");
+    assert_eq!(tail.schema().columns[0].definition.name, b"new schema");
     assert!(instance.tablets().pin(tail.tablet).is_ok());
     let read = instance
         .tablets()
@@ -112,7 +116,8 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     let instance = Instance::open(path).unwrap().main.engine().clone();
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
     insert(&instance, tablet, b"old", b"before checkpoint", true);
     instance.checkpoint().unwrap();
     let old_position = instance.transaction_engine().applied_wal_position(0).unwrap();
@@ -204,17 +209,30 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
     for remove_index in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        let base = Ddl::new(&instance).create_table("events", &schema(b"event schema")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+        let base = base_tablet(database(&instance), "events");
         let snapshot = instance.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
-        Ddl::new(&instance)
-            .create_index("events", (table.id, table.revision), b"idx", 2, false, |key, _| {
-                Ok(Some(key.to_vec()))
-            })
+        let table = database(&instance)
+            .find_table(&snapshot, "events")
+            .unwrap()
             .unwrap();
+        run_ddl(&instance, |ddl| {
+            ddl.create_index_with(
+                "events",
+                table.version(),
+                b"idx",
+                17,
+                ::ddl::IndexKind::Ordinary,
+                |key, _| Ok(Some(key.to_vec())),
+            )
+        })
+        .unwrap();
         drop(snapshot);
         let snapshot = instance.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
+        let table = database(&instance)
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap();
         let missing = if remove_index {
             table.indexes[0].tablet
         } else {
@@ -232,7 +250,10 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
         drop(instance);
         let reopened = Instance::open(dir.path()).unwrap().main.engine().clone();
         let snapshot = reopened.snapshot(None).unwrap();
-        let table = Catalog::new(&reopened).find_table(&snapshot, "events").unwrap().unwrap();
+        let table = database(&reopened)
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap();
         let (healthy, damaged) = if remove_index {
             (base, table.indexes[0].tablet)
         } else {
@@ -267,12 +288,13 @@ fn startup_finishes_bootstrapping_an_empty_wal() {
     env.stop();
 
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"event schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
     drop(instance);
     let instance = Instance::open_existing(dir.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
     assert_eq!(
-        Catalog::new(&instance)
+        database(&instance)
             .find_table(&snapshot, "events")
             .unwrap()
             .unwrap()
@@ -311,19 +333,32 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
     let (new_ids, old_ids) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
         let engine = instance.transaction_engine();
-        let old_base = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        let old_base = base_tablet(database(&instance), "events");
         insert(&instance, old_base, b"key", b"value", true);
         for name in [b"one".as_slice(), b"two".as_slice()] {
             let read = engine.snapshot(None).unwrap();
-            let table = Catalog::new(&instance).find_table(&read, "events").unwrap().unwrap();
-            Ddl::new(&instance)
-                .create_index("events", (table.id, table.revision), name, 2, true, |key, _| {
-                    Ok(Some(key.to_vec()))
-                })
+            let table = database(&instance)
+                .find_table(&read, "events")
+                .unwrap()
                 .unwrap();
+            run_ddl(&instance, |ddl| {
+                ddl.create_index_with(
+                    "events",
+                    table.version(),
+                    name,
+                    17,
+                    ::ddl::IndexKind::Unique,
+                    |key, _| Ok(Some(key.to_vec())),
+                )
+            })
+            .unwrap();
         }
         let old = engine.snapshot(None).unwrap();
-        let previous = Catalog::new(&instance).find_table(&old, "events").unwrap().unwrap();
+        let previous = database(&instance)
+            .find_table(&old, "events")
+            .unwrap()
+            .unwrap();
         let old_ids: Vec<_> = std::iter::once(old_base)
             .chain(previous.indexes.iter().map(|index| index.tablet))
             .collect();
@@ -342,16 +377,23 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
             .unwrap();
         engine.end_statement(&writer, &statement, false).unwrap();
         assert!(matches!(
-            Ddl::new(&instance).truncate_table("events"),
-            Err(error) if engine::transaction_failure(&error) == Some(TxFailure::Conflict)
+            run_ddl(&instance, |ddl| ddl.truncate_table("events")),
+            Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.abort(&writer).unwrap();
 
-        let new_base = Ddl::new(&instance).truncate_table("events").unwrap();
+        run_ddl(&instance, |ddl| ddl.truncate_table("events")).unwrap();
+        let new_base = base_tablet(database(&instance), "events");
         let latest = engine.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&latest, "events").unwrap().unwrap();
+        let table = database(&instance)
+            .find_table(&latest, "events")
+            .unwrap()
+            .unwrap();
         assert_eq!(table.tablet, new_base);
-        assert_eq!(table.columns().unwrap().columns[0].definition.name, previous.columns().unwrap().columns[0].definition.name);
+        assert_eq!(
+            table.schema().columns[0].definition.name,
+            previous.schema().columns[0].definition.name
+        );
         assert!(table.revision > previous.revision);
         assert_eq!(table.indexes.len(), 2);
         let new_ids: Vec<_> = std::iter::once(new_base)
@@ -386,21 +428,19 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
 
     let instance = Instance::open_existing(dir.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
-    let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
-    assert_eq!(table.tablet, new_ids[0]);
-    assert_eq!(
-        [table.indexes[0].tablet, table.indexes[1].tablet],
-        new_ids[1..]
-    );
-    let read = instance
-        .tablets()
-        .pin_read(table.tablet, &snapshot)
+    let table = database(&instance)
+        .find_table(&snapshot, "events")
+        .unwrap()
         .unwrap();
+    assert_eq!(table.tablet, new_ids[0]);
+    assert_eq!([table.indexes[0].tablet, table.indexes[1].tablet], new_ids[1..]);
+    let read = instance.tablets().pin_read(table.tablet, &snapshot).unwrap();
     assert_eq!(
         payload(&read.get_many(&[b"key"]).unwrap()[0].as_ref().unwrap().value),
         b"replacement"
     );
-    let next = Ddl::new(&instance).create_table("other", &schema(b"schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("other", &schema(b"schema"))).unwrap();
+    let next = base_tablet(database(&instance), "other");
     assert!(next > *new_ids.last().unwrap());
 
     for _ in 0..6 {
@@ -417,41 +457,45 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
 #[test]
 fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let app = native_catalog::TableName {
-        database: "app",
-        table: "events",
-    };
-    let neighbor = native_catalog::TableName {
-        database: "app_next",
-        table: "events",
-    };
     let (base, retired_index, neighbor_tablet) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        Ddl::new(&instance).create_database("app").unwrap();
-        Ddl::new(&instance).create_database("app_next").unwrap();
-        let base = Ddl::new(&instance).create_table(app, &schema(b"schema")).unwrap();
-        let neighbor_tablet = Ddl::new(&instance).create_table(neighbor, &schema(b"schema")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_database("app")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_database("app_next")).unwrap();
+        let cluster = ClusterCatalog::new(&instance);
+        let view = instance.snapshot(None).unwrap();
+        let app = cluster.database(&view, "app").unwrap();
+        let neighbor = cluster.database(&view, "app_next").unwrap();
+        run_in(app, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        run_in(neighbor, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        let base = base_tablet(app, "events");
+        let neighbor_tablet = base_tablet(neighbor, "events");
+        drop(view);
         insert(&instance, base, b"key", b"value", true);
         let snapshot = instance.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&snapshot, app).unwrap().unwrap();
-        Ddl::new(&instance)
-            .create_index(app, (table.id, table.revision), b"idx", 2, false, |key, _| {
-                Ok(Some(key.to_vec()))
-            })
+        let table = app.find_table(&snapshot, "events")
+            .unwrap()
             .unwrap();
+        run_in(app, |ddl| {
+            ddl.create_index_with(
+                "events",
+                table.version(),
+                b"idx",
+                17,
+                ::ddl::IndexKind::Ordinary,
+                |key, _| Ok(Some(key.to_vec())),
+            )
+        })
+        .unwrap();
         drop(snapshot);
         let snapshot = instance.snapshot(None).unwrap();
-        let index = Catalog::new(&instance)
-            .find_table(&snapshot, app)
+        let index = app.find_table(&snapshot, "events")
             .unwrap()
             .unwrap()
             .indexes[0]
             .tablet;
-        instance
-            .maintain(snapshot.version())
-            .unwrap();
-        Ddl::new(&instance).drop_database("app").unwrap();
-        assert!(Catalog::new(&instance).database_exists(&snapshot, "app").unwrap());
+        instance.maintain(snapshot.version()).unwrap();
+        run_ddl(&instance, |ddl| ddl.drop_database("app")).unwrap();
+        assert!(ClusterCatalog::new(&instance).database_exists(&snapshot, "app").unwrap());
         let old = instance.tablets().pin_read(index, &snapshot).unwrap();
         assert!(old.get_many(&[b"key"]).unwrap()[0].is_some());
         (base, index, neighbor_tablet)
@@ -459,18 +503,26 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
 
     let instance = Instance::open_existing(dir.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
-    assert!(!Catalog::new(&instance).database_exists(&snapshot, "app").unwrap());
+    assert!(!ClusterCatalog::new(&instance).database_exists(&snapshot, "app").unwrap());
     assert_eq!(
-        Catalog::new(&instance)
-            .find_table(&snapshot, neighbor)
+        ClusterCatalog::new(&instance).database(&snapshot,"app_next").unwrap()
+            .find_table(&snapshot, "events")
             .unwrap()
             .unwrap()
             .tablet,
         neighbor_tablet
     );
 
-    for _ in 0..5 {
+    // Maintenance visits one retired root per pass. The database owns
+    // local catalog and index roots in addition to these two data roots.
+    for _ in 0..128 {
         instance.maintain(snapshot.version()).unwrap();
+        if [base, retired_index]
+            .iter()
+            .all(|id| instance.tablets().pin(*id).is_err())
+        {
+            break;
+        }
     }
     for retired in [base, retired_index] {
         assert!(matches!(
@@ -485,13 +537,19 @@ fn write_before_exit() {
     let Some(dir) = std::env::var_os("SEEKDB_TEST_RUNTIME_DIRECTORY") else {
         return;
     };
-    let instance = Instance::open(std::path::Path::new(&dir)).unwrap().main.engine().clone();
+    let instance = Instance::open(std::path::Path::new(&dir))
+        .unwrap()
+        .main
+        .engine()
+        .clone();
     assert!(Instance::open(std::path::Path::new(&dir)).is_err());
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"event schema")).unwrap();
-    let dropped = Ddl::new(&instance).create_table("dropped", &schema(b"old schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
+    run_ddl(&instance, |ddl| ddl.create_table("dropped", &schema(b"old schema"))).unwrap();
+    let dropped = base_tablet(database(&instance), "dropped");
     assert!(matches!(
-        Ddl::new(&instance).create_table("events", &schema(b"duplicate")),
-        Err(error) if matches!(error.downcast_ref(), Some(native_catalog::Error::TableExists))
+        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"duplicate"))),
+        Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableExists))
     ));
     insert(&instance, tablet, b"on disk", b"first", true);
     instance
@@ -510,16 +568,16 @@ fn write_before_exit() {
     }
     assert!(instance.checkpoint().unwrap() >= wal::BLOCK_SIZE);
     let previous = instance.snapshot(None).unwrap();
-    assert_eq!(Ddl::new(&instance).drop_table("dropped").unwrap(), dropped);
+    run_ddl(&instance, |ddl| ddl.drop_table("dropped")).unwrap();
     assert_eq!(
-        Catalog::new(&instance)
+        database(&instance)
             .find_table(&previous, "dropped")
             .unwrap()
             .unwrap()
             .tablet,
         dropped
     );
-    Ddl::new(&instance).create_table("tail", &schema(b"new schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("tail", &schema(b"new schema"))).unwrap();
     insert(&instance, tablet, b"in wal", b"second", true);
     insert(&instance, tablet, b"aborted", b"third", false);
     // Simulate loss of the process without running Instance::drop.
@@ -530,7 +588,8 @@ fn write_before_exit() {
 fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"event schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
     insert(&instance, tablet, b"k", b"v", true);
 
     let pinned = instance.snapshot(None).unwrap();
@@ -541,7 +600,7 @@ fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
             .unwrap_or_else(|error| panic!("{stage}: {error:?}"));
     };
     tick("before drop");
-    Ddl::new(&instance).drop_table("events").unwrap();
+    run_ddl(&instance, |ddl| ddl.drop_table("events")).unwrap();
     for _ in 0..4 {
         tick("pinned reader");
     }
@@ -563,7 +622,10 @@ fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
     drop(instance);
     let reopened = Instance::open(dir.path()).unwrap().main.engine().clone();
     let current = reopened.snapshot(None).unwrap();
-    assert!(Catalog::new(&reopened).find_table(&current, "events").unwrap().is_none());
+    assert!(database(&reopened)
+        .find_table(&current, "events")
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -590,9 +652,15 @@ fn catalog_revision_fences_old_writers_after_replay() {
     let old_target = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
         let engine = instance.transaction_engine();
-        Ddl::new(&instance).create_table("events", &schema(b"old layout")).unwrap();
+        run_ddl(&instance, |ddl| {
+            ddl.create_table("events", &schema(b"old layout"))
+        })
+        .unwrap();
         let old_view = engine.snapshot(None).unwrap();
-        let old = Catalog::new(&instance).find_table(&old_view, "events").unwrap().unwrap();
+        let old = database(&instance)
+            .find_table(&old_view, "events")
+            .unwrap()
+            .unwrap();
 
         let active = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&active).unwrap();
@@ -606,20 +674,37 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            Ddl::new(&instance).revise_table("events", &old, &schema(b"new metadata"), None),
-            Err(error) if engine::transaction_failure(&error) == Some(TxFailure::Conflict)
+            run_ddl(&instance, |ddl| ddl.revise_table(
+                "events",
+                &old,
+                &schema(b"new metadata"),
+                None, &[]
+            )),
+            Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
-        Ddl::new(&instance)
-            .revise_table("events", &old, &schema(b"new metadata"), None)
+        run_ddl(&instance, |ddl| {
+            ddl.revise_table("events", &old, &schema(b"new metadata"), None, &[])
+        })
+        .unwrap();
+        let previous = database(&instance)
+            .find_table(&old_view, "events")
+            .unwrap()
             .unwrap();
-        let previous = Catalog::new(&instance).find_table(&old_view, "events").unwrap().unwrap();
-        assert_eq!(previous.columns().unwrap().columns[0].definition.name, b"old layout");
+        assert_eq!(
+            previous.schema().columns[0].definition.name,
+            b"old layout"
+        );
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            Ddl::new(&instance).revise_table("events", &old, &schema(b"lost update"), None),
-            Err(error) if engine::transaction_failure(&error) == Some(TxFailure::StaleSchema)
+            run_ddl(&instance, |ddl| ddl.revise_table(
+                "events",
+                &old,
+                &schema(b"lost update"),
+                None, &[]
+            )),
+            Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());
         old.write_target()
@@ -630,8 +715,14 @@ fn catalog_revision_fences_old_writers_after_replay() {
         verify_stale(&instance, old_target);
         let engine = instance.transaction_engine();
         let snapshot = engine.snapshot(None).unwrap();
-        let current = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
-        assert_eq!(current.columns().unwrap().columns[0].definition.name, b"new metadata");
+        let current = database(&instance)
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current.schema().columns[0].definition.name,
+            b"new metadata"
+        );
         assert!(Some(current.revision) > old_target.schema_version);
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&tx).unwrap();
@@ -650,22 +741,99 @@ fn catalog_revision_fences_old_writers_after_replay() {
 }
 
 #[test]
-fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
-    use std::sync::mpsc;
-    use std::thread;
+fn index_projection_blocks_writers_but_allows_readers_until_commit() {
+    use crate::session::{tests::query, Session};
+    use row_data::Value;
+    use variables::instance::Config;
 
     let dir = tempfile::tempdir().unwrap();
+    let store = Instance::open(dir.path()).unwrap().main;
+    let path = dir.path().join("etc/test.conf");
+    let config = std::sync::Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut other = Session::new(store.clone(), config, || false, 1);
+    query(&mut other, "CREATE TABLE events(id INT PRIMARY KEY, v INT)").unwrap();
+    query(&mut other, "INSERT INTO events VALUES (1, 7)").unwrap();
+    query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
+    let engine = store.engine();
+    let before = engine.snapshot(None).unwrap();
+    let table = store
+        .cache
+        .open(database(engine), &before, "events".into())
+        .unwrap()
+        .unwrap();
+    let column = table.codec().index_column(b"v").unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writes = [
+        "INSERT INTO events VALUES (2, 8)",
+        "UPDATE events SET v=9 WHERE id=1",
+        "DELETE FROM events WHERE id=1",
+    ];
+    let mut projected = 0;
+    Ddl::in_transaction(database(engine), &tx)
+        .create_index_with(
+            "events",
+            table.version(),
+            b"by_v",
+            column,
+            ::ddl::IndexKind::Ordinary,
+            |key, row| {
+                projected += 1;
+                assert_eq!(
+                    query(&mut other, "SELECT v FROM events").unwrap(),
+                    [vec![Value::Signed(7)]]
+                );
+                for sql in writes {
+                    assert!(
+                        matches!(
+                            query(&mut other, sql),
+                            Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
+                        ),
+                        "{sql}"
+                    );
+                }
+                Ok(table.codec().backfill_key(column, false, key, row)?)
+            },
+        )
+        .unwrap();
+    assert_eq!(projected, 1);
+    assert!(matches!(
+        query(&mut other, writes[0]),
+        Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
+    ));
+    engine.commit(&tx).unwrap();
+    assert_eq!(
+        query(&mut other, "SELECT id FROM events WHERE v=7").unwrap(),
+        [vec![Value::Signed(1)]]
+    );
+    for sql in writes {
+        query(&mut other, sql).unwrap();
+    }
+    assert!(query(&mut other, "SELECT id FROM events WHERE v=7")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        query(&mut other, "SELECT id FROM events WHERE v=8").unwrap(),
+        [vec![Value::Signed(2)]]
+    );
+}
+
+#[test]
+fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
+    let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
     insert(&instance, tablet, b"a", b"old", true);
     insert(&instance, tablet, b"b", b"removed", true);
     let pinned = instance.snapshot(None).unwrap();
-    let old = Catalog::new(&instance).find_table(&pinned, "events").unwrap().unwrap();
-    // This transaction started before the source snapshot.
-    let engine = instance.transaction_engine();
-    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    let statement = engine.begin_statement(&writer).unwrap();
-    engine
+    let old = database(&instance)
+        .find_table(&pinned, "events")
+        .unwrap()
+        .unwrap();
+    let writer = instance.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = instance.begin_statement(&writer).unwrap();
+    instance
+        .transaction_engine()
         .write_statement_batch(
             &writer,
             &statement,
@@ -673,70 +841,38 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
             &[
                 Mutation::update(b"a", &image(b"changed"), &image(b"old")),
                 Mutation::delete_row(b"b", Some(b"b"), &image(b"removed")),
+                Mutation::insert(b"c", &image(b"inserted")),
+                Mutation::insert(b"d", &image(b"last")),
             ],
         )
         .unwrap();
-    engine.end_statement(&writer, &statement, false).unwrap();
-    let (started, in_backfill) = mpsc::channel();
-    let (resume, wait) = mpsc::channel();
-    thread::scope(|scope| {
-        let build = scope.spawn(|| {
-            let mut base_paused = false;
-            let mut catchup_paused = false;
-            Ddl::new(&instance).create_index(
-                "events",
-                (old.id, old.revision),
-                b"idx",
-                16,
-                false,
-                move |key, value| {
-                    let value = payload(value);
-                    if key == b"b" && value == b"removed" && !base_paused {
-                        base_paused = true;
-                        started.send("base").unwrap();
-                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    }
-                    if key == b"a" && value == b"changed" && !catchup_paused {
-                        catchup_paused = true;
-                        started.send("catchup").unwrap();
-                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    }
-                    let mut index = value;
-                    index.extend_from_slice(key);
-                    Ok(Some(index))
-                },
-            )
-        });
-        assert_eq!(
-            in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "base"
-        );
-        let now = engine.snapshot(None).unwrap();
-        assert!(Catalog::new(&instance)
-            .find_table(&now, "events")
-            .unwrap()
-            .unwrap()
-            .indexes
-            .is_empty());
-        engine.commit(&writer).unwrap();
-        insert(&instance, tablet, b"c", b"inserted", true);
-        // Advancing and reclaiming physical storage must preserve the pinned
-        // baseline and post-baseline versions required by reconciliation.
-
-        instance
-            .maintain(engine.snapshot(None).unwrap().version())
-            .unwrap();
-        resume.send(()).unwrap();
-
-        assert_eq!(
-            in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "catchup"
-        );
-        insert(&instance, tablet, b"d", b"last", true);
-        resume.send(()).unwrap();
-        build.join().unwrap().unwrap();
-    });
-    assert!(Catalog::new(&instance)
+    instance.end_statement(&writer, &statement, false).unwrap();
+    Ddl::in_transaction(database(&instance), &writer)
+        .create_index_with(
+            "events",
+            old.version(),
+            b"idx",
+            17,
+            ::ddl::IndexKind::Ordinary,
+            |key, value| {
+                let mut index = payload(value);
+                index.extend_from_slice(key);
+                Ok(Some(index))
+            },
+        )
+        .unwrap();
+    let now = instance.snapshot(None).unwrap();
+    assert!(database(&instance)
+        .find_table(&now, "events")
+        .unwrap()
+        .unwrap()
+        .indexes
+        .is_empty());
+    instance.maintain(now.version()).unwrap();
+    drop(now);
+    instance.commit(&writer).unwrap();
+    drop(writer);
+    assert!(database(&instance)
         .find_table(&pinned, "events")
         .unwrap()
         .unwrap()
@@ -747,12 +883,12 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
 
     let reopened = Instance::open(dir.path()).unwrap().main.engine().clone();
     let snapshot = reopened.snapshot(None).unwrap();
-    let current = Catalog::new(&reopened).find_table(&snapshot, "events").unwrap().unwrap();
-    let index = &current.indexes[0];
-    let read = reopened
-        .tablets()
-        .pin_read(index.tablet, &snapshot)
+    let current = database(&reopened)
+        .find_table(&snapshot, "events")
+        .unwrap()
         .unwrap();
+    let index = &current.indexes[0];
+    let read = reopened.tablets().pin_read(index.tablet, &snapshot).unwrap();
     let rows = read
         .get_many(&[b"olda", b"removedb", b"changeda", b"insertedc", b"lastd"])
         .unwrap();
@@ -769,18 +905,31 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
     let (base, retired, old_revision) = {
         let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
         let engine = instance.transaction_engine();
-        let base = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        let base = base_tablet(database(&instance), "events");
         insert(&instance, base, b"first", b"value", true);
         let current = engine.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&current, "events").unwrap().unwrap();
-        Ddl::new(&instance)
-            .create_index("events", (table.id, table.revision), b"by_value", 2, false, |key, _| {
-                Ok(Some(key.to_vec()))
-            })
+        let table = database(&instance)
+            .find_table(&current, "events")
+            .unwrap()
             .unwrap();
+        run_ddl(&instance, |ddl| {
+            ddl.create_index_with(
+                "events",
+                table.version(),
+                b"by_value",
+                17,
+                ::ddl::IndexKind::Ordinary,
+                |key, _| Ok(Some(key.to_vec())),
+            )
+        })
+        .unwrap();
         drop(current);
         let pinned = engine.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&pinned, "events").unwrap().unwrap();
+        let table = database(&instance)
+            .find_table(&pinned, "events")
+            .unwrap()
+            .unwrap();
         let index = table.indexes[0].tablet;
         instance.maintain(pinned.version()).unwrap();
 
@@ -796,12 +945,17 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
             .unwrap();
         engine.end_statement(&writer, &statement, false).unwrap();
         assert!(matches!(
-            Ddl::new(&instance).drop_index("events", b"by_value"),
-            Err(error) if engine::transaction_failure(&error) == Some(TxFailure::Conflict)
+            run_ddl(&instance, |ddl| ddl.drop_index("events", b"by_value")),
+            Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.abort(&writer).unwrap();
 
-        Ddl::new(&instance).drop_index("events", b"BY_VALUE").unwrap();
+        // Internal DDL takes normalized names. Only the lexer folds unquoted SQL.
+        assert!(matches!(
+            run_ddl(&instance, |ddl| ddl.drop_index("events", b"BY_VALUE")),
+            Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::IndexNotFound))
+        ));
+        run_ddl(&instance, |ddl| ddl.drop_index("events", b"by_value")).unwrap();
         let old_index = instance.tablets().pin_read(index, &pinned).unwrap();
         assert!(old_index.get_many(&[b"first"]).unwrap()[0].is_some());
         let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
@@ -822,7 +976,10 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
 
     let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
-    let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
+    let table = database(&instance)
+        .find_table(&snapshot, "events")
+        .unwrap()
+        .unwrap();
     assert_eq!(table.tablet, base);
     assert!(table.indexes.is_empty());
     assert!(table.revision > old_revision);
@@ -843,107 +1000,62 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
 }
 
 #[test]
-fn unique_backfill_replays_key_transfers_in_both_catchup_passes() {
-    use std::{sync::mpsc, thread, time::Duration};
-
+fn unique_backfill_observes_key_transfers_before_build() {
     let directory = tempfile::tempdir().unwrap();
     {
         let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
         let engine = instance.transaction_engine();
-        let base = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        let base = base_tablet(database(&instance), "events");
         insert(&instance, base, b"a", b"original", true);
         insert(&instance, base, b"z", b"moved", true);
         let snapshot = engine.snapshot(None).unwrap();
-        let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
-        let (entered, wait_for_build) = mpsc::channel();
-        let (finished, wait_for_write) = mpsc::channel();
-
-        thread::scope(|scope| {
-            let build = scope.spawn(|| {
-                let mut initial_paused = false;
-                let mut catchup_paused = false;
-                Ddl::new(&instance).create_index(
-                    "events",
-                    (table.id, table.revision),
-                    b"unique_value",
-                    2,
-                    true,
-                    move |_, value| {
-                        let value = payload(value);
-                        if !initial_paused {
-                            initial_paused = true;
-                            entered.send("initial").unwrap();
-                            wait_for_write.recv_timeout(Duration::from_secs(5)).unwrap();
-                        } else if value == b"other" && !catchup_paused {
-                            catchup_paused = true;
-                            entered.send("catchup").unwrap();
-                            wait_for_write.recv_timeout(Duration::from_secs(5)).unwrap();
-                        }
-                        Ok(Some(value))
-                    },
-                )
-            });
-            assert_eq!(
-                wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap(),
-                "initial"
-            );
-            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let table = database(&instance)
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap();
+        let tx = instance.begin(Isolation::ReadCommitted, false).unwrap();
+        for changes in [
+            vec![
+                Mutation::update(b"a", &image(b"moved"), &image(b"original")),
+                Mutation::update(b"z", &image(b"other"), &image(b"moved")),
+            ],
+            vec![
+                Mutation::update(b"a", &image(b"late"), &image(b"moved")),
+                Mutation::put(b"b", &image(b"other")),
+                Mutation::update(b"z", &image(b"moved"), &image(b"other")),
+            ],
+        ] {
             let statement = engine.begin_statement(&tx).unwrap();
             engine
-                .write_statement_batch(
-                    &tx,
-                    &statement,
-                    table.write_target(),
-                    &[
-                        Mutation::update(b"a", &image(b"moved"), &image(b"original")),
-                        Mutation::update(b"z", &image(b"other"), &image(b"moved")),
-                    ],
-                )
+                .write_statement_batch(&tx, &statement, table.write_target(), &changes)
                 .unwrap();
             engine.end_statement(&tx, &statement, false).unwrap();
-            engine.commit(&tx).unwrap();
-            finished.send(()).unwrap();
-
-            assert_eq!(
-                wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap(),
-                "catchup"
-            );
-            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-            let statement = engine.begin_statement(&tx).unwrap();
-            engine
-                .write_statement_batch(
-                    &tx,
-                    &statement,
-                    table.write_target(),
-                    &[
-                        Mutation::update(b"a", &image(b"late"), &image(b"moved")),
-                        Mutation::put(b"b", &image(b"other")),
-                        Mutation::update(b"z", &image(b"moved"), &image(b"other")),
-                    ],
-                )
-                .unwrap();
-            engine.end_statement(&tx, &statement, false).unwrap();
-            engine.commit(&tx).unwrap();
-
-            instance
-                .maintain(engine.snapshot(None).unwrap().version())
-                .unwrap();
-            finished.send(()).unwrap();
-            build.join().unwrap().unwrap();
-        });
+        }
+        Ddl::in_transaction(database(&instance), &tx)
+            .create_index_with(
+                "events",
+                table.version(),
+                b"unique_value",
+                17,
+                ::ddl::IndexKind::Unique,
+                |_, value| Ok(Some(payload(value))),
+            )
+            .unwrap();
+        instance.commit(&tx).unwrap();
     }
 
     let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
     let snapshot = instance.snapshot(None).unwrap();
-    let table = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
+    let table = database(&instance)
+        .find_table(&snapshot, "events")
+        .unwrap()
+        .unwrap();
     let [index] = table.indexes.as_slice() else {
         panic!("expected the committed unique index");
     };
     assert!(index.unique);
-    let read = instance
-        .tablets()
-        .pin_read(index.tablet, &snapshot)
-        .unwrap();
+    let read = instance.tablets().pin_read(index.tablet, &snapshot).unwrap();
     let rows = read
         .get_many(&[b"original", b"moved", b"other", b"late"])
         .unwrap();
@@ -957,20 +1069,30 @@ fn unique_backfill_replays_key_transfers_in_both_catchup_passes() {
 fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Instance::open(dir.path()).unwrap().main.engine().clone();
-    let catalog = Catalog::new(&storage);
-    Ddl::new(&storage).create_table("events", &schema(b"original")).unwrap();
+    let catalog = database(&storage);
+    run_ddl(&storage, |ddl| ddl.create_table("events", &schema(b"original"))).unwrap();
     let snapshot = storage.snapshot(None).unwrap();
     let original = catalog.find_table(&snapshot, "events").unwrap().unwrap();
-    Ddl::new(&storage).drop_table("events").unwrap();
-    Ddl::new(&storage).create_table("events", &schema(b"replacement")).unwrap();
+    run_ddl(&storage, |ddl| ddl.drop_table("events")).unwrap();
+    run_ddl(&storage, |ddl| {
+        ddl.create_table("events", &schema(b"replacement"))
+    })
+    .unwrap();
     let latest = storage.snapshot(None).unwrap();
     let replacement = catalog.find_table(&latest, "events").unwrap().unwrap();
     assert_eq!(replacement.revision, original.revision);
 
-    let expected = (original.id, original.revision);
+    let expected = original.version();
     assert!(matches!(
-        Ddl::new(&storage).create_index("events", expected, b"idx", 2, false, |_, _| Ok(None)),
-        Err(error) if engine::transaction_failure(&error) == Some(TxFailure::StaleSchema)
+        run_ddl(&storage, |ddl| ddl.create_index_with(
+            "events",
+            expected,
+            b"idx",
+            2,
+            ::ddl::IndexKind::Ordinary,
+            |_, _| Ok(None)
+        )),
+        Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
     ));
 }
 
@@ -978,20 +1100,32 @@ fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
 fn replacing_a_tablet_preserves_relation_identity() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    let tablet = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
+    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    let tablet = base_tablet(database(&instance), "events");
     let snapshot = instance.snapshot(None).unwrap();
-    let original = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
+    let original = database(&instance)
+        .find_table(&snapshot, "events")
+        .unwrap()
+        .unwrap();
     assert_eq!(original.tablet, tablet);
-    assert_ne!(original.id.0, tablet.0);
+    assert_ne!(u64::from(original.oid.0), tablet.0);
 
-    let replacement = Ddl::new(&instance).truncate_table("events").unwrap();
+    run_ddl(&instance, |ddl| ddl.truncate_table("events")).unwrap();
+    let replacement = base_tablet(database(&instance), "events");
     assert_ne!(replacement, tablet);
     let current = instance.snapshot(None).unwrap();
-    let truncated = Catalog::new(&instance).find_table(&current, "events").unwrap().unwrap();
-    assert_eq!(truncated.id, original.id);
+    let truncated = database(&instance)
+        .find_table(&current, "events")
+        .unwrap()
+        .unwrap();
+    assert_eq!(truncated.oid, original.oid);
     assert_eq!(truncated.tablet, replacement);
     assert_eq!(
-        Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap().tablet,
+        database(&instance)
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap()
+            .tablet,
         tablet,
     );
 
@@ -1000,7 +1134,137 @@ fn replacing_a_tablet_preserves_relation_identity() {
     drop(instance);
     let reopened = Instance::open_existing(dir.path()).unwrap().main.engine().clone();
     let snapshot = reopened.snapshot(None).unwrap();
-    let recovered = Catalog::new(&reopened).find_table(&snapshot, "events").unwrap().unwrap();
-    assert_eq!(recovered.id, original.id);
+    let recovered = database(&reopened)
+        .find_table(&snapshot, "events")
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.oid, original.oid);
     assert_eq!(recovered.tablet, replacement);
+}
+
+#[test]
+fn cached_lookups_match_cold_snapshots_across_ddl() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Instance::open(dir.path()).unwrap().main;
+    let engine = store.engine();
+    let snapshot = || engine.snapshot(None).unwrap();
+    let lookup = |view: &engine::Snapshot, name: &str| {
+        let cached = store.cache.open(database(engine), view, name.into()).unwrap();
+        let cold = database(engine).find_table(view, name).unwrap();
+        assert_eq!(
+            cached.map(|table| (table.version(), table.leaf().base.tablet)),
+            cold.as_ref().map(|t| (t.version(), t.tablet)),
+        );
+        cold
+    };
+    let before = snapshot();
+    assert!(lookup(&before, "a").is_none());
+    run_ddl(engine, |ddl| ddl.create_table("a", &schema(b"id"))).unwrap();
+    let created = snapshot();
+    let first = lookup(&created, "a").unwrap();
+    assert!(lookup(&created, "b").is_none());
+    run_ddl(engine, |ddl| ddl.rename_table("a".into(), "b".into())).unwrap();
+    assert!(lookup(&snapshot(), "a").is_none());
+    assert_eq!(lookup(&snapshot(), "b").unwrap().oid, first.oid);
+    run_ddl(engine, |ddl| ddl.truncate_table("b")).unwrap();
+    assert_ne!(lookup(&snapshot(), "b").unwrap().tablet, first.tablet);
+    run_ddl(engine, |ddl| ddl.drop_table("b")).unwrap();
+    run_ddl(engine, |ddl| ddl.create_table("a", &schema(b"changed"))).unwrap();
+    let new = lookup(&snapshot(), "a").unwrap();
+    assert_ne!(first.oid, new.oid);
+    assert!(lookup(&before, "a").is_none());
+    assert_eq!(lookup(&created, "a").unwrap().oid, first.oid);
+    assert_eq!(lookup(&snapshot(), "a").unwrap().oid, new.oid);
+}
+
+#[test]
+fn scoped_allocator_keeps_its_last_range_across_restart() {
+    use std::num::NonZeroU64;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Instance::open(dir.path()).unwrap();
+        let engine = store.main.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let snapshot = engine.catalog_snapshot(&tx).unwrap();
+        let catalog = database(engine);
+        let root = catalog.find_table(&snapshot, catalog::TableName {
+            schema: "pg_catalog", table: "pg_class",
+        }).unwrap().unwrap().tablet;
+        let remaining = u64::from(u32::MAX) - 16384;
+        engine.reserve_row_ids(&tx, root, NonZeroU64::new(remaining).unwrap(), None).unwrap();
+        let edit = catalog.edit(&tx, &snapshot);
+        assert!(matches!(edit.new_tablets(2), Err(catalog::Error::IdExhausted)));
+        engine.abort(&tx).unwrap();
+    }
+    for last in [true, false] {
+        let store = Instance::open(dir.path()).unwrap();
+        let engine = store.main.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let snapshot = engine.catalog_snapshot(&tx).unwrap();
+        let result = database(engine).edit(&tx, &snapshot).new_tablets(1);
+        if last {
+            assert_eq!(result.unwrap(), [TabletId((5u64 << 32) | u64::from(u32::MAX))]);
+        } else {
+            assert!(matches!(result, Err(catalog::Error::IdExhausted)));
+        }
+        engine.abort(&tx).unwrap();
+    }
+}
+
+#[test]
+fn independent_index_builds_reach_backfill_before_either_commits() {
+    use crate::session::{tests::query, Session};
+    use std::sync::{mpsc, Arc};
+    use variables::instance::Config;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Instance::open(dir.path()).unwrap().main;
+    let path = dir.path().join("etc/index-race.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(store.clone(), config, || false, 1);
+    let engine = store.engine();
+    let names = ["east", "west"];
+    for name in names {
+        query(&mut session, &format!("CREATE TABLE {name}(id INT PRIMARY KEY, v INT)")).unwrap();
+        query(&mut session, &format!("INSERT INTO {name} VALUES(1,7)")).unwrap();
+    }
+    std::thread::scope(|scope| {
+        let (ready, wait) = mpsc::channel();
+        let mut release = Vec::new();
+        for name in names {
+            let (resume, paused) = mpsc::channel();
+            release.push(resume);
+            let ready = ready.clone();
+            let table = store.cache.open(database(engine), &engine.snapshot(None).unwrap(), name.into())
+                .unwrap().unwrap();
+            scope.spawn(move || {
+                let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                let column = table.codec().index_column(b"v").unwrap();
+                Ddl::in_transaction(database(engine), &tx).create_index_with(
+                    name, table.version(), format!("{name}_v").as_bytes(), column,
+                    ::ddl::IndexKind::Ordinary,
+                    |key, row| {
+                        ready.send(name).unwrap();
+                        paused.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Ok(table.codec().backfill_key(column, false, key, row)?)
+                    },
+                ).unwrap();
+                engine.commit(&tx).unwrap();
+            });
+        }
+        let mut arrived = names.map(|_| wait.recv_timeout(Duration::from_secs(5)).unwrap());
+        arrived.sort_unstable();
+        assert_eq!(arrived, names);
+        for signal in release {
+            signal.send(()).unwrap();
+        }
+    });
+    for name in names {
+        let table = store.cache.open(database(engine), &engine.snapshot(None).unwrap(), name.into())
+            .unwrap().unwrap();
+        assert_eq!(table.indexes().len(), 1);
+        assert_eq!(query(&mut session, &format!("SELECT id FROM {name} WHERE v=7")).unwrap(),
+            [vec![row_data::Value::Signed(1)]]);
+    }
+    ClusterCatalog::new(engine).validate_storage_references().unwrap();
 }

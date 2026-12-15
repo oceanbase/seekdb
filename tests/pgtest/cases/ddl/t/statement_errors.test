@@ -1,0 +1,126 @@
+--disable_query_log
+CREATE TABLE ddl_race(id INT PRIMARY KEY, v INT);
+CREATE SCHEMA ddl_app;
+CREATE TABLE ddl_app.owned(id INT);
+CREATE TABLE ddl_aux(k INT);
+INSERT INTO ddl_race VALUES(1,42),(2,42),(3,NULL),(4,50000);
+--source include/catalog_state.inc
+--let $baseline = $catalog_state
+--let $original_rows = query_digest("SELECT * FROM ddl_race")
+--let $aux_rows = query_digest("SELECT * FROM ddl_aux")
+BEGIN;
+SAVEPOINT probe;
+--error 23502
+INSERT INTO ddl_race VALUES(NULL,1);
+--source include/after_ddl_error.inc
+--error 23505
+INSERT INTO ddl_race VALUES(1,7);
+--source include/after_ddl_error.inc
+--error 42P16
+ALTER TABLE ddl_race ADD PRIMARY KEY(v);
+--source include/after_ddl_error.inc
+--error 42P16
+ALTER TABLE ddl_race ALTER COLUMN id DROP NOT NULL;
+--source include/after_ddl_error.inc
+--error 42701
+CREATE TABLE ddl_invalid(k INT,k INT);
+--source include/after_ddl_error.inc
+--error 42P16
+CREATE TABLE ddl_invalid(k INT PRIMARY KEY,v INT PRIMARY KEY);
+--source include/after_ddl_error.inc
+--error 42P16
+CREATE TABLE ddl_invalid(k INT PRIMARY KEY PRIMARY KEY);
+--source include/after_ddl_error.inc
+--error 42P16
+CREATE TABLE ddl_invalid(k INT PRIMARY KEY,PRIMARY KEY(k));
+--source include/after_ddl_error.inc
+--error 42P16
+CREATE TABLE ddl_invalid(k INT,PRIMARY KEY(k),PRIMARY KEY(k));
+--source include/after_ddl_error.inc
+--error 42703
+CREATE TABLE ddl_invalid(k INT,PRIMARY KEY(missing));
+--source include/after_ddl_error.inc
+--error 42703
+CREATE TABLE ddl_invalid(k INT,UNIQUE(missing));
+--source include/after_ddl_error.inc
+--error 42601
+CREATE TABLE ddl_invalid(k INT NULL PRIMARY KEY);
+--source include/after_ddl_error.inc
+--error 42601
+CREATE TABLE ddl_invalid(k INT NOT NULL NULL);
+--source include/after_ddl_error.inc
+--error 42601
+CREATE TABLE ddl_invalid(k INT DEFAULT 2 DEFAULT 4);
+--source include/after_ddl_error.inc
+--error 42601
+ALTER TABLE ddl_race ADD COLUMN n INT NULL NOT NULL;
+--source include/after_ddl_error.inc
+CREATE TABLE IF NOT EXISTS ddl_aux(k INT,k INT);
+--error 42P06
+CREATE SCHEMA ddl_app;
+--source include/after_ddl_error.inc
+--error 42P06
+ALTER SCHEMA ddl_app RENAME TO public;
+--source include/after_ddl_error.inc
+--error 2BP01
+DROP SCHEMA ddl_app RESTRICT;
+--source include/after_ddl_error.inc
+--error 3F000
+DROP SCHEMA ddl_missing CASCADE;
+--source include/after_ddl_error.inc
+--error 42P07
+ALTER TABLE ddl_race RENAME TO ddl_aux;
+--source include/after_ddl_error.inc
+--error 42701
+ALTER TABLE ddl_race ADD COLUMN v BIGINT;
+--source include/after_ddl_error.inc
+--error 42701
+ALTER TABLE ddl_race RENAME COLUMN v TO id;
+--source include/after_ddl_error.inc
+--error 42703
+ALTER TABLE ddl_race DROP COLUMN missing;
+--source include/after_ddl_error.inc
+--error 42703
+ALTER TABLE ddl_race ALTER COLUMN missing SET DEFAULT 1;
+--source include/after_ddl_error.inc
+--error 42703
+ALTER TABLE ddl_race ALTER COLUMN missing DROP DEFAULT;
+--source include/after_ddl_error.inc
+--error 22003
+ALTER TABLE ddl_race ALTER COLUMN v TYPE SMALLINT;
+--source include/after_ddl_error.inc
+--error 23502
+ALTER TABLE ddl_race ALTER COLUMN v SET NOT NULL;
+--source include/after_ddl_error.inc
+--error 23505
+CREATE UNIQUE INDEX ddl_dup ON ddl_race(v);
+--source include/after_ddl_error.inc
+--error 23505
+CREATE UNIQUE INDEX IF NOT EXISTS ddl_dup ON ddl_race(v);
+--source include/after_ddl_error.inc
+--error 2BP01
+DROP INDEX IF EXISTS ddl_race_pkey;
+--source include/after_ddl_error.inc
+--error 23505
+ALTER TABLE ddl_race ADD CONSTRAINT ddl_dup UNIQUE(v);
+--source include/after_ddl_error.inc
+--error 23505
+ALTER TABLE ddl_race DROP CONSTRAINT ddl_race_pkey, ADD PRIMARY KEY(v);
+--source include/after_ddl_error.inc
+--error 2BP01
+DROP INDEX ddl_race_pkey;
+--source include/after_ddl_error.inc
+--error 42704
+ALTER TABLE ddl_race DROP CONSTRAINT absent;
+--source include/after_ddl_error.inc
+--error 42P01
+TRUNCATE TABLE ddl_missing;
+--source include/after_ddl_error.inc
+--error 42P01
+DROP TABLE ddl_aux, ddl_missing;
+--source include/after_ddl_error.inc
+RELEASE SAVEPOINT probe;
+COMMIT;
+SELECT * FROM ddl_race ORDER BY id;
+DROP TABLE ddl_race, ddl_aux;
+DROP SCHEMA ddl_app CASCADE;

@@ -15,11 +15,12 @@ error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
 engine = { workspace = true }
-native-catalog = { workspace = true }
+catalog = { workspace = true }
 libc = "0.2"
 async-trait = "0.1"
 bytes = "1"
 futures-util = "0.3"
+futures-channel = "0.3"
 pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring"] }
 postgres-types = "0.2"
 rand = "0.10"
@@ -36,3 +37,6 @@ tempfile = "3"
 
 [build-dependencies]
 refpact = "=0.9.0"
+
+[features]
+catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

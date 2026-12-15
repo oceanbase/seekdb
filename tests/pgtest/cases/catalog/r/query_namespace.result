@@ -1,0 +1,23 @@
+active_schema
+root
+active_schema
+Foo
+id	val
+1	2
+2	3
+id
+10
+id
+1
+id
+1
+v
+1
+active_schema
+Foo
+matches
+t
+active_schema
+public
+val
+3

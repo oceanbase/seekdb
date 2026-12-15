@@ -14,8 +14,8 @@
 
 use parser::{IndexHintKind, Node, NodeKind, query};
 
-use crate::bound::{AccessPathHint, AccessPathKind};
-pub use crate::bound::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
+use ::query::{AccessPathHint, AccessPathKind};
+pub use ::query::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
 
 pub(crate) enum SamplingError {
     InvalidNumber,
@@ -83,7 +83,7 @@ fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Option<AccessPat
         kind,
         query_block: syntax.query_block.filter(|name| name.len() <= maximum_length),
         table_query_block: syntax.table_query_block.filter(|name| name.len() <= maximum_length),
-        database: syntax.database,
+        schema: syntax.schema,
         table: syntax.table,
         index: syntax.index,
     })

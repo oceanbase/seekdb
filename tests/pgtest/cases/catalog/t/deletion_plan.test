@@ -1,0 +1,70 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE SCHEMA dep_a;
+CREATE SCHEMA dep_b;
+CREATE TABLE dep_a.items(k INT PRIMARY KEY, v INT DEFAULT 5 NOT NULL, w INT);
+CREATE TABLE dep_b.items(k INT PRIMARY KEY, v INT);
+ALTER TABLE dep_a.items ADD CONSTRAINT owned UNIQUE(v);
+CREATE INDEX by_v ON dep_a.items(v);
+CREATE INDEX by_w ON dep_a.items(w);
+CREATE INDEX by_v ON dep_b.items(v);
+INSERT INTO dep_a.items(k,w) VALUES(1,7);
+INSERT INTO dep_b.items VALUES(2,9);
+--source include/catalog_state.inc
+--let $full = $catalog_state
+--error 42809
+DROP INDEX IF EXISTS dep_a.items;
+--error 42809
+DROP TABLE IF EXISTS dep_b.by_v;
+--error 2BP01
+DROP INDEX dep_b.by_v, dep_a.owned CASCADE;
+--error 2BP01
+DROP INDEX IF EXISTS dep_a.items_pkey CASCADE;
+--error 42704
+DROP INDEX dep_a.by_v, dep_b.absent RESTRICT;
+--error 2BP01
+DROP SCHEMA IF EXISTS dep_a, dep_b RESTRICT;
+--error 3F000
+DROP SCHEMA dep_b, dep_absent CASCADE;
+--source include/catalog_state.inc
+if ($full != $catalog_state) {
+  --die rejected deletion changed dependent objects
+}
+BEGIN;
+SAVEPOINT keep;
+DROP INDEX IF EXISTS dep_a.by_v, dep_b.absent, dep_a.by_w, dep_b.by_v, dep_a.by_v CASCADE;
+SELECT relname FROM pg_class WHERE relname IN ('by_v','by_w','owned') ORDER BY relname;
+ALTER TABLE dep_a.items DROP CONSTRAINT owned CASCADE;
+ALTER TABLE dep_a.items ALTER COLUMN v DROP DEFAULT;
+ALTER TABLE dep_a.items ALTER COLUMN v DROP NOT NULL;
+INSERT INTO dep_a.items(k) VALUES(2);
+SELECT k,v,w FROM dep_a.items ORDER BY k;
+ALTER TABLE dep_b.items DROP CONSTRAINT items_pkey CASCADE, ADD PRIMARY KEY(v);
+SELECT k FROM dep_b.items WHERE v=9;
+DROP TABLE dep_b.items, dep_a.items CASCADE;
+--enable_command_tag ONCE
+ROLLBACK TO keep;
+COMMIT;
+--kill
+--start
+--source include/catalog_state.inc
+if ($full != $catalog_state) {
+  --die rollback failed to restore the deletion set
+}
+SELECT k,v,w FROM dep_a.items WHERE v=5;
+SELECT k,v FROM dep_b.items WHERE v=9;
+ALTER TABLE dep_a.items DROP COLUMN v RESTRICT;
+SELECT k,w FROM dep_a.items WHERE w=7;
+SELECT relname FROM pg_class WHERE relname IN ('by_v','by_w','owned') ORDER BY relname;
+ALTER TABLE dep_a.items DROP COLUMN k CASCADE;
+--kill
+--start
+SELECT w FROM dep_a.items WHERE w=7;
+DROP SCHEMA IF EXISTS dep_b, dep_absent, dep_a CASCADE;
+--kill
+--start
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die committed cascade left catalog entries
+}

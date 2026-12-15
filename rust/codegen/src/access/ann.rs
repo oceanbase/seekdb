@@ -14,8 +14,8 @@
 
 //! Select a compatible vector index for a bound approximate ordering.
 
-use catalog_metadata::AnnIndex;
-use binding::bound::{AnnOrder, BoundExpr, OutputColumn, RelationId, BoundColumnRef};
+use catalog_types::AnnIndex;
+use query::{AnnOrder, Expr, TargetEntry, RelationIndex, ColumnRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
@@ -23,10 +23,10 @@ use optimizer::Unsupported;
 use super::AccessStrategy;
 
 pub(crate) fn ann_search<I>(
-    order: AnnOrder, projection: &[OutputColumn<'_>], relation: RelationId,
+    order: AnnOrder, projection: &[TargetEntry<'_>], relation: RelationIndex,
     indexes: impl IntoIterator<Item = AnnIndex>,
 ) -> Result<AccessStrategy<I>, Unsupported> {
-    let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
+    let [TargetEntry { expression: Expr::Column(ColumnRef::Column(output)), .. }] =
         projection else { return Err(Unsupported) };
     if output.generated || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {

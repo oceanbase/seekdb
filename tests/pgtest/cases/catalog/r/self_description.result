@@ -1,0 +1,66 @@
+oid	relkind	relispartition	relisshared	relfilenode
+1214	r	f	t	1214
+1247	r	f	f	1247
+1249	r	f	f	1249
+1255	r	f	f	1255
+1259	r	f	f	1259
+1260	r	f	t	1260
+1261	r	f	t	1261
+1262	r	f	t	1262
+2604	r	f	f	2604
+2605	r	f	f	2605
+2606	r	f	f	2606
+2608	r	f	f	2608
+2610	r	f	f	2610
+2615	r	f	f	2615
+2617	r	f	f	2617
+2618	r	f	f	2618
+oid
+oid
+2200
+atttypid
+16
+attname
+indexrelid	indrelid	indisprimary	indisunique	indkey
+2656	2604	f	t	2 3
+2657	2604	t	t	1
+2658	1249	f	t	1 2
+2659	1249	t	t	1 4
+2660	2605	t	t	1
+2661	2605	f	t	2 3
+2662	1259	t	t	1
+2663	1259	f	t	2 3
+2665	2606	f	f	5
+2667	2606	t	t	1
+2671	1262	f	t	2
+2672	1262	t	t	1
+2673	2608	f	f	1 2 3
+2674	2608	f	f	4 5 6
+2676	1260	f	t	2
+2677	1260	t	t	1
+2678	2610	f	f	2
+2679	2610	t	t	1
+2684	2615	f	t	2
+2685	2615	t	t	1
+2688	2617	t	t	1
+2689	2617	f	t	2 4 5 3
+2690	1255	t	t	1
+2691	1255	f	t	2 6 3
+2692	2618	t	t	1
+2693	2618	f	t	3 2
+2703	1247	t	t	1
+2704	1247	f	t	2 3
+6303	1261	t	t	1
+attname	attnum	atttypid
+relname	1	19
+relnamespace	2	26
+oid
+65
+oid
+96
+relname
+prefix
+relname
+prefix
+oid
+65

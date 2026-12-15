@@ -76,7 +76,7 @@ pub struct JsonTable<'a> {
 
 #[derive(Clone, Copy)]
 pub struct NamedTable<'a> {
-    pub database: Option<&'a Node>,
+    pub schema: Option<&'a Node>,
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
     pub index_hints: &'a [Node],
@@ -147,14 +147,14 @@ pub struct SetQuery<'a> {
 
 #[derive(Clone, Copy)]
 pub struct RelationName<'a> {
-    pub database: Option<&'a Node>,
+    pub schema: Option<&'a Node>,
     pub name: &'a Node,
 }
 
 impl<'a> RelationName<'a> {
     fn from_node(relation: &'a Node) -> Self {
         Self {
-            database: relation_has_database(relation).then(|| relation_database(relation)),
+            schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
         }
     }
@@ -324,7 +324,7 @@ impl Node {
             return None;
         }
         Some(NamedTable {
-            database: relation_has_database(relation).then(|| relation_database(relation)),
+            schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
             index_hints: table_index_hints(self),
@@ -658,7 +658,11 @@ impl<'a> Query<'a> {
             return false;
         };
         projection.kind == Kind::ProjectList
-            && self.projections().all(|item| crate::expression::is_literal(item.expression().as_node()))
+            && self.projections().all(|item| {
+                let mut value=item.expression().as_node();
+                while let Some((operand,_,_,_)) = value.named_cast() { value=operand; }
+                crate::expression::is_literal(value)
+            })
     }
 }
 
@@ -1038,10 +1042,10 @@ pub fn trigger_field_references(root: &Node) -> Vec<(&Node, TriggerRow, &[u8])> 
 pub fn name_is_wildcard(name: &Node) -> bool {
     name.is_wildcard()
 }
-pub(crate) fn relation_has_database(relation: &Node) -> bool {
+pub(crate) fn relation_has_schema(relation: &Node) -> bool {
     name_parts(relation).len() == 2
 }
-pub(crate) fn relation_database(relation: &Node) -> &Node {
+pub(crate) fn relation_schema(relation: &Node) -> &Node {
     &name_parts(relation)[0]
 }
 pub(crate) fn relation_name(relation: &Node) -> &Node {
@@ -1267,7 +1271,7 @@ pub struct AccessPathHint<'sql> {
     pub kind: Kind,
     pub query_block: Option<&'sql [u8]>,
     pub table_query_block: Option<&'sql [u8]>,
-    pub database: Option<&'sql [u8]>,
+    pub schema: Option<&'sql [u8]>,
     pub table: &'sql [u8],
     pub index: Option<(&'sql [u8], i64)>,
 }
@@ -1287,7 +1291,7 @@ pub fn access_path_hint(hint: &Node) -> Option<AccessPathHint<'_>> {
         kind: hint.kind,
         query_block: query_block(hint).map(Node::as_text),
         table_query_block: hint_table_has_query_block(table).then(|| hint_table_query_block(table).as_text()),
-        database: relation_has_database(relation).then(|| relation_database(relation).as_text()),
+        schema: relation_has_schema(relation).then(|| relation_schema(relation).as_text()),
         table: relation_name(relation).as_text(),
         index,
     })
