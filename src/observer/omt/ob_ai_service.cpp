@@ -347,7 +347,6 @@ int update_ai_result(observer::ObInnerSQLConnection &conn,
 
 // Lock the persisted definition in the writeback transaction. A concurrent
 // redefinition updates this same row, so its commit orders publication.
-// Like ALTER, acquire the base table lock before touching its AI metadata.
 int lock_ai_definition(observer::ObInnerSQLConnection &conn,
                        const schema::ObAIColumnSchema &definition, bool &current)
 {
@@ -359,7 +358,7 @@ int lock_ai_definition(observer::ObInnerSQLConnection &conn,
   current = false;
   using namespace transaction::tablelock;
   if (OB_FAIL(ObInnerConnectionLockUtil::lock_table(
-          definition.get_table_id(), ROW_EXCLUSIVE, 0 /* try lock */, &conn))) {
+          definition.get_table_id(), ROW_EXCLUSIVE, 0, &conn))) {
     if (ret == OB_TABLE_NOT_EXIST) {
       ret = OB_SUCCESS;
     }
