@@ -14,54 +14,72 @@ From the repository root you can run the same checks separately.
 
 Use `./build.py check-arch --offline` with a populated Cargo cache.
 
-## Who may depend on a crate?
+## Who may use a crate and expose its types?
 
-Register each crate once in [check_arch.rs](../tools/arch/check_arch.rs)
-using its Rust name with underscores. RefPact checks direct production and
-build dependencies. Choose the declaration according to who may call the crate.
+Register each workspace crate once in [check_arch.rs](../tools/arch/check_arch.rs)
+using its Rust name with underscores. Declare permissions on the provider.
+A bare `member("B")` grants no other crate access to B.
 
-| Declaration | Allowed callers |
+| Declaration on B | Permission |
 | --- | --- |
-| Entry | Only entries named in its `used_by` list. The default list is empty. |
-| Internal | Its owning entry and that entry's internal crates in the same or an earlier layer. |
-| Library | Callers allowed by the workspace layers and library restrictions below. |
+| `.used_by(&["A"])` | A may use B as a dependency. |
+| `.used_and_exposed_by(&["A"])` | A may depend on B and use B's types in its public API, subject to the caller check below. |
+| `.used_by_all()` | Every workspace crate may depend on B. |
+| `.allow_in_public_apis()` | Any authorized user of B may expose B's types, subject to the same caller check. This grants no dependency access. |
+| `.layers(&[...])` | Register B's private implementations in order from caller to callee. |
 
-For example, Engine declares its callers and owns two private layers.
-
-```rust
-entry("engine")
-    .used_by(&["sql", "catalog", "row_store", "kv"])
-    .layers(&[&["storage", "transaction"], &["wal"]])
-```
-
-SQL may open an engine. Its optimizer cannot. SQL cannot depend directly on
-`transaction`. Transaction can use WAL, and WAL cannot call back into Transaction.
-Review changes to `used_by` at the entry that grants access. Adding a Cargo
-dependency alone never grants access.
-
-Workspace dependencies stay in the same layer or go down from application
-to storage to foundation. An entry's private layers inherit its workspace
-layer. Catalog operations use storage interfaces and return domain errors.
-The crates listed in `CATALOG` cannot depend on `sql_error` or `kv_api`.
-
-## Which types may appear in a public API?
-
-By default, a crate may expose only its own workspace types. Only a `Library`
-can grant other crates permission to expose its public types.
+For example, these two declarations keep general KV access out of Catalog and RowStore.
 
 ```rust
-library("sql_types").allow_in_public_apis()
+member("engine").used_by(&["sql", "catalog", "row_store", "kv"])
+    .layers(&[
+        &["storage", "transaction"],
+        &["wal"],
+    ]),
+member("kv_api")
+    .used_by(&["server", "engine"])
+    .used_and_exposed_by(&["sql", "kv", "local"]),
 ```
 
-This lets SQL return a type defined in `sql_types`. The permission covers every
-public type defined in that library. Neither an entry nor an internal crate
-can grant it. Libraries with this permission may depend only on each other
-and foundation libraries within the workspace, subject to the layer rules.
-Keep database instance management and workflow orchestration in their owning
-entries.
+SQL can open an engine. Neither SQL nor its optimizer can depend directly on
+Transaction. A private crate can be used by its owner and private crates in
+the same or earlier layers of that owner. Transaction can use WAL. WAL cannot
+call back into Transaction. Private crates need their own permission to use
+other providers.
 
-In entry and library crates, RefPact requires every `pub` struct, enum,
-union, trait and type alias to have a public path from the crate root.
+**Check the callers of the public API.** For A to expose a type defined by B,
+B must authorize A to use and expose it. Every declared caller of A must also
+be allowed to use B. A caller that wants to expose the type needs its own
+permission. Adding a caller can invalidate an existing public API even before
+the new caller adds a Cargo dependency.
+
+For example, SQL can expose a KV handle because Server can use KV. Adding
+Engine to the public list for `kv_api` alone would fail the caller check.
+Catalog and RowStore can use Engine and have no permission to use KV. Engine
+accepts a `tablet_metadata::Store` instead. The adapter uses the same backend
+and restricts reads, scans and writes to tablet metadata key families.
+
+Two further rules apply to workspace dependencies. Universally available
+crates can depend only on other universally available crates. A crate that
+allows others to expose its types can depend only on crates that also allow
+this or are universally available.
+
+## How to change a boundary
+
+For a provider with explicit lists, start with private use. To let a caller
+expose the provider's types, move its name from `used_by` to
+`used_and_exposed_by`. Move it back to revoke only the public permission.
+Removing the name entirely revokes both permissions.
+Each list is declared once. Duplicate declarations, unknown names and
+overlapping lists fail the check. Only top-level members may be named as
+public exporters. Review the whole provider, since permissions cover every
+public type defined there.
+
+## What the checks cover
+
+RefPact checks production and build dependencies. In each top-level library
+it requires every `pub` struct, enum, union, trait and type alias to have a
+public path from the crate root.
 Use `pub(crate)` or narrower visibility for internal types. For a public
 type in a private module, add a `pub use` so callers can name the type and
 the API checker can inspect its fields and methods. These libraries use
@@ -69,9 +87,9 @@ ordinary imports and re-exports. RefPact rejects `extern crate` declarations
 in production code, including private and renamed imports.
 
 After the RefPact rules pass, `check-arch` runs `cargo-check-external-types`
-on every non-Internal library with all features enabled on the host.
-This covers libraries that can expose an Internal type through another
-crate's re-export. Up to eight checks run in parallel, each with its own
+on every top-level library with all features enabled on the host.
+This covers private implementation types exposed through another crate's
+re-export. Up to eight checks run in parallel, each with its own
 Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
 to run them serially.
 
@@ -82,23 +100,13 @@ This applies to arguments, return values, public fields, re-exports and trait
 implementations. Keep implementations private and share only the data and
 operations that consumers need.
 
-When adding a dependency, start with a private field or operation. If callers
-need to share a type across public APIs, define it in a small library and
-review all its public types before adding `.allow_in_public_apis()`.
-
-For example, Server builds a `kv_api::Store` over its chosen KV backend and
-hands it to SQL. Both depend on `kv-api`. Engine keeps its own KV import private.
-Catalog reads through `catalog_storage::View` and edits through
-`catalog_storage::Edit`. SQL binds these operations to its snapshot and
-transaction. Catalog cannot commit or abort that transaction.
-
 Run `check-arch` separately to collect diagnostics for all libraries. During
 a build the checker stops scheduling more work after a failure.
 
 For third-party dependencies the checker follows normal dependencies to
-resolve re-exports such as `serde::Serialize` from `serde_core`. The resulting
-temporary list includes workspace names only for libraries marked with
-`.allow_in_public_apis()`.
+resolve re-exports such as `serde::Serialize` from `serde_core`. The checker
+generates a temporary list for each library. It includes workspace providers only when
+their permissions and the caller check allow exposure.
 
 Engine may keep a private field of type `transaction::Transaction`.
 A public getter returning that type or `pub use transaction::*` fails the check.
