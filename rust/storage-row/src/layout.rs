@@ -35,6 +35,7 @@ fn storage_tag(column: &Column) -> Option<u8> {
         (PhysicalType::Bytes, ByteConstraint::None) => Some(1),
         (PhysicalType::I64, ByteConstraint::None) => Some(2),
         (PhysicalType::Bytes, ByteConstraint::Utf8) => Some(3),
+        (PhysicalType::F32, ByteConstraint::None) => Some(4),
         _ => None,
     }
 }
@@ -149,6 +150,7 @@ impl Layout {
                 1 => (PhysicalType::Bytes, ByteConstraint::None),
                 2 => (PhysicalType::I64, ByteConstraint::None),
                 3 => (PhysicalType::Bytes, ByteConstraint::Utf8),
+                4 => (PhysicalType::F32, ByteConstraint::None),
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {

@@ -100,3 +100,25 @@ fn a_missing_payload_obeys_the_same_byte_constraint_as_a_live_row() {
     value.byte_constraint = crate::ByteConstraint::Utf8;
     assert!(Layout::new(1, vec![key, value]).is_none());
 }
+
+#[test]
+fn enum_sort_positions_retain_fractional_float4_keys() {
+    let layout = Layout::new(
+        0,
+        vec![column(1, PhysicalType::I64), column(2, PhysicalType::F32)],
+    )
+    .unwrap();
+    let recovered = Layout::decode(&layout.encode()).unwrap();
+    let read = |input: &[u8]| {
+        let mut row = Encoder::with_capacity(32);
+        row.push(2, Some(input))?;
+        let mut value = None;
+        recovered.visit(&row.finish_image(0)?, Selection::All, |_, bytes| {
+            value = Some(f32::from_le_bytes(bytes?.try_into().ok()?));
+            Some(())
+        })?;
+        value
+    };
+    assert_eq!(read(&1.5_f32.to_le_bytes()), Some(1.5));
+    assert_eq!(read(&1.5_f64.to_le_bytes()), None);
+}
