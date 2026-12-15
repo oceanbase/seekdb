@@ -29,192 +29,182 @@ const MAX_API_WORKERS: usize = 8;
 
 type Name = &'static str;
 
-// Each caller occurs once. used_and_exposed_by grants both dependency and public API use.
-// Downstream audience checks still apply to all public API uses.
+// Grant access on the provider. Only the owner of a private crate gets implicit access.
+// Every caller of an exporter must also have permission to use the provider.
 #[rustfmt::skip]
 const CRATES: &[Crate] = &[
     member("server"),
     member("sql").used_by(&["server"])
-        .layers(&[
-            &["codegen", "executor", "pl_runtime", "scalar"],
-            &["optimizer"],
-            &["rewrite", "binding", "parser"],
+        .private(&[
+            member("codegen"),
+            member("executor").used_and_exposed_by(&["codegen"]),
+            member("pl_runtime"),
+            member("scalar").used_and_exposed_by(&["codegen", "executor", "pl_runtime"]),
+            member("optimizer").used_and_exposed_by(&["codegen"]),
+            member("rewrite"),
+            member("binding"),
+            member("parser").used_and_exposed_by(&["binding", "pl_runtime"]),
         ]),
     member("ddl").used_by(&["sql"]),
     member("catalog").used_by(&["sql", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
     member("engine").used_by(&["sql", "kv"])
-        .layers(&[
-            &["storage", "transaction"],
-            &["wal"],
+        .private(&[
+            member("storage"),
+            member("transaction"),
+            member("wal").used_and_exposed_by(&["transaction"]),
         ]),
     member("kv").used_by(&["server"]),
     member("local"),
 
     member("storage_row")
-        .used_by(&["sql", "ddl", "storage", "transaction", "kv"])
-        .used_and_exposed_by(&["catalog", "catalog_storage", "engine", "row_format", "row_store"]),
+        .used_by(&["ddl", "kv", "sql"])
+        .used_and_exposed_by(&[
+            "catalog", "catalog_storage", "engine", "row_format", "row_store", "storage", "transaction",
+        ]),
     member("kv_api")
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["server", "binding", "codegen", "executor", "optimizer", "scalar"])
-        .used_and_exposed_by(&["sql"]),
+        .used_by(&["binding", "codegen", "executor", "optimizer", "pl_runtime", "server"])
+        .used_and_exposed_by(&["scalar", "sql"]),
     member("catalog_storage")
-        .used_by(&["kv", "row_store", "sql"])
+        .used_by(&["kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
-        .used_by(&["binding", "codegen", "executor", "optimizer", "rewrite", "row_store", "sql"])
-        .used_and_exposed_by(&["catalog", "ddl", "query", "row_format"]),
+        .used_by(&["executor", "optimizer", "rewrite", "row_store", "sql"])
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format"]),
     member("row_format")
         .used_by(&["sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("row_data")
-        .used_by(&["catalog", "codegen", "ddl", "executor", "pl_runtime", "scalar", "server"])
-        .used_and_exposed_by(&["row_format", "row_store", "sql"]),
+        .used_by(&["catalog", "ddl", "server"])
+        .used_and_exposed_by(&["codegen", "executor", "pl_runtime", "row_format", "row_store", "scalar", "sql"]),
     member("query")
-        .used_by(&["binding", "codegen", "optimizer", "rewrite", "sql"])
-        .used_and_exposed_by(&["catalog", "ddl"]),
+        .used_by(&["sql"])
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
-        .used_by(&[
-            "binding", "codegen", "executor", "optimizer", "parser", "pl_runtime", "rewrite",
-            "row_store", "scalar", "server",
-        ])
+        .used_by(&["rewrite", "row_store", "server"])
         .used_and_exposed_by(&[
-            "catalog", "catalog_types", "ddl", "query", "row_data", "row_format", "sql",
+            "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
+            "parser", "pl_runtime", "query", "row_data", "row_format", "scalar", "sql",
         ]),
     member("sql_decimal")
         .used_by(&[
-            "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
-            "parser", "pl_runtime", "rewrite", "row_format", "row_store", "scalar", "server",
-            "sql",
+            "catalog", "catalog_types", "codegen", "ddl", "optimizer", "parser", "rewrite",
+            "row_format", "row_store", "server", "sql",
         ])
-        .used_and_exposed_by(&["query", "row_data", "sql_types"]),
+        .used_and_exposed_by(&["binding", "executor", "pl_runtime", "query", "row_data", "scalar", "sql_types"]),
     member("variable_types")
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "variables"]),
 
     member("variables").used_by(&["server", "sql"]),
-    member("fulltext").used_by(&["executor", "sql"]),
+    member("fulltext")
+        .used_by(&["codegen", "sql"])
+        .used_and_exposed_by(&["executor"]),
     member("fulltext_analysis"),
     member("spatial_covering"),
 
-    member("error").used_by_all().allow_in_public_apis(),
-    member("io_types").used_by_all().allow_in_public_apis(),
-    member("checksum").used_by_all(),
-    member("compression").used_by_all(),
-    member("file_io").used_by_all(),
-    member("json").used_by_all(),
-    member("logger").used_by_all(),
-    member("math").used_by_all(),
-    member("number_parser").used_by_all(),
-    member("path_utils").used_by_all(),
-    member("uuid_generator").used_by_all(),
-    member("vector_kernels").used_by_all(),
-    member("xml_parser").used_by_all(),
+    member("error")
+        .used_by(&["codegen", "executor", "kv", "optimizer", "pl_runtime", "scalar", "server", "storage"])
+        .used_and_exposed_by(&[
+            "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
+            "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
+        ]),
+    member("io_types")
+        .used_by(&["logger", "server", "sql", "wal"])
+        .used_and_exposed_by(&["engine", "file_io", "kv", "storage"]),
+    member("checksum").used_by(&["kv", "storage", "transaction", "wal"]),
+    member("compression").used_by(&["storage"]),
+    member("file_io")
+        .used_by(&["engine", "kv", "logger", "wal"])
+        .used_and_exposed_by(&["storage"]),
+    member("json").used_by(&["binding"]),
+    member("logger").used_by(&["engine", "server", "variable_types"]),
+    member("math"),
+    member("number_parser"),
+    member("path_utils"),
+    member("uuid_generator"),
+    member("vector_kernels"),
+    member("xml_parser"),
 ];
-
-#[derive(Clone, Copy)]
-enum Scope {
-    Unset,
-    All,
-    Only(&'static [Name]),
-}
-
-impl Scope {
-    #[track_caller]
-    const fn set(&mut self, scope: Self) {
-        assert!(
-            matches!(self, Self::Unset),
-            "duplicate permission declaration"
-        );
-        *self = scope;
-    }
-
-    fn names(self) -> &'static [Name] {
-        match self {
-            Self::Only(names) => names,
-            Self::Unset | Self::All => &[],
-        }
-    }
-
-    fn contains(self, name: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Unset => false,
-            Self::Only(names) => names.contains(&name),
-        }
-    }
-}
 
 struct Crate {
     name: Name,
-    callers: Scope,
-    exporters: Scope,
-    layers: &'static [&'static [Name]],
+    callers: &'static [Name],
+    exporters: &'static [Name],
+    private: &'static [Crate],
 }
 
 const fn member(name: Name) -> Crate {
     Crate {
         name,
-        callers: Scope::Unset,
-        exporters: Scope::Unset,
-        layers: &[],
+        callers: &[],
+        exporters: &[],
+        private: &[],
     }
 }
 
 impl Crate {
     const fn used_by(mut self, names: &'static [Name]) -> Self {
-        self.callers.set(Scope::Only(names));
-        self
-    }
-
-    const fn used_by_all(mut self) -> Self {
-        self.callers.set(Scope::All);
+        assert!(
+            self.callers.is_empty() && !names.is_empty(),
+            "duplicate or empty used_by"
+        );
+        self.callers = names;
         self
     }
 
     const fn used_and_exposed_by(mut self, names: &'static [Name]) -> Self {
-        self.exporters.set(Scope::Only(names));
+        assert!(
+            self.exporters.is_empty() && !names.is_empty(),
+            "duplicate or empty used_and_exposed_by"
+        );
+        self.exporters = names;
         self
     }
 
-    const fn allow_in_public_apis(mut self) -> Self {
-        self.exporters.set(Scope::All);
+    const fn private(mut self, crates: &'static [Crate]) -> Self {
+        assert!(
+            self.private.is_empty() && !crates.is_empty(),
+            "duplicate or empty private"
+        );
+        self.private = crates;
         self
     }
 
-    const fn layers(mut self, layers: &'static [&'static [Name]]) -> Self {
-        assert!(self.layers.is_empty(), "duplicate layers declaration");
-        assert!(!layers.is_empty(), "empty layers declaration");
-        self.layers = layers;
-        self
+    fn members(&self) -> impl Iterator<Item = &Crate> {
+        std::iter::once(self).chain(self.private)
     }
 
-    fn internals(&self) -> impl Iterator<Item = Name> + '_ {
-        self.layers.iter().flat_map(|layer| layer.iter().copied())
-    }
-
-    fn can_be_used_by(&self, name: &str) -> bool {
-        self.callers.contains(name) || self.exporters.names().contains(&name)
-    }
-
-    fn allows_export_by(&self, api: &Crate) -> bool {
-        // Check the declared audience rather than just the current Cargo edges.
-        self.name != api.name
-            && self.exporters.contains(api.name)
-            && self.can_be_used_by(api.name)
-            && members()
-                .filter(|name| api.can_be_used_by(name))
-                .all(|name| name == self.name || self.can_be_used_by(name))
+    fn allowed_callers(&self, module: &Crate) -> Result<BTreeSet<Name>, Box<dyn Error>> {
+        let name = self.name;
+        let private = name != module.name;
+        if private && !self.private.is_empty() {
+            return Err(format!("private crate {name} cannot own private crates").into());
+        }
+        // Include the provider itself so a caller can receive its own types back.
+        let mut allowed = BTreeSet::from([name, module.name]);
+        for &caller in self.callers.iter().chain(self.exporters) {
+            if private && !module.private.iter().any(|c| c.name == caller) {
+                return Err(format!(
+                    "{name} is private to {}: only siblings can receive explicit grants, got {caller}",
+                    module.name
+                )
+                .into());
+            }
+            if !members().any(|c| c.name == caller) || !allowed.insert(caller) {
+                return Err(format!("unknown or duplicate caller {caller} for {name}").into());
+            }
+        }
+        Ok(allowed)
     }
 }
 
-fn members() -> impl Iterator<Item = Name> {
-    CRATES
-        .iter()
-        .flat_map(|c| std::iter::once(c.name).chain(c.internals()))
+fn members() -> impl Iterator<Item = &'static Crate> {
+    CRATES.iter().flat_map(Crate::members)
 }
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
@@ -247,12 +237,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         .reading_dependencies()
         .load()?;
     check_dependencies(&workspace)?;
-    let internal: BTreeSet<_> = CRATES.iter().flat_map(Crate::internals).collect();
     let libraries: Vec<_> = metadata
         .workspace_packages()
         .into_iter()
         .filter_map(|package| Some((package, library_target(package)?)))
-        .filter(|(_, target)| !internal.contains(target.name.as_str()))
         .collect();
     check_exports(
         &workspace,
@@ -268,72 +256,42 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|m| m.name.as_str())
         .collect();
-    for name in members() {
-        if !remaining.remove(name) {
-            return Err(
-                format!("unknown or duplicate crate {name} in tools/arch/check_arch.rs").into(),
-            );
+    let mut callers = BTreeMap::new();
+    for module in CRATES {
+        for provider in module.members() {
+            let name = provider.name;
+            if !remaining.remove(name) {
+                return Err(format!(
+                    "unknown or duplicate crate {name} in tools/arch/check_arch.rs"
+                )
+                .into());
+            }
+            callers.insert(name, provider.allowed_callers(module)?);
         }
     }
     if !remaining.is_empty() {
         return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
 
-    for c in CRATES {
-        let name = c.name;
-        let mut callers = BTreeSet::from([name]);
-        for &caller in c.callers.names() {
-            if !members().any(|n| n == caller) || !callers.insert(caller) {
-                return Err(format!("invalid or duplicate caller {caller} for {name}").into());
+    for provider in members() {
+        let name = provider.name;
+        let allowed = &callers[name];
+        // Check all authorized callers, even before they add a Cargo dependency.
+        for &api in provider.exporters {
+            if let Some(caller) = callers[api].difference(allowed).next() {
+                return Err(format!(
+                    "{api} cannot expose {name}: its caller {caller} may not use {name}"
+                )
+                .into());
             }
         }
-        for &api in c.exporters.names() {
-            if !CRATES.iter().any(|a| a.name == api) || !callers.insert(api) {
-                return Err(format!("invalid or duplicate exporter {api} for {name}").into());
-            }
-        }
-        if !matches!(c.callers, Scope::All) {
-            rule(format!("only declared callers may use {name}"))
-                .modules(any_of([name]))
-                .must_only_be_used_by(any_of(callers))
-                .only_kinds(PRODUCTION)
-                .except_in_test_code()
-                .verify(workspace)?;
-        }
-
-        let mut users = vec![name];
-        for &layer in c.layers {
-            users.extend_from_slice(layer);
-            rule(format!("private layers of {name}"))
-                .modules(any_of(layer))
-                .must_only_be_used_by(any_of(&users))
-                .only_kinds(PRODUCTION)
-                .except_in_test_code()
-                .verify(workspace)?;
-        }
+        rule(format!("only declared callers may use {name}"))
+            .modules(any_of([name]))
+            .must_only_be_used_by(any_of(allowed))
+            .only_kinds(PRODUCTION)
+            .except_in_test_code()
+            .verify(workspace)?;
     }
-    let common: BTreeSet<_> = CRATES
-        .iter()
-        .filter(|c| matches!(c.callers, Scope::All))
-        .map(|c| c.name)
-        .collect();
-    let shared_types: BTreeSet<_> = CRATES
-        .iter()
-        .filter(|c| !matches!(c.exporters, Scope::Unset | Scope::Only([])))
-        .map(|c| c.name)
-        .collect();
-    rule("universally available crates may only depend on other universally available crates")
-        .modules(any_of(&common))
-        .must_not_use(any_of(members().filter(|n| !common.contains(n))))
-        .only_kinds(PRODUCTION)
-        .except_in_test_code()
-        .verify(workspace)?;
-    rule("libraries exposing types may depend on libraries exposing types or universally available libraries")
-        .modules(any_of(&shared_types))
-        .must_not_use(any_of(members().filter(|n| !common.contains(n) && !shared_types.contains(n))))
-        .only_kinds(PRODUCTION)
-        .except_in_test_code()
-        .verify(workspace)?;
     Ok(())
 }
 
@@ -377,13 +335,8 @@ fn allowed_crates<'a>(
     node: &'a Node,
 ) -> BTreeSet<&'a str> {
     let target = library_target(&metadata[&node.id]).expect("API checks apply only to libraries");
-    let api = CRATES
-        .iter()
-        .find(|c| c.name == target.name)
-        .expect("API owner has a declaration");
-    let mut allowed: BTreeSet<_> = CRATES
-        .iter()
-        .filter(|c| c.allows_export_by(api))
+    let mut allowed: BTreeSet<_> = members()
+        .filter(|c| c.exporters.contains(&target.name.as_str()))
         .map(|c| c.name)
         .collect();
     let mut pending = vec![node];
@@ -405,7 +358,7 @@ fn allowed_crates<'a>(
             pending.push(&graph[&dep.pkg]);
             if let Some(lib) = library_target(&metadata[&dep.pkg]) {
                 // The external checker matches names, not Cargo package IDs.
-                if !members().any(|name| name == lib.name) {
+                if !members().any(|c| c.name == lib.name) {
                     allowed.insert(lib.name.as_str());
                 }
             }
