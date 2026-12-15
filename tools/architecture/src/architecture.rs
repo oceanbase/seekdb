@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
-use refpact::{any_of, rule, Kind, Workspace};
+use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Domain {
@@ -96,6 +96,33 @@ pub(crate) fn is_internal(name: &str) -> bool {
     CRATES
         .iter()
         .any(|&(member, _, _, role)| member == name && matches!(role, Internal))
+}
+
+pub(crate) fn check_exports<'a>(
+    workspace: &Workspace,
+    libraries: impl Iterator<Item = &'a str>,
+) -> Result<(), Box<dyn Error>> {
+    use ItemKind::{Enum, Struct, Trait, Type, Union};
+
+    let modules = any_of(libraries.map(|name| format!("{name}::**")));
+    // A caller can use a type returned from a private module by type inference.
+    // Require a public path so the external type checker visits its API.
+    rule("export public types or restrict their visibility to pub(crate)")
+        .items(modules.clone())
+        .of_kind([Struct, Enum, Union, Trait, Type])
+        .with_visibility([Visibility::Pub])
+        .must_be_exported()
+        .except_in_test_code()
+        .verify(workspace)?;
+
+    // The external type checker inspects pub use but skips extern crate.
+    rule("use ordinary imports instead of extern crate")
+        .modules(modules)
+        .must_not_use(any_of(["*"]))
+        .only_kinds([Kind::ExternCrate])
+        .except_in_test_code()
+        .verify(workspace)?;
+    Ok(())
 }
 
 pub(crate) fn check(workspace: &Workspace) -> Result<(), Box<dyn Error>> {

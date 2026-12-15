@@ -18,8 +18,9 @@ use std::io::Write;
 use std::process::Command;
 
 use cargo_metadata::{DependencyKind, Metadata, Node, Package, Target};
+use refpact::Workspace;
 
-use crate::architecture::{is_internal, shared_crates};
+use crate::architecture::{check_exports, is_internal, shared_crates};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
 
@@ -82,18 +83,23 @@ fn allowed_crates<'a>(metadata: &'a Metadata, node: &Node) -> BTreeSet<&'a str> 
     allowed
 }
 
-pub(crate) fn check(metadata: &Metadata) -> Result<(), Box<dyn Error>> {
+pub(crate) fn check(metadata: &Metadata, workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     let graph = metadata
         .resolve
         .as_ref()
         .ok_or("missing Cargo dependency graph")?;
-    for package in metadata.workspace_packages() {
-        let Some(target) = library(package) else {
-            continue;
-        };
-        if is_internal(&target.name) {
-            continue;
-        }
+    let libraries: Vec<_> = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter_map(|package| Some((package, library(package)?)))
+        .filter(|(_, target)| !is_internal(&target.name))
+        .collect();
+    check_exports(
+        workspace,
+        libraries.iter().map(|(_, target)| target.name.as_str()),
+    )?;
+
+    for (package, target) in libraries {
         let allowed = allowed_crates(metadata, &graph[&package.id]);
         eprintln!("Checking public API of {}", target.name);
         let mut config = tempfile::NamedTempFile::new()?;

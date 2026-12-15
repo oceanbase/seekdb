@@ -56,6 +56,14 @@ For example, `sql` can open an `engine` and call `optimizer`. The optimizer
 can use `sql-types`, but cannot open an engine. The server uses `sql::Session`
 and cannot depend directly on the executor.
 
+In Entry and Shared libraries, RefPact requires every `pub` struct, enum,
+union, trait and type alias to have a public path from the crate root.
+Use `pub(crate)` or narrower visibility for internal types. For a public
+type in a private module, add a `pub use` so callers can name the type and
+the API checker can inspect its fields and methods. These libraries use
+ordinary imports and re-exports. RefPact rejects `extern crate` declarations
+in production code, including private and renamed imports.
+
 The [public API check](../tools/architecture/src/public_api.rs) runs
 `cargo-check-external-types` on every Entry and Shared library with all
 features enabled on the host. This covers libraries that can expose an
@@ -71,7 +79,8 @@ Engine may keep a private field of type `transaction::Transaction`.
 A public getter returning that type or `pub use transaction::*` fails the check.
 Export Engine's own handle or a shared contract instead. Review hidden exports
 and the operations exposed by wrappers separately. A hidden re-export can
-escape rustdoc-based checks.
+escape rustdoc-based checks. Review macro-generated types as well because
+RefPact checks source without expanding macros.
 
 Development dependencies are exempt. Direct `cargo build`, `cargo check` and
 `cargo test` skip the architecture tool. It has its own workspace and lockfile

@@ -34,7 +34,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .reading_dependencies()
         .load()?;
     architecture::check(&workspace)?;
-    public_api::check(&metadata)
+    public_api::check(&metadata, &workspace)
 }
 
 fn main() -> ExitCode {
