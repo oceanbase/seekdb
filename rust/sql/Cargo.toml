@@ -34,3 +34,6 @@ catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"
 kv = { workspace = true }
 wal = { workspace = true }
+
+[features]
+catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

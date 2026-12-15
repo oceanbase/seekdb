@@ -36,20 +36,11 @@ pub struct RowStore {
     connection: Option<std::sync::Arc<::catalog::Connection>>,
     environment: session::environment::SessionEnvironment,
 }
-impl RowStore {
-    pub fn open(
-        directory: engine::StorageDirectory,
-        metadata: kv_api::Store,
-    ) -> Result<Self, engine::Error> {
-        Ok(Self {
-            cache: Default::default(),
-            engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
-            directory: Default::default(),
-            connection: None,
-            environment: Default::default(),
-        })
-    }
+mod instance;
+pub use instance::RowDirectory;
+pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
+impl RowStore {
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
             return Ok(connection.catalog(self.engine()).with_cache(&self.cache));
@@ -60,7 +51,7 @@ impl RowStore {
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
-    pub fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
+    fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
         &self.engine
     }
 }
