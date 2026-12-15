@@ -1709,3 +1709,33 @@ fn named_enums_compare_by_rank_and_hash_by_member_identity() {
         }
     }
 }
+
+#[test]
+fn integer_access_rejects_non_integer_i64_columns() {
+    use crate::Temporal;
+    let timestamp = Temporal::timestamp(123_456).unwrap();
+    let value = ScalarValue::temporal(timestamp);
+    let declaration = value.to_logical_type();
+    assert_eq!(
+        declaration.physical_type(),
+        LogicalType::I64.physical_type()
+    );
+    let constant = Vector::constant(value.clone(), 3);
+    let flat = DataChunk::from_rows(vec![
+        vec![ScalarValue::temporal(Temporal::timestamp(0).unwrap())],
+        vec![value],
+    ])
+    .unwrap();
+    let selected = flat.clone().select(vec![1, 0, 1]).unwrap();
+    for column in [&constant, flat.column(0).unwrap(), selected.column(0).unwrap()] {
+        assert!(column.i64_view().is_none());
+        assert_eq!(column.read_i64(1), Err(crate::Error::TypeMismatch));
+        assert_eq!(column.get(1).unwrap().to_logical_type(), declaration);
+    }
+    assert!(Temporal::from_pg_encoded(&LogicalType::I64, 123_456).is_err());
+    let rounded = timestamp
+        .assign(&LogicalType::timestamp(3).unwrap(), Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(rounded.encoded(), 123_000);
+}

@@ -149,3 +149,49 @@ pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
         && left.collation_oid() == right.collation_oid()
         && left.scale() == right.scale()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::same_comparison_type;
+    use ::types::{Builtin, LogicalType};
+
+    #[test]
+    fn comparison_uses_the_sql_domain_even_when_the_buffer_is_identical() {
+        let domains = [
+            LogicalType::I8,
+            LogicalType::I16,
+            LogicalType::I24,
+            LogicalType::I32,
+            LogicalType::I64,
+            Builtin::Bool.logical_type(),
+            Builtin::Oid.logical_type(),
+            Builtin::Regtype.logical_type(),
+            LogicalType::TIME,
+            LogicalType::DATETIME,
+            LogicalType::TIMESTAMP,
+            LogicalType::decimal(18, 0).unwrap(),
+        ];
+        for left in &domains {
+            for right in &domains {
+                assert_eq!(left.physical_type(), right.physical_type());
+                assert_eq!(
+                    same_comparison_type(left, right),
+                    left == right,
+                    "{left:?}, {right:?}"
+                );
+            }
+        }
+        assert!(same_comparison_type(
+            &LogicalType::numeric(9, 2).unwrap(),
+            &LogicalType::numeric(18, 2).unwrap()
+        ));
+        assert!(!same_comparison_type(
+            &LogicalType::numeric(9, 2).unwrap(),
+            &LogicalType::numeric(9, 3).unwrap()
+        ));
+        assert!(same_comparison_type(
+            &Builtin::Varchar.declared(2).unwrap(),
+            &Builtin::Varchar.declared(20).unwrap()
+        ));
+    }
+}

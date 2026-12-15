@@ -206,6 +206,28 @@ mod tests {
     }
 
     #[test]
+    fn stored_text_tiers_keep_the_q3_spelling() {
+        use ::types::LobSize;
+        for (size, tag) in [
+            (LobSize::Tiny, "TinyText"),
+            (LobSize::Normal, "Text"),
+            (LobSize::Medium, "MediumText"),
+            (LobSize::Long, "LongText"),
+        ] {
+            let json = format!(r#"{{"Text":{{"tier":"{tag}","collation":950}}}}"#);
+            let declaration: LogicalType = serde_json::from_str(&json).unwrap();
+            assert!(declaration.is_text_lob());
+            assert_eq!(declaration.lob_size(), Some(size));
+            assert_eq!(declaration.collation_oid(), Oid::C_COLLATION);
+            assert_eq!(serde_json::to_string(&declaration).unwrap(), json);
+        }
+        for tier in ["TinyBlob", "I64", "Set"] {
+            let bad = format!(r#"{{"Text":{{"tier":"{tier}","collation":950}}}}"#);
+            assert!(serde_json::from_str::<LogicalType>(&bad).is_err());
+        }
+    }
+
+    #[test]
     fn stored_native_and_extension_parameters_round_trip_without_narrowing() {
         use std::sync::Arc;
 

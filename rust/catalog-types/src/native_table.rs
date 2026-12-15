@@ -147,3 +147,33 @@ fn lob_size(code: u8) -> Result<LobSize, InvalidDefinition> {
         _ => Err(InvalidDefinition),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_column_codes_preserve_size_and_binary_semantics() {
+        for (size, text_code, blob_code) in [
+            (LobSize::Tiny, 40, 44),
+            (LobSize::Normal, 41, 45),
+            (LobSize::Medium, 42, 46),
+            (LobSize::Long, 43, 47),
+        ] {
+            for (code, expected) in [
+                (text_code, ColumnKind::Text(size, charset::TextCollation::C)),
+                (blob_code, ColumnKind::Blob(size)),
+            ] {
+                let column = decode_kind(code).unwrap();
+                assert!(column == expected);
+                assert_eq!(encode_kind(column).unwrap(), code);
+                let declaration = column.declared_type(0).unwrap();
+                assert_eq!(declaration.max_bytes(), Some(size.max_bytes()));
+                assert_eq!(declaration.is_blob(), code == blob_code);
+                assert_eq!(declaration.is_text_lob(), code == text_code);
+            }
+        }
+        assert!(decode_kind(48).is_err());
+        assert!(encode_kind(ColumnKind::Signed(IntegerWidth::U64)).is_err());
+    }
+}
