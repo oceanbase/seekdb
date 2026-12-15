@@ -19,7 +19,7 @@ use crate::{DecimalRef, Error, ScalarValue, Temporal};
 use charset::TextCollation;
 use std::cmp::Ordering;
 use types::postgres::{Builtin, Oid};
-use types::{LogicalType, ValueKind, PhysicalType};
+use types::{LogicalType, PhysicalType, ValueKind};
 
 /// Inline attributes of an evaluated floating value. Its payload fixes the width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +37,10 @@ impl FloatFormat {
     };
     pub(crate) fn from_type(t: &LogicalType) -> Self {
         Self {
-            unsigned: matches!(t.value_kind(), ValueKind::UnsignedF32 | ValueKind::UnsignedF64),
+            unsigned: matches!(
+                t.value_kind(),
+                ValueKind::UnsignedF32 | ValueKind::UnsignedF64
+            ),
             digits: t.floating_fixed_digits(),
             scale: t.floating_scale(),
         }
@@ -301,7 +304,9 @@ impl<'a> ScalarValueView<'a> {
                 ValueKind::Date => LogicalType::DATE,
                 ValueKind::DateTime => LogicalType::datetime(p.into()).expect("checked precision"),
                 ValueKind::Time => LogicalType::time(p.into()).expect("checked precision"),
-                ValueKind::Timestamp => LogicalType::timestamp(p.into()).expect("checked precision"),
+                ValueKind::Timestamp => {
+                    LogicalType::timestamp(p.into()).expect("checked precision")
+                }
                 _ => unreachable!(),
             },
             Self::Bit { width: t, .. } => LogicalType::bit(t).expect("BIT width"),
@@ -366,7 +371,10 @@ impl<'a> ScalarValueView<'a> {
             | Self::Record { declaration: t, .. } => {
                 t.physical_type().unwrap_or(PhysicalType::Null)
             }
-            _ => self.value_kind().physical_type().unwrap_or(PhysicalType::Null),
+            _ => self
+                .value_kind()
+                .physical_type()
+                .unwrap_or(PhysicalType::Null),
         }
     }
 
@@ -491,10 +499,16 @@ impl<'a> ScalarValueView<'a> {
             (Self::Binary { bytes: left, .. }, ScalarValueView::Binary { bytes: right, .. }) => {
                 left.cmp(right)
             }
-            (Self::Text { collation: left_rule, .. },
-             ScalarValueView::Text { collation: right_rule, .. }) if left_rule == right_rule => {
-                self.compare_text(right, left_rule)?
-            }
+            (
+                Self::Text {
+                    collation: left_rule,
+                    ..
+                },
+                ScalarValueView::Text {
+                    collation: right_rule,
+                    ..
+                },
+            ) if left_rule == right_rule => self.compare_text(right, left_rule)?,
             _ => return Err(Error::TypeMismatch),
         })
     }
@@ -590,10 +604,12 @@ pub(crate) static INT8: LogicalType = LogicalType::I64;
 /// Native signed scalars can borrow their declaration without storing a
 /// second copy of it alongside the integer.
 pub(crate) fn signed_declaration(id: ValueKind) -> Result<&'static LogicalType, Error> {
+    static TINYINT: LogicalType = LogicalType::I8;
+    static MEDIUMINT: LogicalType = LogicalType::I24;
     Ok(match id {
-        ValueKind::I8 => &LogicalType::I8,
+        ValueKind::I8 => &TINYINT,
         ValueKind::I16 => &INT2,
-        ValueKind::I24 => &LogicalType::I24,
+        ValueKind::I24 => &MEDIUMINT,
         ValueKind::I32 => &INT4,
         ValueKind::I64 => &INT8,
         _ => return Err(Error::TypeMismatch),

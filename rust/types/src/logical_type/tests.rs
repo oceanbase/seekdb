@@ -25,8 +25,9 @@ fn declarations_are_compact_and_thread_safe() {
     assert_thread_safe::<LogicalType>();
     assert_eq!(size_of::<ValueKind>(), 1);
     assert_eq!(size_of::<PhysicalType>(), 1);
-    #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<LogicalType>() <= 16);
+    assert_eq!(size_of::<LogicalType>(), 8);
+    assert_eq!(size_of::<Option<LogicalType>>(), 8);
+    assert!(size_of::<crate::ColumnDesc>() <= 16);
 }
 
 #[test]
@@ -562,7 +563,12 @@ fn numeric_modifiers_are_lossless_across_the_catalog_domain() {
     for precision in 1..=1000 {
         for scale in -1000..=1000 {
             let spec = NumericSpec { precision, scale };
-            assert_eq!(NumericSpec::from_typmod(spec.typmod().unwrap()), Some(spec));
+            let modifier = spec.typmod().unwrap();
+            assert_eq!(NumericSpec::from_typmod(modifier), Some(spec));
+            let packed = LogicalType::from_catalog(Oid(1700), modifier, Oid::INVALID).unwrap();
+            assert_eq!(packed.numeric_spec(), Some(spec));
+            assert_eq!(packed.typmod(), modifier);
+            assert_eq!(packed, LogicalType::numeric(precision, scale).unwrap());
         }
     }
     for invalid in [
@@ -768,4 +774,29 @@ fn shared_definitions_survive_moves_and_independent_reconstruction() {
     .join()
     .unwrap();
     assert!(HashSet::from([copy]).contains(&make()));
+}
+
+#[test]
+fn final_record_owner_releases_nested_domains() {
+    let label: Arc<[u8]> = Arc::from(&b"ready"[..]);
+    let weak = Arc::downgrade(&label);
+    let domain = LogicalType::enumeration(vec![label], TEXT).unwrap();
+    let row = LogicalType::row([LogicalType::row([domain])]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let retained = row.clone();
+            scope.spawn(move || {
+                for _ in 0..1000 {
+                    let copy = retained.clone();
+                    let (_, nested) = copy.bind_field("f1").unwrap();
+                    assert_eq!(
+                        nested.bind_field("f1").unwrap().1.labels().unwrap()[0].as_ref(),
+                        b"ready"
+                    );
+                }
+            });
+        }
+        drop(row);
+    });
+    assert!(weak.upgrade().is_none());
 }

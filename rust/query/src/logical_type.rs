@@ -210,6 +210,38 @@ mod tests {
     }
 
     #[test]
+    fn stored_native_and_extension_parameters_round_trip_without_narrowing() {
+        use ::types::ValueKind;
+        use std::sync::Arc;
+
+        let collation = Builtin::Text.logical_type().collation().unwrap();
+        let labels = || vec![Arc::from(&b"ok"[..])];
+        for declaration in [
+            LogicalType::char(0, collation),
+            LogicalType::varchar(u32::MAX, collation),
+            LogicalType::binary(u32::MAX),
+            LogicalType::bit(64).unwrap(),
+            LogicalType::datetime(6).unwrap(),
+            LogicalType::timestamp(6).unwrap(),
+            LogicalType::time(6).unwrap(),
+            LogicalType::computed_floating(ValueKind::F32, Some(0)).unwrap(),
+            LogicalType::declare_floating(ValueKind::UnsignedF64, 255, Some(30)).unwrap(),
+            LogicalType::text(ValueKind::MediumText, collation)
+                .unwrap()
+                .with_collation_oid(Oid::DEFAULT_COLLATION)
+                .unwrap(),
+            LogicalType::blob(ValueKind::LongBlob).unwrap(),
+            LogicalType::enumeration(labels(), collation).unwrap(),
+            LogicalType::set(labels(), collation).unwrap(),
+            LogicalType::opaque(Oid(u32::MAX), i32::MIN, Oid(u32::MAX)).unwrap(),
+        ] {
+            let encoded = serde_json::to_vec(&declaration).unwrap();
+            let restored: LogicalType = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(restored, declaration);
+        }
+    }
+
+    #[test]
     fn expression_result_keeps_only_shared_modifiers() {
         let first = LogicalType::numeric(9, 2).unwrap();
         let second = LogicalType::numeric(10, 2).unwrap();

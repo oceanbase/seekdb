@@ -15,11 +15,23 @@
 use crate::PhysicalType;
 use charset::CharacterSet;
 
-/// Dispatch categories used by the native scalar kernels. Several catalog
-/// types can share a category. Never use it to compare SQL declarations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-#[repr(u8)]
-pub enum ValueKind {
+// The packed declaration caches the discriminant. Generate the reverse
+// mapping from the same list so decoding never needs an unchecked cast.
+macro_rules! value_kinds {
+    ($($kind:ident,)+) => {
+        /// Dispatch categories used by native scalar kernels. Several catalog
+        /// types can share a category. Compare SQL declarations with LogicalType.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+        #[repr(u8)]
+        pub enum ValueKind { $($kind,)+ }
+
+        impl ValueKind {
+            pub(crate) const ALL: &[Self] = &[$(Self::$kind,)+];
+        }
+    };
+}
+
+value_kinds! {
     Null,
     I8,
     I16,

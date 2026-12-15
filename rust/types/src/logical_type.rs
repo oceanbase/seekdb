@@ -21,83 +21,44 @@ use std::sync::Arc;
 
 mod catalog;
 mod info;
+mod repr;
+mod stored;
 pub use catalog::NumericSpec;
 pub use info::{EnumMembers, FieldError, RecordField, TypeInfo};
+use repr::Repr;
+use stored::Declaration;
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "TypeRepr")]
-pub struct LogicalType(TypeRepr);
-
-#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-enum TypeRepr {
-    Builtin {
-        #[serde(rename = "oid")]
-        builtin: Builtin,
-        typmod: i32,
-        collation: Oid,
-    },
-    Shared(Arc<TypeInfo>),
-
-    // Native declarations without an exact built-in equivalent.
-    Null,
-    I8,
-    I24,
-    U8,
-    U16,
-    U24,
-    U32,
-    U64,
-    Bit {
-        width: u8,
-    },
-    F32(FloatSpec),
-    F64(FloatSpec),
-    UnsignedF32(FloatSpec),
-    UnsignedF64(FloatSpec),
-    Date,
-    DateTime {
-        precision: u8,
-    },
-    Time {
-        precision: u8,
-    },
-    Timestamp {
-        precision: u8,
-    },
-    Year,
-    Char {
-        max_chars: u32,
-        collation: TextCollation,
-    },
-    Varchar {
-        max_chars: u32,
-        collation: TextCollation,
-    },
-    Binary {
-        max_bytes: u32,
-    },
-    Varbinary {
-        max_bytes: u32,
-    },
-    Text {
-        tier: ValueKind,
-        collation: Oid,
-    },
-    TinyBlob,
-    Blob,
-    MediumBlob,
-    LongBlob,
-    Json,
-    Geometry,
-    Enum(Arc<LabelDomain>),
-    Set(Arc<LabelDomain>),
-}
+/// A SQL declaration. Copies of variable-size definitions share ownership.
+#[derive(Clone, Eq, PartialEq, Hash, serde::Deserialize)]
+#[serde(try_from = "Declaration")]
+#[repr(transparent)]
+pub struct LogicalType(Repr);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 enum FloatSpec {
     Unscaled,
     Fixed { digits: u8, scale: u8 },
     Computed { scale: u8 },
+}
+
+impl FloatSpec {
+    // One byte each for the mode, the display width and the scale.
+    const fn encode(self) -> u32 {
+        match self {
+            Self::Unscaled => 0,
+            Self::Fixed { digits, scale } => u32::from_le_bytes([1, digits, scale, 0]),
+            Self::Computed { scale } => u32::from_le_bytes([2, 0, scale, 0]),
+        }
+    }
+
+    const fn decode(data: u32) -> Self {
+        match data.to_le_bytes() {
+            [0, ..] => Self::Unscaled,
+            [1, digits, scale, _] => Self::Fixed { digits, scale },
+            [2, _, scale, _] => Self::Computed { scale },
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
@@ -107,12 +68,12 @@ struct LabelDomain {
 }
 
 impl LabelDomain {
-    fn new(labels: Vec<Arc<[u8]>>, collation: TextCollation, limit: usize) -> Option<Arc<Self>> {
+    fn new(labels: Vec<Arc<[u8]>>, collation: TextCollation, limit: usize) -> Option<Self> {
         let domain = Self {
             labels: labels.into_boxed_slice(),
             collation,
         };
-        domain.valid(limit).then(|| Arc::new(domain))
+        domain.valid(limit).then_some(domain)
     }
 
     fn valid(&self, limit: usize) -> bool {
@@ -138,63 +99,47 @@ impl LogicalType {
     /// differ. Check the full declaration before forwarding a typed value.
     #[inline]
     pub fn value_kind(&self) -> ValueKind {
-        match &self.0 {
-            TypeRepr::Builtin { builtin, .. } => builtin.kind(),
-            TypeRepr::Shared(info) => info.kind(),
-            TypeRepr::Null => ValueKind::Null,
-            TypeRepr::I8 => ValueKind::I8,
-            TypeRepr::I24 => ValueKind::I24,
-            TypeRepr::U8 => ValueKind::U8,
-            TypeRepr::U16 => ValueKind::U16,
-            TypeRepr::U24 => ValueKind::U24,
-            TypeRepr::U32 => ValueKind::U32,
-            TypeRepr::U64 => ValueKind::U64,
-            TypeRepr::Bit { .. } => ValueKind::Bit,
-            TypeRepr::F32 { .. } => ValueKind::F32,
-            TypeRepr::F64 { .. } => ValueKind::F64,
-            TypeRepr::UnsignedF32 { .. } => ValueKind::UnsignedF32,
-            TypeRepr::UnsignedF64 { .. } => ValueKind::UnsignedF64,
-            TypeRepr::Date => ValueKind::Date,
-            TypeRepr::DateTime { .. } => ValueKind::DateTime,
-            TypeRepr::Time { .. } => ValueKind::Time,
-            TypeRepr::Timestamp { .. } => ValueKind::Timestamp,
-            TypeRepr::Year => ValueKind::Year,
-            TypeRepr::Char { .. } => ValueKind::Char,
-            TypeRepr::Varchar { .. } => ValueKind::Varchar,
-            TypeRepr::Binary { .. } => ValueKind::Binary,
-            TypeRepr::Varbinary { .. } => ValueKind::Varbinary,
-            TypeRepr::Text { tier, .. } => *tier,
-            TypeRepr::TinyBlob => ValueKind::TinyBlob,
-            TypeRepr::Blob => ValueKind::Blob,
-            TypeRepr::MediumBlob => ValueKind::MediumBlob,
-            TypeRepr::LongBlob => ValueKind::LongBlob,
-            TypeRepr::Json => ValueKind::Json,
-            TypeRepr::Geometry => ValueKind::Geometry,
-            TypeRepr::Enum { .. } => ValueKind::Enum,
-            TypeRepr::Set { .. } => ValueKind::Set,
+        match self.0.definition() {
+            Some(Declaration::Shared(info)) => info.kind(),
+            Some(Declaration::Enum(_)) => ValueKind::Enum,
+            Some(Declaration::Set(_)) => ValueKind::Set,
+            Some(_) => unreachable!("only variable-size declarations are shared"),
+            None => self.0.inline_kind(),
+        }
+    }
+
+    const fn native(kind: ValueKind, data: u32) -> Self {
+        Self(Repr::native(kind, data))
+    }
+
+    const fn native_kind(&self) -> Option<ValueKind> {
+        if self.0.is_native() {
+            Some(self.0.inline_kind())
+        } else {
+            None
         }
     }
 
     pub const MAX_DECIMAL_PRECISION: u8 = 65;
     pub const MAX_DECIMAL_SCALE: u8 = 30;
 
-    pub const NULL: Self = Self(TypeRepr::Null);
-    pub const I8: Self = Self(TypeRepr::I8);
+    pub const NULL: Self = Self::native(ValueKind::Null, 0);
+    pub const I8: Self = Self::native(ValueKind::I8, 0);
     pub const I16: Self = Builtin::Int2.logical_type();
-    pub const I24: Self = Self(TypeRepr::I24);
+    pub const I24: Self = Self::native(ValueKind::I24, 0);
     pub const I32: Self = Builtin::Int4.logical_type();
     pub const I64: Self = Builtin::Int8.logical_type();
-    pub const U8: Self = Self(TypeRepr::U8);
-    pub const U16: Self = Self(TypeRepr::U16);
-    pub const U24: Self = Self(TypeRepr::U24);
-    pub const U32: Self = Self(TypeRepr::U32);
-    pub const U64: Self = Self(TypeRepr::U64);
+    pub const U8: Self = Self::native(ValueKind::U8, 0);
+    pub const U16: Self = Self::native(ValueKind::U16, 0);
+    pub const U24: Self = Self::native(ValueKind::U24, 0);
+    pub const U32: Self = Self::native(ValueKind::U32, 0);
+    pub const U64: Self = Self::native(ValueKind::U64, 0);
     pub const F32: Self = Builtin::Float4.logical_type();
     pub const F64: Self = Builtin::Float8.logical_type();
-    pub const DATE: Self = Self(TypeRepr::Date);
-    pub const YEAR: Self = Self(TypeRepr::Year);
-    pub const JSON: Self = Self(TypeRepr::Json);
-    pub const GEOMETRY: Self = Self(TypeRepr::Geometry);
+    pub const DATE: Self = Self::native(ValueKind::Date, 0);
+    pub const YEAR: Self = Self::native(ValueKind::Year, 0);
+    pub const JSON: Self = Self::native(ValueKind::Json, 0);
+    pub const GEOMETRY: Self = Self::native(ValueKind::Geometry, 0);
 
     /// None means the catalog knows this declaration but this engine has
     /// no representation for its values. Check once when building a plan.
@@ -250,13 +195,7 @@ impl LogicalType {
 
     #[inline]
     pub fn text_collation(&self) -> Option<TextCollation> {
-        use TypeRepr::*;
-        match &self.0 {
-            Builtin { builtin, .. } if builtin.kind().is_text() => Some(TextCollation::C),
-            Char { collation, .. } | Varchar { collation, .. } => Some(*collation),
-            Text { .. } => Some(TextCollation::C),
-            _ => None,
-        }
+        self.value_kind().is_text().then_some(TextCollation::C)
     }
 
     pub fn integer_bits(&self) -> Option<u8> {
@@ -288,7 +227,7 @@ impl LogicalType {
 
     pub fn bit(width: u8) -> Option<Self> {
         Self::bit_max(width)?;
-        Some(Self(TypeRepr::Bit { width }))
+        Some(Self::native(ValueKind::Bit, width.into()))
     }
 
     pub fn declare_bit(width: u64) -> Option<Self> {
@@ -304,8 +243,8 @@ impl LogicalType {
     }
 
     pub const fn bit_width(&self) -> Option<u8> {
-        match &self.0 {
-            TypeRepr::Bit { width } => Some(*width),
+        match self.native_kind() {
+            Some(ValueKind::Bit) => Some(self.0.data() as u8),
             _ => None,
         }
     }
@@ -359,21 +298,20 @@ impl LogicalType {
         self.decimal_parts().map(|(_, scale)| scale)
     }
 
-    pub const UNSIGNED_F32: Self = Self(TypeRepr::UnsignedF32(FloatSpec::Unscaled));
-    pub const UNSIGNED_F64: Self = Self(TypeRepr::UnsignedF64(FloatSpec::Unscaled));
+    pub const UNSIGNED_F32: Self = Self::native(ValueKind::UnsignedF32, 0);
+    pub const UNSIGNED_F64: Self = Self::native(ValueKind::UnsignedF64, 0);
     pub const MAX_FLOATING_SCALE: u8 = 30;
     pub const MAX_FRACTIONAL_SECONDS: u8 = 6;
 
     fn floating(id: ValueKind, spec: FloatSpec) -> Option<Self> {
-        Some(Self(match id {
-            ValueKind::F32 if spec == FloatSpec::Unscaled => return Some(Self::F32),
-            ValueKind::F64 if spec == FloatSpec::Unscaled => return Some(Self::F64),
-            ValueKind::F32 => TypeRepr::F32(spec),
-            ValueKind::F64 => TypeRepr::F64(spec),
-            ValueKind::UnsignedF32 => TypeRepr::UnsignedF32(spec),
-            ValueKind::UnsignedF64 => TypeRepr::UnsignedF64(spec),
-            _ => return None,
-        }))
+        match id {
+            ValueKind::F32 if spec == FloatSpec::Unscaled => Some(Self::F32),
+            ValueKind::F64 if spec == FloatSpec::Unscaled => Some(Self::F64),
+            ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64 => {
+                Some(Self::native(id, spec.encode()))
+            }
+            _ => None,
+        }
     }
 
     pub fn declare_floating(
@@ -421,9 +359,10 @@ impl LogicalType {
     }
 
     const fn float_spec(&self) -> Option<FloatSpec> {
-        use TypeRepr::*;
-        match &self.0 {
-            F32(spec) | F64(spec) | UnsignedF32(spec) | UnsignedF64(spec) => Some(*spec),
+        match self.native_kind() {
+            Some(
+                ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64,
+            ) => Some(FloatSpec::decode(self.0.data())),
             _ => None,
         }
     }
@@ -447,26 +386,29 @@ impl LogicalType {
     }
 
     pub fn datetime(digits: u64) -> Option<Self> {
-        Some(Self(TypeRepr::DateTime {
-            precision: Self::check_fractional_seconds(digits)?,
-        }))
+        Some(Self::native(
+            ValueKind::DateTime,
+            Self::check_fractional_seconds(digits)?.into(),
+        ))
     }
     pub fn timestamp(digits: u64) -> Option<Self> {
-        Some(Self(TypeRepr::Timestamp {
-            precision: Self::check_fractional_seconds(digits)?,
-        }))
+        Some(Self::native(
+            ValueKind::Timestamp,
+            Self::check_fractional_seconds(digits)?.into(),
+        ))
     }
     pub fn time(digits: u64) -> Option<Self> {
-        Some(Self(TypeRepr::Time {
-            precision: Self::check_fractional_seconds(digits)?,
-        }))
+        Some(Self::native(
+            ValueKind::Time,
+            Self::check_fractional_seconds(digits)?.into(),
+        ))
     }
 
     pub const fn fractional_seconds_precision(&self) -> Option<u8> {
-        match &self.0 {
-            TypeRepr::Time { precision }
-            | TypeRepr::DateTime { precision }
-            | TypeRepr::Timestamp { precision } => Some(*precision),
+        match self.native_kind() {
+            Some(ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp) => {
+                Some(self.0.data() as u8)
+            }
             _ => None,
         }
     }
@@ -492,32 +434,28 @@ impl LogicalType {
     pub const MAX_VARBINARY_BYTES: u32 = 65_535;
 
     pub fn char(max_chars: u32, collation: TextCollation) -> Self {
-        Self::character(Builtin::Bpchar, max_chars, collation).unwrap_or(Self(TypeRepr::Char {
-            max_chars,
-            collation,
-        }))
+        Self::character(Builtin::Bpchar, max_chars, collation)
+            .unwrap_or_else(|| Self::native(ValueKind::Char, max_chars))
     }
 
     pub fn varchar(max_chars: u32, collation: TextCollation) -> Self {
-        Self::character(Builtin::Varchar, max_chars, collation).unwrap_or(Self(TypeRepr::Varchar {
-            max_chars,
-            collation,
-        }))
+        Self::character(Builtin::Varchar, max_chars, collation)
+            .unwrap_or_else(|| Self::native(ValueKind::Varchar, max_chars))
     }
 
     pub fn binary(max_bytes: u32) -> Self {
-        Self(TypeRepr::Binary { max_bytes })
+        Self::native(ValueKind::Binary, max_bytes)
     }
 
     pub fn varbinary(max_bytes: u32) -> Self {
-        Self(TypeRepr::Varbinary { max_bytes })
+        Self::native(ValueKind::Varbinary, max_bytes)
     }
 
     /// Width of BINARY and VARBINARY, excluding large objects.
     #[inline]
     pub const fn binary_width(&self) -> Option<u32> {
-        match &self.0 {
-            TypeRepr::Binary { max_bytes } | TypeRepr::Varbinary { max_bytes } => Some(*max_bytes),
+        match self.native_kind() {
+            Some(ValueKind::Binary | ValueKind::Varbinary) => Some(self.0.data()),
             _ => None,
         }
     }
@@ -557,40 +495,40 @@ impl LogicalType {
         {
             return None;
         }
-        Some(Self(TypeRepr::Text { tier, collation }))
+        Some(Self::native(tier, collation.0))
     }
 
     pub const fn blob(id: ValueKind) -> Option<Self> {
         Some(match id {
-            ValueKind::TinyBlob => Self(TypeRepr::TinyBlob),
-            ValueKind::Blob => Self(TypeRepr::Blob),
-            ValueKind::MediumBlob => Self(TypeRepr::MediumBlob),
-            ValueKind::LongBlob => Self(TypeRepr::LongBlob),
+            ValueKind::TinyBlob => Self::native(ValueKind::TinyBlob, 0),
+            ValueKind::Blob => Self::native(ValueKind::Blob, 0),
+            ValueKind::MediumBlob => Self::native(ValueKind::MediumBlob, 0),
+            ValueKind::LongBlob => Self::native(ValueKind::LongBlob, 0),
             _ => return None,
         })
     }
 
     pub fn enumeration(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
         let domain = LabelDomain::new(labels, collation, u16::MAX as usize)?;
-        Some(Self(TypeRepr::Enum(domain)))
+        Some(Self(Repr::shared(Declaration::Enum(domain))))
     }
 
     pub fn set(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
         let domain = LabelDomain::new(labels, collation, u64::BITS as usize)?;
-        Some(Self(TypeRepr::Set(domain)))
+        Some(Self(Repr::shared(Declaration::Set(domain))))
     }
 
     /// Label positions are local to this ordered domain.
     pub fn labels(&self) -> Option<&[Arc<[u8]>]> {
-        match &self.0 {
-            TypeRepr::Enum(domain) | TypeRepr::Set(domain) => Some(&domain.labels),
+        match self.0.definition() {
+            Some(Declaration::Enum(domain) | Declaration::Set(domain)) => Some(&domain.labels),
             _ => None,
         }
     }
 
     pub fn collation(&self) -> Option<TextCollation> {
-        match &self.0 {
-            TypeRepr::Enum(domain) | TypeRepr::Set(domain) => Some(domain.collation),
+        match self.0.definition() {
+            Some(Declaration::Enum(domain) | Declaration::Set(domain)) => Some(domain.collation),
             _ => self.text_collation(),
         }
     }
@@ -610,55 +548,6 @@ impl LogicalType {
         } else {
             -1
         }
-    }
-}
-
-// A stored view must obey the same bounds as a freshly bound declaration.
-impl TryFrom<TypeRepr> for LogicalType {
-    type Error = &'static str;
-
-    fn try_from(repr: TypeRepr) -> Result<Self, Self::Error> {
-        use TypeRepr::*;
-        let declaration = Self(repr);
-        let valid = match &declaration.0 {
-            Bit { width } => Self::bit(*width).is_some(),
-            Builtin {
-                builtin,
-                typmod,
-                collation,
-            } => Self::from_catalog(builtin.oid(), *typmod, *collation).is_some(),
-            Shared(info) => info.valid(),
-            Text { tier, collation } => Self::text_with_collation(*tier, *collation).is_some(),
-            Char {
-                max_chars,
-                collation,
-            } => return Ok(Self::char(*max_chars, *collation)),
-            Varchar {
-                max_chars,
-                collation,
-            } => return Ok(Self::varchar(*max_chars, *collation)),
-            F32(FloatSpec::Unscaled) => return Ok(Self::F32),
-            F64(FloatSpec::Unscaled) => return Ok(Self::F64),
-            DateTime { precision } | Timestamp { precision } | Time { precision } => {
-                Self::check_fractional_seconds((*precision).into()).is_some()
-            }
-            F32(spec) | F64(spec) | UnsignedF32(spec) | UnsignedF64(spec) => match spec {
-                FloatSpec::Unscaled => true,
-                FloatSpec::Computed { scale } => *scale <= Self::MAX_FLOATING_SCALE,
-                FloatSpec::Fixed { digits, scale } => Self::declare_floating(
-                    declaration.value_kind(),
-                    (*digits).into(),
-                    Some((*scale).into()),
-                )
-                .is_ok(),
-            },
-            Enum(domain) => domain.valid(u16::MAX as usize),
-            Set(domain) => domain.valid(u64::BITS as usize),
-            _ => true,
-        };
-        valid
-            .then_some(declaration)
-            .ok_or("invalid SQL type declaration")
     }
 }
 

@@ -15,9 +15,8 @@
 //! Definitions shared by declarations within a catalog snapshot.
 //! The catalog owns database isolation and invalidation, not the type.
 
-use super::{LogicalType, TypeRepr, ValueKind};
+use super::{Declaration, LogicalType, Repr, ValueKind};
 use crate::{Builtin, Oid};
-use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordField {
@@ -168,12 +167,12 @@ impl TypeInfo {
 
 impl LogicalType {
     fn shared(info: TypeInfo) -> Self {
-        Self(TypeRepr::Shared(Arc::new(info)))
+        Self(Repr::shared(Declaration::Shared(info)))
     }
 
     pub fn type_info(&self) -> Option<&TypeInfo> {
-        match &self.0 {
-            TypeRepr::Shared(info) => Some(info),
+        match self.0.definition() {
+            Some(Declaration::Shared(info)) => Some(info),
             _ => None,
         }
     }
