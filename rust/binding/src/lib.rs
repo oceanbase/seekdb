@@ -733,7 +733,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.explicit_alias
         } else if let Some(name) = column_name {
             name
-        } else if context.catalog_types && context.view_definition {
+        } else if context.catalog_types && (context.view_definition || matches!(expression, Expr::Row(_))) {
             projection::view_name(item.expression().as_node(), &expression)
         } else {
             names.alias
