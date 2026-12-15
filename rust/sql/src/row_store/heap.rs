@@ -15,12 +15,12 @@
 use engine::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget, TabletRead};
 use native_catalog::{Error, relation::Index};
 use crate::RowStore;
-pub struct PinnedRows {
+pub(crate) struct PinnedRows {
     pub table: TabletRead,
     pub indexes: Vec<(TabletId, TabletRead)>,
 }
 
-pub enum RowWrite<'a> {
+pub(crate) enum RowWrite<'a> {
     Insert {
         key: &'a [u8],
         value: &'a [u8],
@@ -36,7 +36,7 @@ pub enum RowWrite<'a> {
     },
 }
 
-pub struct IndexKeys<'a> {
+pub(crate) struct IndexKeys<'a> {
     pub index: &'a Index,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,

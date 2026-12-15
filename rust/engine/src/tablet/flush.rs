@@ -28,7 +28,7 @@ const MAX_FLUSH_BYTES: u64 = 4 << 20;
 
 const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
-pub struct FlushOutcome {
+pub(crate) struct FlushOutcome {
     /// The newly published SCN, or zero if this pass published nothing.
     /// The value remains available if subsequent cleanup fails.
     pub published_through: u64,

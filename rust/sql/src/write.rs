@@ -22,7 +22,7 @@ use crate::{catalog::Snapshot, StatementError, TableReference, WriteSource};
 pub(crate) use binding::WriteKind;
 pub(crate) use codegen::{ColumnDefault, WriteColumn};
 
-pub struct WriteTable<T> {
+pub(crate) struct WriteTable<T> {
     pub handle: T,
     pub primary_key: Option<u64>,
     pub catalog: Table,
@@ -31,7 +31,7 @@ pub struct WriteTable<T> {
     pub columns: Vec<WriteColumn>,
 }
 
-pub struct CompiledWrite<T> {
+pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,

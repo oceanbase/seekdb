@@ -20,10 +20,10 @@ mod mutations;
 pub(crate) mod heap;
 mod table;
 
-pub use table::Table;
+pub(crate) use table::Table;
 
 #[derive(Debug)]
-pub enum Error {
+pub(crate) enum Error {
     Unsupported,
     InvalidRow,
     RowTooLarge,

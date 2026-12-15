@@ -19,7 +19,7 @@ use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SqlMode(u64);
+pub(crate) struct SqlMode(u64);
 
 // Keep the catalog bit positions and the order used to format @@sql_mode.
 #[cfg(test)]
@@ -125,7 +125,7 @@ impl SqlMode {
 /// The parser consumes lexical modes. The binder applies the parse snapshot
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CompileSettings {
+pub(crate) struct CompileSettings {
     pub postgres_identifiers: bool,
     pub sql_mode: SqlMode,
     pub client_charset: CharacterSet,

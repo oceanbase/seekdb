@@ -31,7 +31,7 @@ pub(crate) fn decode_floor(value: Option<Vec<u8>>) -> Result<u64, Error> {
 const FAN_IN: usize = 4;
 const MAX_RUNS: usize = 12;
 
-pub struct HistoryPlan {
+pub(crate) struct HistoryPlan {
     view: Arc<super::TabletView>,
     inputs: std::ops::Range<usize>,
 }

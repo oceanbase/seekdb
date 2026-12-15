@@ -27,7 +27,7 @@ mod metadata;
 #[cfg(feature = "test-support")]
 mod image;
 mod major_sum;
-pub use major_sum::{MajorColumnSum, MajorSumBuild};
+pub(crate) use major_sum::{MajorColumnSum, MajorSumBuild};
 mod pinned_table;
 use pinned_table::PinnedTable;
 mod publication;
@@ -39,7 +39,7 @@ pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
 use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 mod sstable_manifest;
 mod checkpoint_records;
-pub use publication::{Backfill, TabletRestorePoint};
+pub(crate) use publication::{Backfill, TabletRestorePoint};
 
 use std::{
     cmp::Ordering,
@@ -120,7 +120,7 @@ const TABLE_BLOCK_BYTES: u64 = 64 * 1024;
 
 /// Physical file geometry for one instance. It applies equally to flush and merge.
 #[derive(Clone, Copy)]
-pub struct TableLayout {
+pub(crate) struct TableLayout {
     policy: BlockPolicy,
     block_bytes: u64,
     growth_bytes: u64,
@@ -163,7 +163,7 @@ impl TabletStore {
     }
 }
 
-pub struct TabletStore {
+pub(crate) struct TabletStore {
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
@@ -175,7 +175,7 @@ pub struct TabletStore {
 }
 
 /// A durable installation paired with the export that authorized it.
-pub struct InstalledFlush {
+pub(crate) struct InstalledFlush {
     coverage: TabletPublication,
     boundary: TabletFreezeBoundary,
 }
@@ -197,7 +197,7 @@ impl InstalledFlush {
 }
 
 /// Pins a consistent view of the physical rows and their coverage.
-pub struct PhysicalTablet {
+pub(crate) struct PhysicalTablet {
     snapshot: Arc<crate::kv::Snapshot>,
     view: Arc<TabletView>,
 }
@@ -211,7 +211,7 @@ impl std::ops::Deref for PhysicalTablet {
 }
 
 /// One published tablet generation, shared by its active readers.
-pub struct TabletView {
+pub(crate) struct TabletView {
     tables: Vec<PinnedTable>,
     tablet: TabletId,
     coverage: Option<TabletPublication>,

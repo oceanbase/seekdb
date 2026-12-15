@@ -21,24 +21,24 @@ use transaction::{TabletId, visit_column_row};
 
 use super::{Error, TabletStore, committed_scan::CommittedScan};
 
-pub struct IndexColumn {
+pub(crate) struct IndexColumn {
     pub id: u32,
     pub default: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RowDigest {
+pub(crate) struct RowDigest {
     pub rows: u64,
     pub hash: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndexCheck {
+pub(crate) struct IndexCheck {
     pub data: RowDigest,
     pub index: RowDigest,
 }
 
-pub struct IndexVerification {
+pub(crate) struct IndexVerification {
     tablets: [Vec<std::sync::Arc<super::TabletView>>; 2],
     columns: Vec<IndexColumn>,
     version: u64,

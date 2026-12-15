@@ -24,7 +24,7 @@ use super::{Error, PhysicalTablet, TabletStore, committed_scan::CommittedScan, m
 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MajorColumnSum {
+pub(crate) struct MajorColumnSum {
     pub version: u64,
     pub column: u32,
     pub sum: u128,
@@ -57,7 +57,7 @@ impl MajorColumnSum {
     }
 }
 
-pub struct MajorSumBuild {
+pub(crate) struct MajorSumBuild {
     store: Weak<TabletStore>,
     physical: PhysicalTablet,
     scan: CommittedScan,

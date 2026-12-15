@@ -20,19 +20,19 @@ use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use crate::{StatementError, TableReference};
 
 #[derive(Clone, Copy)]
-pub enum ColumnAttribute<'a> {
+pub(crate) enum ColumnAttribute<'a> {
     NotNull(bool),
     Default(Option<&'a Node>),
 }
 
-pub struct RecordProjection<'a> {
+pub(crate) struct RecordProjection<'a> {
     pub name: &'a [u8],
     pub relation: Option<&'a [u8]>,
     pub literal: &'a [u8],
     pub integer: bool,
 }
 
-pub enum DdlStatement<'sql> {
+pub(crate) enum DdlStatement<'sql> {
     RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
     AttachDefault { parent: TableReference<'sql>, child: TableReference<'sql> },
     Domain { name: &'sql [u8], base: Option<parser::Span>, cascade: bool },
@@ -74,7 +74,7 @@ pub enum DdlStatement<'sql> {
     DropDatabase { name: &'sql [u8], if_exists: bool },
 }
 
-pub enum ColumnChange<'sql> {
+pub(crate) enum ColumnChange<'sql> {
     Add(ColumnDefinition),
     Drop(&'sql [u8]),
 }
@@ -327,7 +327,7 @@ pub fn compile_index_expression(
     Some((ty, codegen::lower_stored_expression(&bound, &ids).ok()?))
 }
 
-pub struct CreateTable<'sql> {
+pub(crate) struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
     pub temporary: bool,
@@ -341,7 +341,7 @@ pub struct CreateTable<'sql> {
 }
 
 #[derive(Clone)]
-pub struct CheckConstraint {
+pub(crate) struct CheckConstraint {
     pub name: String,
     pub validated: bool,
     enforced: bool,
@@ -355,14 +355,14 @@ impl CheckConstraint {
     }
 }
 
-pub struct CreateTableElements {
+pub(crate) struct CreateTableElements {
     pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
     pub partition: Option<HashPartition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HashPartition {
+pub(crate) struct HashPartition {
     pub slot: usize,
     pub count: usize,
     pub hash: bool,
@@ -411,7 +411,7 @@ impl HashPartition {
     }
 }
 
-pub struct InlineIndex {
+pub(crate) struct InlineIndex {
     pub name: Vec<u8>,
 }
 

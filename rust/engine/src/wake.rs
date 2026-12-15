@@ -20,7 +20,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-pub struct MaintenanceControl {
+pub(crate) struct MaintenanceControl {
     stopped: Arc<AtomicBool>,
     signal: mpsc::SyncSender<()>,
 }
@@ -39,7 +39,7 @@ impl Drop for MaintenanceControl {
     }
 }
 
-pub struct MaintenanceWait {
+pub(crate) struct MaintenanceWait {
     stopped: Arc<AtomicBool>,
     signal: mpsc::Receiver<()>,
 }

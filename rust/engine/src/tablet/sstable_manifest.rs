@@ -63,7 +63,7 @@ impl From<BlockError> for Error {
 type Result<T> = std::result::Result<T, Error>;
 type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 
-pub struct Store {
+pub(crate) struct Store {
     metadata: crate::kv::Store,
     data: BlockFile,
     publication: Arc<Mutex<Space>>,

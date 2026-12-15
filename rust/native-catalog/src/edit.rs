@@ -28,6 +28,7 @@ use super::{
 };
 
 mod relations;
+pub use relations::RelationEdit;
 
 impl<'storage> Catalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction. The caller

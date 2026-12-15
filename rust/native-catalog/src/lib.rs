@@ -24,7 +24,7 @@ mod edit;
 pub mod relation;
 use relation::{DefinitionKind, ROLE_PREFIX};
 
-pub use edit::{CatalogEdit, DatabaseDrop, TableEdit};
+pub use edit::{CatalogEdit, DatabaseDrop, RelationEdit, TableEdit};
 
 #[derive(Debug)]
 pub enum Error {

@@ -31,7 +31,7 @@ const BATCH_BYTES: usize = 512 * 1024;
 
 /// The identity of one scan of a held snapshot into an index tablet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BackfillAttempt {
+pub(crate) struct BackfillAttempt {
     pub tablet: TabletId,
     pub source: SnapshotId,
     pub base_version: NonZeroU64,
@@ -110,13 +110,13 @@ pub(crate) struct BackfillWriter {
 }
 
 /// A set of index tablets populated by one group of scan workers.
-pub struct BackfillBuild {
+pub(crate) struct BackfillBuild {
     writers: BTreeMap<TabletId, Mutex<Option<BackfillWriter>>>,
     remaining: AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
-pub struct BackfillSource {
+pub(crate) struct BackfillSource {
     pub snapshot: SnapshotId,
     pub version: NonZeroU64,
     pub execution: NonZeroU64,

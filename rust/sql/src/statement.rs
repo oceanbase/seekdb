@@ -16,15 +16,15 @@ use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, Unar
 
 use crate::{ddl, CompileSettings, DdlStatement};
 
-pub struct StackBounds {
+pub(crate) struct StackBounds {
     pub low: usize,
     pub high: usize,
 }
 
-pub struct SyntaxError;
+pub(crate) struct SyntaxError;
 
 #[derive(Clone, Copy)]
-pub enum TransactionCommand {
+pub(crate) enum TransactionCommand {
     Begin,
     Commit,
     Rollback,
@@ -36,21 +36,21 @@ enum ParsedSyntax {
 }
 
 /// Keep the parsed tree private while a session chooses and applies SQL work.
-pub struct ParsedStatement<'sql> {
+pub(crate) struct ParsedStatement<'sql> {
     syntax: ParsedSyntax,
     settings: CompileSettings,
     source: &'sql [u8],
 }
 
 #[derive(Clone, Copy)]
-pub struct QuerySource<'sql> {
+pub(crate) struct QuerySource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
 }
 
 #[derive(Clone, Copy)]
-pub struct WriteSource<'sql> {
+pub(crate) struct WriteSource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
@@ -79,7 +79,7 @@ impl WriteSource<'_> {
     }
 }
 
-pub enum BlockStep<'a> {
+pub(crate) enum BlockStep<'a> {
     Declare { name:&'a [u8], ty:&'a [u8] },
     Fetch { target:&'a [u8], source:Option<&'a [u8]>, query:QuerySource<'a> },
     Assign { target:&'a [u8], source:&'a [u8], field:&'a [u8] },
@@ -87,7 +87,7 @@ pub enum BlockStep<'a> {
     Alter(DdlStatement<'a>),
 }
 
-pub enum Statement<'sql> {
+pub(crate) enum Statement<'sql> {
     Block { steps: Vec<BlockStep<'sql>>, source:&'sql [u8] },
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
@@ -256,13 +256,13 @@ impl<E> StatementError<E> {
 }
 
 #[derive(Debug)]
-pub enum PrepareError {
+pub(crate) enum PrepareError {
     Unsupported,
     TooManyParameters,
 }
 
 #[derive(Clone, Copy)]
-pub struct TableReference<'sql> {
+pub(crate) struct TableReference<'sql> {
     pub database: Option<&'sql [u8]>,
     pub name: &'sql [u8],
 }
@@ -273,19 +273,19 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     }
 }
 
-pub enum RoleActivation {
+pub(crate) enum RoleActivation {
     None,
     Default,
     All,
 }
 
-pub enum SavepointCommand<'sql> {
+pub(crate) enum SavepointCommand<'sql> {
     Create(&'sql [u8]),
     Rollback(&'sql [u8]),
     Release(&'sql [u8]),
 }
 
-pub enum SessionCommand<'sql> {
+pub(crate) enum SessionCommand<'sql> {
     Prepare { name: &'sql [u8], sql: &'sql [u8] },
     Deallocate(&'sql [u8]),
     CreateRole { name: &'sql [u8], login: bool, conditional: bool },
@@ -305,12 +305,12 @@ pub enum SessionCommand<'sql> {
     ShowWarnings(parser::ShowWarnings),
 }
 
-pub struct VariableAssignment<'sql> {
+pub(crate) struct VariableAssignment<'sql> {
     pub name: &'sql [u8],
     pub value: VariableValue<'sql>,
 }
 
-pub enum VariableValue<'sql> {
+pub(crate) enum VariableValue<'sql> {
     Default,
     Null,
     Integer(i128),
@@ -319,12 +319,12 @@ pub enum VariableValue<'sql> {
     Invalid,
 }
 
-pub struct VariableProjection<'sql> {
+pub(crate) struct VariableProjection<'sql> {
     pub value: Option<SessionValue<'sql>>,
     pub name: Option<&'sql [u8]>,
 }
 
-pub enum SessionValue<'sql> {
+pub(crate) enum SessionValue<'sql> {
     Variable(&'sql [u8], VariableScope),
     GlobalVariable(&'sql [u8]),
     Version,

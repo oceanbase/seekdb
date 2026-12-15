@@ -29,7 +29,7 @@ struct TableLayout {
 }
 
 #[derive(Clone)]
-pub struct Table {
+pub(crate) struct Table {
     pub(super) write_target: engine::WriteTarget,
     pub(super) indexes: Vec<native_catalog::Index>,
     layout: RowLayout,

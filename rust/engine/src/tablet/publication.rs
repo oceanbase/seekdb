@@ -78,7 +78,7 @@ impl StagedFlush {
 
 /// Build identity and the source version installed in the initial root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backfill {
+pub(crate) enum Backfill {
     Reserved,
     Pending(SnapshotId),
     Published { source: SnapshotId, version: NonZeroU64 },
@@ -133,7 +133,7 @@ impl Backfill {
 
 /// Coverage and history from the same pinned root as a tablet version stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TabletRestorePoint {
+pub(crate) struct TabletRestorePoint {
     pub tablet: TabletId,
     pub coverage: Option<TabletPublication>,
     pub history_floor: u64,
