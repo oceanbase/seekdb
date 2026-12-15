@@ -18,7 +18,7 @@ use types::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
 use types::LogicalType;
 
-use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
+use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
 pub(crate) fn generate_set_values<T, I>(
     query: ProjectionSpec<'_>, rows: Vec<Expr>, count: u64,
@@ -30,11 +30,11 @@ pub(crate) fn generate_set_values<T, I>(
         .map(|column| match &column.expression {
             Expr::OutputRef {
                 return_type: None, ..
-            } => Ok(ColumnDesc {
+            } if column.logical_type.is_none() => Ok(ColumnDesc {
                 logical_type: LogicalType::NULL,
                 nullable: true,
             }),
-            expression => output_column(expression),
+            _ => target_column(column),
         })
         .collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
@@ -44,7 +44,7 @@ pub(crate) fn generate_set_values<T, I>(
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
             super::check_projection(cell)?;
-            if target.logical_type == LogicalType::NULL || target.logical_type.decimal_parts().is_some() {
+            if target.logical_type == LogicalType::NULL {
                 lowering.expression(cell)
             } else {
                 lowering.assignment(cell, target.logical_type.clone())

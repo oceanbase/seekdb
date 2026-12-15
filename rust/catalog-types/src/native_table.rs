@@ -107,6 +107,7 @@ pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
             .filter(|_| width.is_signed_integer())
             .ok_or(InvalidDefinition)?,
         ColumnKind::Boolean => 4,
+        ColumnKind::Float4 => 5,
         ColumnKind::Varbinary => 1,
         ColumnKind::Varchar(_) => 2,
         ColumnKind::Char(_) => 3,
@@ -123,6 +124,7 @@ pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
 pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
     Ok(match code {
         4 => ColumnKind::Boolean,
+        5 => ColumnKind::Float4,
         1 => ColumnKind::Varbinary,
         2 => ColumnKind::Varchar(charset::TextCollation::C),
         3 => ColumnKind::Char(charset::TextCollation::C),

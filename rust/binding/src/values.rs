@@ -43,6 +43,10 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                               | OperandInput::Parameter(_)))
                 = OperandInput::read(cell, context) else { return Ok(None) };
             let Some(value) = input.bind(&scope, context, ColumnScope::From, catalog)? else { return Ok(None) };
+            if context.catalog_types {
+                cells.push(value);
+                continue;
+            }
             if crate::set::is_null_output(&value) {
                 nullable[index] = true;
             } else {
@@ -78,6 +82,16 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             cells.push(value);
         }
     }
+    if let Some(builtins) = catalog.builtins() {
+        for (index, column) in column_types.iter_mut().enumerate() {
+            let values = cells.iter_mut().skip(index).step_by(width);
+            *column = Some(ValuesColumn {
+                type_cell: index,
+                column_type: crate::overload::common(builtins, values, "VALUES")?,
+                width: catalog_types::ColumnWidth::Default,
+            });
+        }
+    }
     let Some(mut column_types) = column_types.into_iter().collect::<Option<Vec<_>>>() else {
         return Ok(None);
     };
@@ -94,7 +108,6 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                     catalog_types::ColumnWidth::declared(precision, column.width.length(declaration));
             }
             Column {
-                logical_type: cells[column.type_cell].logical_type(),
                 id: index as u64,
                 name: values_column_name(index),
                 visibility: ColumnVisibility::Visible,

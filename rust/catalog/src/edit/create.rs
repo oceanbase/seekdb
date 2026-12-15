@@ -49,6 +49,9 @@ impl CatalogEdit<'_> {
         if r.class(name.table, ns.oid)?.is_some() {
             return Err(Error::TableExists);
         }
+        if r.lookup::<TypeDefinition>(Oid(2704), &qualified(name.table, ns.oid))?.is_some() {
+            return Err(Error::TypeExists);
+        }
         Ok(())
     }
 
@@ -147,7 +150,7 @@ impl Writer<'_> {
             DependencyKind::Normal,
         )?;
         self.record_dependency(
-            ObjectAddress::row_type(class.reltype),
+            ObjectAddress::type_definition(class.reltype),
             relation,
             DependencyKind::Internal,
         )?;

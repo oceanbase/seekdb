@@ -220,11 +220,12 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     assert_eq!(crate::into_diagnostic(overflow.unwrap_err()).unwrap().state,
         sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
     query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
-    for (sql, expected) in [
-        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200),
-        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2),
-        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259),
-        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65),
+    use types::postgres::Builtin;
+    for (sql, expected, ty) in [
+        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200, Builtin::Oid),
+        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2, Builtin::Int2),
+        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259, Builtin::Oid),
+        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65, Builtin::Oid),
     ] {
         let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
         let crate::Statement::Select { query: source, .. } =
@@ -232,8 +233,47 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
-        assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::bigint(expected)]]);
+        assert_eq!(query(&mut session, sql).unwrap(),
+            [vec![ScalarValue::bigint(expected).with_type(&ty.logical_type()).unwrap()]]);
     }
+}
+
+#[test]
+fn empty_results_retain_catalog_types_and_projection_collations() {
+    use types::postgres::{Builtin, Oid};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
+    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
+    query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
+    assert_eq!(original.columns[0].descriptor.logical_type, Builtin::Int4.logical_type());
+    let mut empty_types = |sql: &[u8]| {
+        let mut types = Vec::new();
+        session.query(sql, None, false, |columns, batch| {
+            assert_eq!(batch.row_count(), 0);
+            for (i, column) in columns.iter().enumerate() {
+                let ty = &column.descriptor.logical_type;
+                assert_eq!(batch.column(i).unwrap().logical_type(), ty);
+                types.push(ty.clone());
+            }
+            Ok(())
+        }).unwrap();
+        types
+    };
+    assert_eq!(
+        empty_types(b"SELECT * FROM pg_enum LIMIT 0"),
+        [Builtin::Oid, Builtin::Oid, Builtin::Float4, Builtin::Name].map(Builtin::logical_type),
+    );
+    let label = Builtin::Varchar.declared(20).unwrap();
+    assert_eq!(label.collation_oid(), Oid::DEFAULT_COLLATION);
+    let c = label.with_collation_oid(Oid::C_COLLATION).unwrap();
+    assert_eq!(
+        empty_types(br#"SELECT id, label COLLATE "C", label, c FROM labels"#),
+        [Builtin::Int8.logical_type(), c.clone(), label, c],
+    );
 }
 
 #[test]
@@ -576,6 +616,67 @@ fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
         assert_eq!(row[0].as_decimal().unwrap().unwrap().to_sql_text(), expected);
         assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "1.3");
         assert_eq!(row[1].to_logical_type().decimal_parts(), Some((4, 1)));
+    }
+}
+
+#[test]
+fn integer_sums_are_typed_before_wire_encoding() {
+    use types::postgres::Builtin;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
+    let sql = "SELECT sum(i), sum(b) FROM totals";
+    let numeric = Builtin::Numeric.logical_type();
+    assert_eq!(
+        query(&mut session, sql).unwrap(),
+        [vec![ScalarValue::null(Builtin::Int8.logical_type()), ScalarValue::null(numeric.clone())]],
+    );
+    query(&mut session, "INSERT INTO totals VALUES (2147483647,9223372036854775807), (1,1)").unwrap();
+    let rows = query(&mut session, sql).unwrap();
+    let [row] = rows.as_slice() else { panic!("one aggregate row") };
+    assert_eq!(row[0], ScalarValue::bigint(2147483648));
+    assert_eq!(row[1].to_logical_type(), numeric);
+    assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "9223372036854775808");
+}
+
+#[test]
+fn prepared_numeric_constraints_apply_per_use_including_null_results() {
+    use types::{postgres::Builtin, LogicalType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
+    let metadata = session.describe_prepared(sql, &[]).unwrap();
+    let numeric = Builtin::Numeric.logical_type();
+    assert_eq!(metadata.parameters, [Some(numeric.clone())]);
+    let expected = [LogicalType::numeric(9, 2).unwrap(), LogicalType::numeric(10, 3).unwrap()];
+    assert_eq!(metadata.columns.len(), expected.len());
+    for (column, ty) in metadata.columns.iter().zip(&expected) {
+        assert_eq!(&column.descriptor.logical_type, ty);
+    }
+    let value = ScalarValue::decimal_with_type(
+        &numeric, values::Decimal::from_sql_text(b"1.235").unwrap(),
+    ).unwrap();
+    for value in [value, ScalarValue::null(numeric)] {
+        let mut rows = Vec::new();
+        session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |_, batch| {
+            rows.extend(batch.into_rows());
+            Ok(())
+        }).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), expected.len());
+        for ((result, ty), text) in rows[0].iter().zip(&expected).zip(["1.24", "1.235"]) {
+            assert_eq!(&result.to_logical_type(), ty);
+            assert_eq!(
+                result.as_decimal().unwrap().map(|decimal| decimal.to_sql_text()),
+                (!value.is_null()).then(|| text.to_owned()),
+            );
+        }
     }
 }
 

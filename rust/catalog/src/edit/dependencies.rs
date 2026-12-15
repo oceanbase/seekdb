@@ -255,7 +255,15 @@ impl Writer<'_> {
             }
             id if id == Rewrite::DEF.oid => self.remove(&self.read.require::<Rewrite>(oid)?)?,
             id if id == Namespace::DEF.oid => self.remove(&self.read.require::<Namespace>(oid)?)?,
-            id if id == Type::DEF.oid => self.remove(&self.read.require::<Type>(oid)?)?,
+            id if id == TypeDefinition::DEF.oid => {
+                let ty = self.read.require::<TypeDefinition>(oid)?;
+                if ty.typtype == "e" {
+                    for member in self.read.enum_members(oid)? {
+                        self.remove(&member)?;
+                    }
+                }
+                self.remove(&ty)?;
+            }
             id if id == DefaultExpr::DEF.oid => {
                 self.remove(&self.read.require::<DefaultExpr>(oid)?)?
             }
@@ -354,7 +362,7 @@ mod tests {
     #[test]
     fn cycles_terminate_without_deleting_any_member_twice() {
         let a = ObjectAddress::relation(Oid(9));
-        let b = ObjectAddress::row_type(Oid(9));
+        let b = ObjectAddress::type_definition(Oid(9));
         let edges = [(b, a, Internal), (a, b, Normal)];
         let order = plan(&[a], Restrict, &edges).unwrap();
         assert_eq!(order.len(), 2);

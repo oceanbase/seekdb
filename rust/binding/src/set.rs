@@ -106,11 +106,16 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 }
             }
             for (index, column) in branch.projection.iter_mut().enumerate() {
-                let Some(input_type) = set_input_type(&column.expression) else {
+                // Catalog overload resolution below considers every branch at once.
+                let input_type = if context.catalog_types {
+                    None
+                } else if let Some(ty) = set_input_type(&column.expression) {
+                    ty
+                } else {
                     return Ok(None);
                 };
                 projection.push(TargetEntry {
-                    logical_type: column.logical_type,
+                    logical_type: input_type.as_ref().map(|(ty, _)| ty.clone()),
                     expression: set_output(
                         index,
                         input_type,
@@ -126,7 +131,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
         } else if projection.len() != branch.projection.len() {
             return Err(crate::diagnostic::query_width());
-        } else if !values || catalog.builtins().is_none() {
+        } else if !context.catalog_types {
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
@@ -139,7 +144,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
-                column.logical_type = query::common_result_type(column.logical_type, input.logical_type);
+                column.logical_type = merged.as_ref().map(|(ty, _)| ty.clone());
                 let nullable =
                     column.expression.nullable() || set_nullable(&input.expression, pull_up);
                 column.expression = set_output(index, merged, nullable);
@@ -158,16 +163,32 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
     }
 
-    let input = if values {
-        if let Some(builtins) = catalog.builtins() {
-            let width = projection.len();
-            for (index,column) in projection.iter_mut().enumerate() {
-                let ty = crate::overload::common(builtins,
-                    value_rows.iter_mut().skip(index).step_by(width), "UNION")?;
-                column.logical_type = value_rows[index].logical_type();
-                column.expression = set_output(index, Some((ty.logical_type, ColumnWidth::Default)), ty.nullable);
-            }
+    if let Some(builtins) = catalog.builtins() {
+        let width = projection.len();
+        let construct = match set.operator {
+            SetOperator::Intersect => "INTERSECT",
+            SetOperator::Except => "EXCEPT",
+            _ => "UNION",
+        };
+        for (index, column) in projection.iter_mut().enumerate() {
+            let ty = if values {
+                crate::overload::common(
+                    builtins, value_rows.iter_mut().skip(index).step_by(width), construct,
+                )?
+            } else {
+                let expressions = branches.iter_mut()
+                    .map(|branch| &mut branch.query.projection[index].expression);
+                let ty = crate::overload::common(builtins, expressions, construct)?;
+                for branch in &mut branches {
+                    branch.query.projection[index].logical_type = Some(ty.logical_type.clone());
+                }
+                ty
+            };
+            column.logical_type = Some(ty.logical_type.clone());
+            column.expression = set_output(index, Some((ty.logical_type, ColumnWidth::Default)), ty.nullable);
         }
+    }
+    let input = if values {
         let mut generated = None;
         if let Some(sequence) = context.generated_source_sequence {
             let Some((id, name)) = crate::sources::GeneratedSourceKind::Values

@@ -56,6 +56,15 @@ relpersistence	0	0	18	1	0	-1	0
 relispartition	0	0	16	1	0	-1	0
 relhasrules	0	0	16	1	0	-1	0
 oid	relname	relnamespace	reltype	relowner	relfilenode	relkind	relnatts	relhasindex	relisshared	relpersistence	relispartition	relhasrules
+pg_collation
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+collname	0	0	19	64	0	-1	0
+collnamespace	0	0	26	4	0	-1	0
+collprovider	0	0	18	1	0	-1	0
+collisdeterministic	0	0	16	1	0	-1	0
+collencoding	0	0	23	4	0	-1	0
+oid	collname	collnamespace	collprovider	collisdeterministic	collencoding
 pg_constraint
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -82,6 +91,13 @@ refobjid	0	0	26	4	0	-1	0
 refobjsubid	0	0	23	4	0	-1	0
 deptype	0	0	18	1	0	-1	0
 classid	objid	objsubid	refclassid	refobjid	refobjsubid	deptype
+pg_enum
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+enumtypid	0	0	26	4	0	-1	0
+enumsortorder	0	0	700	4	0	-1	0
+enumlabel	0	0	19	64	0	-1	0
+oid	enumtypid	enumsortorder	enumlabel
 pg_index
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 indexrelid	0	0	26	4	0	-1	0

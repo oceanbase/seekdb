@@ -339,11 +339,11 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
             // holding the old OID tests removal of the old composite type.
             let oid = old.as_ref().or(new.as_ref()).unwrap().reltype;
             let key = row_store::key(i64::from(oid));
-            let root = local.db.root(Type::DEF.oid);
+            let root = local.db.root(TypeDefinition::DEF.oid);
             let cache = Cache::default();
-            let previous = local.get::<Type>(oid)?;
+            let previous = local.get::<TypeDefinition>(oid)?;
             let delayed = cache.load(&before, root, &key, || {
-                let found = local.get::<Type>(oid)?;
+                let found = local.get::<TypeDefinition>(oid)?;
                 if commit {
                     engine.commit(&tx)?;
                 } else {
@@ -354,9 +354,9 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
                 let mut unaffected = other_db.local(&now);
                 current.cache = Some(&cache);
                 unaffected.cache = Some(&cache);
-                assert_eq!(unaffected.get::<Type>(oid)?, previous);
-                let value = current.get::<Type>(oid)?;
-                assert_eq!(value, catalog.local(&now).get::<Type>(oid)?);
+                assert_eq!(unaffected.get::<TypeDefinition>(oid)?, previous);
+                let value = current.get::<TypeDefinition>(oid)?;
+                assert_eq!(value, catalog.local(&now).get::<TypeDefinition>(oid)?);
                 if !commit {
                     assert_eq!(value, previous);
                 } else {
@@ -371,8 +371,8 @@ fn composite_oid_fills_across_two_databases() -> Result<()> {
             })?;
             assert_eq!(delayed, previous);
             let now = engine.snapshot(None)?;
-            let hit: Option<Type> = cache.load(&now, root, &key, || panic!("lost OID fill"))?;
-            assert_eq!(hit, catalog.local(&now).get::<Type>(oid)?);
+            let hit: Option<TypeDefinition> = cache.load(&now, root, &key, || panic!("lost OID fill"))?;
+            assert_eq!(hit, catalog.local(&now).get::<TypeDefinition>(oid)?);
             let mirror = engine.begin(Isolation::ReadCommitted, false)?;
             stage(other_db, &mirror, peer, change)?;
             if commit {

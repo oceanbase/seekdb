@@ -61,7 +61,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
         ColumnKind::Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
-        ColumnKind::Boolean | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+        ColumnKind::Boolean | ColumnKind::Float4 | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
             return Err(Error::InvalidArgument);
         }
     })
@@ -192,7 +192,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
             ColumnKind::Varbinary | ColumnKind::Varchar(_) | ColumnKind::Char(_) => i64::from(column.size),
-            ColumnKind::Boolean | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+            ColumnKind::Boolean | ColumnKind::Float4 | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
                 return Err(Error::InvalidArgument);
             }
         };

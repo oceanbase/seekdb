@@ -16,6 +16,7 @@
 
 mod data_chunk;
 pub mod decimal;
+mod record;
 mod row;
 mod scalar_value;
 mod scalar_value_view;
@@ -28,12 +29,11 @@ pub use data_chunk::{
     NumericView, Vector, VectorWriter,
 };
 pub use decimal::{Decimal, DecimalError};
+pub use record::RecordView;
 pub use row::{Row, RowAccess, RowView};
-pub use scalar_value::{BinaryKind, ScalarValue, TextKind};
+pub use scalar_value::ScalarValue;
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
-pub use temporal::{
-    Temporal, TemporalInputs, TimestampTimeZone, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS,
-};
+pub use temporal::{Temporal, TemporalInputs, TimestampTimeZone, UNIX_TO_PG_DAYS, UNIX_TO_PG_MICROS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {

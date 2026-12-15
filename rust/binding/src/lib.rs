@@ -174,6 +174,16 @@ impl<'a> BindingContext<'a> {
         }
     }
 
+    fn projection_type(self, expression: &Expr) -> Option<::types::LogicalType> {
+        if self.catalog_types {
+            expression.logical_type().or_else(|| {
+                set::is_null_output(expression).then(|| ::types::postgres::Builtin::Text.logical_type())
+            })
+        } else {
+            expression.projection_column().map(|column| column.logical_type)
+        }
+    }
+
     pub fn for_session(default_schema: &'a [u8], native_parallel_hint: bool) -> Self {
         Self { default_schema, native_parallel_hint, ..Self::default() }
     }
@@ -328,21 +338,17 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     }
     for column in &mut bound.projection {
-        if matches!(column.expression, Expr::Parameter(_)) {
-            if let (Some(builtins), Expr::Parameter(BoundParameter::Prepare { index, logical_type:None, .. }))
-                = (catalog.builtins(), &column.expression)
-            {
-                builtins.infer_parameter(*index, ::types::postgres::Builtin::Text)?;
+        if let Expr::Parameter(BoundParameter::Prepare { index, logical_type }) = &mut column.expression {
+            if logical_type.is_none() {
+                // A bare output contributes text at its own use site. A later
+                // cast to another type must report the conflicting inference.
+                let text = ::types::postgres::Builtin::Text.logical_type();
+                if let Some(builtins) = catalog.builtins() {
+                    builtins.infer_parameter(*index, &text)?;
+                }
+                *logical_type = Some(text);
             }
-            type_rules::bind_projection_parameter(&mut column.expression);
-            column.logical_type = column.expression.logical_type();
-        }
-        if column.logical_type.is_none() && (matches!(column.expression,
-            Expr::OutputRef { return_type: None, .. }
-        ) || column.expression.try_return_type().is_some_and(|t| {
-            t.id() == ::types::LogicalTypeId::Null
-        }        )) {
-            column.logical_type = Some(::types::postgres::Builtin::Text.type_ref());
+            column.logical_type = logical_type.clone();
         }
     }
     Ok(Some(bound))
@@ -532,7 +538,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
         {
             expressions.push(ProjectionInput::ExistsStar);
-        } else if let Some(operand) = OperandInput::read(node, context) {
+        } else if let Some(operand) = OperandInput::read_projection(node, context, 0) {
             if !has_sources && parent.is_none() && operand.references_column() {
                 return Ok(None);
             }
@@ -592,7 +598,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(TargetEntry {
-                    logical_type: Some(::types::postgres::Builtin::Int4.type_ref()),
+                    logical_type: Some(::types::postgres::Builtin::Int4.logical_type()),
                     expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,
@@ -733,7 +739,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.alias
         };
         projection.push(TargetEntry {
-            logical_type: expression.logical_type(),
+            logical_type: context.projection_type(&expression),
             expression,
             source_name: Cow::Borrowed(names.expression),
             original_name: column_name.map(Cow::Borrowed),
@@ -816,7 +822,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
 
 fn star_column(name: &[u8], value: ColumnRef) -> TargetEntry<'static> {
     TargetEntry {
-        logical_type: value.logical_type(),
+        logical_type: Some(value.descriptor().logical_type.clone()),
         expression: Expr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
         original_name: Some(Cow::Owned(name.to_vec())),
@@ -842,7 +848,6 @@ impl ScopedTable<'_> {
         let mut column_type = column.column_type.clone();
         column_type.nullable |= self.null_extended;
         Var {
-            logical_type: column.logical_type,
             relation: self.id,
             identity: match self.relation {
                 RangeTableEntry::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),

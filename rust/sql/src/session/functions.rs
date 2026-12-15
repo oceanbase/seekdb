@@ -16,7 +16,8 @@ use super::{system_view, QueryRows, Session, SessionCommand, Statement};
 use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
 use values::{ScalarValue, ScalarValueView};
-use ::types::postgres::{Builtin, Procedure, SessionFunction, TypeRef};
+use ::types::postgres::{Builtin, Procedure, SessionFunction};
+use ::types::LogicalType;
 
 fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
     system_view::column(label, procedure.result)
@@ -27,12 +28,12 @@ pub(super) fn describe(
     args: &[Node],
     label: &[u8],
     count: usize,
-) -> error::Result<(Vec<Option<TypeRef>>, Vec<SelectColumn>)> {
+) -> error::Result<(Vec<Option<LogicalType>>, Vec<SelectColumn>)> {
     let mut parameters = vec![None; count];
     for (arg, ty) in args.iter().zip(procedure.args) {
         if let Some(slot) = parameter(arg) {
             *parameters.get_mut(slot).ok_or_else(sql_error::invalid_parameters)? =
-                Some(ty.type_ref());
+                Some(ty.logical_type());
         }
     }
     Ok((parameters, vec![result_column(procedure, label)]))

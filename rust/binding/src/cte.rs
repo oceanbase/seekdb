@@ -417,7 +417,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| TargetEntry {
-            logical_type: output.logical_type,
+            logical_type: Some(column.column_type.logical_type.clone()),
             expression: Expr::OutputRef {
                 index: crate::OutputOrdinal(index),
                 nullable: column.column_type.nullable,

@@ -132,7 +132,7 @@ impl SortRow {
                 declaration,
                 values,
             } => match values.get(slot).ok_or(Error::InvalidRow)? {
-                Some(value) => ScalarValueView::signed_integer(declaration.id(), *value)?,
+                Some(value) => ScalarValueView::signed_with_type(declaration, *value)?,
                 None => ScalarValueView::Null(declaration),
             },
             RowData::Scalars { values, .. } => values.get(slot).ok_or(Error::InvalidRow)?.view(),

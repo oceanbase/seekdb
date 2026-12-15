@@ -17,6 +17,7 @@
 pub enum ColumnKind {
     Boolean,
     Signed(types::LogicalTypeId),
+    Float4,
     Varbinary,
     Varchar(charset::TextCollation),
     Char(charset::TextCollation),
@@ -28,19 +29,25 @@ pub enum ColumnKind {
 }
 
 impl ColumnKind {
-    /// Canonical SQL declarations accepted by native CREATE and ALTER.
-    pub fn declared_type(self, size: u32) -> Option<::types::postgres::TypeRef> {
-        use ::types::postgres::Builtin;
-        let builtin = match self {
-            Self::Boolean => Builtin::Bool,
-            Self::Signed(width) => Builtin::integer(width)?,
-            Self::Varbinary | Self::Blob(_) => Builtin::Bytea,
-            Self::Varchar(_) => Builtin::Varchar,
-            Self::Char(_) => Builtin::Bpchar,
-            Self::Text(..) => Builtin::Text,
-            _ => return None,
+    /// Native constraints and the catalog identity used in SQL.
+    pub fn declared_type(self, size: u32) -> Option<::types::LogicalType> {
+        use ::types::{
+            postgres::{Builtin, Oid},
+            LogicalType,
         };
-        builtin.declared(size)
+        match self {
+            Self::Boolean => Some(Builtin::Bool.logical_type()),
+            Self::Signed(width) if width.is_signed_integer() => LogicalType::integer(width),
+            Self::Float4 => Some(Builtin::Float4.logical_type()),
+            Self::Varbinary => Some(LogicalType::varbinary(size)),
+            Self::Blob(tier) => LogicalType::blob(tier),
+            Self::Varchar(_) => Builtin::Varchar.declared(size),
+            Self::Char(_) => Builtin::Bpchar.declared(size),
+            Self::Text(tier, rule) => {
+                LogicalType::text(tier, rule)?.with_collation_oid(Oid::DEFAULT_COLLATION)
+            }
+            _ => None,
+        }
     }
 
     pub fn supports_native_index_key(self) -> bool {
@@ -83,7 +90,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<types::LogicalTypeId> {
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
-    pub logical_type: Option<::types::postgres::TypeRef>,
+    pub logical_type: Option<::types::LogicalType>,
     pub data_type: ColumnKind,
     pub size: u32,
     pub key_position: i64,

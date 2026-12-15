@@ -22,7 +22,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
 use crate::catalog::Parameters;
-use ::types::postgres::{Builtin, TypeRef};
+use ::types::{postgres::Builtin, LogicalType};
 use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
@@ -71,13 +71,14 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
     let mut row_bytes = size_of::<usize>();
     for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
         use types::PhysicalType::*;
-        let width = match column.logical_type.physical_type() {
+        let width = match column.logical_type.physical_type().ok_or_else(sql_error::unsupported)? {
             Null => 0,
             U16 => 2,
-            I32 | F32 => 4,
+            I32 | U32 | F32 => 4,
             I64 | U64 | F64 => 8,
             I128 => 16,
             I256 => 32,
+            Struct => return Ok(NonZeroUsize::MIN),
             Bytes => {
                 let Some(payload) = column.logical_type.max_bytes() else {
                     return Ok(NonZeroUsize::MIN);
@@ -97,7 +98,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 /// Literal point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
-    pub parameters: Vec<Option<TypeRef>>,
+    pub parameters: Vec<Option<LogicalType>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 
@@ -241,7 +242,7 @@ impl Session {
     }
 
     pub fn describe_prepared(
-        &mut self, source: &[u8], supplied: &[Option<TypeRef>],
+        &mut self, source: &[u8], supplied: &[Option<LogicalType>],
     ) -> error::Result<PreparedMetadata> {
         self.reset_wait_limits();
         let parsed = parse(source, self.compile_settings())?;
@@ -287,7 +288,7 @@ impl Session {
         };
         for (slot, hint) in parameters.iter_mut().zip(supplied) {
             if hint.is_some() {
-                *slot = *hint;
+                slot.clone_from(hint);
             }
         }
         Ok(PreparedMetadata {
@@ -673,7 +674,7 @@ impl Session {
                 SessionValue::Version => sql_value(snapshot.effective.get(Key::Version)),
                 SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VersionComment)),
                 SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
-            };
+            }?;
             columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, ty));
             row.push(value);
         }
@@ -839,18 +840,22 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn sql_value(value: &Setting) -> (Builtin, ScalarValue) {
-    match value {
+fn sql_value(value: &Setting) -> error::Result<(Builtin, ScalarValue)> {
+    Ok(match value {
         Setting::Charset(None) => (Builtin::Text, ScalarValue::NULL),
         Setting::Signed(value) => (Builtin::Int8, ScalarValue::bigint(*value)),
         Setting::Bool(value) => (Builtin::Int8, ScalarValue::bigint(i64::from(*value))),
         Setting::Integer(value) => match i64::try_from(*value) {
             Ok(n) => (Builtin::Int8, ScalarValue::bigint(n)),
-            Err(_) => (Builtin::Numeric, ScalarValue::unsigned(*value)),
+            Err(_) => (
+                Builtin::Numeric,
+                ScalarValue::decimal(values::Decimal::from_integer((*value).into()))
+                    .map_err(|_| sql_error::invalid_row())?,
+            ),
         },
         Setting::Text(value) => (Builtin::Text, system_view::text(value.as_bytes())),
         other => (Builtin::Text, system_view::text(other.to_string())),
-    }
+    })
 }
 
 fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> error::Result<bool> {

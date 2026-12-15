@@ -186,7 +186,7 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Call {
                 function,
                 operands,
-                result,
+                return_type,
                 ..
             } => {
                 match *function {
@@ -195,9 +195,9 @@ impl<C: Catalog> Context<'_, C> {
                         let routine = ::types::postgres::routines::routine(proc.oid)
                             .ok_or(Error::InvalidDefinition)?;
                         if routine.args.len() != operands.len()
-                            || routine.result.oid() != result.oid
+                            || routine.result.oid() != return_type.oid()
                             || operands.iter().zip(routine.args).any(|(v, ty)| {
-                                v.logical_type().is_some_and(|arg| arg.oid != ty.oid())
+                                v.logical_type().is_some_and(|arg| arg.oid() != ty.oid())
                             })
                         {
                             return Err(Error::InvalidDefinition);

@@ -18,7 +18,7 @@ use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
 use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView, ScalarValue};
-use scalar::{Decimal, Error, InputSlot};
+use scalar::{Decimal, Error, InputSlot, LogicalType};
 use std::cmp::Ordering;
 
 fn same_group(
@@ -97,6 +97,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 out.forward(slot, &chunk, slot).map_err(Error::from)?;
             }
         }
+        let signed = chunk.column(output.0).map_err(Error::from)?.logical_type() == &LogicalType::I64;
         let column = out.column(output.0).map_err(Error::from)?;
         for row in 0..chunk.row_count() {
             if !keys.is_empty()
@@ -114,9 +115,12 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            column
-                .set(row, ScalarValue::unsigned(number))
-                .map_err(Error::from)?;
+            let value = if signed {
+                ScalarValue::bigint(i64::try_from(number).map_err(|_| Error::IntegerDomainOutOfRange)?)
+            } else {
+                ScalarValue::unsigned(number)
+            };
+            column.set(row, value).map_err(Error::from)?;
         }
         Ok(Some(out.finish().map_err(Error::from)?))
     })
@@ -202,16 +206,15 @@ impl Group {
                     i64::try_from(state.unwrap_or_default())
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
                 ),
-                AggregateExpr::Sum {
-                    result_decimal_type,
-                    ..
-                } => match state {
-                    Some(n) => ScalarValue::decimal_with_type(
-                        result_decimal_type,
-                        Decimal::parse_literal(n.to_string().as_bytes(), result_decimal_type)
-                            .map_err(Error::Decimal)?,
-                    )?,
-                    None => ScalarValue::null(result_decimal_type.clone()),
+                AggregateExpr::Sum { result_type, .. } => match state {
+                    Some(n) if result_type == &LogicalType::I64 => ScalarValue::bigint(
+                        i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
+                    ),
+                    Some(n) => {
+                        let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
+                        ScalarValue::decimal_with_type(result_type, value)?
+                    }
+                    None => ScalarValue::null(result_type.clone()),
                 },
             };
             out.column(slot)?.set(row, value)?;
@@ -283,6 +286,43 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             Ok(Some(out.finish_rows(count).map_err(Error::from)?))
         }
     })
+}
+
+#[test]
+fn integer_sum_uses_the_bound_integer_or_numeric_result() {
+    let input = DataChunk::from_rows(vec![
+        vec![ScalarValue::integer(2), ScalarValue::bigint(i64::MAX)],
+        vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
+    ])
+    .unwrap();
+    let numeric = types::Builtin::Numeric.logical_type();
+    let expressions = [
+        AggregateExpr::Sum {
+            slot: InputSlot(0),
+            result_type: LogicalType::I64,
+        },
+        AggregateExpr::Sum {
+            slot: InputSlot(1),
+            result_type: numeric.clone(),
+        },
+    ];
+    let mut group = Group::new(&input, 0, &[], &expressions).unwrap();
+    for row in 0..input.row_count() {
+        group.accumulate(&input, row, &expressions).unwrap();
+    }
+    let mut out = DataChunkWriter::new(1, expressions.len());
+    group.emit(&mut out, 0, &[], &expressions).unwrap();
+    let result = out.finish().unwrap();
+    assert_eq!(
+        result.column(0).unwrap().get_value(0).unwrap(),
+        ScalarValue::bigint(5)
+    );
+    let sum = result.column(1).unwrap().get_value(0).unwrap();
+    assert_eq!(sum.to_logical_type(), numeric);
+    assert_eq!(
+        sum.as_decimal().unwrap().unwrap().to_sql_text(),
+        "9223372036854775808"
+    );
 }
 
 #[test]

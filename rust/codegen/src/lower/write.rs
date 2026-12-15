@@ -37,7 +37,7 @@ pub enum ColumnDefault {
 }
 
 pub struct LoweredWrite {
-    pub parameter_types: std::collections::BTreeMap<usize, ::types::postgres::TypeRef>,
+    pub parameter_types: std::collections::BTreeMap<usize, LogicalType>,
     pub operation: WriteOperation,
 }
 

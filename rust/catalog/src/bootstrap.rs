@@ -18,7 +18,7 @@ use crate::*;
 use engine::{Isolation, ScanRange, METADATA_TABLET};
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v7";
+const FORMAT: &[u8] = b"pg-catalog-v8";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -192,7 +192,7 @@ impl ClusterCatalog<'_> {
                     .is_none_or(|layout| layout.encode() != physical.encode())
                     || reader.get::<Namespace>(c.relnamespace)?.is_none()
                     || reader.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
-                    || reader.require::<Type>(c.reltype)? != c.row_type()
+                    || reader.require::<TypeDefinition>(c.reltype)? != c.row_type()
                 {
                     return Err(Error::InvalidCatalog);
                 }
@@ -269,13 +269,13 @@ impl Writer<'_> {
 // Generate the exact same typed records for initial installation and
 // verification. This includes index attributes in key order and private fields.
 impl Seed for Writer<'_> {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
         self.insert(row)
     }
 }
 
 impl Seed for Reader<'_> {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
         if self.require::<T>(row.key())? != *row {
             return Err(Error::InvalidCatalog);
         }
@@ -304,8 +304,9 @@ impl Reader<'_> {
             || self.all::<Proc>()?.len()
                 != builtin_operators().count() + builtin_procedures().count()
             || self.all::<Cast>()?.len() != CASTS.len()
+            || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<Operator>()?.len() != builtin_operators().count()
-            || self.all::<Type>()?.iter().filter(|t| t.oid < first).count()
+            || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
                 != builtin_types().count() + TABLES.len()
         {
             return Err(Error::InvalidCatalog);
@@ -315,7 +316,7 @@ impl Reader<'_> {
 }
 
 trait Seed: Copy {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()>;
 
     fn seed(self) -> Result<()> {
         for &(oid, name) in NAMESPACES {
@@ -327,6 +328,16 @@ trait Seed: Copy {
         }
         for ty in builtin_types() {
             self.accept(&ty)?;
+        }
+        for &(oid, name, provider) in COLLATIONS {
+            self.accept(&Collation {
+                oid,
+                collname: name.into(),
+                collnamespace: Oid(11),
+                collprovider: provider.into(),
+                collisdeterministic: 1,
+                collencoding: -1,
+            })?;
         }
         for cast in CASTS {
             self.accept(&Cast {
@@ -404,18 +415,36 @@ trait Seed: Copy {
     }
 }
 
-fn builtin_types() -> impl Iterator<Item = Type> {
-    ::types::postgres::Builtin::ALL.iter().map(|ty| Type {
+// This database's default is C. Both SQL identities use byte ordering.
+pub(super) const COLLATIONS: &[(Oid, &str, &str)] =
+    &[(Oid::DEFAULT_COLLATION, "default", "d"), (Oid::C_COLLATION, "C", "c")];
+
+pub(super) fn record_type() -> TypeDefinition {
+    TypeDefinition {
+        oid: Oid::RECORD,
+        typname: "record".into(),
+        typnamespace: Oid(11),
+        typtype: "p".into(),
+        typrelid: Oid::INVALID,
+        typlen: -1,
+        typcollation: Oid::INVALID,
+        typcategory: "P".into(),
+        typispreferred: 0,
+    }
+}
+
+fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
+    ::types::postgres::Builtin::ALL.iter().map(|ty| TypeDefinition {
         oid: ty.oid(),
         typname: ty.name().into(),
         typnamespace: Oid(11),
         typtype: if ty.pseudo() { "p" } else { "b" }.into(),
         typrelid: Oid::INVALID,
         typlen: ty.len_bytes().into(),
-        typcollation: ty.type_ref().collation,
+        typcollation: ty.default_collation(),
         typcategory: ty.category().into(),
         typispreferred: ty.preferred().into(),
-    })
+    }).chain([record_type()])
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {

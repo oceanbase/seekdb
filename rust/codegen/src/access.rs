@@ -131,12 +131,13 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
 pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
-            if column.column_type.id().is_signed_integer() => Some(ScalarValue::bigint(*value)),
+            if column.column_type.id().is_signed_integer() =>
+            ScalarValue::bigint(*value).with_type(&column.column_type.logical_type).ok(),
         Expr::Literal(literal)
-            if column.logical_type.and_then(types::postgres::TypeRef::builtin) == Some(types::postgres::Builtin::Name)
+            if column.column_type.logical_type.builtin() == Some(types::postgres::Builtin::Name)
                 && matches!(literal.form, query::LiteralForm::Text) =>
         {
-            ScalarValue::text(literal.bytes.as_ref().into(), charset::TextCollation::C).ok()
+            ScalarValue::from_bytes(&column.column_type.logical_type, &literal.bytes).ok()
         }
         _ => None,
     })
@@ -157,17 +158,15 @@ pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Resul
     } else {
         (right, left)
     };
-    if outer_key.relation.0 >= inner.0
-        || inner_key.relation != inner
-        || outer_key.column_type.id() != inner_key.column_type.id()
-        || outer_key.column_type.logical_type.collation() != inner_key.column_type.logical_type.collation()
-    {
+    if outer_key.relation.0 >= inner.0 || inner_key.relation != inner {
         return Err(Unsupported);
     }
     let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
-    // Only the resolved equality operation permits an exact key probe.
+    // The same payload layout can serve different SQL equality rules. Leave
+    // the comparison as a filter unless an exact key probe is safe.
     match operator {
-        Comparison::Eq => Ok(Some((outer_key.clone(), inner_column.0))),
+        Comparison::Eq if outer_key.column_type.logical_type == inner_key.column_type.logical_type =>
+            Ok(Some((outer_key.clone(), inner_column.0))),
         Comparison::NullSafeEq => Err(Unsupported),
         _ => Ok(None),
     }
@@ -187,7 +186,6 @@ mod tests {
                 operator: Comparison::Eq,
                 comparison_type: ComparisonType::Text(rule),
                 left: Expr::Column(ColumnRef::Column(Var {
-                    logical_type: None,
                     relation: RelationIndex(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
                     column_type: column_type.clone(),

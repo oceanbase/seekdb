@@ -17,13 +17,14 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
+use types::LogicalType;
 
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
 #[derive(Clone, Copy)]
 pub(crate) enum Parameters<'a> {
     Simple,
-    Prepared(&'a [Option<::types::postgres::TypeRef>]),
+    Prepared(&'a [Option<LogicalType>]),
 }
 
 pub(crate) struct Snapshot<'a, F> {
@@ -31,7 +32,7 @@ pub(crate) struct Snapshot<'a, F> {
     lookup: RefCell<F>,
     // Set once per unknown parameter during Parse. Later occurrences
     // bind against the first use, even across projections and predicates.
-    inferred: RefCell<std::collections::BTreeMap<usize, Builtin>>,
+    inferred: RefCell<std::collections::BTreeMap<usize, LogicalType>>,
     parameters: Parameters<'a>,
 }
 
@@ -56,8 +57,8 @@ use ::types::postgres::{
 };
 
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
-    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()> {
-        if *self.inferred.borrow_mut().entry(slot).or_insert(ty) != ty {
+    fn infer_parameter(&self, slot: usize, ty: &LogicalType) -> error::Result<()> {
+        if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::AMBIGUOUS_PARAMETER,
                 format!("inconsistent types deduced for parameter ${}", slot + 1),
@@ -77,6 +78,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
 
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<::types::postgres::Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+    }
+
+    fn collation_oid(&self, name: &str) -> error::Result<Option<::types::postgres::Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
     }
 
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<::types::postgres::Oid>> {
@@ -158,9 +163,9 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
             Parameters::Prepared(types) => ParameterLookup::Prepare(
                 types
                     .get(index)
-                    .copied()
+                    .cloned()
                     .flatten()
-                    .or_else(|| self.inferred.borrow().get(&index).map(|ty| ty.type_ref())),
+                    .or_else(|| self.inferred.borrow().get(&index).cloned()),
             ),
         }
     }

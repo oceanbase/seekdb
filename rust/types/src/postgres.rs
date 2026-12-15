@@ -14,7 +14,7 @@
 
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
-use crate::{LogicalType, LogicalTypeId};
+use crate::LogicalType;
 use std::cmp::Ordering;
 
 pub mod routines;
@@ -26,6 +26,9 @@ pub struct Oid(pub u32);
 
 impl Oid {
     pub const INVALID: Self = Self(0);
+    pub const DEFAULT_COLLATION: Self = Self(100);
+    pub const C_COLLATION: Self = Self(950);
+    pub const RECORD: Self = Self(2249);
 }
 
 impl From<Oid> for i64 {
@@ -43,7 +46,8 @@ impl std::fmt::Display for Oid {
 
 macro_rules! types {
     ($($id:ident = $oid:literal, $name:literal, $len:expr;)+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "Oid", into = "Oid")]
         #[repr(u32)]
         pub enum Builtin { $($id = $oid,)+ }
         impl Builtin {
@@ -83,18 +87,15 @@ types! {
     Numeric = 1700, "numeric", -1;
 }
 
-/// Logical type of a column or expression within the current database.
-/// Nullability and the physical row layout are independent of this identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TypeRef {
-    pub oid: Oid,
-    pub typmod: i32,
-    pub collation: Oid,
+impl From<Builtin> for Oid {
+    fn from(value: Builtin) -> Self { value.oid() }
 }
 
-impl TypeRef {
-    pub fn builtin(self) -> Option<Builtin> {
-        Builtin::from_oid(self.oid)
+impl TryFrom<Oid> for Builtin {
+    type Error = &'static str;
+
+    fn try_from(oid: Oid) -> Result<Self, Self::Error> {
+        Self::from_oid(oid).ok_or("unknown built-in type")
     }
 }
 
@@ -150,57 +151,17 @@ impl Builtin {
         matches!(self, Self::Bool | Self::Text | Self::Oid | Self::Float8)
     }
 
-    pub const fn type_ref(self) -> TypeRef {
-        TypeRef {
-            oid: self.oid(),
-            typmod: -1,
-            collation: match self {
-                Self::Name => Oid(950), // C
-                Self::Text | Self::Varchar | Self::Bpchar | Self::PgNodeTree => Oid(100), // default
-                _ => Oid::INVALID,
-            },
-        }
-    }
-
-    pub fn declared(self, size: u32) -> Option<TypeRef> {
-        let mut ty = self.type_ref();
-        if matches!(self, Self::Varchar | Self::Bpchar) {
-            ty.typmod = i32::try_from(size).ok()?.checked_add(4)?;
-        }
-        Some(ty)
-    }
-
-    /// Evaluator slot for an unmodified scalar parameter or session value.
-    /// Stored columns get their encoding from the table's physical layout.
-    pub fn value_type(self) -> LogicalType {
+    /// Catalog defaults are applied only when binding an unmodified name.
+    pub const fn default_collation(self) -> Oid {
         match self {
-            Self::Bool => LogicalType::I8,
-            Self::Int2 => LogicalType::I16,
-            Self::Int4 => LogicalType::I32,
-            Self::Int8 | Self::Oid | Self::Regproc | Self::Regtype => LogicalType::I64,
-            Self::Float4 => LogicalType::F32,
-            Self::Float8 => LogicalType::F64,
-            Self::Numeric => LogicalType::decimal(
-                LogicalType::MAX_DECIMAL_PRECISION, LogicalType::MAX_DECIMAL_SCALE,
-            ).expect("valid numeric slot limits"),
-            Self::Bytea => LogicalType::varbinary(LogicalType::MAX_VARBINARY_BYTES),
-            Self::Text | Self::Name | Self::Varchar | Self::Bpchar | Self::Char | Self::Any | Self::Unknown
-            | Self::PgNodeTree | Self::Int2Vector | Self::OidVector | Self::Int4Array => {
-                LogicalType::varchar(u16::MAX.into(), charset::TextCollation::C)
-            }
+            Self::Name => Oid::C_COLLATION,
+            Self::Text | Self::Varchar | Self::Bpchar | Self::PgNodeTree => Oid::DEFAULT_COLLATION,
+            _ => Oid::INVALID,
         }
     }
 
-    /// Choose a PostgreSQL type that covers the entire integer domain.
-    pub fn integer(id: LogicalTypeId) -> Option<Self> {
-        use LogicalTypeId::*;
-        match id {
-            I8 | I16 | U8 => Some(Self::Int2),
-            I24 | I32 | U16 | U24 => Some(Self::Int4),
-            I64 | U32 => Some(Self::Int8),
-            U64 => Some(Self::Numeric),
-            _ => None,
-        }
+    pub const fn logical_type(self) -> LogicalType {
+        LogicalType::unmodified(self)
     }
 }
 

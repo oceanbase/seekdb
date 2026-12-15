@@ -353,6 +353,15 @@ fn bind_column_definitions<'a>(
             FIRST_USER_COLUMN_ID + columns.len() as i64,
             name.to_vec(), kind, size, i64::from(key), nullable,
         );
+        if declared {
+            // The database default and explicit C select the same UTF-8
+            // comparison implementation, but pg_attribute distinguishes them.
+            let oid = match text {
+                TextCollation::C => ::types::postgres::Oid::C_COLLATION,
+            };
+            let ty = definition.logical_type.as_ref().ok_or(ColumnError::Unsupported)?;
+            definition.logical_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
+        }
         definition.storage.autoincrement = autoincrement;
         if let Some((_, precision)) = temporal {
             definition.storage.scale = i16::from(precision);
@@ -501,6 +510,11 @@ mod tests {
         assert!(matches!(columns[1].data_type, ColumnKind::Varchar(TextCollation::C)));
         assert!(matches!(columns[2].data_type, ColumnKind::Char(TextCollation::C)));
         assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::C)));
+        use ::types::postgres::Oid;
+        let implicit = columns[1].logical_type.as_ref().unwrap();
+        let explicit = columns[2].logical_type.as_ref().unwrap();
+        assert_eq!((implicit.typmod(), implicit.collation_oid()), (8, Oid::DEFAULT_COLLATION));
+        assert_eq!((explicit.typmod(), explicit.collation_oid()), (8, Oid::C_COLLATION));
     }
 
     #[test]

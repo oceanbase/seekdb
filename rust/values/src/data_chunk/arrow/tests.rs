@@ -258,3 +258,98 @@ fn decimal_import_rejects_negative_scale_and_noncanonical_width() {
         assert!(import(array, field).is_err());
     }
 }
+
+#[test]
+fn catalog_type_and_collation_survive_empty_all_null_and_populated_batches() {
+    let text = Builtin::Text.logical_type();
+    let varchar = Builtin::Varchar.declared(2).unwrap();
+    for t in [
+        text.clone(),
+        text.with_collation_oid(Oid::INVALID).unwrap(),
+        text.with_collation_oid(Oid::C_COLLATION).unwrap(),
+        varchar.clone(),
+        varchar.with_collation_oid(Oid::C_COLLATION).unwrap(),
+        Builtin::Bpchar.declared(2).unwrap(),
+        Builtin::Bytea.logical_type(),
+        Builtin::Bool.logical_type(),
+        Builtin::Regproc.logical_type(),
+        Builtin::Regtype.logical_type(),
+        Builtin::Oid.logical_type(),
+        LogicalType::numeric(9, 2).unwrap(),
+    ] {
+        let schema = one_column(&t);
+        let payload = if t.id().is_text() {
+            ScalarValue::from_bytes(&t, "中🙂".as_bytes()).unwrap()
+        } else if t.is_binary_string() {
+            ScalarValue::from_bytes(&t, &[0, 255]).unwrap()
+        } else if t.decimal_parts().is_some() {
+            ScalarValue::decimal_with_type(&t, crate::Decimal::from_sql_text(b"3.50").unwrap())
+                .unwrap()
+        } else {
+            ScalarValue::bigint(1).with_type(&t).unwrap()
+        };
+        for values in [
+            vec![],
+            vec![ScalarValue::null(t.clone())],
+            vec![payload.clone(), ScalarValue::NULL],
+        ] {
+            let mut writer = DataChunkWriter::with_types(values.len(), [Some(&t)].into_iter());
+            for (row, value) in values.into_iter().enumerate() {
+                writer.column(0).unwrap().set(row, value).unwrap();
+            }
+            let source = writer.finish().unwrap();
+            let batch = source.to_arrow(schema.clone()).unwrap();
+            let restored = DataChunk::from_arrow(&batch).unwrap();
+            assert_eq!(restored.column(0).unwrap().logical_type(), &t);
+            assert_eq!(restored.into_rows(), source.into_rows());
+        }
+    }
+}
+
+#[test]
+fn catalog_import_rejects_invalid_payloads_and_inconsistent_metadata() {
+    let field = one_column(&Builtin::Bool.logical_type()).field(0).clone();
+    assert!(import(Arc::new(Int8Array::from(vec![2])), field.clone()).is_err());
+    let native = DataChunk::from_rows(vec![vec![ScalarValue::bigint(1)]]).unwrap();
+    assert!(native.to_arrow(Arc::new(Schema::new(vec![field]))).is_err());
+    let oid = one_column(&Builtin::Oid.logical_type()).field(0).clone();
+    assert!(import(Arc::new(Int64Array::from(vec![-1])), oid).is_err());
+    let field = one_column(&Builtin::Varchar.declared(2).unwrap())
+        .field(0)
+        .clone();
+    assert!(import(Arc::new(StringArray::from(vec!["abc"])), field.clone()).is_err());
+    for (key, value) in [
+        (TYPE_OID, "0"),
+        (TYPE_OID, "16"),
+        (TYPMOD, "0"),
+        (COLLATION_OID, "9999999"),
+        ("seekdb.sql.max_chars", "500"),
+    ] {
+        let mut metadata = field.metadata().clone();
+        metadata.insert(key, value);
+        let wrong = field.clone().with_metadata(metadata);
+        assert!(import(Arc::new(StringArray::from(vec!["x"])), wrong).is_err());
+    }
+}
+
+#[test]
+fn arrow_rejects_declarations_without_a_lossless_mapping() {
+    for logical_type in [
+        Builtin::Numeric.logical_type(),
+        LogicalType::numeric(5, -1).unwrap(),
+        LogicalType::numeric(90, 2).unwrap(),
+        LogicalType::text(LogicalTypeId::TinyText, TextCollation::C)
+            .unwrap()
+            .with_collation_oid(Oid::DEFAULT_COLLATION)
+            .unwrap(),
+        LogicalType::row([LogicalType::I32]),
+        LogicalType::opaque(Oid(16001), 47, Oid::INVALID).unwrap(),
+        LogicalType::named_enum(Oid(16002), [(Oid(16003), "label".into())]).unwrap(),
+    ] {
+        let layout = RowLayout::new(vec![ColumnDesc {
+            logical_type,
+            nullable: true,
+        }]);
+        assert!(schema(&layout, &["x"]).is_err());
+    }
+}

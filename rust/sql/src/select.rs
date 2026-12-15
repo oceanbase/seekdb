@@ -19,9 +19,8 @@ use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
-use types::ColumnDesc;
+use types::{ColumnDesc, LogicalType};
 use values::ScalarValue;
-use ::types::postgres::TypeRef;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -67,9 +66,6 @@ impl<M> ReadTable<M> {
 
 #[derive(Clone)]
 pub struct SelectColumn {
-    /// Present for SQL types supported by the PostgreSQL frontend. The
-    /// internal evaluator also handles values without a registered PG type.
-    pub logical_type: Option<TypeRef>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
@@ -83,7 +79,7 @@ pub struct SelectColumn {
 
 pub struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    parameter_types: BTreeMap<usize, ::types::postgres::TypeRef>,
+    parameter_types: BTreeMap<usize, LogicalType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
@@ -103,8 +99,12 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<::types::postgres::TypeRef>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
+    pub(crate) fn parameter_type(&self, slot: usize) -> Option<&LogicalType> {
+        self.parameter_types.get(&slot)
+    }
+
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<LogicalType>> {
+        (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
     pub fn explain<'a>(
@@ -189,6 +189,8 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
         PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } =>
             write!(description, "Projection {items:?}"),
+        PhysicalNode::Projection { expressions: Projection::AssembleRecords(columns), .. } =>
+            write!(description, "Record projection {columns:?}"),
         PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
             write!(description, "Projection (first {width} columns)"),
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
@@ -376,7 +378,6 @@ fn make_plan<T, I>(
         let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
         let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
         Ok(SelectColumn {
-            logical_type: item.logical_type,
             descriptor: descriptor.clone(),
             display_length,
             computed,

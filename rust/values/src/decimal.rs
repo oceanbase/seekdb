@@ -115,6 +115,9 @@ impl Decimal {
     }
 
     pub fn parse_literal(input: &[u8], target: &LogicalType) -> Result<Self, DecimalError> {
+        if target.is_dynamic_numeric() {
+            return Self::from_sql_text(input);
+        }
         let (precision, scale) = limits(target)?;
         Self::parse_at(input, precision, scale)
     }
@@ -310,7 +313,9 @@ impl Decimal {
     pub fn mul(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
         Self::quantize(
             &self.coefficient * &rhs.coefficient,
-            self.scale + rhs.scale,
+            self.scale
+                .checked_add(rhs.scale)
+                .ok_or(DecimalError::OutOfRange)?,
             result_type,
         )
     }
@@ -361,6 +366,14 @@ impl Decimal {
         scale: u8,
         target_type: &LogicalType,
     ) -> Result<Self, DecimalError> {
+        // Unconstrained NUMERIC carries the actual result scale. The
+        // finite carrier has limits but never rounds to make a value fit.
+        if target_type.is_dynamic_numeric() {
+            if scale > MAX_SCALE {
+                return Err(DecimalError::OutOfRange);
+            }
+            return Self::checked_coefficient(coefficient, MAX_PRECISION, scale);
+        }
         let (precision, target_scale) = limits(target_type)?;
         Self::quantize_at(coefficient, scale, precision, target_scale)
     }
@@ -387,6 +400,12 @@ pub fn assign_decimal(
     target: &LogicalType,
     context: AssignmentContext,
 ) -> Assignment {
+    if target.is_dynamic_numeric() {
+        return Assignment {
+            value: input.map(|value| value.cast(target)).transpose(),
+            warning: None,
+        };
+    }
     let Some(scale) = target.decimal_scale() else {
         return Assignment {
             value: Err(DecimalError::InvalidType),

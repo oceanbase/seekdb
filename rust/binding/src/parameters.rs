@@ -15,7 +15,7 @@
 use parser::Node;
 
 pub enum ParameterLookup {
-    Prepare(Option<::types::postgres::TypeRef>),
+    Prepare(Option<::types::LogicalType>),
     Value(::types::LogicalType),
     Missing,
     Unsupported,

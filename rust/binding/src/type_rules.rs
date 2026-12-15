@@ -20,7 +20,7 @@ use query::{
 };
 use ::types::{LogicalType, LogicalTypeId};
 use charset::TextCollation;
-use ::types::{CollationCoercibility, postgres::{Builtin, TypeRef}};
+use ::types::{CollationCoercibility, postgres::Oid};
 
 pub(crate) fn bind_comparison(
     left: &mut Expr,
@@ -37,16 +37,14 @@ pub(crate) fn bind_comparison(
 
 pub(crate) fn explicit_collation<'a>(
     values: impl IntoIterator<Item = &'a Expr>,
-) -> error::Result<Option<TextCollation>> {
+) -> error::Result<Option<Oid>> {
     let mut chosen = None;
     for value in values {
         if value.collation_coercibility() != CollationCoercibility::Explicit {
             continue;
         }
-        let Some(collation) = value.try_return_type().and_then(LogicalType::collation)
-        else {
-            continue;
-        };
+        let Some(ty) = value.try_return_type() else { continue };
+        let collation = ty.collation_oid();
         if let Some(previous) = chosen {
             if previous != collation {
                 return Err(crate::diagnostic::collation());
@@ -87,7 +85,7 @@ pub(crate) fn bind_range(
     ])
 }
 
-fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<(LogicalType, TypeRef)> {
+fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<LogicalType> {
     let mut types = inputs
         .into_iter()
         .filter(|input| !matches!(input, Expr::Null))
@@ -96,55 +94,47 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<(
     types.all(|ty| ty.as_ref() == Some(&first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut Expr, ty: Option<(LogicalType, TypeRef)>) {
-    if let Expr::Parameter(BoundParameter::Prepare { expected, logical_type, .. }) = expression {
-        if let Some((value, inferred)) = ty {
-            expected.get_or_insert(value);
-            logical_type.get_or_insert(inferred);
+fn constrain_parameter(expression: &mut Expr, ty: Option<LogicalType>) {
+    if let Expr::Parameter(BoundParameter::Prepare { logical_type, .. }) = expression {
+        if logical_type.is_none() {
+            *logical_type = ty;
         }
     }
 }
 
-fn comparison_input_type(expression: &Expr) -> Option<(LogicalType, TypeRef)> {
-    let declaration = expression.try_return_type()?.clone();
-    // An untyped parameter takes the operator argument type, without
-    // the column's length modifier. varchar uses the text operators.
-    let operand = crate::comparison::operand_type(expression.logical_type()?.builtin()?);
-    Some((declaration, operand.type_ref()))
+fn comparison_input_type(expression: &Expr) -> Option<LogicalType> {
+    // Native HAVING aliases are output slots. Defer their parameter
+    // constraints until grouping has resolved the referenced expression.
+    if matches!(expression, Expr::OutputRef { .. } | Expr::OuterOutput { .. }) {
+        return None;
+    }
+    expression.operand_type().cloned()
 }
 
 pub(crate) fn bind_assignment(
     catalog: &impl crate::catalog::CatalogSnapshot,
     column: crate::CatalogColumnId,
-    declared_type: ::types::ColumnDesc,
-    logical_type: Option<TypeRef>,
+    target_type: LogicalType,
     mut value: AssignmentValue,
-) -> error::Result<Option<Assignment>> {
-    let target_type = declared_type.logical_type;
+) -> error::Result<Assignment> {
     if let AssignmentValue::Scalar(expression) = &mut value {
-        if let (Some(catalog), Some(ty)) = (catalog.builtins(), logical_type) {
-            // The storage assignment enforces the length without the truncation
-            // that PostgreSQL permits for an explicit varchar(n) cast.
+        if let Some(catalog) = catalog.builtins() {
+            // Storage enforces the column length. An explicit varchar(n) cast
+            // would truncate input before the assignment check.
             let input = std::mem::replace(expression, Expr::Null);
-            *expression = crate::overload::coerce(catalog, input, TypeRef { typmod: -1, ..ty },
-                ::types::postgres::routines::Coercion::Assignment)?;
+            *expression = crate::overload::coerce(
+                catalog, input, &target_type.without_typmod(),
+                ::types::postgres::routines::Coercion::Assignment,
+            )?;
         } else {
-            constrain_parameter(expression, logical_type.map(|ty| (target_type.clone(), TypeRef { typmod: -1, ..ty })));
+            constrain_parameter(expression, Some(target_type.clone()));
         }
     }
-    Ok(Some(Assignment { column, target_type, value }))
-}
-
-pub(crate) fn bind_projection_parameter(expression: &mut Expr) {
-    if let Expr::Parameter(BoundParameter::Prepare { expected, logical_type, .. }) = expression {
-        let ty = logical_type.get_or_insert(Builtin::Text.type_ref());
-        *expected = ty.builtin().map(Builtin::value_type);
-    }
+    Ok(Assignment { column, target_type, value })
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
-    let ty = LogicalType::I64;
-    constrain_parameter(expression, Some((ty, Builtin::Int8.type_ref())));
+    constrain_parameter(expression, Some(LogicalType::I64));
 }
 
 pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<LogicalType> {
@@ -152,8 +142,7 @@ pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: Option<TextCollation>) {
-    let expected = string_parameter_type(collation);
-    constrain_parameter(expression, expected.map(|t| (t, if collation.is_some() { Builtin::Text } else { Builtin::Bytea }.type_ref())));
+    constrain_parameter(expression, string_parameter_type(collation));
 }
 
 type RankedCollation = (Option<TextCollation>, Option<u8>);
@@ -180,10 +169,7 @@ pub(crate) fn merge_string_collation(
 }
 
 fn expression_text_collation(operand: &Expr) -> Option<TextCollation> {
-    match operand {
-        Expr::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
-        _ => operand.try_return_type()?,
-    }.text_collation()
+    operand.operand_type()?.text_collation()
 }
 
 pub(crate) fn common_text_collation<'a>(

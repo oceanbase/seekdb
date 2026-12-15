@@ -200,6 +200,24 @@ pub(crate) fn result_type(
         ));
     }
     let argument = argument?;
+    if context.catalog_types {
+        use ::types::postgres::Builtin;
+        let source = argument.logical_type()?;
+        let result = match function {
+            Min | Max => source,
+            Sum | Avg => match source.builtin()? {
+                Builtin::Int2 | Builtin::Int4 if function == Sum => Builtin::Int8.logical_type(),
+                Builtin::Int2 | Builtin::Int4 | Builtin::Int8 | Builtin::Numeric => {
+                    Builtin::Numeric.logical_type()
+                }
+                Builtin::Float4 if function == Sum => Builtin::Float4.logical_type(),
+                Builtin::Float4 | Builtin::Float8 => Builtin::Float8.logical_type(),
+                _ => return None,
+            },
+            _ => return Some((LogicalType::F64, ColumnWidth::Default)),
+        };
+        return Some((result, ColumnWidth::Default));
+    }
     if function.is_statistical() {
         let scalar = match argument
             .operand_type()

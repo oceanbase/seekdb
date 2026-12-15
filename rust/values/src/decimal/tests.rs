@@ -22,10 +22,22 @@ fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
     for (value, target, expected) in [
         (1.005, cents, "1.01"),
         (-2.675, cents, "-2.68"),
-        (1_234_567_890_123_456.25, wide, "1234567890123456.20000"),
-        (f64::from(0.1_f32), scale30, "0.100000001490116120000000000000"),
+        (
+            1_234_567_890_123_456.0 + 0.25,
+            wide,
+            "1234567890123456.20000",
+        ),
+        (
+            f64::from(0.1_f32),
+            scale30,
+            "0.100000001490116120000000000000",
+        ),
         (5e-31, scale30, "0.000000000000000000000000000001"),
-        (f64::from_bits(1), scale30, "0.000000000000000000000000000000"),
+        (
+            f64::from_bits(1),
+            scale30,
+            "0.000000000000000000000000000000",
+        ),
     ] {
         let result = assign_floating_decimal(value, target, AssignmentMode::Strict).unwrap();
         assert_eq!(result.to_sql_text(), expected);
@@ -137,4 +149,43 @@ fn decimal_operations_require_decimal_targets() {
         x.add(&x, &LogicalType::DATE),
         Err(DecimalError::InvalidType)
     );
+}
+
+#[test]
+fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
+    let numeric = types::postgres::Builtin::Numeric.logical_type();
+    let parse = |s: &str| Decimal::parse_literal(s.as_bytes(), &numeric).unwrap();
+    let n = parse("-1.2350");
+    let cents = LogicalType::numeric(9, 2).unwrap();
+    assert_eq!(n.cast(&numeric).unwrap(), n);
+    assert_eq!(n.cast(&cents).unwrap().to_sql_text(), "-1.24");
+    assert_eq!(n.absolute(&numeric).unwrap().to_sql_text(), "1.2350");
+    assert_eq!(
+        n.add(&parse("2"), &numeric).unwrap().to_sql_text(),
+        "0.7650"
+    );
+    assert_eq!(
+        n.sub(&parse("2"), &numeric).unwrap().to_sql_text(),
+        "-3.2350"
+    );
+    assert_eq!(
+        n.mul(&parse("2.0"), &numeric).unwrap().to_sql_text(),
+        "-2.47000"
+    );
+    let fractional = parse(&format!("0.{}1", "0".repeat(29)));
+    assert_eq!(fractional.mul(&n, &numeric), Err(DecimalError::OutOfRange));
+    let limit = parse(&"9".repeat(65));
+    assert_eq!(
+        limit.add(&parse("1"), &numeric),
+        Err(DecimalError::OutOfRange)
+    );
+    let context = AssignmentContext {
+        mode: AssignmentMode::Strict,
+        warn_on_truncation: true,
+    };
+    for value in [None, Some(n)] {
+        let assigned = assign_decimal(value.as_ref(), &numeric, context);
+        assert_eq!(assigned.value.unwrap(), value);
+        assert_eq!(assigned.warning, None);
+    }
 }

@@ -20,12 +20,14 @@ use std::sync::Arc;
 use arrow_array::{
     types::ArrowPrimitiveType, Array, ArrayRef, BinaryArray, Decimal128Array, Decimal256Array,
     Decimal32Array, Decimal64Array, Float32Array, Float64Array, Int32Array, Int64Array,
-    PrimitiveArray, UInt16Array, UInt64Array,
+    PrimitiveArray, UInt16Array, UInt32Array, UInt64Array,
 };
 use arrow_buffer::NullBuffer;
 use types::{LogicalType, LogicalTypeId, PhysicalType};
 
-use super::DecimalRef;
+use super::{DataChunk, DecimalRef};
+use crate::record::RecordData;
+use types::postgres::Oid;
 use crate::scalar_value_view::FloatFormat;
 use crate::{Error, ScalarValue, ScalarValueView, Temporal};
 
@@ -44,6 +46,11 @@ pub struct Vector {
 pub(super) enum VectorRepr {
     Flat(ArrayRef),
     Constant(ScalarValue),
+    Record {
+        data: Arc<RecordData>,
+        indices: Option<Arc<[usize]>>,
+        index_offset: usize,
+    },
     Selected {
         array: ArrayRef,
         indices: Arc<[usize]>,
@@ -97,6 +104,7 @@ impl Vector {
             return Err(Error::InvalidRow);
         }
         let data = array.as_any();
+        let physical = logical_type.physical_type().ok_or(Error::TypeMismatch)?;
         let compatible = if let Some((precision, scale)) = logical_type.decimal_parts() {
             macro_rules! decimal {
                 ($array:ty) => {
@@ -104,18 +112,21 @@ impl Vector {
                         .is_some_and(|a| (a.precision(), a.scale()) == (precision, scale as i8))
                 };
             }
-            match logical_type.physical_type() {
+            match physical {
                 PhysicalType::I32 => decimal!(Decimal32Array),
                 PhysicalType::I64 => decimal!(Decimal64Array),
                 PhysicalType::I128 => decimal!(Decimal128Array),
                 PhysicalType::I256 => decimal!(Decimal256Array),
                 _ => false,
             }
+        } else if logical_type.id() == LogicalTypeId::Decimal {
+            logical_type.is_dynamic_numeric() && data.is::<BinaryArray>()
         } else {
-            match logical_type.physical_type() {
+            match physical {
                 PhysicalType::I32 => data.is::<Int32Array>(),
                 PhysicalType::I64 => data.is::<Int64Array>(),
                 PhysicalType::U16 => data.is::<UInt16Array>(),
+                PhysicalType::U32 => data.is::<UInt32Array>(),
                 PhysicalType::U64 => data.is::<UInt64Array>(),
                 PhysicalType::F32 => data.is::<Float32Array>(),
                 PhysicalType::F64 => data.is::<Float64Array>(),
@@ -130,6 +141,26 @@ impl Vector {
             logical_type,
             row_count,
             repr: VectorRepr::Flat(array),
+        })
+    }
+
+    /// Reuse typed child vectors and map selections once at the parent.
+    /// The child batch carries the cardinality even for ROW().
+    pub fn record(
+        declaration: &LogicalType,
+        fields: DataChunk,
+        validity: Option<NullBuffer>,
+    ) -> Result<Self, Error> {
+        let row_count = fields.row_count();
+        let data = RecordData::columns(declaration, fields, validity)?;
+        Ok(Self {
+            logical_type: declaration.clone(),
+            row_count,
+            repr: VectorRepr::Record {
+                data: Arc::new(data),
+                indices: None,
+                index_offset: 0,
+            },
         })
     }
 
@@ -148,7 +179,7 @@ impl Vector {
     pub(super) fn array(&self) -> Option<&ArrayRef> {
         match &self.repr {
             VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => Some(array),
-            VectorRepr::Constant(_) => None,
+            VectorRepr::Constant(_) | VectorRepr::Record { .. } => None,
         }
     }
 
@@ -158,7 +189,12 @@ impl Vector {
 
     pub(super) fn selection(&self) -> Option<&[usize]> {
         match &self.repr {
-            VectorRepr::Selected {
+            VectorRepr::Record {
+                indices: Some(indices),
+                index_offset,
+                ..
+            }
+            | VectorRepr::Selected {
                 indices,
                 index_offset,
                 ..
@@ -174,7 +210,34 @@ impl Vector {
         self.logical_type.id()
     }
     pub fn physical_type(&self) -> PhysicalType {
-        self.logical_type.physical_type()
+        self.logical_type
+            .physical_type()
+            .unwrap_or(PhysicalType::Null)
+    }
+
+    /// COLLATE may change comparison identity while retaining the encoding,
+    /// type and modifiers. Keep the source declaration and selection intact.
+    pub fn with_collation(&self, target: &LogicalType) -> Result<Self, Error> {
+        if target.text_collation().is_none()
+            || self.type_id() != target.id()
+            || self.logical_type.text_collation() != target.text_collation()
+            || self
+                .logical_type
+                .with_collation_oid(target.collation_oid())
+                .as_ref()
+                != Some(target)
+        {
+            return Err(Error::TypeMismatch);
+        }
+        let repr = match &self.repr {
+            VectorRepr::Constant(value) => VectorRepr::Constant(value.clone().with_type(target)?),
+            array => array.clone(),
+        };
+        Ok(Self {
+            logical_type: target.clone(),
+            row_count: self.row_count,
+            repr,
+        })
     }
     pub fn row_count(&self) -> usize {
         self.row_count
@@ -187,6 +250,14 @@ impl Vector {
         if row_index >= self.row_count {
             return Err(Error::InvalidRow);
         }
+        if let VectorRepr::Record {
+            indices: None,
+            index_offset,
+            ..
+        } = &self.repr
+        {
+            return Ok(row_index + index_offset);
+        }
         Ok(self
             .selection()
             .map_or(row_index, |indices| indices[row_index]))
@@ -197,6 +268,7 @@ impl Vector {
         let index = self.index(row_index)?;
         match &self.repr {
             VectorRepr::Constant(value) => Ok(value.view()),
+            VectorRepr::Record { data, .. } => Ok(data.view(&self.logical_type, index)),
             VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => {
                 read_array_value(array, &self.logical_type, index)
             }
@@ -223,6 +295,7 @@ impl Vector {
         let index = self.index(row_index)?;
         Ok(match &self.repr {
             VectorRepr::Constant(value) => value.view().is_null(),
+            VectorRepr::Record { data, .. } => data.is_null(index),
             VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => array.is_null(index),
         })
     }
@@ -242,6 +315,19 @@ impl Vector {
                 indices,
             },
         }
+    }
+
+    /// Raw member IDs only. Range operators must resolve the declared ranks.
+    pub fn named_enum_view(&self) -> Option<NumericView<'_, u32>> {
+        self.logical_type.enum_members()?;
+        if let VectorRepr::Constant(value) = &self.repr {
+            return Some(NumericView::Constant(match value.view() {
+                ScalarValueView::NamedEnum { member, .. } => Some(member.0),
+                ScalarValueView::Null(_) => None,
+                _ => return None,
+            }));
+        }
+        Some(self.numeric_view(self.typed_array::<UInt32Array>()?))
     }
 
     numeric_reader!(
@@ -279,16 +365,32 @@ impl Vector {
     /// DataChunk has checked the logical indices once for all columns.
     /// Compose nested selections so each index addresses the backing array.
     pub(super) fn select(&mut self, indices: &Arc<[usize]>) {
-        if let Some(array) = self.array() {
-            let physical = match self.selection() {
-                None => Arc::clone(indices),
-                Some(previous) => indices.iter().map(|&i| previous[i]).collect(),
+        if !matches!(self.repr, VectorRepr::Constant(_)) {
+            let physical = match (self.selection(), &self.repr) {
+                (Some(previous), _) => indices.iter().map(|&i| previous[i]).collect(),
+                (None, VectorRepr::Record { index_offset, .. }) if *index_offset != 0 => {
+                    indices.iter().map(|&i| i + index_offset).collect()
+                }
+                _ => Arc::clone(indices),
             };
-            self.repr = VectorRepr::Selected {
-                array: array.clone(),
-                indices: physical,
-                index_offset: 0,
-            };
+            match &mut self.repr {
+                VectorRepr::Record {
+                    indices,
+                    index_offset,
+                    ..
+                } => {
+                    *indices = Some(physical);
+                    *index_offset = 0;
+                }
+                VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => {
+                    self.repr = VectorRepr::Selected {
+                        array: array.clone(),
+                        indices: physical,
+                        index_offset: 0,
+                    };
+                }
+                VectorRepr::Constant(_) => {}
+            }
         }
         self.row_count = indices.len();
     }
@@ -303,6 +405,7 @@ impl Vector {
         match &mut self.repr {
             VectorRepr::Constant(_) => {}
             VectorRepr::Flat(array) => *array = array.slice(offset, row_count),
+            VectorRepr::Record { index_offset, .. } => *index_offset += offset,
             VectorRepr::Selected {
                 index_offset,
                 indices,
@@ -349,7 +452,7 @@ fn read_array_value<'a>(
         | LogicalTypeId::I32
         | LogicalTypeId::I64 => ScalarValueView::Signed {
             value: data!(Int64Array).value(index),
-            id,
+            declaration,
         },
         LogicalTypeId::U8
         | LogicalTypeId::U16
@@ -361,7 +464,11 @@ fn read_array_value<'a>(
         },
         LogicalTypeId::Bit => ScalarValueView::Bit {
             value: data!(UInt64Array).value(index),
-            width: declaration.bit_width().unwrap(),
+            width: declaration.bit_width().ok_or(Error::TypeMismatch)?,
+        },
+        LogicalTypeId::NamedEnum => ScalarValueView::NamedEnum {
+            member: Oid(data!(UInt32Array).value(index)),
+            declaration,
         },
         LogicalTypeId::Enum => ScalarValueView::Enum {
             index: data!(UInt16Array).value(index),
@@ -394,9 +501,14 @@ fn read_array_value<'a>(
                 precision: declaration.fractional_seconds_precision().unwrap_or(0),
             }
         }
+        LogicalTypeId::Decimal if declaration.is_dynamic_numeric() => {
+            let value = DecimalRef::decode_dynamic(data!(BinaryArray).value(index))
+                .ok_or(Error::TypeMismatch)?;
+            ScalarValueView::Decimal { value, declaration }
+        }
         LogicalTypeId::Decimal => {
-            let scale = declaration.decimal_scale().unwrap();
-            let value = match declaration.physical_type() {
+            let scale = declaration.decimal_scale().ok_or(Error::TypeMismatch)?;
+            let value = match declaration.physical_type().ok_or(Error::TypeMismatch)? {
                 PhysicalType::I32 => DecimalRef::I32(&data!(Decimal32Array).values()[index], scale),
                 PhysicalType::I64 => DecimalRef::I64(&data!(Decimal64Array).values()[index], scale),
                 PhysicalType::I128 => {
@@ -409,7 +521,7 @@ fn read_array_value<'a>(
             };
             ScalarValueView::Decimal { value, declaration }
         }
-        _ if declaration.physical_type() == PhysicalType::Bytes => {
+        _ if declaration.physical_type() == Some(PhysicalType::Bytes) => {
             ScalarValueView::from_bytes(declaration, data!(BinaryArray).value(index))
         }
         _ => return Err(Error::TypeMismatch),

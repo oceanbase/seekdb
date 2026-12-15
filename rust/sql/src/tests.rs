@@ -82,14 +82,13 @@ impl ReadCatalog for LocalCatalog {
                 version: std::num::NonZeroU64::MIN,
                 has_triggers: false,
                 columns: vec![Column {
-                    logical_type: Some(types::postgres::Builtin::Int4.type_ref()),
                     id: 16,
                     name: b"id".to_vec(),
                     visibility: ColumnVisibility::Visible,
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: types::ColumnDesc::new(LogicalType::I32, false),
+                    column_type: ColumnDesc::new(types::postgres::Builtin::Int4.logical_type(), false),
                     width: catalog_types::ColumnWidth::Default,
                 }],
             },
@@ -154,7 +153,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            logical_type: LogicalType::I32,
+            logical_type: types::postgres::Builtin::Int4.logical_type(),
             nullable: false,
         }]))
     }
@@ -338,10 +337,10 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let ordered = compile(
         b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec(),
     );
-    let key_type = types::postgres::Builtin::Int4.type_ref();
+    let key_type = types::postgres::Builtin::Int4.logical_type();
     assert_eq!(
         ordered.parameter_types(2),
-        [Some(key_type), Some(key_type)]
+        [Some(key_type.clone()), Some(key_type)]
     );
     assert_eq!(
         run(&ordered, [ScalarValue::bigint(1), ScalarValue::bigint(3)]),

@@ -180,6 +180,27 @@ impl<'sql> OperandInput<'sql> {
         Self::read_nested(node, context, false, 0)
     }
 
+    /// A PostgreSQL row constructor is one output column. Keep tuple predicate
+    /// parsing separate so row-width checks still apply to comparisons.
+    pub(crate) fn read_projection(
+        node: &'sql Node,
+        context: BindingContext<'_>,
+        depth: usize,
+    ) -> Option<Self> {
+        if context.catalog_types {
+            if let Some(row) = node.row_expression() {
+                if depth >= MAX_EXPRESSION_DEPTH {
+                    return None;
+                }
+                let fields = row.iter()
+                    .map(|field| Self::read_projection(field, context, depth + 1))
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(Self::Row(fields));
+            }
+        }
+        Self::read_nested(node, context, false, depth)
+    }
+
     pub(crate) fn read_membership_operand(
         node: &'sql Node,
         context: BindingContext<'_>,
@@ -883,7 +904,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
-                    ParameterLookup::Prepare(logical_type) => BoundParameter::Prepare { index, expected: None, logical_type },
+                    ParameterLookup::Prepare(logical_type) => BoundParameter::Prepare { index, logical_type },
                     ParameterLookup::Value(parameter_type) => BoundParameter::Value { index, parameter_type },
                     ParameterLookup::Missing if context.catalog_types && context.view_definition => {
                         return Err(sql_error::Diagnostic::error(
@@ -1011,9 +1032,7 @@ impl<'sql> OperandInput<'sql> {
                             return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.logical_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
                         }
                         Self::NullIf(_, _) => {
-                            let [l, r] = values.as_mut_slice() else { return Ok(None) };
-                            let op = crate::overload::comparison(catalog, crate::Comparison::Eq, l, r)?;
-                            return crate::overload::null_if(op, values).map(Some);
+                            return crate::overload::null_if(catalog, values).map(Some);
                         }
                         Self::Concat(crate::ConcatSyntax::Operator, _) => {
                             let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
@@ -1364,6 +1383,9 @@ impl<'sql> OperandInput<'sql> {
             Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Collate { value, name } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                if let Some(catalog) = parameters.builtins() {
+                    return crate::overload::collate(catalog, value, name).map(Some);
+                }
                 let Some(collation) = TextCollation::from_sql_name(name) else {
                     return Ok(None);
                 };
@@ -2454,10 +2476,7 @@ pub(crate) fn encoding_unit_width(input: &Expr) -> Option<u8> {
     if crate::set::is_null_output(input) {
         return Some(1); // empty payload
     }
-    let declaration = match input {
-        Expr::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
-        _ => input.operand_type()?,
-    };
+    let declaration = input.operand_type()?;
     if let Some(unit) = declaration.max_bytes_per_unit() {
         Some(unit)
     } else if declaration.id().is_numeric() || declaration.is_temporal() {
@@ -2502,7 +2521,7 @@ pub(crate) fn unhex_declared_width(width: i32) -> i32 {
 fn string_integer_input(input: &Expr) -> Option<()> {
     if crate::set::is_null_output(input)
         || matches!(input, Expr::Parameter(BoundParameter::Prepare {
-            expected: Some(expected_type), ..
+            logical_type: Some(expected_type), ..
         }) if expected_type.is_integer())
     {
         return Some(());
@@ -2661,7 +2680,7 @@ fn integer_string_width(precision: i16, integer: ::types::LogicalTypeId) -> i32 
 fn string_result_type(input: &Expr, connection_collation: TextCollation) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
-    if let Expr::Parameter(BoundParameter::Prepare { expected: Some(expected), .. }) = input {
+    if let Expr::Parameter(BoundParameter::Prepare { logical_type: Some(expected), .. }) = input {
         if matches!(expected.id(), Varchar | Varbinary) {
             return StringBounds::new(Varchar, i32::from(u16::MAX), expected.text_collation());
         }

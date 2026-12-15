@@ -13,24 +13,15 @@
 // limitations under the License.
 
 use super::*;
-use std::sync::Arc;
-fn binary(bytes: &[u8]) -> ScalarValueView<'_> {
-    ScalarValueView::Binary {
-        bytes,
-        kind: BinaryKind::String {
-            fixed: false,
-            declaration: 2,
-        },
-    }
-}
-
 use charset::TextCollation;
+use std::sync::Arc;
 
 #[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];
-        let view = binary(&row_bytes);
+        let declaration = LogicalType::varbinary(2);
+        let view = ScalarValueView::try_bytes(&declaration, &row_bytes).unwrap();
         assert_eq!(
             view.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::First),
             Ok(Ordering::Greater)
@@ -39,7 +30,8 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
             view.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::Last),
             Ok(Ordering::Less)
         );
-        assert_eq!(view.compare(binary(&[0, 254])), Ok(Ordering::Greater));
+        let other = ScalarValueView::try_bytes(&declaration, &[0, 254]).unwrap();
+        assert_eq!(view.compare(other), Ok(Ordering::Greater));
         view.into_owned()
     };
 
@@ -54,16 +46,9 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 #[test]
 fn sql_ordering_preserves_case_and_varchar_padding() {
     let text_type = TextCollation::C;
-    let left = ScalarValueView::Text {
-        bytes: b"A ",
-        collation: text_type,
-        kind: TextKind::Varchar(2),
-    };
-    let right = ScalarValueView::Text {
-        bytes: b"a",
-        collation: text_type,
-        kind: TextKind::Varchar(2),
-    };
+    let t = LogicalType::varchar(2, text_type);
+    let left = ScalarValueView::try_bytes(&t, b"A ").unwrap();
+    let right = ScalarValueView::try_bytes(&t, b"a").unwrap();
     assert_eq!(
         left.compare_for_ordering(right, NullOrder::First),
         Ok(Ordering::Less)

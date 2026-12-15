@@ -26,6 +26,7 @@ pub struct Resolver<'s, 'p> {
     path: SearchPath<'p>,
 }
 
+mod declaration;
 mod definition;
 mod namespace;
 pub use namespace::{ResolvedRelation, SearchPath};
@@ -62,24 +63,6 @@ impl<'s> Reader<'s> {
 }
 
 impl Resolver<'_, '_> {
-    pub fn builtin_type(self, name: &str) -> Result<Option<Builtin>> {
-        let Some(row) = self
-            .reader
-            .lookup::<Type>(Oid(2704), &qualified(name, PG_CATALOG))?
-        else {
-            return Ok(None);
-        };
-        let ty = Builtin::from_oid(row.oid).ok_or(Error::InvalidCatalog)?;
-        if row.typtype != (if ty.pseudo() { "p" } else { "b" })
-            || row.typlen != i64::from(ty.len_bytes())
-            || row.typcollation != ty.type_ref().collation
-            || ty.name() != name
-        {
-            return Err(Error::InvalidCatalog);
-        }
-        Ok(Some(ty))
-    }
-
     pub fn cast(self, from: Builtin, to: Builtin) -> Result<Option<Coercion>> {
         let key = pair(from.oid(), to.oid().into());
         let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
@@ -112,7 +95,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn type_preference(self, ty: Builtin) -> Result<(u8, bool)> {
-        let row = self.reader.require::<Type>(ty.oid())?;
+        let row = self.type_definition(ty.oid())?.ok_or(Error::InvalidCatalog)?;
         let [category] = *row.typcategory.as_bytes() else {
             return Err(Error::InvalidCatalog);
         };
@@ -337,7 +320,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
         read: db.local(&view),
         tx: &tx,
     };
-    let ty = writer.read.require::<Type>(Builtin::Int4.oid())?;
+    let ty = writer.read.require::<TypeDefinition>(Builtin::Int4.oid())?;
     writer.remove(&ty)?;
     // A real function OID with a different input type must not bind.
     let gt = writer.read.require::<Operator>(Oid(521))?;
@@ -363,6 +346,12 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
     let changed = engine.catalog_snapshot(&tx)?;
     let local = db.resolver(&changed);
     assert_eq!(local.builtin_type("int4")?, None);
+    assert!(local.resolve_type(ty.oid, -1, Oid::INVALID).is_err());
+    let attributes = TableName { schema: "pg_catalog", table: "pg_attribute" };
+    // atttypmod itself is int4. Opening a system relation uses the same
+    // visible definition as a direct lookup, including the missing row.
+    assert!(local.relation(attributes)?.unwrap().open().is_err());
+    resolver.relation(attributes)?.unwrap().open()?;
     assert!(local.session_procedure("current_setting", 1)?.is_none());
     assert_eq!(
         local.session_procedure("renamed", 1)?.unwrap().oid,

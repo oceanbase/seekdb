@@ -57,7 +57,6 @@ pub enum ColumnIdentity {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Var {
-    pub logical_type: Option<::types::postgres::TypeRef>,
     pub relation: RelationIndex,
     pub identity: ColumnIdentity,
     pub column_type: ::types::ColumnDesc,
@@ -78,7 +77,6 @@ impl Var {
 pub enum ColumnRef {
     Column(Var),
     Coalesced {
-        logical_type: Option<types::postgres::TypeRef>,
         index: usize,
         column_type: ::types::ColumnDesc,
         width: catalog_types::ColumnWidth,
@@ -173,7 +171,6 @@ pub struct CoalescedColumn {
 impl CoalescedColumn {
     pub fn value(&self) -> ColumnRef {
         ColumnRef::Coalesced {
-            logical_type: crate::logical_type::common(self.left.logical_type(), self.right.logical_type()),
             index: self.index,
             column_type: self.column_type.clone(),
             width: self.width,

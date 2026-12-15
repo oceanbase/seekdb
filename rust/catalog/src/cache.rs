@@ -37,6 +37,15 @@ impl CacheValue for Relation {
     }
 }
 
+impl CacheValue for ::types::LogicalType {
+    fn heap_bytes(&self) -> usize {
+        // Only named enums are cached by catalog index prefix.
+        self.enum_members().map_or(SLOT_BYTES, |members| {
+            2 * size_of::<usize>() + size_of::<::types::TypeInfo>() + members.heap_bytes()
+        })
+    }
+}
+
 // A collision can evict or invalidate an unrelated entry. Lookups always
 // compare the complete key, including the database-scoped tablet.
 pub(crate) fn slot(tablet: TabletId, key: &[u8]) -> u16 {

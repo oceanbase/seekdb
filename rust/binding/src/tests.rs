@@ -263,7 +263,6 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     columns.extend([varchar, binary]);
     for logical_type in columns {
         let mut column = ColumnRef::Column(Var {
-            logical_type: None,
             relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
             column_type: ::types::ColumnDesc::new(logical_type.clone(), false),
@@ -333,7 +332,6 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     let unbound = Expr::Parameter(BoundParameter::Prepare {
         logical_type: None,
         index: 0,
-        expected: None,
     });
     assert!(unbound.try_return_type().is_none());
 }
@@ -1333,7 +1331,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (name, integer, precision, nullable))| Column {
-                    logical_type: Some(::types::postgres::Builtin::integer(integer).unwrap().type_ref()),
                     id: 16 + i as u64,
                     name: name.as_bytes().to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -1381,7 +1378,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             has_triggers: false,
             columns: vec![
                 Column {
-                    logical_type: Some(::types::postgres::Builtin::Int4.type_ref()),
                     id: 19,
                     name: b"Id".to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -1392,7 +1388,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     width: catalog_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
-                    logical_type: Some(::types::postgres::Builtin::Int8.type_ref()),
                     id: 20,
                     name: b"secret".to_vec(),
                     visibility: ColumnVisibility::Invisible,
@@ -2307,8 +2302,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
             Predicate::Compare {
                 right: Expr::Parameter(BoundParameter::Prepare {
                     index: 0,
-                    expected: Some(expected),
-                    logical_type: Some(::types::postgres::TypeRef { oid: Oid(23), .. }),
+                    logical_type: Some(expected),
                 }),
                 ..
             },
@@ -2347,7 +2341,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 parameter,
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
-                    expected: Some(expected), logical_type: Some(::types::postgres::TypeRef { oid: Oid(23), .. }),
+                    logical_type: Some(expected),
                 }) if *index == slot && expected == &::types::LogicalType::I32
             ));
         }
@@ -3125,13 +3119,12 @@ fn keeps_row_width_for_compared_subquery_results() {
 #[test]
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
     use ::types::LogicalType;
-    let unbound = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: None,
+    let prepared = Expr::Parameter(BoundParameter::Prepare {
+        logical_type: Some(LogicalType::I32),
         index: 0,
-        expected: Some(LogicalType::I32),
     });
-    assert!(unbound.try_return_type().is_none());
-    assert!(unbound.nullable());
+    assert_eq!(prepared.try_return_type(), Some(&LogicalType::I32));
+    assert!(prepared.nullable());
     let tuple = Expr::Row(vec![Expr::Null, Expr::Boolean(true)]);
     assert!(tuple.try_return_type().is_none());
     let sql = b"SELECT NULL, CASE WHEN TRUE THEN NULL ELSE NULL END, -1, 001, 1";
@@ -3248,10 +3241,10 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
     use ::types::{ColumnDesc, LogicalType};
-    let prepare = |expected| Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, expected });
+    let prepare = |logical_type| Expr::Parameter(BoundParameter::Prepare { logical_type, index: 0 });
     assert!(prepare(None).projection_column().is_none());
     let parameter = prepare(Some(LogicalType::I32));
-    assert!(parameter.try_return_type().is_none());
+    assert_eq!(parameter.try_return_type(), Some(&LogicalType::I32));
     assert_eq!(
         parameter.projection_column(),
         Some(ColumnDesc::new(LogicalType::I32, true))
@@ -3303,19 +3296,19 @@ fn encoded_result_widths_use_the_input_declaration() {
     }
     use crate::scalar::{base64_result_layout, encoding_input_width, encoding_unit_width};
     assert_eq!(encoding_input_width(&Expr::Null, C), Some(0));
-    let mut parameter = Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, expected: None });
+    let mut parameter = Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0 });
     assert_eq!(encoding_unit_width(&parameter), None);
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(4));
     let binary = LogicalType::varbinary(4);
     let mut parameter = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: None,
-        index: 0, expected: Some(binary.clone()),
+        logical_type: Some(binary.clone()),
+        index: 0,
     });
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(1));
     assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare {
-        expected: Some(expected), ..
+        logical_type: Some(expected), ..
     }) if expected == binary));
     assert_eq!(base64_result_layout(16_383, 4, true), (65_532, false));
     assert_eq!(base64_result_layout(16_384, 4, true), (65_536, true));
@@ -3325,3 +3318,5 @@ fn encoded_result_widths_use_the_input_declaration() {
 use catalog_types::Oid;
 use std::num::NonZeroU64;
 const TEST_VERSION: NonZeroU64 = NonZeroU64::new(13).unwrap();
+
+mod postgres;

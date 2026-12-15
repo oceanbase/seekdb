@@ -184,7 +184,6 @@ impl DuplicateKeyScope<'_, '_> {
                         .map_or(column.name.as_slice(), Node::as_text);
                     catalog.identifier_names_equal(output_name, name)
                         .then_some(ColumnRef::Column(Var {
-                            logical_type: column.logical_type,
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
                             column_type: column.column_type.clone(),
@@ -264,7 +263,6 @@ impl<'sql> InsertSelect<'sql> {
 }
 
 pub struct WriteColumn {
-    pub logical_type: Option<::types::postgres::TypeRef>,
     pub id: u64,
     pub column_type: ::types::ColumnDesc,
 }
@@ -361,7 +359,6 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
-            logical_type: column.logical_type,
             id: column.id,
             column_type: column.column_type.clone(),
         })

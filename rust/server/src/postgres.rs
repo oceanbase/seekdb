@@ -436,7 +436,7 @@ impl QueryParser for QueryHandler {
         let hints = supplied.iter().map(|ty| {
             ty.as_ref().and_then(|ty| ::types::postgres::Builtin::from_oid(
                 ::types::postgres::Oid(ty.oid()),
-            )).map(|ty| ty.type_ref())
+            )).map(|ty| ty.logical_type())
         }).collect::<Vec<_>>();
         let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;
         if supplied.len() > metadata.parameters.len() {
@@ -450,7 +450,7 @@ impl QueryParser for QueryHandler {
             .metadata
             .parameters
             .iter()
-            .map(|ty| types::parameter_type(*ty))
+            .map(|ty| types::parameter_type(ty.as_ref()))
             .collect()
     }
 

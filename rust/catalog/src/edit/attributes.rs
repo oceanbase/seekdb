@@ -101,14 +101,11 @@ impl Writer<'_> {
             {
                 return Err(Error::ColumnUsedByView);
             }
-            if a.attisdropped == 0 && old.is_none_or(|old| old.atttypid != a.atttypid) {
-                let builtin = ::types::postgres::Builtin::from_oid(a.atttypid)
-                    .ok_or(Error::InvalidCatalog)?;
-                if resolver.builtin_type(builtin.name())? != Some(builtin) {
+            if old != Some(&a) {
+                let ty = a.declaration(resolver)?;
+                if Some(&ty) != column.definition.logical_type.as_ref() {
                     return Err(Error::InvalidCatalog);
                 }
-            }
-            if old != Some(&a) {
                 self.change(old, Some(&a))?;
             }
             if a.attisdropped != 0 {

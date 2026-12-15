@@ -132,10 +132,11 @@ fn same_decimal_bound_type(left: &::types::LogicalType, right: &::types::Logical
 }
 
 pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
-    if left.id().is_enum_or_set() {
+    if left.type_info().is_some() || right.type_info().is_some() || left.id().is_enum_or_set() {
         return left == right;
     }
     left.id() == right.id()
-        && left.collation() == right.collation()
+        && left.oid() == right.oid()
+        && left.collation_oid() == right.collation_oid()
         && left.scale() == right.scale()
 }

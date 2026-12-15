@@ -30,6 +30,9 @@ pub enum DecimalRef<'a> {
     I64(&'a i64, u8),
     I128(&'a i128, u8),
     I256(&'a i256, u8),
+    /// Unmodified NUMERIC stores a row scale and a signed coefficient.
+    /// Bytes can start at any alignment in a binary column.
+    Dynamic(&'a [u8; 32], u8),
 }
 
 impl<'a> DecimalRef<'a> {
@@ -37,11 +40,34 @@ impl<'a> DecimalRef<'a> {
     pub fn as_decimal(self) -> Cow<'a, Decimal> {
         Cow::Owned(match self {
             Self::Scalar(value) => return Cow::Borrowed(value),
+            Self::Dynamic(bytes, scale) => Decimal::from_storage_coefficient(bytes, scale),
             Self::I32(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
             Self::I64(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
             Self::I128(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
             Self::I256(n, scale) => Decimal::from_storage_coefficient(&n.to_le_bytes(), scale),
         })
+    }
+
+    /// Internal binary representation of finite NUMERIC. The arithmetic
+    /// implementation guarantees that every accepted coefficient fits i256.
+    pub(super) fn encode_dynamic(self) -> Option<[u8; 33]> {
+        let scale = match self {
+            Self::Scalar(d) => d.scale(),
+            Self::I32(_, s)
+            | Self::I64(_, s)
+            | Self::I128(_, s)
+            | Self::I256(_, s)
+            | Self::Dynamic(_, s) => s,
+        };
+        let mut row = [0; 33];
+        row[0] = scale;
+        row[1..].copy_from_slice(&self.coefficient_256(scale)?.to_le_bytes());
+        Some(row)
+    }
+
+    pub(super) fn decode_dynamic(bytes: &'a [u8]) -> Option<Self> {
+        let (&scale, coefficient) = bytes.split_first()?;
+        Some(Self::Dynamic(coefficient.try_into().ok()?, scale))
     }
 
     // A different precision may change the coefficient width. Repacking
@@ -53,6 +79,7 @@ impl<'a> DecimalRef<'a> {
             Self::I64(n, s) if s == scale => Some((*n).into()),
             Self::I128(n, s) if s == scale => Some(*n),
             Self::I256(n, s) if s == scale => n.to_i128(),
+            Self::Dynamic(n, s) if s == scale => i256::from_le_bytes(*n).to_i128(),
             _ => None,
         }
     }
@@ -61,6 +88,7 @@ impl<'a> DecimalRef<'a> {
         match self {
             Self::Scalar(d) if d.scale() == scale => coefficient_256(d),
             Self::I256(n, s) if s == scale => Some(*n),
+            Self::Dynamic(n, s) if s == scale => Some(i256::from_le_bytes(*n)),
             _ => self.coefficient_128(scale).map(i256::from_i128),
         }
     }
@@ -72,6 +100,7 @@ impl<'a> DecimalRef<'a> {
             Self::I64(n, _) => *n == 0,
             Self::I128(n, _) => *n == 0,
             Self::I256(n, _) => *n == i256::ZERO,
+            Self::Dynamic(n, _) => *n == [0; 32],
         }
     }
 

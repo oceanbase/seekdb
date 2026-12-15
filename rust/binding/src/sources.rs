@@ -150,7 +150,7 @@ pub(crate) fn bind_json_table_columns(
 fn coalesced_column_type(
     left: &ColumnRef,
     right: &ColumnRef,
-    collation: charset::TextCollation,
+    context: BindingContext<'_>,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();
@@ -160,11 +160,17 @@ fn coalesced_column_type(
             Expr::Column(right.clone()),
         ];
         let (declaration, nullable) =
-            crate::scalar::conditional_label_type(values.iter(), collation)?;
+            crate::scalar::conditional_label_type(values.iter(), context.connection_collation)?;
         return Some((ColumnDesc::new(declaration, nullable), ColumnWidth::Default));
     }
     let width = left.width().widest(right.width(), &output.logical_type);
-    crate::set::widen_string(&mut output.logical_type, &other.logical_type);
+    if context.catalog_types {
+        output.logical_type = query::common_result_type(
+            Some(output.logical_type), Some(other.logical_type.clone()),
+        )?;
+    } else {
+        crate::set::widen_string(&mut output.logical_type, &other.logical_type);
+    }
     output.nullable |= other.nullable;
     Some((output, width))
 }
@@ -615,7 +621,6 @@ impl<'sql> SourceInput<'sql> {
                             generated_id,
                         },
                         columns: vec![Column {
-                            logical_type: Some(::types::postgres::Builtin::Int8.type_ref()),
                             id: 0,
                             name: b"COLUMN_VALUE".to_vec(),
                             visibility: ColumnVisibility::Visible,
@@ -980,7 +985,6 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         .iter()
         .filter_map(|column| {
             column.column_type.clone().map(|column_type| Column {
-                logical_type: None,
                 id: column.output as u64,
                 name: column.name.to_vec(),
                 visibility: ColumnVisibility::Visible,
@@ -1081,10 +1085,12 @@ pub(crate) fn query_output_column(
     rollup: bool,
 ) -> Option<Column> {
     let expression = &output.expression;
-    let mut column_type = expression.projection_column()?;
+    let mut column_type = match &output.logical_type {
+        Some(declaration) => ColumnDesc::new(declaration.clone(), expression.nullable()),
+        None => expression.projection_column()?,
+    };
     column_type.nullable |= rollup;
     Some(Column {
-        logical_type: output.logical_type,
         id: index as u64,
         name: name.to_vec(),
         visibility: ColumnVisibility::Visible,
@@ -1269,7 +1275,7 @@ impl<'sql> JoinInput<'sql> {
             }
             let coalesced = if self.kind == JoinKind::Full {
                 let Some((column_type, width)) =
-                    coalesced_column_type(&left, &right, context.connection_collation)
+                    coalesced_column_type(&left, &right, context)
                 else {
                     return Ok(None);
                 };

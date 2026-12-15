@@ -16,7 +16,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
-use values::ScalarValue;
+use values::ScalarValueView;
 use ::types::postgres::Builtin;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
@@ -39,6 +39,13 @@ impl Entry {
         self.prefix == prefix
             && self.suffix == suffix
             && self.settings == settings
+    }
+
+    fn bind(&self, point: PointRead<'_>) -> error::Result<ReadExecution> {
+        let ty = self.plan.parameter_type(0).ok_or_else(sql_error::invalid_parameters)?;
+        let key = ScalarValueView::signed_with_type(ty, point.value())
+            .map_err(|_| sql_error::invalid_parameters())?;
+        Ok(ReadExecution::Point(Arc::clone(&self.plan), key.into_owned()))
     }
 }
 
@@ -78,10 +85,7 @@ impl PointReads {
             }) {
                 if point.value() as u64 <= entry.max_key {
                     access.bind(table);
-                    return Ok(ReadExecution::Point(
-                        Arc::clone(&entry.plan),
-                        ScalarValue::bigint(point.value()),
-                    ));
+                    return entry.bind(point);
                 }
                 return compile_literal(access, point, query, settings);
             }
@@ -89,8 +93,7 @@ impl PointReads {
         }
 
         if let Some(entry) = compile_template(access, point, settings) {
-            let execution =
-                ReadExecution::Point(Arc::clone(&entry.plan), ScalarValue::bigint(point.value()));
+            let execution = entry.bind(point)?;
             if self.0.len() == MAX_PLANS {
                 self.0.pop_front();
             }
@@ -123,12 +126,13 @@ fn compile_template(
         return None;
     }
     let table = access.resolve(plan.primary_point_table()?).ok()?;
-    let max_key = match plan.parameter_types(1).first().copied().flatten()?.builtin()? {
-        Builtin::Int2 => i16::MAX as u64,
-        Builtin::Int4 => i32::MAX as u64,
-        Builtin::Int8 => i64::MAX as u64,
-        _ => return None,
-    }.min(table.codec().max_primary_key()?);
+    let key = plan.parameter_type(0)?;
+    if !matches!(key.builtin()?, Builtin::Int2 | Builtin::Int4 | Builtin::Int8) {
+        return None;
+    }
+    let max_key = u64::try_from(key.integer_bounds()?.1)
+        .ok()?
+        .min(table.codec().max_primary_key()?);
     if point.value() as u64 > max_key {
         return None;
     }
@@ -170,6 +174,7 @@ fn compile_literal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use values::ScalarValue;
 
     #[test]
     fn only_single_integer_point_shapes_are_eligible() {
@@ -243,13 +248,13 @@ mod tests {
         else {
             panic!("expected a compiled primary point plan")
         };
-        assert_eq!(parameter, ScalarValue::bigint(1));
+        assert_eq!(parameter, ScalarValue::integer(1));
         let ReadExecution::Point(second, parameter) =
             compile(b"SELECT c FROM items WHERE id=42")
         else {
             panic!("expected reuse with the current literal")
         };
-        assert_eq!(parameter, ScalarValue::bigint(42));
+        assert_eq!(parameter, ScalarValue::integer(42));
         assert!(Arc::ptr_eq(&first, &second));
         let current = || {
             let view = access();

@@ -155,7 +155,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
-            Catalog::ConstraintExists => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::ConstraintExists | Catalog::TypeExists => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::InvalidEnumDefinition => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::WrongObjectType => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog

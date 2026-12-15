@@ -776,10 +776,10 @@ fn assign_floating(
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     if value.is_null() {
-        return Ok(value);
+        return Ok(ScalarValue::null(target.clone()));
     }
     let number = value.view().to_double()?;
-    let single = target.physical_type() == PhysicalType::F32;
+    let single = target.physical_type() == Some(PhysicalType::F32);
     let at_target_width = |number: f64| {
         if single {
             f64::from(number as f32)
@@ -846,7 +846,7 @@ fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64
         return Err(Error::TypeMismatch);
     }
     match (result.physical_type(), value.view()) {
-        (PhysicalType::I64, ScalarValueView::Signed { value, .. })
+        (Some(PhysicalType::I64), ScalarValueView::Signed { value, .. })
             if result.id().is_signed_integer() =>
         {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
@@ -859,7 +859,7 @@ fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64
                 i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?,
             ))
         }
-        (PhysicalType::U64, ScalarValueView::Unsigned { value, .. }) => {
+        (Some(PhysicalType::U64), ScalarValueView::Unsigned { value, .. }) => {
             Ok(ScalarValue::unsigned(rounded(value)?))
         }
         (_, ScalarValueView::Decimal { value, .. }) => {
@@ -947,10 +947,10 @@ fn to_text(
         ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
         ScalarValueView::Unsigned { value, .. } => Arc::from(value.to_string().into_bytes()),
         ScalarValueView::Decimal { value, .. } => Arc::from(value.as_decimal().to_sql_text().into_bytes()),
-        ScalarValueView::Text { collation, bytes, kind, .. } => {
+        ScalarValueView::Text { collation, bytes, .. } => {
             let src = collation.charset();
             if src == charset {
-                if matches!(kind, values::TextKind::Varchar(_)) {
+                if value.type_id() == LogicalTypeId::Varchar {
                     return Ok(value.with_text_type(Some(target))?);
                 }
                 value.into_bytes()?
@@ -994,7 +994,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
     Parameter {
         slot: usize,
-        expected: Option<LogicalType>,
     },
     Constant(ScalarValue),
     StatementTimestamp {
@@ -1048,9 +1047,11 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         function: types::postgres::routines::Implementation,
         source: types::postgres::Builtin,
-        result: types::postgres::TypeRef,
+        result: LogicalType,
     },
     Absolute { input: T, result: LogicalType },
+    /// COLLATE preserves the source type and typmod, changing only its collation.
+    Collate { input: T, target: LogicalType },
     Round { input: T, places: Option<T>, result: LogicalType },
     ByteLength(T),
     CharacterLength(T),
@@ -1162,7 +1163,7 @@ impl<T> PhysicalExprKind<T> {
     ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
-            Self::Parameter { slot, expected } => PhysicalExprKind::Parameter { slot, expected },
+            Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
             Self::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
@@ -1210,6 +1211,7 @@ impl<T> PhysicalExprKind<T> {
                 input: map(input)?, function, source, result,
             },
             Self::Absolute { input, result } => PhysicalExprKind::Absolute { input: map(input)?, result },
+            Self::Collate { input, target } => PhysicalExprKind::Collate { input: map(input)?, target },
             Self::Round { input, places, result } => PhysicalExprKind::Round {
                 input: map(input)?,
                 places: places.map(&mut map).transpose()?,
@@ -1346,6 +1348,7 @@ impl<T> PhysicalExprKind<T> {
             Self::IsTruth { input, .. }
             | Self::Unary { input, .. }
             | Self::Absolute { input, .. }
+            | Self::Collate { input, .. }
             | Self::ToFloat { input, .. }
             | Self::AssignFloating { input, .. }
             | Self::AssignCharacter { input, .. }
@@ -1401,7 +1404,7 @@ impl<T> PhysicalExprKind<T> {
 
     pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
         use PhysicalType::*;
-        Some(match target.physical_type() {
+        Some(match target.physical_type()? {
             I64 | U64 if let Some(target) = target.integer_id() => Self::CastInteger {
                 input,
                 target,
@@ -1412,7 +1415,8 @@ impl<T> PhysicalExprKind<T> {
                 target: target.bit_width()?,
                 overflow,
             },
-            I32 | I64 | I128 | I256 if target.decimal_parts().is_some() => Self::AssignDecimal {
+            I32 | I64 | I128 | I256 | Bytes
+                if target.decimal_parts().is_some() || target.is_dynamic_numeric() => Self::AssignDecimal {
                 input,
                 target: target.clone(),
                 overflow,
@@ -1441,6 +1445,9 @@ impl<T> PhysicalExprKind<T> {
                 target: target.clone(),
                 overflow,
             },
+            Bytes if target.max_bytes().is_none()
+                && matches!(target.id(), LogicalTypeId::Varchar | LogicalTypeId::Char | LogicalTypeId::Varbinary) =>
+                Self::AssignSqlValue { input, target: target.clone() },
             Bytes => match target.id() {
                 LogicalTypeId::Json => Self::AssignJson(input),
                 LogicalTypeId::Geometry => Self::AssignGeometry(input),
@@ -1453,7 +1460,7 @@ impl<T> PhysicalExprKind<T> {
                     }
                 }
             },
-            Null | I32 | I64 | U16 | I128 | I256 => return None,
+            Null | I32 | I64 | U16 | U32 | I128 | I256 | Struct => return None,
         })
     }
 }
@@ -1629,7 +1636,7 @@ impl PhysicalExpr {
     ) -> Result<EvalValue<'a>, Error> {
         match &self.kind {
             PhysicalExprKind::Input(slot) => input(*slot),
-            PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).map(EvalValue::Shared).ok_or(Error::MissingInput),
+            PhysicalExprKind::Parameter { slot } => parameters.get(*slot).map(EvalValue::Shared).ok_or(Error::MissingInput),
             PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value)),
             _ => self.eval(input, parameters, context, memo).map(EvalValue::Owned),
         }
@@ -1859,12 +1866,13 @@ impl PhysicalExpr {
                 Ok(ScalarValue::NULL)
             }
             PhysicalExprKind::Unary { input, function, source, result } => {
-                postgres::unary(*function, *source, *result, child(input)?)
+                postgres::unary(*function, *source, result, child(input)?)
             }
             PhysicalExprKind::Absolute { input, result } => {
                 let value = child(input)?;
                 numeric_function(value, result, None)
             }
+            PhysicalExprKind::Collate { input, target } => Ok(child(input)?.with_type(target)?),
             PhysicalExprKind::Round { input, places, result } => {
                 let value = child(input)?;
                 let places = match places.as_ref().map(child).transpose()?.as_ref().map(ScalarValue::view) {
@@ -2131,6 +2139,11 @@ impl PhysicalExpr {
                 };
                 let source = match value.view() {
                     ScalarValueView::Null(_) => None,
+                    ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
+                    | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
+                        use types::postgres::{Builtin, routines::Implementation};
+                        return postgres::unary(Implementation::Convert, Builtin::Text, target, value);
+                    }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
                         return values::decimal::assign_floating_decimal(
                             value.view().to_double()?,
@@ -2149,7 +2162,7 @@ impl PhysicalExpr {
                 let assignment = values::decimal::assign_decimal(source.as_deref(), target, context);
                 match assignment.value.map_err(Error::Decimal)? {
                     Some(value) => Ok(ScalarValue::decimal_with_type(target, value)?),
-                    None => Ok(ScalarValue::NULL),
+                    None => Ok(ScalarValue::null(target.clone())),
                 }
             }
             PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.view(), *overflow),

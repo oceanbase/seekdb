@@ -29,7 +29,7 @@ impl ColumnDesc {
         }
     }
 
-    pub const fn id(&self) -> LogicalTypeId {
+    pub fn id(&self) -> LogicalTypeId {
         self.logical_type.id()
     }
 }

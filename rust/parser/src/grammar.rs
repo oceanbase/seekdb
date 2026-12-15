@@ -437,8 +437,13 @@ peg::parser! {
                 }
             }
             / depth(level) value:fulltext_search(level+1) { value }
-            / depth(level) start:position!() kw("row") "(" _ first:expr(level+1) "," _ rest:expr_list(level+1) ")" end:position!() _ {?
-                let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end)
+            / depth(level) start:position!() kw("row") "(" _ fields:expr_list(level+1)? ")" end:position!() _ {?
+                let fields = fields.unwrap_or_default();
+                if !mode.postgres && fields.len() < 2 {
+                    Err("at least two row fields")
+                } else {
+                    Node::new(Kind::ExprList, fields).expression(start, end)
+                }
             }
             / depth(level) start:position!() kw("exists") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::new(Kind::Exists, vec![query]).expression(start, end) }

@@ -1,0 +1,306 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::catalog::Builtins;
+use ::types::postgres::{
+    routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    Builtin, Oid,
+};
+use ::types::LogicalType;
+use std::cell::OnceCell;
+
+#[derive(Default)]
+struct Catalog {
+    parameter: OnceCell<LogicalType>,
+}
+
+impl ParameterFacts for Catalog {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        assert_eq!(index, 0);
+        ParameterLookup::Prepare(self.parameter.get().cloned())
+    }
+
+    fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
+        None
+    }
+}
+
+impl CatalogSnapshot for Catalog {
+    fn builtins(&self) -> Option<&dyn Builtins> {
+        Some(self)
+    }
+
+    fn resolve_comparison(&self, op: Comparison, _: [Builtin; 2]) -> error::Result<Comparison> {
+        Ok(op)
+    }
+
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
+        TestCatalog.read_tables(names)
+    }
+}
+
+impl Builtins for Catalog {
+    fn infer_parameter(&self, slot: usize, ty: &LogicalType) -> error::Result<()> {
+        assert_eq!(slot, 0);
+        if self.parameter.get_or_init(|| ty.clone()) != ty {
+            return Err(
+                Diagnostic::error(SqlState::AMBIGUOUS_PARAMETER, "conflicting types").into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn current_schema(&self) -> error::Result<Option<&str>> {
+        Ok(Some("public"))
+    }
+
+    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
+        Ok(matches!(schema, None | Some("pg_catalog")))
+    }
+
+    fn type_oid(&self, _: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        if name == "order_state" {
+            return Ok(Some(Oid(13070)));
+        }
+        Ok(self.lookup_type(name)?.map(Builtin::oid))
+    }
+
+    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
+        Ok(match name {
+            "C" => Some(Oid::C_COLLATION),
+            "default" => Some(Oid::DEFAULT_COLLATION),
+            _ => None,
+        })
+    }
+
+    fn procedure_oids(&self, _: &str) -> error::Result<Vec<Oid>> {
+        Ok(Vec::new())
+    }
+
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>> {
+        Ok(Builtin::ALL.iter().copied().find(|ty| ty.name() == name))
+    }
+
+    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>> {
+        Ok(CASTS
+            .iter()
+            .find(|c| c.source == from && c.target == to)
+            .map(|c| c.context))
+    }
+
+    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)> {
+        Ok((ty.category().as_bytes()[0], ty.preferred()))
+    }
+
+    fn candidates(
+        &self,
+        name: CallName<'_>,
+        args: &[Option<Builtin>],
+    ) -> error::Result<Vec<Routine>> {
+        Ok(match name {
+            CallName::Function(name) => FUNCTIONS
+                .iter()
+                .copied()
+                .filter(|proc| proc.name == name && proc.args.len() == args.len())
+                .collect(),
+            CallName::Operator("=") => vec![::types::postgres::routines::routine(Oid(67)).unwrap()],
+            CallName::Operator(symbol) => ARITHMETIC
+                .iter()
+                .filter(|(_, op, _)| op.symbol() == symbol)
+                .map(|(_, _, proc)| *proc)
+                .collect(),
+        })
+    }
+}
+
+fn declarations(sql: &str) -> error::Result<Vec<LogicalType>> {
+    let input = sql.as_bytes();
+    let parsed = parse(
+        input,
+        SqlMode {
+            postgres: true,
+            ..Default::default()
+        },
+        ParseMode::Sql,
+        StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+    )
+    .unwrap_or_else(|_| panic!("failed to parse {sql}"));
+    let bound = bind_native_read(
+        parsed.root(),
+        input,
+        BindingContext::default(),
+        &Catalog::default(),
+    )?
+    .unwrap_or_else(|| panic!("failed to bind {sql}"));
+    Ok(bound
+        .projection
+        .into_iter()
+        .map(|column| column.logical_type.expect("typed projection"))
+        .collect())
+}
+
+#[test]
+fn a_shared_numeric_parameter_has_independent_cast_modifiers() {
+    let result = declarations(
+        "SELECT $1::numeric(9,2), $1::numeric(10,3), $1::numeric(9,3)::numeric(9,2), $1",
+    )
+    .unwrap();
+    assert_eq!(result[0].typmod(), 589_830);
+    assert_eq!(result[1], LogicalType::numeric(10, 3).unwrap());
+    assert_eq!(result[2], result[0]);
+    assert_eq!(result[3], Builtin::Numeric.logical_type());
+}
+
+#[test]
+fn a_bare_output_conflicts_with_later_inference_but_can_reuse_an_earlier_type() {
+    for name in ["int2", "int4", "numeric(9,2)"] {
+        let sql = format!("SELECT $1, $1::{name}");
+        assert_eq!(
+            diagnostic(&declarations(&sql).unwrap_err()).state,
+            SqlState::AMBIGUOUS_PARAMETER
+        );
+        let sql = format!("SELECT $1::{name}, $1");
+        let result = declarations(&sql).unwrap();
+        assert_eq!(result[0].without_typmod(), result[1]);
+    }
+}
+
+#[test]
+fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
+    let result = declarations(
+        r#"SELECT label, ROW(amount, label COLLATE "C", ROW(1, NULL::int)) AS item,
+                  amount * 2, (amount * 2)::numeric(10,2)
+           FROM (SELECT NULL::numeric(9,2) AS amount, 'A'::varchar(20) AS label) q"#,
+    )
+    .unwrap();
+    assert_eq!(result.len(), 4);
+    assert_eq!(result[0], Builtin::Varchar.declared(20).unwrap());
+    assert_eq!(result[0].collation_oid(), Oid::DEFAULT_COLLATION);
+    let row = &result[1];
+    assert_eq!(row.oid(), Oid::RECORD);
+    assert_eq!(row.bind_field("f1").unwrap().1.typmod(), 589_830);
+    let (index, label) = row.bind_field("f2").unwrap();
+    assert_eq!(index, 1);
+    assert_eq!(
+        (label.oid(), label.typmod(), label.collation_oid()),
+        (Oid(1043), 24, Oid(950))
+    );
+    assert_eq!(row.bind_field("f3").unwrap().1.fields().unwrap().len(), 2);
+    assert_eq!(result[2], Builtin::Numeric.logical_type());
+    assert_eq!(result[3].typmod(), 655_366);
+}
+
+#[test]
+fn subquery_and_union_preserve_only_shared_modifiers() {
+    let ty = LogicalType::numeric(9, 2).unwrap();
+    assert_eq!(
+        declarations("SELECT (SELECT NULL::numeric(9,2))").unwrap(),
+        [ty.clone()]
+    );
+    assert_eq!(
+        declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(9,2)").unwrap(),
+        [ty]
+    );
+    assert_eq!(
+        declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(10,2)").unwrap(),
+        [Builtin::Numeric.logical_type()]
+    );
+}
+
+#[test]
+fn explicit_collations_are_validated_by_identity_even_with_the_same_ordering() {
+    for (sql, state) in [
+        (
+            r#"SELECT 'a' COLLATE "C" = 'a' COLLATE "default""#,
+            SqlState::COLLATION_MISMATCH,
+        ),
+        (r#"SELECT 1 COLLATE "C""#, SqlState::DATATYPE_MISMATCH),
+        (
+            "SELECT 'a' COLLATE utf8_bin",
+            SqlState::FEATURE_NOT_SUPPORTED,
+        ),
+        (
+            "SELECT 1::numeric(1001,2)",
+            SqlState::INVALID_PARAMETER_VALUE,
+        ),
+    ] {
+        assert_eq!(
+            diagnostic(&declarations(sql).unwrap_err()).state,
+            state,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn unknown_names_and_unsupported_implementations_have_distinct_errors() {
+    for (sql, expected) in [
+        (
+            "SELECT 'queued'::order_state",
+            SqlState::FEATURE_NOT_SUPPORTED,
+        ),
+        ("SELECT 'queued'::missing_state", SqlState::UNDEFINED_OBJECT),
+        ("SELECT 1::varchar(0)", SqlState::INVALID_PARAMETER_VALUE),
+    ] {
+        assert_eq!(
+            diagnostic(&declarations(sql).unwrap_err()).state,
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn common_length_survives_collation_selection_and_nullif_uses_the_operator_type() {
+    let result = declarations(
+        r#"SELECT COALESCE('a'::varchar(20) COLLATE "C", 'b'::varchar(20)),
+                  NULLIF('x'::varchar(20), 'y'::varchar(20))"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (result[0].typmod(), result[0].collation_oid()),
+        (24, Oid::C_COLLATION)
+    );
+    assert_eq!(result[1], Builtin::Text.logical_type());
+}
+
+#[test]
+fn union_of_collated_literals_retains_the_shared_varchar_length() {
+    let result =
+        declarations(r#"SELECT 'x'::varchar(20) COLLATE "C" UNION ALL SELECT 'a'::varchar(20)"#)
+            .unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].builtin(), Some(Builtin::Varchar));
+    assert_eq!(
+        (result[0].typmod(), result[0].collation_oid()),
+        (24, Oid::C_COLLATION)
+    );
+}
+
+#[test]
+fn record_fields_keep_unknown_literals_and_distinguish_empty_rows() {
+    let columns = declarations("SELECT ROW(), ROW(NULL), ROW('x', 'x'::text, NULL::int4)").unwrap();
+    assert_eq!(columns[0].fields().unwrap().len(), 0);
+    assert_eq!(columns[1].fields().unwrap().len(), 1);
+    assert_eq!(columns[1].bind_field("f1").unwrap().1.oid(), Oid(705));
+    let fields = columns[2].fields().unwrap();
+    assert_eq!(
+        fields.iter().map(|f| f.logical_type.oid()).collect::<Vec<_>>(),
+        [Oid(705), Oid(25), Oid(23)]
+    );
+}

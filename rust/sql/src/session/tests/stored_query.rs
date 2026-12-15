@@ -140,16 +140,19 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    let damaged = encoded.replace(r#""precision":6"#, r#""precision":0"#);
+    // Keep scale 2 but corrupt numeric(6,2) by setting precision to zero.
+    let damaged = encoded.replace(r#""typmod":393222"#, r#""typmod":6"#);
     assert_ne!(encoded, damaged);
     assert!(matches!(
         load(&instance, damaged.as_bytes()),
         Err(codec::Error::InvalidEncoding(_))
     ));
-    assert!(matches!(
-        load(&instance, b"Q1\n{}"),
-        Err(codec::Error::UnknownFormat)
-    ));
+    for old in [b"Q1\n{}", b"Q2\n{}"] {
+        assert!(matches!(
+            load(&instance, old),
+            Err(codec::Error::UnknownFormat)
+        ));
+    }
 }
 
 #[test]

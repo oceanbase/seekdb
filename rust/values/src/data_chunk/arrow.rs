@@ -16,7 +16,7 @@
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
 use super::{DataChunk, DataChunkWriter, Vector, VectorRepr};
-use crate::{ScalarValue, Temporal, UNIX_TO_PG_DAYS};
+use crate::{ScalarValue, ScalarValueView, Temporal, UNIX_TO_PG_DAYS};
 use arrow_array::builder::BinaryBuilder;
 use arrow_array::types::{
     Date32Type, Int16Type, Int32Type, Int64Type, Int8Type, Time64MicrosecondType,
@@ -31,6 +31,7 @@ use arrow_array::{
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef, TimeUnit};
 use charset::{CharacterSet, TextCollation};
 use std::sync::Arc;
+use types::postgres::{Builtin, Oid};
 use types::RowLayout;
 use types::{CollationCoercibility, LogicalType, LogicalTypeId};
 
@@ -39,6 +40,58 @@ fn invalid(message: &str) -> ArrowError {
 }
 
 const FRACTIONAL_SECONDS: &str = "seekdb.sql.fractional_seconds";
+const TYPE_OID: &str = "seekdb.sql.type_oid";
+const TYPMOD: &str = "seekdb.sql.typmod";
+const COLLATION_OID: &str = "seekdb.sql.collation_oid";
+const COERCIBILITY: &str = "seekdb.sql.coercibility";
+
+/// Declarations for which the native Arrow mapping would conflate different
+/// SQL types. Do not infer these from an integer width or a string buffer.
+fn catalog_mapping(t: &LogicalType) -> Option<DataType> {
+    match t.builtin()? {
+        Builtin::Bool => Some(DataType::Int8),
+        Builtin::Oid | Builtin::Regproc | Builtin::Regtype => Some(DataType::Int64),
+        Builtin::Bytea if ScalarValue::needs_byte_declaration(t) => Some(DataType::Binary),
+        _ if matches!(t.id(), LogicalTypeId::Char | LogicalTypeId::Varchar)
+            && ScalarValue::needs_byte_declaration(t) =>
+        {
+            Some(DataType::Utf8)
+        }
+        _ => None,
+    }
+}
+
+fn catalog_declaration(field: &Field) -> Result<LogicalType, ArrowError> {
+    let metadata = field.metadata();
+    let invalid_id = || invalid("invalid catalog type metadata");
+    let read = |name: &str| metadata.get(name).ok_or_else(invalid_id);
+    let oid = |name| {
+        read(name)?
+            .parse::<u32>()
+            .map(Oid)
+            .map_err(|_| invalid_id())
+    };
+    let declaration = LogicalType::from_catalog(
+        oid(TYPE_OID)?,
+        read(TYPMOD)?.parse().map_err(|_| invalid_id())?,
+        oid(COLLATION_OID)?,
+    )
+    .ok_or_else(invalid_id)?;
+    let bytes = matches!(field.data_type(), DataType::Utf8 | DataType::Binary);
+    if catalog_mapping(&declaration).as_ref() != Some(field.data_type())
+        || metadata.keys().any(|key| {
+            key.starts_with("seekdb.sql.")
+                && !matches!(key.as_str(), TYPE_OID | TYPMOD | COLLATION_OID)
+                && !(bytes && key == COERCIBILITY)
+        })
+    {
+        return Err(invalid("Arrow field conflicts with catalog declaration"));
+    }
+    if bytes {
+        field_coercibility(field)?;
+    }
+    Ok(declaration)
+}
 
 fn concrete<A: Array + 'static>(array: &ArrayRef) -> Result<&A, ArrowError> {
     array
@@ -47,29 +100,24 @@ fn concrete<A: Array + 'static>(array: &ArrayRef) -> Result<&A, ArrowError> {
         .ok_or_else(|| invalid("unexpected Arrow array implementation"))
 }
 
-fn decimal_type(declaration: &LogicalType) -> DataType {
+fn decimal_type(declaration: &LogicalType) -> Result<DataType, ArrowError> {
     use types::PhysicalType;
-    let (precision, scale) = declaration.decimal_parts().expect("decimal declaration");
-    match declaration.physical_type() {
-        PhysicalType::I32 => DataType::Decimal32(precision, scale as i8),
-        PhysicalType::I64 => DataType::Decimal64(precision, scale as i8),
-        PhysicalType::I128 => DataType::Decimal128(precision, scale as i8),
-        PhysicalType::I256 => DataType::Decimal256(precision, scale as i8),
-        _ => unreachable!("decimal coefficient width"),
-    }
+    let (precision, scale) = declaration
+        .decimal_parts()
+        .ok_or_else(|| invalid("NUMERIC has no supported fixed precision and scale"))?;
+    Ok(match declaration.physical_type() {
+        Some(PhysicalType::I32) => DataType::Decimal32(precision, scale as i8),
+        Some(PhysicalType::I64) => DataType::Decimal64(precision, scale as i8),
+        Some(PhysicalType::I128) => DataType::Decimal128(precision, scale as i8),
+        Some(PhysicalType::I256) => DataType::Decimal256(precision, scale as i8),
+        _ => return Err(invalid("unsupported decimal coefficient width")),
+    })
 }
 
-fn check_text_width(
-    strings: &StringArray,
-    declaration: (u32, TextCollation),
-) -> Result<(), ArrowError> {
-    let (max_chars, rule) = declaration;
-    let cs = rule.charset();
+fn check_text_width(strings: &StringArray, declaration: &LogicalType) -> Result<(), ArrowError> {
     for s in strings.iter().flatten() {
-        let count = cs.char_count(s.as_bytes()).map_err(|_| invalid("invalid text encoding"))?;
-        if count > max_chars as usize {
-            return Err(invalid("Arrow string exceeds SQL character length"));
-        }
+        ScalarValue::validate_bytes(declaration, s.as_bytes())
+            .map_err(|_| invalid("Arrow string violates SQL declaration"))?;
     }
     Ok(())
 }
@@ -170,18 +218,43 @@ fn make_arrow_schema(
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let desc = layout.column(i).unwrap();
+            let desc = layout
+                .column(i)
+                .ok_or_else(|| invalid("missing SQL column"))?;
             let mut metadata = std::collections::HashMap::new();
+            if let Some(arrow_type) = catalog_mapping(&desc.logical_type) {
+                let t = &desc.logical_type;
+                metadata.insert(TYPE_OID.into(), t.oid().to_string());
+                metadata.insert(TYPMOD.into(), t.typmod().to_string());
+                metadata.insert(COLLATION_OID.into(), t.collation_oid().to_string());
+                if matches!(arrow_type, DataType::Utf8 | DataType::Binary) {
+                    let default = if arrow_type == DataType::Binary {
+                        CollationCoercibility::Coercible
+                    } else {
+                        CollationCoercibility::Implicit
+                    };
+                    metadata.insert(
+                        COERCIBILITY.into(),
+                        (ranks.map_or(default, |r| r[i]) as u8).to_string(),
+                    );
+                }
+                return Ok(
+                    Field::new(name.as_ref(), arrow_type, desc.nullable).with_metadata(metadata)
+                );
+            }
             use LogicalTypeId::*;
             if matches!(desc.logical_type.id(), I24 | U24) {
                 metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
             }
             let arrow_type = match desc.logical_type.id() {
                 Null => DataType::Null,
-                Decimal => decimal_type(&desc.logical_type),
+                Decimal => decimal_type(&desc.logical_type)?,
                 Date => DataType::Date32,
                 DateTime | Timestamp | Time => {
-                    let precision = desc.logical_type.fractional_seconds_precision().unwrap();
+                    let precision = desc
+                        .logical_type
+                        .fractional_seconds_precision()
+                        .ok_or_else(|| invalid("missing temporal precision"))?;
                     metadata.insert(FRACTIONAL_SECONDS.into(), precision.to_string());
                     match desc.logical_type.id() {
                         DateTime => DataType::Timestamp(TimeUnit::Microsecond, None),
@@ -208,7 +281,7 @@ fn make_arrow_schema(
                     metadata.insert("seekdb.sql.type".into(), kind.into());
                     metadata.insert("seekdb.sql.max_bytes".into(), b.to_string());
                     metadata.insert(
-                        "seekdb.sql.coercibility".into(),
+                        COERCIBILITY.into(),
                         (ranks.map_or(CollationCoercibility::Coercible, |r| r[i]) as u8)
                             .to_string(),
                     );
@@ -232,7 +305,7 @@ fn make_arrow_schema(
                     );
                     metadata.insert("seekdb.sql.collation".into(), collation.sql_name().into());
                     metadata.insert(
-                        "seekdb.sql.coercibility".into(),
+                        COERCIBILITY.into(),
                         (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8).to_string(),
                     );
                     DataType::Utf8
@@ -247,7 +320,7 @@ fn make_arrow_schema(
 
 /// Read binding metadata from a retained field, without changing the logical type.
 pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowError> {
-    match field.metadata().get("seekdb.sql.coercibility") {
+    match field.metadata().get(COERCIBILITY) {
         Some(s) => s
             .parse::<u8>()
             .ok()
@@ -327,6 +400,12 @@ impl DataChunk {
 // Inference is confined to the Arrow boundary. Never infer SQL semantics
 // from an internal primitive array or the field name.
 fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
+    if [TYPE_OID, TYPMOD, COLLATION_OID]
+        .iter()
+        .any(|key| field.metadata().contains_key(key))
+    {
+        return catalog_declaration(field);
+    }
     let precision = || {
         field.metadata().get(FRACTIONAL_SECONDS).map_or(Ok(6), |s| {
             s.parse::<u64>()
@@ -363,7 +442,7 @@ fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
                 u8::try_from(*s).map_err(|_| invalid("negative decimal scale"))?,
             )
             .map_err(|_| invalid("invalid SQL decimal declaration"))?;
-            if &decimal_type(&declared) != field.data_type() {
+            if &decimal_type(&declared)? != field.data_type() {
                 return Err(invalid("noncanonical SQL decimal coefficient width"));
             }
             declared
@@ -420,6 +499,7 @@ impl Vector {
                 let indices = self.selection().expect("selected indices");
                 return self.gather(array, indices);
             }
+            VectorRepr::Record { .. } => return Err(invalid("record exchange is unsupported")),
             VectorRepr::Constant(value) => value.view(),
         };
         let mut output = DataChunkWriter::with_types(
@@ -486,15 +566,19 @@ impl Vector {
                 }
                 Arc::new(output.finish())
             }
-            Null => return Err(invalid("unexpected untyped selection")),
+            Null | Struct | U32 => return Err(invalid("unsupported selection layout")),
         })
     }
 
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let expected = declaration(field)?;
+        let narrow_integer = expected.id().is_signed_integer()
+            && self.type_id().is_signed_integer()
+            || expected.id().is_unsigned_integer() && self.type_id().is_unsigned_integer();
         if &expected != self.logical_type()
-            && !(expected.id().is_signed_integer() && self.type_id().is_signed_integer())
-            && !(expected.id().is_unsigned_integer() && self.type_id().is_unsigned_integer())
+            && !(narrow_integer
+                && catalog_mapping(&expected).is_none()
+                && catalog_mapping(self.logical_type()).is_none())
         {
             return Err(invalid("Arrow field does not match SQL declaration"));
         }
@@ -522,7 +606,7 @@ impl Vector {
             DataType::Utf8 => {
                 let strings =
                     StringArray::try_from_binary(concrete::<BinaryArray>(&array)?.clone())?;
-                check_text_width(&strings, character(field)?)?;
+                check_text_width(&strings, &expected)?;
                 Arc::new(strings)
             }
             DataType::Date32 => Arc::new(
@@ -598,7 +682,7 @@ impl Vector {
             DataType::UInt32 => widen!(UInt32Array, UInt64Type),
             DataType::Utf8 => {
                 let strings = concrete::<StringArray>(array)?;
-                check_text_width(strings, character(field)?)?;
+                check_text_width(strings, &declaration)?;
                 Arc::new(BinaryArray::from(strings.clone()))
             }
             DataType::Date32 => Arc::new(
@@ -638,6 +722,12 @@ impl Vector {
             DataType::Decimal256(p, _) => decimal!(Decimal256Array, p),
             _ => array.clone(),
         };
+        if declaration.id().is_signed_integer() && catalog_mapping(&declaration).is_some() {
+            for n in concrete::<Int64Array>(&data)?.iter().flatten() {
+                ScalarValueView::signed_with_type(&declaration, n)
+                    .map_err(|_| invalid("integer outside catalog type domain"))?;
+            }
+        }
         Self::flat(declaration, data, array.len())
             .map_err(|_| invalid("incompatible Arrow array implementation"))
     }

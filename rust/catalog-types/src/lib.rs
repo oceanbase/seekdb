@@ -81,7 +81,6 @@ pub enum ColumnVisibility {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Column {
-    pub logical_type: Option<::types::postgres::TypeRef>,
     pub id: u64,
     pub name: Vec<u8>,
     pub visibility: ColumnVisibility,

@@ -69,14 +69,14 @@ impl Relation {
         }
     }
 
-    fn field_type(self, slot: usize) -> (Builtin, ColumnDesc) {
+    fn field_type(self, slot: usize) -> ColumnDesc {
         let builtin = match self.fields()[slot] {
             b"pending_restart" | b"applied" => Builtin::Bool,
             b"sourceline" | b"seqno" => Builtin::Int4,
             _ => Builtin::Text,
         };
         let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
-        (builtin, ColumnDesc::new(builtin.value_type(), nullable))
+        ColumnDesc::new(builtin.logical_type(), nullable)
     }
 
     fn layout(self) -> &'static RowLayout {
@@ -106,14 +106,10 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 
 pub(crate) fn column(name: &[u8], ty: Builtin) -> SelectColumn {
     SelectColumn {
-        logical_type: Some(ty.type_ref()),
         display_length: None,
         computed: true,
         primary_key: false,
-        descriptor: ColumnDesc {
-            logical_type: ty.value_type(),
-            nullable: false,
-        },
+        descriptor: ColumnDesc::new(ty.logical_type(), false),
         schema: Vec::new(),
         table: Vec::new(),
         original_table: Vec::new(),
@@ -231,9 +227,8 @@ impl ReadCatalog for View {
             .iter()
             .enumerate()
             .map(|(slot, name)| {
-                let (builtin, ty) = self.relation.field_type(slot);
+                let ty = self.relation.field_type(slot);
                 Column {
-                    logical_type: Some(builtin.type_ref()),
                     id: slot as u64,
                     name: name.to_vec(),
                     visibility: ColumnVisibility::Visible,
@@ -302,7 +297,7 @@ impl Cursor for ViewCursor<'_> {
 fn row_layout(relation: Relation) -> RowLayout {
     RowLayout::new(
         (0..relation.fields().len())
-            .map(|slot| relation.field_type(slot).1)
+            .map(|slot| relation.field_type(slot))
             .collect(),
     )
 }
@@ -395,9 +390,9 @@ mod tests {
         let layout = Relation::FileSettings.layout();
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
-        assert_eq!(setting.logical_type, Builtin::Text.value_type());
-        assert_eq!(layout.column(1).unwrap().logical_type, Builtin::Int4.value_type());
-        assert_eq!(layout.column(5).unwrap().logical_type, Builtin::Bool.value_type());
+        assert_eq!(setting.logical_type, Builtin::Text.logical_type());
+        assert_eq!(layout.column(1).unwrap().logical_type, Builtin::Int4.logical_type());
+        assert_eq!(layout.column(5).unwrap().logical_type, Builtin::Bool.logical_type());
         let mut writer = values::DataChunkWriter::with_types(3, std::iter::once(Some(&setting.logical_type)));
         let output = writer.column(0).unwrap();
         for (index, value) in [text("x"), text("a longer string"), ScalarValue::NULL].into_iter().enumerate() {

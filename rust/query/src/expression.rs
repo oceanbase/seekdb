@@ -78,7 +78,6 @@ pub enum Expr {
         display_width: catalog_types::ColumnWidth,
     },
     Subquery {
-        logical_type: Option<::types::postgres::TypeRef>,
         index: usize,
         width: usize,
         return_type: Option<LogicalType>,
@@ -236,7 +235,6 @@ pub enum Expr {
     Call {
         function: crate::Function,
         operands: Box<[Expr]>,
-        result: ::types::postgres::TypeRef,
         return_type: LogicalType,
         nullable: bool,
     },
@@ -282,7 +280,7 @@ pub enum BitwiseOperator {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
-    pub logical_type: Option<::types::postgres::TypeRef>,
+    pub logical_type: Option<LogicalType>,
     pub expression: Expr,
     pub source_name: Cow<'sql, [u8]>,
     pub original_name: Option<Cow<'sql, [u8]>>,
@@ -297,7 +295,7 @@ impl TargetEntry<'_> {
     pub fn reference(&self, index: super::OutputOrdinal) -> Expr {
         Expr::OutputRef {
             index,
-            return_type: self.expression.operand_type().cloned(),
+            return_type: self.logical_type.clone().or_else(|| self.expression.operand_type().cloned()),
             nullable: self.expression.nullable(),
             display_width: self.expression.width(),
         }
@@ -375,7 +373,7 @@ pub struct CaseExpr {
 pub enum BoundParameter {
     Prepare {
         index: usize,
-        expected: Option<LogicalType>, logical_type: Option<types::postgres::TypeRef>,
+        logical_type: Option<LogicalType>,
     },
     Value {
         index: usize,
@@ -746,8 +744,8 @@ impl Expr {
         Some(match self {
             Self::Null => &NULL,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
-            Self::Parameter(BoundParameter::Prepare { .. })
-            | Self::DateUnit(_)
+            Self::Parameter(BoundParameter::Prepare { logical_type, .. }) => logical_type.as_ref()?,
+            Self::DateUnit(_)
             | Self::UserVariable(_)
             | Self::Quantified { .. }
             | Self::Row(_) => return None,
@@ -832,10 +830,7 @@ impl Expr {
     /// Build a slot only after its type is known. A prepared parameter
     /// can reserve a nullable slot before it has a concrete value.
     pub fn projection_column(&self) -> Option<::types::ColumnDesc> {
-        let declaration = match self {
-            Self::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
-            _ => self.try_return_type()?,
-        };
+        let declaration = self.try_return_type()?;
         Some(::types::ColumnDesc::new(
             declaration.clone(),
             self.nullable(),

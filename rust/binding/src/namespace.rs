@@ -258,15 +258,15 @@ pub(crate) fn bind_subquery<'sql>(
             ).into());
         }
     }
-    let projected = (width == 1).then(|| &query.projection[0].expression);
-    let return_type = projected.and_then(Expr::operand_type).cloned();
-    let display_width = projected.map_or(catalog_types::ColumnWidth::Default, Expr::width);
+    let projected = (width == 1).then(|| &query.projection[0]);
+    let return_type = projected.and_then(|column| {
+        column.logical_type.clone().or_else(|| column.expression.operand_type().cloned())
+    });
+    let display_width = projected.map_or(catalog_types::ColumnWidth::Default, |c| c.expression.width());
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
-    let logical_type = query.projection.first().filter(|_| width == 1).and_then(|c| c.logical_type);
     children.push(query);
     Ok(Some(Expr::Subquery {
-        logical_type,
         index,
         width,
         nullable: true,

@@ -76,7 +76,7 @@ pub enum AggregateExpr {
     Count(InputSlot),
     Sum {
         slot: InputSlot,
-        result_decimal_type: LogicalType,
+        result_type: LogicalType,
     },
 }
 
@@ -95,17 +95,20 @@ pub struct IndexNestedLoopJoin<T, I> {
 
 pub enum Projection {
     Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
+    /// Assemble ROW constructors from the preceding projection's field vectors.
+    AssembleRecords(Vec<LogicalType>),
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
 
 #[derive(Debug)]
 pub enum ProjectionItem {
-    Forward(InputSlot),
+    Forward { slot: InputSlot, result_type: LogicalType },
+    Collate { slot: InputSlot, result_type: LogicalType },
     Constant(ScalarValue),
     Compute {
         expr: Arc<PhysicalExpr>,
-        result_type: Option<LogicalType>,
+        result_type: LogicalType,
     },
 }
 
@@ -115,36 +118,26 @@ impl Projection {
         columns: &[ColumnDesc],
         memo_slots: usize,
     ) -> Result<Self, scalar::Error> {
-        Self::bind_with_types(
-            expressions,
-            columns.iter().map(|c| Some(c.logical_type.clone())),
-            memo_slots,
-        )
-    }
-
-    /// A missing declaration means the value supplies its own precision and scale.
-    pub fn bind_with_types(
-        expressions: Vec<Arc<PhysicalExpr>>,
-        types: impl ExactSizeIterator<Item = Option<LogicalType>>,
-        memo_slots: usize,
-    ) -> Result<Self, scalar::Error> {
-        if expressions.len() != types.len() {
+        if expressions.len() != columns.len() {
             return Err(scalar::Error::InvalidRow);
         }
         let items = expressions
             .into_iter()
-            .zip(types)
-            .map(|(expr, result_type)| {
-                if let Some(slot) = expr.input_slot() {
-                    return Ok(ProjectionItem::Forward(slot));
-                }
+            .zip(columns)
+            .map(|(expr, column)| {
+                let result_type = column.logical_type.clone();
+                result_type.physical_type().ok_or(scalar::Error::TypeMismatch)?;
                 Ok(match expr.kind() {
+                    scalar::PhysicalExprKind::Input(slot) => {
+                        ProjectionItem::Forward { slot: *slot, result_type }
+                    }
+                    scalar::PhysicalExprKind::Collate { input, target }
+                        if target == &result_type && let Some(slot) = input.input_slot() =>
+                    {
+                        ProjectionItem::Collate { slot, result_type }
+                    }
                     scalar::PhysicalExprKind::Constant(value) => {
-                        let value = match result_type {
-                            Some(declaration) => value.clone().with_type(&declaration)?,
-                            None => value.clone(),
-                        };
-                        ProjectionItem::Constant(value)
+                        ProjectionItem::Constant(value.clone().with_type(&result_type)?)
                     }
                     _ => ProjectionItem::Compute { expr, result_type },
                 })

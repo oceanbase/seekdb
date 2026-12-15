@@ -73,6 +73,21 @@ impl Field for i64 {
         Some(Self::from_le_bytes(bytes.try_into().ok()?))
     }
 }
+
+impl Field for f32 {
+    const KIND: ColumnKind = ColumnKind::Float4;
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+    fn field_bytes(&self) -> Vec<u8> {
+        self.to_le_bytes().to_vec()
+    }
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let order = f32::from_le_bytes(bytes.try_into().ok()?);
+        order.is_finite().then_some(order)
+    }
+}
+
 // Preserve the signed 64-bit row encoding used by the SQL row codec.
 impl Field for Oid {
     const KIND: ColumnKind = i64::KIND;
@@ -129,15 +144,15 @@ fn column(name: &str, kind: ColumnKind, slot: usize, logical: Option<Builtin>) -
         slot as i64 + 16,
         name.as_bytes().to_vec(),
         kind,
-        if matches!(kind, ColumnKind::Signed(_)) {
-            8
-        } else {
-            65535
+        match kind {
+            ColumnKind::Signed(_) => 8,
+            ColumnKind::Float4 => 4,
+            _ => 65535,
         },
         i64::from(slot == 0),
         false,
     );
-    c.logical_type = logical.map(Builtin::type_ref);
+    c.logical_type = logical.map(Builtin::logical_type);
     c.visible = logical.is_some();
     c
 }
@@ -163,6 +178,7 @@ macro_rules! stored {
     (Filenode) => { LocalTabletId };
     (Oid) => { Oid };
     (Regproc) => { Oid };
+    (Float4) => { f32 };
     (Name) => { String };
     (PgNodeTree) => { String };
     (Char) => { String };
@@ -182,6 +198,20 @@ trait KeyPart {
 impl KeyPart for i64 {
     fn append_key(&self, out: &mut Vec<u8>, _: bool) {
         out.extend_from_slice(&self.to_be_bytes());
+    }
+}
+
+// pg_enum uses finite sort positions, including fractions and negatives.
+// Sort by numeric order and give both zeros one key.
+pub(crate) fn enum_order_key(position: f32) -> u32 {
+    let bits = if position == 0.0 { 0 } else { position.to_bits() };
+    let sign = 1 << 31;
+    if bits & sign == 0 { bits ^ sign } else { !bits }
+}
+
+impl KeyPart for f32 {
+    fn append_key(&self, out: &mut Vec<u8>, _: bool) {
+        out.extend_from_slice(&enum_order_key(*self).to_be_bytes());
     }
 }
 
@@ -216,8 +246,8 @@ macro_rules! relations {
     $(index $id:literal $index:ident ($($part:ident),+) $unique:literal;)*
     )+) => {
         $(
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        pub(crate) struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
         impl Record for $row {
             const DEF: Definition = Definition {
                 oid:Oid($oid), name:stringify!($name), shared:$shared,
@@ -286,6 +316,12 @@ pub(crate) fn rule_key(relation: Oid, name: &str) -> Vec<u8> {
 pub(crate) fn qualified(name: &str, namespace: Oid) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(name.len() + 9);
     key_parts!(bytes, name, namespace);
+    bytes
+}
+
+pub(crate) fn collation_key(name: &str, encoding: i64, namespace: Oid) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(name.len() + 17);
+    key_parts!(bytes, name, encoding, namespace);
     bytes
 }
 
@@ -362,12 +398,26 @@ relations! {
     primary 2659 pg_attribute_relid_attnum_index (attrelid, attnum);
     index 2658 pg_attribute_relid_attnam_index (attrelid, attname) true;
 
-    table Type pg_type 1247 false {
+    table TypeDefinition pg_type 1247 false {
         oid: Oid, typname: Name, typnamespace: Oid, typtype: Char, typrelid: Oid,
         typlen: Int2, typcollation: Oid, typcategory: Char, typispreferred: Bool,
     }
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
+
+    table Collation pg_collation 3456 false {
+        oid: Oid, collname: Name, collnamespace: Oid, collprovider: Char,
+        collisdeterministic: Bool, collencoding: Int4,
+    }
+    primary 3085 pg_collation_oid_index (oid);
+    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true;
+
+    table EnumMember pg_enum 3501 false {
+        oid: Oid, enumtypid: Oid, enumsortorder: Float4, enumlabel: Name,
+    }
+    primary 3502 pg_enum_oid_index (oid);
+    index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;
+    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true;
 
     table IndexEntry pg_index 2610 false {
         indexrelid: Oid, indrelid: Oid, indisunique: Bool, indisprimary: Bool,
@@ -424,6 +474,10 @@ relations! {
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true;
 
+}
+
+impl EnumMember {
+    pub(crate) const ORDER_INDEX: Oid = Oid(3534);
 }
 
 #[test]

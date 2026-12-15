@@ -66,6 +66,59 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
+    use types::postgres::{
+        routines::{Arithmetic, Implementation},
+        Builtin,
+    };
+    let numeric = Builtin::Numeric.logical_type();
+    let number = |text: &str| {
+        ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
+    };
+    for function in [Implementation::Abs, Implementation::Negate] {
+        let expression = PhysicalExpr::try_new(PhysicalExprKind::Unary {
+            function,
+            source: Builtin::Numeric,
+            result: numeric.clone(),
+            input: PhysicalExpr::input(InputSlot(0)),
+        })
+        .unwrap();
+        assert_eq!(
+            expression.evaluate(&[number("-1.2300")]),
+            Ok(number("1.2300"))
+        );
+    }
+    let product = BinaryOp::Numeric(Arithmetic::Multiply);
+    assert_eq!(
+        product.apply(&number("0.0000000000000001"), &number("0.0000000000000001")),
+        Err(Error::Decimal(DecimalError::OutOfRange))
+    );
+}
+
+#[test]
+fn postgres_character_casts_apply_width_in_characters_and_preserve_collation() {
+    use types::postgres::{routines::Implementation, Builtin};
+    let source =
+        ScalarValue::from_bytes(&Builtin::Text.logical_type(), "海星a".as_bytes()).unwrap();
+    for (ty, width, expected) in [
+        (Builtin::Varchar, 2, "海星"),
+        (Builtin::Bpchar, 4, "海星a "),
+    ] {
+        let result = ty.declared(width).unwrap();
+        let cast = PhysicalExpr::try_new(PhysicalExprKind::Unary {
+            function: Implementation::Convert,
+            source: Builtin::Text,
+            result: result.clone(),
+            input: PhysicalExpr::input(InputSlot(0)),
+        })
+        .unwrap();
+        let value = cast.evaluate(std::slice::from_ref(&source)).unwrap();
+        assert_eq!(value.as_bytes().unwrap(), Some(expected.as_bytes()));
+        assert_eq!(value.to_logical_type(), result);
+    }
+}
+
+#[test]
 fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
     let absolute = |value, result| {
         let expr = PhysicalExpr::try_new(PhysicalExprKind::Absolute {

@@ -67,8 +67,7 @@ impl<'a> Rows<'a> {
             if let Some(expected) = self.expected {
                 if expected.len() != columns.len()
                     || expected.iter().zip(columns).any(|(old, new)| {
-                        old.logical_type != new.logical_type
-                            || old.descriptor.logical_type != new.descriptor.logical_type
+                        old.descriptor.logical_type != new.descriptor.logical_type
                     })
                 {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED, "cached statement cannot change result type").into());

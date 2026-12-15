@@ -16,6 +16,7 @@ use binding::StatementContext;
 use catalog_types::Table;
 use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
+use types::LogicalType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 
@@ -33,7 +34,7 @@ pub struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
-    parameter_types: std::collections::BTreeMap<usize, ::types::postgres::TypeRef>,
+    parameter_types: std::collections::BTreeMap<usize, LogicalType>,
 }
 
 pub fn prepare_write<T>(
@@ -85,8 +86,8 @@ pub fn prepare_write<T>(
 }
 
 impl<T> CompiledWrite<T> {
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<::types::postgres::TypeRef>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<LogicalType>> {
+        (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
 
     pub fn execute<W: StatementWriter>(

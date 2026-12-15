@@ -17,7 +17,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use executor::plan::Projection;
-use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use scalar::{BinaryOp, Error, InputSlot, LogicalType, PhysicalExpr, PhysicalExprKind};
 use values::ScalarValueView;
 use charset::TextCollation;
 
@@ -26,14 +26,12 @@ use charset::TextCollation;
 enum Key {
     Input(usize),
     Parameter(usize),
-    Null,
-    Signed(i64),
-    Unsigned(u64),
-    BinaryLiteral(Arc<[u8]>),
-    TextLiteral(Arc<[u8]>, TextCollation),
+    Null(LogicalType),
+    Signed(i64, LogicalType),
+    Unsigned(u64, LogicalType),
+    Bytes(Arc<[u8]>, LogicalType),
     Binary(BinaryOp, usize, usize),
-    AbsoluteInteger(usize, types::LogicalTypeId),
-    AbsoluteDecimal(usize, (u8, u8)),
+    Absolute(usize, LogicalType),
     ToText(usize, TextCollation),
     ConvertCharset(usize, TextCollation),
     ToBinary(usize),
@@ -48,26 +46,18 @@ impl Key {
 
         Some(match kind {
             Input(slot) => Self::Input(slot.0),
-            Parameter { slot, .. } => Self::Parameter(*slot),
+            Parameter { slot } => Self::Parameter(*slot),
             Constant(value) => match value.view() {
-                ScalarValueView::Null(_) => Self::Null,
-                ScalarValueView::Signed { value: n, .. } => Self::Signed(n),
-                ScalarValueView::Unsigned { value: n, .. } => Self::Unsigned(n),
-                ScalarValueView::Binary { bytes, .. } => Self::BinaryLiteral(bytes.into()),
-                ScalarValueView::Text {
-                    bytes,
-                    collation: text,
-                    ..
-                } => Self::TextLiteral(bytes.into(), text),
+                ScalarValueView::Null(t) => Self::Null(t.clone()),
+                ScalarValueView::Signed { value: n, .. } => Self::Signed(n, value.to_logical_type()),
+                ScalarValueView::Unsigned { value: n, .. } => Self::Unsigned(n, value.to_logical_type()),
+                ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
+                    Self::Bytes(bytes.into(), value.to_logical_type())
+                }
                 _ => return None,
             },
             Binary(op, left, right) => Self::Binary(op.clone(), identity(left), identity(right)),
-            Absolute { input, result } if let Some(integer_type) = result.integer_id() => {
-                Self::AbsoluteInteger(identity(input), integer_type)
-            }
-            Absolute { input, result } if let Some(decimal_type) = result.decimal_parts() => {
-                Self::AbsoluteDecimal(identity(input), decimal_type)
-            }
+            Absolute { input, result } => Self::Absolute(identity(input), result.clone()),
             ToText { input, target } => Self::ToText(identity(input), *target),
             // C++ shares the conversion and its warning across equal consumers of one row.
             ConvertCharset { input, target } => Self::ConvertCharset(identity(input), *target),
@@ -138,7 +128,7 @@ impl Sharing {
     }
 }
 
-pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec<Option<types::LogicalType>>) -> Result<Projection, Error> {
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec<types::ColumnDesc>) -> Result<Projection, Error> {
     if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
         return Ok(Projection::Prefix(expressions.len()));
     }
@@ -147,10 +137,47 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec
         .collect::<Result<Vec<_>, _>>()?;
     let memo_slots = sharing.slots.len();
     if memo_slots == 0 {
-        return Projection::bind_with_types(expressions, columns.into_iter(), memo_slots);
+        return Projection::bind(expressions, &columns, memo_slots);
     }
     let mut emitted = HashMap::new();
     let expressions = expressions.iter().map(|expr| sharing.materialize(expr, &mut emitted))
         .collect::<Result<_, _>>()?;
-    Projection::bind_with_types(expressions, columns.into_iter(), memo_slots)
+    Projection::bind(expressions, &columns, memo_slots)
+}
+
+#[test]
+fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
+    use executor::plan::ProjectionItem;
+    use types::{Builtin, ColumnDesc};
+    use values::{ScalarValue, Truth};
+
+    let literal = |kind: Builtin, bytes: &[u8]| {
+        let ty = kind.declared(4).unwrap();
+        PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap())
+    };
+    let comparisons = [Builtin::Bpchar, Builtin::Varchar]
+        .into_iter()
+        .map(|kind| {
+            PhysicalExpr::try_new(PhysicalExprKind::Binary(
+                BinaryOp::Compare(query::Comparison::Eq),
+                literal(Builtin::Bpchar, b"a"),
+                literal(kind, b"a "),
+            ))
+            .unwrap()
+        })
+        .collect();
+    let columns = vec![ColumnDesc::new(Builtin::Bool.logical_type(), false); 2];
+    let Projection::Expressions { items, .. } = share_projection(comparisons, columns).unwrap()
+    else {
+        panic!("expected scalar expressions")
+    };
+    let results = items
+        .iter()
+        .map(|item| match item {
+            ProjectionItem::Compute { expr, .. } => expr.evaluate(&[]).unwrap().truth().unwrap(),
+            ProjectionItem::Constant(value) => value.truth().unwrap(),
+            _ => panic!("comparison cannot reference an input slot"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, [Truth::True, Truth::False]);
 }

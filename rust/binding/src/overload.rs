@@ -21,14 +21,16 @@ use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
 use ::types::{ColumnDesc, LogicalType};
 use ::types::postgres::routines::{CallName, Coercion, Implementation, Routine};
-use ::types::postgres::{Builtin, TypeRef};
-use charset::TextCollation;
+use ::types::postgres::{Builtin, Oid};
 
-fn input(expr: &Expr) -> Option<Builtin> {
-    match expr {
-        Expr::Literal(lit) if lit.form == LiteralForm::Text => None,
-        _ => expr.logical_type()?.builtin(),
+fn input(expr: &Expr) -> error::Result<Option<Builtin>> {
+    if matches!(expr, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
+        return Ok(None);
     }
+    // Keep unknown literals distinct from registered types that lack kernels.
+    expr.logical_type()
+        .map(|ty| ty.builtin().ok_or_else(sql_error::unsupported))
+        .transpose()
 }
 
 fn allowed(
@@ -148,58 +150,63 @@ fn select(
     Err(Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into())
 }
 
-fn call(
-    function: Function,
-    operands: Vec<Expr>,
-    result: TypeRef,
-) -> error::Result<Expr> {
-    let nullable = operands
-        .iter()
-        .any(|v| v.nullable());
-    let ty = column_type(result, nullable)?;
-    Ok(Expr::Call {
+fn call(function: Function, operands: Vec<Expr>, return_type: LogicalType) -> Expr {
+    let nullable = matches!(function, Function::NullIf(_)) || operands.iter().any(Expr::nullable);
+    Expr::Call {
         function,
         operands: operands.into(),
-        result,
-        return_type: ty.logical_type,
-        nullable: ty.nullable,
-    })
+        return_type,
+        nullable,
+    }
 }
 
-fn column_type(result: TypeRef, nullable: bool) -> error::Result<ColumnDesc> {
-    let builtin = result.builtin().ok_or_else(sql_error::unsupported)?;
-    let declaration = match builtin {
-        Builtin::Numeric if result.typmod >= 4 => {
-            let size = result.typmod - 4;
-            LogicalType::decimal((size >> 16) as u8, size as u8)
-                .map_err(|_| sql_error::unsupported())?
-        }
-        Builtin::Varchar | Builtin::Bpchar if result.typmod >= 4 => {
-            let length = (result.typmod - 4) as u32;
-            if builtin == Builtin::Bpchar {
-                LogicalType::char(length, TextCollation::C)
-            } else {
-                LogicalType::varchar(length, TextCollation::C)
-            }
-        }
-        _ => builtin.value_type(),
+pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::Result<Expr> {
+    let [left, right] = values.as_mut_slice() else { return Err(sql_error::unsupported()) };
+    // NULLIF returns the left argument after operator coercion, including a
+    // varchar-to-text relabel that an index predicate can usually elide.
+    let op = bind_comparison(catalog, ::types::postgres::Comparison::Eq, left, right, false)?;
+    let result = left.logical_type().ok_or_else(sql_error::unsupported)?;
+    Ok(call(Function::NullIf(op), values, result))
+}
+
+pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> error::Result<Expr> {
+    let name = match charset::TextCollation::from_sql_name(name) {
+        Some(rule) => rule.sql_name(),
+        None => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
     };
-    Ok(ColumnDesc::new(declaration, nullable))
+    let oid = catalog.collation_oid(name)?.ok_or_else(sql_error::unsupported)?;
+    if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
+        value = coerce(catalog, value, &Builtin::Text.logical_type(), Coercion::Implicit)?;
+    }
+    let target = value.logical_type().and_then(|ty| ty.with_collation_oid(oid))
+        .ok_or_else(|| Diagnostic::error(
+            SqlState::DATATYPE_MISMATCH,
+            "collations are not supported by this type",
+        ))?;
+    Ok(Expr::Collate {
+        value: Box::new(value),
+        target: query::CollationTarget::Known(target),
+    })
 }
 
-pub(crate) fn null_if(
-    op: ::types::postgres::Comparison,
-    values: Vec<Expr>,
-) -> error::Result<Expr> {
-    let result = values[0].logical_type().unwrap_or(Builtin::Text.type_ref());
-    let ty = column_type(result, true)?;
-    Ok(Expr::Call {
-        function: Function::NullIf(op),
-        operands: values.into(),
-        result,
-        return_type: ty.logical_type,
-        nullable: ty.nullable,
-    })
+/// A collatable result inherits its inputs' collation. Explicit COLLATE wins,
+/// and a nondefault column collation takes precedence over the database default.
+fn result_collation<'a>(
+    result: LogicalType,
+    inputs: impl Iterator<Item = &'a Expr> + Clone,
+) -> error::Result<LogicalType> {
+    if result.collation_oid() == Oid::INVALID {
+        return Ok(result);
+    }
+    let collation = crate::type_rules::explicit_collation(inputs.clone())?.or_else(|| {
+        inputs.filter_map(Expr::logical_type)
+            .map(|ty| ty.collation_oid())
+            .find(|oid| !matches!(*oid, Oid::INVALID | Oid::DEFAULT_COLLATION))
+    });
+    match collation {
+        Some(oid) => result.with_collation_oid(oid).ok_or_else(sql_error::unsupported),
+        None => Ok(result),
+    }
 }
 
 /// As in select_common_type, ignore unknowns until a typed expression
@@ -224,7 +231,7 @@ pub(crate) fn common<'a>(
     };
     for expr in &values {
         nullable |= expr.nullable();
-        let Some(next) = input(expr) else { continue };
+        let Some(next) = input(expr)? else { continue };
         let Some(current) = candidate else {
             candidate = Some(next);
             continue;
@@ -245,28 +252,36 @@ pub(crate) fn common<'a>(
     }
     let target = candidate.unwrap_or(Builtin::Text);
     let first = values.first().and_then(|v| v.logical_type());
-    let preserve = values.iter().all(|v| v.logical_type() == first);
-    let result = first.filter(|_| preserve).unwrap_or(target.type_ref());
+    // Collation is selected independently. Different input collations alone
+    // do not discard a common varchar length.
+    let preserve = values.iter().all(|v| {
+        let ty = v.logical_type();
+        ty == first || first.as_ref().is_some_and(|expected| {
+            ty.and_then(|ty| ty.with_collation_oid(expected.collation_oid())).as_ref() == Some(expected)
+        })
+    });
+    let result = first.filter(|_| preserve).unwrap_or_else(|| target.logical_type());
+    let result = result_collation(result, values.iter().map(|v| &**v))?;
     for expr in &mut values {
-        if let Some(from) = input(expr) {
+        if let Some(from) = input(expr)? {
             if !allowed(catalog, from, target, Coercion::Implicit)? {
                 return Err(mismatch().into());
             }
         }
         let value = std::mem::replace(*expr, Expr::Null);
-        **expr = coerce(catalog, value, result, Coercion::Implicit)?;
-        if expr.logical_type() != Some(result) {
+        **expr = coerce(catalog, value, &result, Coercion::Implicit)?;
+        if expr.logical_type().as_ref() != Some(&result) {
             let value = std::mem::replace(*expr, Expr::Null);
-            **expr = call(Function::Cast, vec![value], result)?;
+            **expr = call(Function::Cast, vec![value], result.clone());
         }
     }
-    column_type(result, nullable)
+    Ok(ColumnDesc::new(result, nullable))
 }
 
 pub(crate) fn coerce(
     catalog: &dyn Builtins,
     mut value: Expr,
-    target: TypeRef,
+    target: &LogicalType,
     context: Coercion,
 ) -> error::Result<Expr> {
     let to = target.builtin().ok_or_else(sql_error::unsupported)?;
@@ -277,25 +292,26 @@ pub(crate) fn coerce(
                 length: 10,
                 precision: 10,
             };
-            return call(Function::Cast, vec![number], target);
+            return Ok(call(Function::Cast, vec![number], target.clone()));
         }
     }
     if let Expr::Parameter(BoundParameter::Prepare {
-        expected,
         logical_type,
         index,
     }) = &mut value
     {
         if logical_type.is_none() {
-            catalog.infer_parameter(*index, to)?;
+            // The slot has a base type. Each occurrence can still have its
+            // own cast, e.g. $1::numeric(9,2) and $1::numeric(10,3).
+            let inferred = to.logical_type();
+            catalog.infer_parameter(*index, &inferred)?;
+            *logical_type = Some(inferred);
         }
-        let actual = logical_type.get_or_insert(to.type_ref());
-        *expected = actual.builtin().map(Builtin::value_type);
     }
-    if let Some(from) = input(&value) {
+    if let Some(from) = input(&value)? {
         if from == to
-            && ((context != Coercion::Explicit && target.typmod == -1)
-                || value.logical_type() == Some(target))
+            && ((context != Coercion::Explicit && target.typmod() == -1)
+                || value.logical_type().as_ref() == Some(target))
         {
             return Ok(value);
         }
@@ -311,10 +327,10 @@ pub(crate) fn coerce(
             )
             .into());
         }
-    } else if context != Coercion::Explicit && value.logical_type() == Some(target) {
+    } else if context != Coercion::Explicit && value.logical_type().as_ref() == Some(target) {
         return Ok(value);
     }
-    call(Function::Cast, vec![value], target)
+    Ok(call(Function::Cast, vec![value], target.clone()))
 }
 
 pub(crate) fn explicit(
@@ -329,13 +345,13 @@ pub(crate) fn explicit(
         "\"char\"" => "char",
         _ => name,
     };
-    let builtin = catalog.type_oid(schema, canonical)?.and_then(Builtin::from_oid)
-        .ok_or_else(|| {
-            Diagnostic::error(
-                SqlState::UNDEFINED_OBJECT,
-                format!("type \"{name}\" does not exist"),
-            )
-        })?;
+    let oid = catalog.type_oid(schema, canonical)?.ok_or_else(|| {
+        Diagnostic::error(
+            SqlState::UNDEFINED_OBJECT,
+            format!("type \"{name}\" does not exist"),
+        )
+    })?;
+    let builtin = Builtin::from_oid(oid).ok_or_else(sql_error::unsupported)?;
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
     }
@@ -349,21 +365,21 @@ pub(crate) fn explicit(
                 .ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut target = builtin.type_ref();
-    target.typmod = match (builtin, sizes.as_slice()) {
-        (Builtin::Bpchar, []) if name == "char" => 5,
-        (_, []) => -1,
-        (Builtin::Varchar | Builtin::Bpchar, [n]) if (1..=10_485_760).contains(n) => n + 4,
-        (Builtin::Numeric, [p] | [p, _]) if (1..=65).contains(p) => {
-            let scale = sizes.get(1).copied().unwrap_or(0);
-            if scale > 30 || scale > *p {
-                return Err(invalid().into());
-            }
-            (p << 16) + scale + 4
+    let target = match (builtin, sizes.as_slice()) {
+        (Builtin::Bpchar, []) if name == "char" => builtin.declared(1),
+        (_, []) => Some(builtin.logical_type()),
+        (Builtin::Varchar | Builtin::Bpchar, [n]) => {
+            builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
         }
-        _ => return Err(invalid().into()),
-    };
-    coerce(catalog, value, target, Coercion::Explicit)
+        (Builtin::Numeric, [p] | [p, _]) => {
+            let precision = u16::try_from(*p).map_err(|_| invalid())?;
+            let scale = i16::try_from(sizes.get(1).copied().unwrap_or(0)).map_err(|_| invalid())?;
+            LogicalType::numeric(precision, scale)
+        }
+        _ => None,
+    }.ok_or_else(invalid)?;
+    let target = result_collation(target, std::iter::once(&value))?;
+    coerce(catalog, value, &target, Coercion::Explicit)
 }
 
 pub(crate) fn comparison(
@@ -372,8 +388,18 @@ pub(crate) fn comparison(
     left: &mut Expr,
     right: &mut Expr,
 ) -> error::Result<::types::postgres::Comparison> {
+    bind_comparison(catalog, op, left, right, true)
+}
+
+fn bind_comparison(
+    catalog: &dyn Builtins,
+    op: ::types::postgres::Comparison,
+    left: &mut Expr,
+    right: &mut Expr,
+    predicate: bool,
+) -> error::Result<::types::postgres::Comparison> {
     use Builtin::*;
-    let signature = [input(left), input(right)];
+    let signature = [input(left)?, input(right)?];
     let name = CallName::Operator(op.symbol());
     let proc = select(
         catalog,
@@ -384,21 +410,29 @@ pub(crate) fn comparison(
     let Implementation::Compare(operation) = proc.implementation else {
         return Err(sql_error::unsupported());
     };
-    for (value, &ty) in [left, right].into_iter().zip(proc.args) {
-        // Keep direct index operands where the physical representation is identical.
-        match (input(value), ty) {
-            (Some(Varchar), Text) | (Some(Regproc), Oid) => continue,
-            (None, Name | Char | Bpchar) if matches!(value, Expr::Literal(_)) => continue,
-            (Some(Int4 | Int8), Oid)
-                if matches!(value, Expr::SignedInteger { value, .. }
-                if u32::try_from(*value).is_ok()) =>
-            {
-                continue
+    // Native VARCHAR BINARY shares its catalog encoding with VARCHAR.
+    // Direct stored-column comparisons preserve the original bytes.
+    let stored = |value: &Expr| matches!(value,
+        Expr::Column(query::ColumnRef::Column(var)) if var.catalog_id().is_some()
+    );
+    let stored_pair = stored(left) && stored(right);
+    for ((value, source), &ty) in [left, right].into_iter().zip(signature).zip(proc.args) {
+        if predicate {
+            match (source, ty) {
+                (Some(Varchar), Bpchar) if stored_pair => continue,
+                (Some(Varchar), Text) | (Some(Regproc), Oid) => continue,
+                (None, Name | Char) if matches!(value, Expr::Literal(_)) => continue,
+                (Some(Int4 | Int8), Oid)
+                    if matches!(value, Expr::SignedInteger { value, .. }
+                    if u32::try_from(*value).is_ok()) =>
+                {
+                    continue
+                }
+                _ => {}
             }
-            _ => {}
         }
         let expr = std::mem::replace(value, Expr::Null);
-        *value = coerce(catalog, expr, ty.type_ref(), Coercion::Implicit)?;
+        *value = coerce(catalog, expr, &ty.logical_type(), Coercion::Implicit)?;
     }
     Ok(operation)
 }
@@ -445,17 +479,18 @@ fn bind(
     name: CallName<'_>,
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
-    let inputs: Vec<_> = values.iter().map(input).collect();
+    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
     let candidates = catalog.candidates(name, &inputs)?;
     // Exact pg_proc signatures precede the type-name form of a cast.
     if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
         let exact = candidates.iter().any(|p| Some(p.args[0]) == *input);
         if !exact {
             if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
+                let target = result_collation(ty.logical_type(), values.iter())?;
                 return coerce(
                     catalog,
                     values.into_iter().next().unwrap(),
-                    ty.type_ref(),
+                    &target,
                     Coercion::Explicit,
                 );
             }
@@ -467,11 +502,11 @@ fn bind(
             Some(schema) => Expr::Literal(Box::new(query::Literal {
                 bytes: schema.as_bytes().into(),
                 form: LiteralForm::Text,
-                return_type: Builtin::Text.value_type(),
+                return_type: Builtin::Text.logical_type(),
             })),
             None => Expr::Null,
         };
-        return call(Function::SessionSchema, vec![value], proc.result.type_ref());
+        return Ok(call(Function::SessionSchema, vec![value], proc.result.logical_type()));
     }
     if proc.implementation == Implementation::TypeOf {
         let source = inputs[0].unwrap_or(Builtin::Unknown);
@@ -482,16 +517,17 @@ fn bind(
             )
             .into());
         }
-        return call(
+        return Ok(call(
             Function::TypeOf(source.oid()),
             values,
-            proc.result.type_ref(),
-        );
+            proc.result.logical_type(),
+        ));
     }
+    let result = result_collation(proc.result.logical_type(), values.iter())?;
     let operands = values
         .into_iter()
         .zip(proc.args)
-        .map(|(value, target)| coerce(catalog, value, target.type_ref(), Coercion::Implicit))
+        .map(|(value, target)| coerce(catalog, value, &target.logical_type(), Coercion::Implicit))
         .collect::<error::Result<_>>()?;
-    call(Function::from(proc), operands, proc.result.type_ref())
+    Ok(call(Function::from(proc), operands, result))
 }

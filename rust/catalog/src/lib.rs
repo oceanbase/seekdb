@@ -30,6 +30,7 @@ pub use directory::{AdmissionGuard, Connection, Directory};
 mod descriptor;
 mod edit;
 mod records;
+pub use records::TypeDefinition;
 mod resolve;
 pub use resolve::{Resolver, SearchPath, ResolvedRelation};
 mod storage;
@@ -59,6 +60,10 @@ pub enum Error {
     IdExhausted,
     #[error("schema already exists")]
     SchemaExists,
+    #[error("type already exists")]
+    TypeExists,
+    #[error("invalid enum definition")]
+    InvalidEnumDefinition,
     #[error("schema does not exist")]
     SchemaNotFound,
     #[error("permission denied for schema")]

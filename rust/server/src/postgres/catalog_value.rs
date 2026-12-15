@@ -96,6 +96,7 @@ impl ToSqlText for Regtype {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         match ::types::postgres::Builtin::from_oid(Oid(self.0)) {
             Some(ty) => out.put_slice(ty.display_name().as_bytes()),
+            None if Oid(self.0) == Oid::RECORD => out.put_slice(b"record"),
             None if self.0 == 0 => out.put_slice(b"-"),
             None => out.put_slice(self.0.to_string().as_bytes()),
         }

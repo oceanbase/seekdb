@@ -15,7 +15,6 @@
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
 use query::{codec, CatalogColumnId, ProcedureRef};
-use ::types::postgres::TypeRef;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 impl codec::Catalog for Resolver<'_, '_> {
@@ -28,20 +27,14 @@ impl codec::Catalog for Resolver<'_, '_> {
         }
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
-        for a in self.reader.attributes(oid)? {
+        for a in self.reader.table_attributes(&class)? {
+            let ty = a.declaration(*self)?;
             if a.attisdropped != 0 {
                 continue;
             }
             let number = i16::try_from(a.attnum)?;
             let id = CatalogColumnId(a._id.try_into()?);
-            let ty = TypeRef {
-                oid: a.atttypid,
-                typmod: a.atttypmod.try_into()?,
-                collation: a.attcollation,
-            };
-            if number <= 0 || attributes.insert(number, (id, ty)).is_some() {
-                return Err(Error::InvalidCatalog);
-            }
+            attributes.insert(number, (id, ty));
         }
         Ok(codec::Relation {
             schema: ns.nspname.into_bytes(),

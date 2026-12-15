@@ -28,7 +28,11 @@ pub mod substring;
 pub use ddl_history::is_table_ddl_operation;
 pub use declaration::{FloatingDeclarationError, TemporalDeclaration};
 pub use expression::CollationCoercibility;
-pub use logical_type::{DecimalDeclarationError, LogicalType, LogicalTypeId};
+pub use logical_type::{
+    DecimalDeclarationError, EnumMembers, FieldError, LogicalType, LogicalTypeId, NumericSpec,
+    RecordField, TypeInfo,
+};
+pub use postgres::{Builtin, Oid};
 pub use physical_type::PhysicalType;
 pub use schema::{ColumnDesc, RowLayout};
 

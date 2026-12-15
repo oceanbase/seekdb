@@ -197,8 +197,7 @@ fn instantiate<R: StatementReader>(
             let projection = Project::new(expressions);
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
-                    // A fixed-scale vector cannot represent mixed NUMERIC scales.
-                    child(if projection.variable_scale { NonZeroUsize::MIN } else { max })?
+                    child(max)?
                         .map(|chunk| projection.apply(chunk, params, eval))
                         .transpose()
                         .map_err(R::Error::from)

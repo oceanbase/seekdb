@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
-    pub parameter_types: BTreeMap<usize, ::types::postgres::TypeRef>,
+    pub parameter_types: BTreeMap<usize, LogicalType>,
     pub output_columns: Vec<query::TargetEntry<'sql>>,
 }
 
@@ -99,21 +99,44 @@ pub(super) fn project_query<'sql, T, I>(
     let mut aggregates = Vec::new();
     let mut window = None;
     let mut group_keys = Vec::new();
+    let records = query.projection.iter().any(|item| matches!(item.expression, Expr::Row(_)));
+    if records && (query.distinct || !query.group_keys.is_empty()
+        || query.projection.iter().any(|item| matches!(item.expression, Expr::Window(_) | Expr::Aggregate(_))))
+    {
+        return Err(LoweringError::Unsupported);
+    }
+    let mut scalar_slots = Vec::new();
     for key in &query.group_keys {
-            let expression = match &key.expression {
-                Expr::OutputRef { index, .. } => &query.projection.get(index.0).ok_or(LoweringError::Unsupported)?.expression,
-                expression => expression,
-            };
-            let slot = scalar::InputSlot(slots.len());
-            group_keys.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
-            slots.push(lowering.expression(expression)?);
-            slot_expressions.push(expression);
-            columns.push(projection_type(expression)?);
+        // AggregateExpr::GroupKey forwards this value to the result. A key
+        // written as an expression needs the same declaration as an alias.
+        let target = match &key.expression {
+            Expr::OutputRef { index, .. } => {
+                Some(query.projection.get(index.0).ok_or(LoweringError::Unsupported)?)
+            }
+            expression => query.projection.iter().find(|entry| entry.expression == *expression),
+        };
+        let (expression, column) = match target {
+            Some(entry) => (&entry.expression, target_column(entry)?),
+            None => (&key.expression, output_column(&key.expression)?),
+        };
+        let slot = scalar::InputSlot(slots.len());
+        group_keys.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+        slots.push(lowering.projected_value(expression, &column.logical_type)?);
+        slot_expressions.push(expression);
+        columns.push(column);
     }
     for item in &query.projection {
-        let descriptor = output_column(&item.expression)?;
+        let descriptor = target_column(item)?;
         output.push(descriptor.clone());
-        let expression = match &item.expression {
+        if records {
+            if matches!(item.expression, Expr::Row(_)) {
+                scalar_slots.push(None);
+                lowering.project_fields(&item.expression, &descriptor.logical_type, &mut slots, &mut columns)?;
+                continue;
+            }
+            scalar_slots.push(Some(slots.len()));
+        }
+        let (expression, column) = match &item.expression {
             Expr::Window(expression) => {
                 if window.is_some() || expression.function != WindowFunction::RowNumber
                     || !expression.arguments.is_empty() || expression.frame_written
@@ -123,7 +146,7 @@ pub(super) fn project_query<'sql, T, I>(
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
-                columns.push(Some(LogicalType::NULL));
+                columns.push(descriptor);
                 slots.push(scalar::PhysicalExpr::constant(values::ScalarValue::NULL));
                 slot_expressions.push(&item.expression);
                 continue;
@@ -133,47 +156,48 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                match (
-                    aggregate.function,
-                    aggregate.arguments.as_slice(),
-                    descriptor.logical_type.decimal_parts(),
-                ) {
-                    (AggregateFunction::Count, [], _) => {
+                let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
+                    (AggregateFunction::Count, []) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
                     }
-                    (AggregateFunction::Count, [argument], _) => {
+                    (AggregateFunction::Count, [argument]) => {
                         aggregates.push(AggregateExpr::Count(slot));
                         argument
                     }
-                    (AggregateFunction::Sum, [argument], Some(_))
-                        if output_column(argument)?.logical_type.is_integer() =>
+                    (AggregateFunction::Sum, [argument])
+                        if output_column(argument)?.logical_type.is_integer()
+                            && (descriptor.logical_type == LogicalType::I64
+                                || descriptor.logical_type.id() == types::LogicalTypeId::Decimal) =>
                     {
                         aggregates.push(AggregateExpr::Sum {
                             slot,
-                            result_decimal_type: descriptor.logical_type.clone(),
+                            result_type: descriptor.logical_type,
                         });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported),
-                }
+                };
+                (argument, output_column(argument)?)
             }
             expression if !group_keys.is_empty() => {
-                let slot = slot_expressions[..group_keys.len()].iter().position(|key| *key == expression)
+                let slot = slot_expressions[..group_keys.len()].iter().zip(&columns)
+                    .position(|(key, column)| *key == expression && column.logical_type == descriptor.logical_type)
                     .ok_or(LoweringError::Unsupported)?;
                 aggregates.push(AggregateExpr::GroupKey(scalar::InputSlot(slot)));
                 continue;
             }
-            expression => expression,
+            expression => (expression, descriptor),
         };
-        columns.push(projection_type(expression)?);
-        slots.push(lowering.expression(expression)?);
+        slots.push(lowering.projected_value(expression, &column.logical_type)?);
+        columns.push(column);
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
         return Err(LoweringError::Unsupported);
     }
     let mut has_hidden_columns = false;
+    let visible_width = if records { slots.len() } else { output.len() };
     if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
@@ -182,7 +206,7 @@ pub(super) fn project_query<'sql, T, I>(
                 expression => query.projection.iter().position(|item| item.expression == *expression),
             };
             let slot = if let Some(slot) = projected {
-                slot
+                if records { scalar_slots[slot].ok_or(LoweringError::Unsupported)? } else { slot }
             } else {
                 if query.distinct || !aggregates.is_empty() {
                     return Err(LoweringError::Unsupported);
@@ -192,7 +216,7 @@ pub(super) fn project_query<'sql, T, I>(
                 let program = lowering.expression(expression)?;
                 slots.push(program);
                 slot_expressions.push(expression);
-                columns.push(projection_type(&order.expression)?);
+                columns.push(output_column(&order.expression)?);
                 has_hidden_columns = true;
                 slot
             };
@@ -218,7 +242,7 @@ pub(super) fn project_query<'sql, T, I>(
             } else {
                 let slot = slots.len();
                 slots.push(lowering.expression(expression)?);
-                columns.push(projection_type(expression)?);
+                columns.push(output_column(expression)?);
                 slot
             };
             Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
@@ -269,7 +293,15 @@ pub(super) fn project_query<'sql, T, I>(
     if has_hidden_columns {
         root = PhysicalNode::Projection {
             input: Box::new(root),
-            expressions: Projection::Prefix(output.len()),
+            expressions: Projection::Prefix(visible_width),
+        };
+    }
+    if records {
+        root = PhysicalNode::Projection {
+            input: Box::new(root),
+            expressions: Projection::AssembleRecords(
+                output.columns().iter().map(|column| column.logical_type.clone()).collect(),
+            ),
         };
     }
     Ok(LoweredQuery {
@@ -279,16 +311,33 @@ pub(super) fn project_query<'sql, T, I>(
     })
 }
 
-// A PostgreSQL NUMERIC without a typmod can have a different scale on
-// every row. Its evaluator limits are not a fixed Arrow decimal declaration.
-fn projection_type(expression: &Expr) -> Result<Option<LogicalType>, LoweringError> {
-    let declaration = output_column(expression)?.logical_type;
-    if declaration.decimal_parts().is_some()
-        && expression.logical_type() == Some(types::postgres::Builtin::Numeric.type_ref())
-    {
-        return Ok(None);
+// Rewrites can change the expression tree. The bound target still defines
+// its output, including a typed NULL or a result with no rows.
+fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
+    check_projection(&item.expression)?;
+    if let Some(declaration) = &item.logical_type {
+        if matches!(item.expression, Expr::Row(_)) {
+            if declaration.physical_type() != Some(types::PhysicalType::Struct) {
+                return Err(LoweringError::Unsupported);
+            }
+            return Ok(ColumnDesc::new(declaration.clone(), false));
+        }
+        check_declaration(declaration)?;
+        return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
-    Ok(Some(declaration))
+    item.expression.projection_column().ok_or(LoweringError::Unsupported)
+}
+
+// A catalog declaration can be valid before its scalar kernel is installed.
+// Reject it when constructing an executable plan, even for LIMIT 0.
+fn check_declaration(declaration: &LogicalType) -> Result<(), LoweringError> {
+    if declaration.physical_type().is_none()
+        || declaration.id() == types::LogicalTypeId::Record
+        || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
+    {
+        return Err(LoweringError::Unsupported);
+    }
+    Ok(())
 }
 
 // Hex literals are supported as binary operands, but not as standalone result columns.
@@ -320,18 +369,220 @@ mod tests {
     use charset::TextCollation;
 
     #[test]
+    fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
+        use query::{BoundParameter, Function};
+        use types::{Builtin, LogicalType};
+        use values::decimal::{Decimal, DecimalError};
+
+        let parameter = Builtin::Numeric.logical_type();
+        let cast = |return_type| Expr::Call {
+            function: Function::Cast,
+            operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
+                index: 0,
+                logical_type: Some(parameter.clone()),
+            })]),
+            return_type,
+            nullable: true,
+        };
+        let mut compiler = Lowering::new(&[]);
+        let source = ScalarValue::decimal(Decimal::from_sql_text(b"1.235").unwrap()).unwrap();
+        for (scale, expected) in [(2, "1.24"), (3, "1.235")] {
+            let target = LogicalType::numeric(9, scale).unwrap();
+            let expr = compiler.expression(&cast(target.clone())).unwrap();
+            let eval = |value| expr.evaluate_without_row(&[value], Default::default());
+            let result = eval(source.clone()).unwrap();
+            assert_eq!(result.to_logical_type(), target);
+            assert_eq!(
+                result.as_decimal().unwrap().unwrap().to_sql_text(),
+                expected
+            );
+            assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::null(target)));
+            let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
+            assert_eq!(
+                eval(ScalarValue::decimal(overflow).unwrap()),
+                Err(scalar::Error::Decimal(DecimalError::OutOfRange))
+            );
+        }
+        assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
+    }
+
+    fn target(expression: Expr, ty: types::LogicalType) -> query::TargetEntry<'static> {
+        query::TargetEntry {
+            logical_type: Some(ty),
+            expression,
+            source_name: Default::default(),
+            original_name: None,
+            display_name: Default::default(),
+            from_star: false,
+            explicit_alias: false,
+            parameter_template: None,
+        }
+    }
+
+    #[test]
+    fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
+        use super::{project_query, ProjectionSpec};
+        use executor::plan::PhysicalNode;
+        use types::{Builtin, LogicalType};
+
+        let targets = [
+            Builtin::Bool.logical_type(),
+            Builtin::Oid.logical_type(),
+            Builtin::Varchar.declared(20).unwrap(),
+            LogicalType::numeric(9, 2).unwrap(),
+            Builtin::Numeric.logical_type(),
+        ];
+        let projection = targets
+            .iter()
+            .map(|ty| target(Expr::Null, ty.clone()))
+            .collect();
+        let spec = ProjectionSpec {
+            projection,
+            ..Default::default()
+        };
+        let lowered =
+            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, 0).unwrap();
+        for (index, expected) in targets.iter().enumerate() {
+            let column = lowered.plan.output.column(index).unwrap();
+            assert_eq!(&column.logical_type, expected);
+            assert!(column.nullable);
+        }
+    }
+
+    #[test]
+    fn grouped_literals_use_the_bound_result_type() {
+        use super::{project_query, ProjectionSpec};
+        use executor::plan::{PhysicalNode, Projection, ProjectionItem};
+        use types::Builtin;
+
+        let number = Expr::UnsignedInteger {
+            value: u64::MAX,
+            length: 20,
+            precision: 20,
+        };
+        let spec = ProjectionSpec {
+            projection: vec![target(number.clone(), Builtin::Numeric.logical_type())],
+            group_keys: vec![query::SortKey {
+                expression: number,
+                descending: false,
+                nulls_first: false,
+            }],
+            ..Default::default()
+        };
+        let plan =
+            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
+                .unwrap()
+                .plan;
+        let PhysicalNode::Aggregate { input, .. } = plan.root else {
+            panic!()
+        };
+        let PhysicalNode::Sort { input, .. } = *input else {
+            panic!()
+        };
+        let PhysicalNode::Projection {
+            expressions: Projection::Expressions { items, .. },
+            ..
+        } = *input
+        else {
+            panic!()
+        };
+        let [ProjectionItem::Compute { expr, result_type }] = items.as_slice() else {
+            panic!()
+        };
+        let result = expr.evaluate_without_row(&[], Default::default()).unwrap();
+        assert_eq!(result_type, &plan.output.column(0).unwrap().logical_type);
+        assert_eq!(result.to_logical_type(), Builtin::Numeric.logical_type());
+        assert_eq!(
+            result.as_decimal().unwrap().unwrap().to_sql_text(),
+            u64::MAX.to_string()
+        );
+    }
+
+    #[test]
+    fn row_constructors_preserve_field_declarations_and_reject_untyped_layouts() {
+        use super::{project_query, ProjectionSpec};
+        use executor::plan::{PhysicalNode, Projection, ProjectionItem};
+        use types::{Builtin, LogicalType};
+
+        let fields = vec![Expr::Row(vec![Expr::Null]), Expr::Row(vec![]), Expr::Null];
+        let amount = LogicalType::numeric(9, 2).unwrap();
+        let unknown = Builtin::Unknown.logical_type();
+        let row = LogicalType::row([
+            LogicalType::row([amount.clone()]),
+            LogicalType::row([]),
+            unknown.clone(),
+        ]);
+        let prepare = |ty| {
+            let spec = ProjectionSpec {
+                projection: vec![target(Expr::Row(fields.clone()), ty)],
+                ..Default::default()
+            };
+            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
+        };
+        assert!(prepare(LogicalType::row([])).is_err());
+        assert!(prepare(LogicalType::I64).is_err());
+        let plan = prepare(row.clone()).unwrap().plan;
+        let column = plan.output.column(0).unwrap();
+        assert_eq!(column.logical_type, row);
+        assert!(!column.nullable);
+        let PhysicalNode::Projection {
+            input,
+            expressions: Projection::AssembleRecords(types),
+        } = plan.root
+        else {
+            panic!()
+        };
+        assert_eq!(types, [row]);
+        let PhysicalNode::Projection {
+            expressions: Projection::Expressions { items, .. },
+            ..
+        } = *input
+        else {
+            panic!()
+        };
+        let [ProjectionItem::Constant(first), ProjectionItem::Constant(second)] = items.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(first, &ScalarValue::null(amount));
+        assert_eq!(second, &ScalarValue::null(unknown));
+    }
+
+    #[test]
+    fn unsupported_declarations_are_rejected_before_execution() {
+        use query::BoundParameter;
+        use types::{LogicalType, Oid};
+
+        for ty in [
+            LogicalType::numeric(300, 2).unwrap(),
+            LogicalType::numeric(9, -1).unwrap(),
+            LogicalType::numeric(3, 5).unwrap(),
+            LogicalType::opaque(Oid(13071), 13, Oid::INVALID).unwrap(),
+            LogicalType::row([LogicalType::I64]),
+        ] {
+            let param = Expr::Parameter(BoundParameter::Prepare {
+                index: 0,
+                logical_type: Some(ty),
+            });
+            assert!(matches!(
+                Lowering::new(&[]).expression(&param),
+                Err(super::LoweringError::Unsupported)
+            ));
+        }
+    }
+
+    #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
         let rule = TextCollation::C;
         let text = |id| {
             Expr::Column(ColumnRef::Column(Var {
-                logical_type: ::types::postgres::Builtin::Varchar.declared(20),
                 relation: RelationIndex(0),
                 identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(
                     id,
                 )),
                 generated: false,
                 column_type: types::ColumnDesc::new(
-                    types::LogicalType::varchar(20, rule),
+                    ::types::postgres::Builtin::Varchar.declared(20).unwrap(),
                     true,
                 ),
                 width: catalog_types::ColumnWidth::Default,

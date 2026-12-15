@@ -26,18 +26,27 @@ fn declarations_are_compact_and_thread_safe() {
     assert_eq!(size_of::<LogicalTypeId>(), 1);
     assert_eq!(size_of::<PhysicalType>(), 1);
     #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<LogicalType>() <= 24);
+    assert!(size_of::<LogicalType>() <= 16);
 }
 
 #[test]
 fn payload_width_excludes_null_bits_and_logical_parameters() {
-    assert_eq!(LogicalType::NULL.physical_type(), PhysicalType::Null);
-    assert_eq!(LogicalType::DATE.physical_type().fixed_width(), Some(4));
-    assert_eq!(LogicalType::YEAR.physical_type().fixed_width(), Some(2));
-    assert_eq!(LogicalType::I64.physical_type().fixed_width(), Some(8));
+    assert_eq!(LogicalType::NULL.physical_type(), Some(PhysicalType::Null));
+    assert_eq!(
+        LogicalType::DATE.physical_type().unwrap().fixed_width(),
+        Some(4)
+    );
+    assert_eq!(
+        LogicalType::YEAR.physical_type().unwrap().fixed_width(),
+        Some(2)
+    );
+    assert_eq!(
+        LogicalType::I64.physical_type().unwrap().fixed_width(),
+        Some(8)
+    );
     for text in [LogicalType::char(10, TEXT), LogicalType::varchar(10, TEXT)] {
-        assert_eq!(text.physical_type(), PhysicalType::Bytes);
-        assert_eq!(text.physical_type().fixed_width(), None);
+        assert_eq!(text.physical_type(), Some(PhysicalType::Bytes));
+        assert_eq!(text.physical_type().unwrap().fixed_width(), None);
     }
 }
 
@@ -52,7 +61,7 @@ fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
         for precision in range {
             for scale in [0, precision.min(30)] {
                 let decimal = LogicalType::decimal(precision, scale).unwrap();
-                assert_eq!(decimal.physical_type(), physical);
+                assert_eq!(decimal.physical_type(), Some(physical));
                 assert_eq!(physical.fixed_width(), Some(bytes));
             }
         }
@@ -83,13 +92,13 @@ fn integer_identity_is_independent_of_execution_width() {
             let logical = LogicalType::integer(integer_type).unwrap();
             assert_eq!(logical.id(), id);
             assert_eq!(logical.integer_id(), Some(integer_type));
-            assert_eq!(logical.physical_type(), layout);
+            assert_eq!(logical.physical_type(), Some(layout));
         }
     }
     let width = LogicalType::declare_bit(64).unwrap().bit_width().unwrap();
     let bit = LogicalType::bit(width).unwrap();
     assert_eq!(bit.id(), Id::Bit);
-    assert_eq!(bit.physical_type(), PhysicalType::U64);
+    assert_eq!(bit.physical_type(), Some(PhysicalType::U64));
     assert_eq!(bit.bit_width(), Some(width));
     assert!(!bit.is_integer());
 }
@@ -141,7 +150,7 @@ fn precision_scale_and_sign_survive_round_trips() {
             assert_eq!(fixed.floating_fixed_digits(), Some(8));
             for t in [computed, fixed] {
                 assert_eq!(t.id(), id);
-                assert_eq!(t.physical_type(), physical);
+                assert_eq!(t.physical_type(), Some(physical));
                 assert_eq!(t.floating_scale(), Some(2));
             }
         }
@@ -190,7 +199,7 @@ fn precision_scale_and_sign_survive_round_trips() {
             logical_type.fractional_seconds_precision(),
             (!matches!(id, Id::Date | Id::Year)).then_some(6)
         );
-        assert_eq!(logical_type.physical_type(), layout);
+        assert_eq!(logical_type.physical_type(), Some(layout));
     }
 }
 
@@ -221,7 +230,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
         assert!(LogicalType::text(blob, TEXT).is_none());
     }
     for logical_type in [LogicalType::JSON, LogicalType::GEOMETRY] {
-        assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
+        assert_eq!(logical_type.physical_type(), Some(PhysicalType::Bytes));
         assert!(logical_type.text_collation().is_none());
         assert!(!logical_type.is_binary_string());
     }
@@ -247,7 +256,7 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
                 Id::Set => PhysicalType::U64,
                 _ => unreachable!(),
             };
-            assert_eq!(retained.physical_type(), layout);
+            assert_eq!(retained.physical_type(), Some(layout));
         })
         .join()
         .unwrap();
@@ -417,7 +426,7 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
     for (declaration, id, physical) in declarations() {
         assert_eq!(declaration.id(), id);
         assert_eq!(id.physical_type(), (id != Id::Decimal).then_some(physical));
-        assert_eq!(declaration.physical_type(), physical);
+        assert_eq!(declaration.physical_type(), Some(physical));
         assert_eq!(by_declaration.get(&declaration), Some(&id));
         assert_eq!(declaration.text_collation(), id.is_text().then_some(TEXT));
         assert_eq!(declaration.labels().is_some(), id.is_enum_or_set());
@@ -476,5 +485,178 @@ fn invalid_declarations_preserve_diagnostic_priority() {
     }
     for build in [LogicalType::enumeration, LogicalType::set] {
         assert!(build(vec![Arc::from(&b"ok"[..]), Arc::from(&b"\xff"[..])], TEXT).is_none());
+    }
+}
+
+#[test]
+fn builtin_identity_does_not_depend_on_the_execution_carrier() {
+    for &builtin in Builtin::ALL {
+        let declaration = builtin.logical_type();
+        assert_eq!(declaration.builtin(), Some(builtin));
+        assert!(declaration.type_info().is_none());
+        assert_eq!(
+            LogicalType::from_catalog(
+                declaration.oid(),
+                declaration.typmod(),
+                declaration.collation_oid()
+            ),
+            Some(declaration)
+        );
+    }
+    let oid = Builtin::Oid.logical_type();
+    let regtype = Builtin::Regtype.logical_type();
+    assert_ne!(oid, regtype);
+    assert_eq!(oid.physical_type(), regtype.physical_type());
+    assert_eq!(LogicalType::I64.oid(), Oid(20));
+    assert_ne!(Builtin::Bool.logical_type(), LogicalType::I8);
+    assert!(LogicalType::from_catalog(Oid::INVALID, -1, Oid::INVALID).is_none());
+    assert!(LogicalType::from_catalog(Oid(23), 4, Oid::INVALID).is_none());
+    assert!(LogicalType::from_catalog(Oid(23), -1, Oid(100)).is_none());
+}
+
+#[test]
+fn numeric_modifiers_are_lossless_across_the_catalog_domain() {
+    for precision in 1..=1000 {
+        for scale in -1000..=1000 {
+            let spec = NumericSpec { precision, scale };
+            assert_eq!(NumericSpec::from_typmod(spec.typmod().unwrap()), Some(spec));
+        }
+    }
+    for invalid in [
+        -2,
+        0,
+        3,
+        4,
+        65540 + 1001,
+        65540 + 2048,
+        (1001 << 16) + 4,
+        i32::MAX,
+    ] {
+        assert!(LogicalType::from_catalog(Oid(1700), invalid, Oid::INVALID).is_none());
+    }
+    let dynamic = Builtin::Numeric.logical_type();
+    assert!(dynamic.is_dynamic_numeric());
+    assert_eq!(dynamic.physical_type(), Some(PhysicalType::Bytes));
+    let fixed = LogicalType::numeric(9, 2).unwrap();
+    assert_eq!(fixed.typmod(), 589830);
+    assert_eq!(fixed, LogicalType::decimal(9, 2).unwrap());
+    assert_eq!(fixed.without_typmod(), dynamic);
+    for (precision, scale, width) in [
+        (1, -1000, PhysicalType::I32),
+        (3, 5, PhysicalType::I32),
+        (76, 0, PhysicalType::I256),
+        (77, 0, PhysicalType::Bytes),
+    ] {
+        let declaration = LogicalType::numeric(precision, scale).unwrap();
+        assert_eq!(declaration.scale(), scale);
+        assert_eq!(declaration.physical_type(), Some(width));
+        assert!(!declaration.is_dynamic_numeric());
+        assert!(declaration.decimal_parts().is_none());
+    }
+}
+
+#[test]
+fn varchar_collation_is_local_to_each_use() {
+    let label = Builtin::Varchar.declared(20).unwrap();
+    assert_eq!(
+        (label.oid(), label.typmod(), label.collation_oid()),
+        (Oid(1043), 24, Oid(100))
+    );
+    let collated = label.with_collation_oid(Oid(950)).unwrap();
+    assert_eq!(collated, LogicalType::varchar(20, TEXT));
+    assert_ne!(label, collated);
+    assert_eq!(collated.without_typmod().collation_oid(), Oid(950));
+    assert_eq!(
+        label
+            .with_collation_oid(Oid::INVALID)
+            .unwrap()
+            .collation_oid(),
+        Oid::INVALID
+    );
+    assert!(label.with_collation_oid(Oid(999)).is_none());
+    assert!(LogicalType::I32.with_collation_oid(Oid(950)).is_none());
+    for width in [0, 10_485_761, u32::MAX] {
+        assert!(Builtin::Varchar.declared(width).is_none());
+    }
+}
+
+#[test]
+fn named_enums_distinguish_type_member_and_order() {
+    let state = |oid| {
+        LogicalType::named_enum(
+            oid,
+            [
+                (Oid(13072), "queued".into()),
+                (Oid(13075), "running".into()),
+                (Oid(13074), "done".into()),
+            ],
+        )
+        .unwrap()
+    };
+    let first = state(Oid(13070));
+    assert_ne!(first, state(Oid(14000)));
+    assert_eq!(first.physical_type(), Some(PhysicalType::U32));
+    let second = first.clone();
+    let members = first.enum_members().unwrap();
+    assert!(std::ptr::eq(members, second.enum_members().unwrap()));
+    let running = members.oid("running").unwrap();
+    let done = members.oid("done").unwrap();
+    assert!(running > done);
+    assert_eq!(members.rank(running), Some(1));
+    assert_eq!(members.rank(done), Some(2));
+    assert_eq!(members.label(done), Some("done"));
+    assert_eq!(members.label(Oid(13070)), None);
+    assert_eq!(members.oid("unknown"), None);
+    for (member, label) in [(1, "b"), (2, "a"), (0, "x"), (2, "a\0b")] {
+        assert!(LogicalType::named_enum(
+            Oid(13070),
+            [(Oid(1), "a".into()), (Oid(member), label.into())]
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn anonymous_records_require_shape_even_when_oids_are_equal() {
+    assert!(LogicalType::from_catalog(Oid::RECORD, -1, Oid::INVALID).is_none());
+    let first = LogicalType::row([LogicalType::row([LogicalType::I32])]);
+    let other = LogicalType::row([LogicalType::row([LogicalType::DATE])]);
+    assert_ne!(first, other);
+    assert_eq!(first.oid(), other.oid());
+    assert_eq!(first.physical_type(), Some(PhysicalType::Struct));
+    assert_eq!(
+        first.bind_field("f1").unwrap().1.bind_field("f1"),
+        Ok((0, &LogicalType::I32))
+    );
+    assert_eq!(first.bind_field("no"), Err(FieldError::Missing));
+    assert_eq!(LogicalType::row([]).fields(), Some([].as_slice()));
+    let duplicate = LogicalType::record([
+        RecordField::new("x", LogicalType::I32),
+        RecordField::new("x", LogicalType::I64),
+    ]);
+    assert_eq!(duplicate.bind_field("x"), Err(FieldError::Ambiguous));
+    let opaque = LogicalType::opaque(Oid(40000), 12345, Oid(123)).unwrap();
+    assert_eq!(
+        (opaque.oid(), opaque.typmod(), opaque.collation_oid()),
+        (Oid(40000), 12345, Oid(123))
+    );
+    assert_eq!(opaque.physical_type(), None);
+    assert_eq!(LogicalType::row([opaque]).physical_type(), None);
+    for oid in [Oid::RECORD, Oid::INVALID, Oid(20)] {
+        assert!(LogicalType::opaque(oid, -1, Oid::INVALID).is_none());
+        assert!(LogicalType::named_enum(oid, []).is_none());
+    }
+}
+
+#[test]
+fn a_catalog_collation_does_not_erase_native_length_limits() {
+    for tier in [Id::TinyText, Id::Text, Id::MediumText, Id::LongText] {
+        let native = LogicalType::text(tier, TEXT).unwrap();
+        let declared = native.with_collation_oid(Oid::DEFAULT_COLLATION).unwrap();
+        assert_eq!(declared.id(), tier);
+        assert_eq!(declared.builtin(), Some(Builtin::Text));
+        assert_eq!(declared.max_bytes(), native.max_bytes());
+        assert_eq!(declared.collation_oid(), Oid(100));
+        assert_eq!(declared.with_collation_oid(Oid::C_COLLATION), Some(native));
     }
 }

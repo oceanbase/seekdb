@@ -84,9 +84,9 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
         }
         Expr::Call {
             function: Function::Cast,
-            result,
+            return_type,
             ..
-        } => result.builtin().map_or("?column?", |ty| ty.name()),
+        } => return_type.builtin().map_or("?column?", |ty| ty.name()),
         Expr::Call {
             function: Function::NullIf(_),
             ..
@@ -96,6 +96,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             function: Function::TypeOf(_),
             ..
         } => "pg_typeof",
+        Expr::Row(_) => "row",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
         Expr::Aggregate(agg) => match agg.function {

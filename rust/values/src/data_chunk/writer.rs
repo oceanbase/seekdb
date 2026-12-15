@@ -15,12 +15,10 @@
 use super::{DataChunk, Vector};
 use crate::{Error, ScalarValue, ScalarValueView};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
-use arrow_array::types::{
-    Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, DecimalType,
-};
+use arrow_array::types::{Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, DecimalType};
 use arrow_array::{
     ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, PrimitiveArray, UInt16Array,
-    UInt64Array,
+    UInt32Array, UInt64Array,
 };
 use arrow_buffer::{i256, BooleanBufferBuilder, NullBuffer};
 use std::sync::Arc;
@@ -77,19 +75,77 @@ pub struct VectorWriter {
 enum ColumnBuffer {
     Nulls(usize),
     Single(ScalarValue),
+    Record(Box<RecordWriter>),
     Bytes(Box<BinaryBuilder>),
     I32(Vec<i32>, Validity),
     I64(Vec<i64>, Validity),
     I128(Vec<i128>, Validity),
     I256(Vec<i256>, Validity),
     U16(Vec<u16>, Validity),
+    U32(Vec<u32>, Validity),
     U64(Vec<u64>, Validity),
     F32(Vec<f32>, Validity),
     F64(Vec<f64>, Validity),
 }
 
+/// Child writers share a row count, including the zero-field case. Parent
+/// validity is independent of whether all children happen to be NULL.
+struct RecordWriter {
+    fields: DataChunkWriter,
+    validity: Validity,
+    rows: usize,
+}
+
+impl RecordWriter {
+    fn new(
+        declaration: &LogicalType,
+        row_count: usize,
+        nulls: usize,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        let types = declaration.fields().ok_or(Error::TypeMismatch)?;
+        let mut fields = DataChunkWriter::with_types(
+            row_count,
+            types.iter().map(|field| Some(&field.logical_type)),
+        );
+        for i in 0..types.len() {
+            fields.column(i)?.values = ColumnBuffer::Nulls(nulls);
+        }
+        Ok(Self {
+            fields,
+            validity: Validity::with_nulls(nulls, capacity),
+            rows: nulls,
+        })
+    }
+
+    fn append(&mut self, value: ScalarValueView<'_>) -> Result<(), Error> {
+        for i in 0..self.fields.column_count() {
+            let out = self.fields.column(i)?;
+            if value.is_null() {
+                out.set_null(self.rows)?;
+            } else {
+                out.set_view(self.rows, value.field(i)?)?;
+            }
+        }
+        // Only seal rows completely written by every child.
+        self.validity.append(self.rows, !value.is_null());
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn finish(self, declaration: &LogicalType) -> Result<Vector, Error> {
+        let fields = self.fields.finish_rows(self.rows)?;
+        Vector::record(declaration, fields, self.validity.build())
+    }
+}
+
 impl ColumnBuffer {
-    fn start(physical: PhysicalType, nulls: usize, capacity: usize) -> Result<Self, Error> {
+    fn start(
+        declaration: &LogicalType,
+        row_count: usize,
+        nulls: usize,
+        capacity: usize,
+    ) -> Result<Self, Error> {
         macro_rules! allocate {
             ($width:ident) => {{
                 let mut data = Vec::with_capacity(capacity);
@@ -97,25 +153,51 @@ impl ColumnBuffer {
                 Self::$width(data, Validity::with_nulls(nulls, capacity))
             }};
         }
-        Ok(match physical {
-            PhysicalType::Null => return Err(Error::TypeMismatch),
-            PhysicalType::Bytes => {
-                let mut data = BinaryBuilder::with_capacity(capacity, 0);
-                data.append_nulls(nulls);
-                Self::Bytes(Box::new(data))
-            }
-            PhysicalType::I32 => allocate!(I32),
-            PhysicalType::I64 => allocate!(I64),
-            PhysicalType::I128 => allocate!(I128),
-            PhysicalType::I256 => allocate!(I256),
-            PhysicalType::U16 => allocate!(U16),
-            PhysicalType::U64 => allocate!(U64),
-            PhysicalType::F32 => allocate!(F32),
-            PhysicalType::F64 => allocate!(F64),
-        })
+        Ok(
+            match declaration.physical_type().ok_or(Error::TypeMismatch)? {
+                PhysicalType::Null => return Err(Error::TypeMismatch),
+                PhysicalType::Struct => Self::Record(Box::new(RecordWriter::new(
+                    declaration,
+                    row_count,
+                    nulls,
+                    capacity,
+                )?)),
+                PhysicalType::Bytes => {
+                    let mut data = BinaryBuilder::with_capacity(capacity, 0);
+                    data.append_nulls(nulls);
+                    Self::Bytes(Box::new(data))
+                }
+                PhysicalType::I32 => allocate!(I32),
+                PhysicalType::I64 => allocate!(I64),
+                PhysicalType::I128 => allocate!(I128),
+                PhysicalType::I256 => allocate!(I256),
+                PhysicalType::U16 => allocate!(U16),
+                PhysicalType::U32 => allocate!(U32),
+                PhysicalType::U64 => allocate!(U64),
+                PhysicalType::F32 => allocate!(F32),
+                PhysicalType::F64 => allocate!(F64),
+            },
+        )
     }
 
     fn append(
+        &mut self,
+        row_count: usize,
+        declaration: &LogicalType,
+        value: ScalarValueView<'_>,
+    ) -> Result<(), Error> {
+        if let Self::Nulls(nulls) = self {
+            let capacity = row_count.min(64).max(*nulls + 1);
+            let mut data = Self::start(declaration, row_count, *nulls, capacity)?;
+            data.append_value(declaration, value)?;
+            *self = data;
+            Ok(())
+        } else {
+            self.append_value(declaration, value)
+        }
+    }
+
+    fn append_value(
         &mut self,
         declaration: &LogicalType,
         value: ScalarValueView<'_>,
@@ -196,6 +278,15 @@ impl ColumnBuffer {
                     _ => return Err(Error::TypeMismatch),
                 }
             ),
+            Self::U32(data, mask) => push!(
+                data,
+                mask,
+                match value {
+                    View::NamedEnum { member, .. } => member.0,
+                    View::Null(_) => 0,
+                    _ => return Err(Error::TypeMismatch),
+                }
+            ),
             Self::U64(data, mask) => push!(
                 data,
                 mask,
@@ -225,8 +316,16 @@ impl ColumnBuffer {
                     _ => return Err(Error::TypeMismatch),
                 }
             ),
+            Self::Record(record) => record.append(value)?,
             Self::Bytes(data) => match value {
                 View::Null(_) => data.append_null(),
+                View::Decimal { value, .. } if declaration.is_dynamic_numeric() => {
+                    let bytes = value.encode_dynamic().ok_or(Error::TypeMismatch)?;
+                    if bytes.len() > i32::MAX as usize - data.values_slice().len() {
+                        return Err(Error::TypeMismatch);
+                    }
+                    data.append_value(bytes);
+                }
                 View::Binary { bytes, .. }
                 | View::Text { bytes, .. }
                 | View::Json(bytes)
@@ -384,11 +483,13 @@ impl VectorWriter {
         match &self.values {
             ColumnBuffer::Nulls(n) => *n,
             ColumnBuffer::Bytes(data) => data.len(),
+            ColumnBuffer::Record(record) => record.rows,
             ColumnBuffer::I32(data, _) => data.len(),
             ColumnBuffer::I64(data, _) => data.len(),
             ColumnBuffer::I128(data, _) => data.len(),
             ColumnBuffer::I256(data, _) => data.len(),
             ColumnBuffer::U16(data, _) => data.len(),
+            ColumnBuffer::U32(data, _) => data.len(),
             ColumnBuffer::U64(data, _) => data.len(),
             ColumnBuffer::F32(data, _) => data.len(),
             ColumnBuffer::F64(data, _) => data.len(),
@@ -453,11 +554,20 @@ impl VectorWriter {
             converted = value.into_owned().with_type(declaration)?;
             converted.view()
         };
-        if let ColumnBuffer::Nulls(n) = self.values {
-            let capacity = self.row_count.min(64).max(n + 1);
-            self.values = ColumnBuffer::start(declaration.physical_type(), n, capacity)?;
+        self.values.append(self.row_count, declaration, value)
+    }
+
+    pub fn set_named_enum(
+        &mut self,
+        row_index: usize,
+        member: types::postgres::Oid,
+    ) -> Result<(), Error> {
+        if row_index != self.written() || row_index >= self.row_count {
+            return Err(Error::InvalidRow);
         }
-        self.values.append(declaration, value)
+        let t = self.declaration.as_ref().ok_or(Error::TypeMismatch)?;
+        let value = ScalarValueView::named_enum(t, member)?;
+        self.values.append(self.row_count, t, value)
     }
 
     pub fn set_i64(&mut self, row_index: usize, value: i64) -> Result<(), Error> {
@@ -470,10 +580,19 @@ impl VectorWriter {
         let Some(declaration) = self.declaration.as_ref() else {
             return self.set(row_index, ScalarValue::binary(value.into()));
         };
-        if declaration.physical_type() != types::PhysicalType::Bytes {
+        if declaration.physical_type() != Some(PhysicalType::Bytes)
+            || declaration.id() == types::LogicalTypeId::Decimal
+        {
             return Err(Error::TypeMismatch);
         }
-        self.set_view(row_index, ScalarValueView::from_bytes(declaration, value))
+        if row_index != self.written() || row_index >= self.row_count {
+            return Err(Error::InvalidRow);
+        }
+        self.values.append(
+            self.row_count,
+            declaration,
+            ScalarValueView::from_bytes(declaration, value),
+        )
     }
 
     numeric_output!(i64_output, i64, I64);
@@ -500,6 +619,7 @@ impl VectorWriter {
                 return Ok(Vector::constant(ScalarValue::null(declaration), row_count))
             }
             ColumnBuffer::Single(value) => return Ok(Vector::constant(value, row_count)),
+            ColumnBuffer::Record(record) => return record.finish(&declaration),
             ColumnBuffer::Bytes(mut data) => Arc::new(data.finish()),
             ColumnBuffer::I32(data, mask) if decimal.is_some() => {
                 decimal_array!(Decimal32Type, data, mask)
@@ -512,6 +632,7 @@ impl VectorWriter {
             ColumnBuffer::I32(data, mask) => Arc::new(Int32Array::new(data.into(), mask.build())),
             ColumnBuffer::I64(data, mask) => Arc::new(Int64Array::new(data.into(), mask.build())),
             ColumnBuffer::U16(data, mask) => Arc::new(UInt16Array::new(data.into(), mask.build())),
+            ColumnBuffer::U32(data, mask) => Arc::new(UInt32Array::new(data.into(), mask.build())),
             ColumnBuffer::U64(data, mask) => Arc::new(UInt64Array::new(data.into(), mask.build())),
             ColumnBuffer::F32(data, mask) => Arc::new(Float32Array::new(data.into(), mask.build())),
             ColumnBuffer::F64(data, mask) => Arc::new(Float64Array::new(data.into(), mask.build())),

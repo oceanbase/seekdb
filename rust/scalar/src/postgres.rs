@@ -16,7 +16,7 @@
 use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
 use types::postgres::routines::{Arithmetic, Implementation};
-use types::postgres::{Builtin, TypeRef};
+use types::postgres::Builtin;
 use types::LogicalType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
@@ -25,7 +25,7 @@ fn text(value: String) -> ScalarValue {
 }
 
 fn decimal_type(precision: u8, scale: u8) -> Result<LogicalType, Error> {
-    LogicalType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::InvalidType))
+    LogicalType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
 }
 
 fn render(value: &ScalarValue, source: Builtin) -> Result<String, Error> {
@@ -74,14 +74,14 @@ fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
 fn convert(
     value: ScalarValue,
     source: Builtin,
-    target: Builtin,
-    modifier: i32,
+    result: &LogicalType,
 ) -> Result<ScalarValue, Error> {
     use Builtin::*;
+    let target = result.builtin().ok_or(Error::InvalidProgram)?;
     match target {
         Bool => boolean(&value),
         Int2 | Int4 | Int8 => {
-            let integer = target.value_type().id();
+            let integer = result.id();
             let v = match value.view() {
                 ScalarValueView::Binary { bytes, .. } => {
                     if bytes.len() > target.len_bytes() as usize {
@@ -158,8 +158,8 @@ fn convert(
                 } else {
                     s = s.chars().take(1).collect();
                 }
-            } else if modifier >= 4 {
-                let width = (modifier - 4) as usize;
+            } else if let Some(width) = result.max_chars() {
+                let width = width as usize;
                 if let Some((i, _)) = s.char_indices().nth(width) {
                     s.truncate(i);
                 }
@@ -195,26 +195,17 @@ fn convert(
             _ => Err(Error::TypeMismatch),
         },
         Numeric => {
-            let mut number = match value.view() {
-                ScalarValueView::Signed { value: n, .. } => Decimal::from_integer(n.into()),
-                ScalarValueView::Decimal { value: n, .. } => n.as_decimal().into_owned(),
-                _ => Decimal::from_sql_text(render(&value, source)?.trim().as_bytes()).map_err(
-                    |e| {
-                        if e == DecimalError::InvalidLiteral {
-                            Error::InvalidText
-                        } else {
-                            Error::Decimal(e)
-                        }
-                    },
-                )?,
-            };
-            if modifier >= 4 {
-                let size = modifier - 4;
-                number = number
-                    .cast(&decimal_type((size >> 16) as u8, size as u8)?)
-                    .map_err(Error::Decimal)?;
-            }
-            Ok(ScalarValue::decimal(number)?)
+            // Same-OID casts may still round and check precision. A dynamic
+            // result retains the input's scale, including trailing zeroes.
+            let number = match value.view() {
+                ScalarValueView::Signed { .. } | ScalarValueView::Unsigned { .. }
+                | ScalarValueView::Decimal { .. } => super::decimal_operand(&value)?.cast(result),
+                _ => Decimal::parse_literal(render(&value, source)?.trim().as_bytes(), result),
+            }.map_err(|e| match e {
+                DecimalError::InvalidLiteral => Error::InvalidText,
+                _ => Error::Decimal(e),
+            })?;
+            Ok(ScalarValue::decimal_with_type(result, number)?)
         }
         Float4 | Float8 => {
             if let (ScalarValueView::Float32 { value: n, .. }, Float8) = (value.view(), target) {
@@ -268,35 +259,32 @@ pub(super) fn quantize(op: Implementation, n: &Decimal, places: i64) -> Result<S
 pub(super) fn unary(
     function: Implementation,
     source: Builtin,
-    result: TypeRef,
+    result: &LogicalType,
     value: ScalarValue,
 ) -> Result<ScalarValue, Error> {
     if let Implementation::TypeOfValue(ty) = function {
-        return Ok(ScalarValue::bigint(ty.oid().into()));
+        return Ok(ScalarValue::bigint(ty.oid().into()).with_type(result)?);
     }
     if value.is_null() {
-        return Ok(value);
+        return Ok(ScalarValue::null(result.clone()));
     }
-    let target = result.builtin().ok_or(Error::InvalidProgram)?;
-    match function {
-        Implementation::Convert => convert(value, source, target, result.typmod),
+    let value = match function {
+        Implementation::Convert => convert(value, source, result),
         Implementation::Identity => Ok(value),
         Implementation::Negate => match value.view() {
             ScalarValueView::Signed { value: n, .. } => convert(
                 ScalarValue::bigint(n.checked_neg().ok_or(Error::NegationOverflow)?),
                 source,
-                target,
-                -1,
+                result,
             ),
             ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(-n)),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(-n)),
-            ScalarValueView::Decimal {
-                value, declaration, ..
-            } => {
-                let number =
-                    Decimal::from_coefficient(-value.as_decimal().coefficient(), declaration)
-                        .map_err(Error::Decimal)?;
-                Ok(ScalarValue::decimal(number)?)
+            ScalarValueView::Decimal { value, .. } => {
+                let n = value.as_decimal();
+                let number = Decimal::from_coefficient(
+                    -n.coefficient(), &decimal_type(MAX_PRECISION, n.scale())?,
+                ).map_err(Error::Decimal)?;
+                Ok(ScalarValue::decimal_with_type(result, number)?)
             }
             _ => Err(Error::TypeMismatch),
         },
@@ -320,17 +308,13 @@ pub(super) fn unary(
         Implementation::Abs => match value.view() {
             ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(n.abs())),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(n.abs())),
-            ScalarValueView::Decimal {
-                value, declaration, ..
-            } => Ok(ScalarValue::decimal(
-                value
-                    .as_decimal()
-                    .absolute(declaration)
-                    .map_err(Error::Decimal)?,
-            )?),
+            ScalarValueView::Decimal { value, .. } => {
+                let number = value.as_decimal().absolute(result).map_err(Error::Decimal)?;
+                Ok(ScalarValue::decimal_with_type(result, number)?)
+            }
             _ => {
-                let abs = super::numeric_function(value, &target.value_type(), None)?;
-                convert(abs, target, target, -1)
+                let abs = super::numeric_function(value, result, None)?;
+                convert(abs, source, result)
             }
         },
         Implementation::Length | Implementation::Octets => {
@@ -362,7 +346,8 @@ pub(super) fn unary(
             }))
         }
         _ => Err(Error::InvalidProgram),
-    }
+    }?;
+    Ok(value.with_type(result)?)
 }
 
 pub(super) fn numeric(
@@ -377,8 +362,9 @@ pub(super) fn numeric(
     if matches!(op, Divide | Modulo) && r.is_zero() {
         return Err(Error::DivisionByZero);
     }
-    let scale = match op {
-        Multiply => l.scale() + r.scale(),
+    let target = match op {
+        Add | Subtract | Multiply => Builtin::Numeric.logical_type(),
+        Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of
             // four digits. Equal leading groups need one more output group.
@@ -400,11 +386,10 @@ pub(super) fn numeric(
             let (rw, rd) = leading(r);
             let weight = lw - rw - i32::from(ld <= rd);
             let digits = (16 - 4 * weight).clamp(0, MAX_SCALE.into()) as u8;
-            digits.max(l.scale()).max(r.scale())
+            decimal_type(MAX_PRECISION, digits.max(l.scale()).max(r.scale()))?
         }
-        _ => l.scale().max(r.scale()),
     };
-    let ty = &decimal_type(MAX_PRECISION, scale.min(MAX_SCALE))?;
+    let ty = &target;
     let n = match op {
         Add => l.add(r, ty),
         Subtract => l.sub(r, ty),

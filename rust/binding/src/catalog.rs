@@ -18,10 +18,11 @@ use ::types::postgres::{Builtin, routines::{CallName, Coercion, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
-    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()>;
+    fn infer_parameter(&self, slot: usize, ty: &::types::LogicalType) -> error::Result<()>;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<::types::postgres::Oid>>;
+    fn collation_oid(&self, name: &str) -> error::Result<Option<::types::postgres::Oid>>;
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<::types::postgres::Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>>;
     fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>>;

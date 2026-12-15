@@ -72,10 +72,16 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
                 let mut slots = Vec::new();
                 match expressions {
                     Projection::Prefix(width) => slots.extend(0..*width),
+                    Projection::AssembleRecords(_) => {
+                        // The child projection maps record fields to input slots.
+                        node = node.unary_input()?;
+                        continue;
+                    }
                     Projection::Expressions { items, .. } => {
                         for item in items {
                             match item {
-                                ProjectionItem::Forward(slot) => slots.push(slot.0),
+                                ProjectionItem::Forward { slot, .. }
+                                | ProjectionItem::Collate { slot, .. } => slots.push(slot.0),
                                 ProjectionItem::Constant(_) => (),
                                 ProjectionItem::Compute { expr, .. } => {
                                     expr.visit_inputs(&mut |slot| slots.push(slot.0));
@@ -121,7 +127,6 @@ pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
 
 pub(super) struct Project<'a> {
     projection: &'a Projection,
-    pub(super) variable_scale: bool,
     computed: Vec<(usize, &'a PhysicalExpr)>,
 }
 
@@ -139,12 +144,9 @@ impl<'a> Project<'a> {
                     }
                 })
                 .collect(),
-            Projection::Prefix(_) => Vec::new(),
+            Projection::Prefix(_) | Projection::AssembleRecords(_) => Vec::new(),
         };
-        let variable_scale = matches!(projection, Projection::Expressions { items, .. }
-            if items.iter().any(|item| matches!(item, ProjectionItem::Compute { result_type: None, .. })));
         Self {
-            variable_scale,
             projection,
             computed,
         }
@@ -158,19 +160,35 @@ impl<'a> Project<'a> {
     ) -> Result<DataChunk, Error> {
         let (items, memo) = match self.projection {
             Projection::Prefix(width) => return Ok(input.prefix(*width)?),
+            Projection::AssembleRecords(columns) => {
+                let mut next = 0;
+                let mut output = DataChunkWriter::new(input.row_count(), columns.len());
+                for (slot, declaration) in columns.iter().enumerate() {
+                    output.attach(slot, assemble(&input, &mut next, declaration)?)?;
+                }
+                if next != input.column_count() {
+                    return Err(Error::InvalidRow);
+                }
+                return Ok(output.finish()?);
+            }
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
         let mut out = DataChunkWriter::with_types(
             input.row_count(),
             items.iter().map(|item| match item {
-                ProjectionItem::Compute { result_type, .. } => result_type.as_ref(),
-                _ => None,
+                ProjectionItem::Forward { result_type, .. }
+                | ProjectionItem::Collate { result_type, .. }
+                | ProjectionItem::Compute { result_type, .. } => Some(result_type),
+                ProjectionItem::Constant(_) => None,
             }),
         );
         for (slot, item) in items.iter().enumerate() {
             eval.check_iteration(slot)?;
             match item {
-                ProjectionItem::Forward(src) => out.forward(slot, &input, src.0)?,
+                ProjectionItem::Forward { slot: src, .. } => out.forward(slot, &input, src.0)?,
+                ProjectionItem::Collate { slot: src, result_type } => {
+                    out.attach(slot, input.column(src.0)?.with_collation(result_type)?)?
+                }
                 ProjectionItem::Constant(value) => {
                     out.attach(slot, Vector::constant(value.clone(), input.row_count()))?
                 }
@@ -180,6 +198,29 @@ impl<'a> Project<'a> {
         PhysicalExpr::evaluate_batch(&self.computed, memo, &input, params, eval, &mut out)?;
         Ok(out.finish()?)
     }
+}
+
+// Evaluate leaves in projection order first, so a ROW field and a neighbouring
+// scalar observe the same error and warning order. Reuse their vectors here.
+fn assemble(
+    input: &DataChunk,
+    next: &mut usize,
+    declaration: &scalar::LogicalType,
+) -> Result<Vector, Error> {
+    if let Some(fields) = declaration.fields() {
+        let mut children = DataChunkWriter::new(input.row_count(), fields.len());
+        for (slot, field) in fields.iter().enumerate() {
+            children.attach(slot, assemble(input, next, &field.logical_type)?)?;
+        }
+        // ROW(NULL, ...) is present, even when every field is NULL.
+        return Ok(Vector::record(declaration, children.finish()?, None)?);
+    }
+    let column = input.column(*next)?;
+    if column.logical_type() != declaration {
+        return Err(Error::TypeMismatch);
+    }
+    *next += 1;
+    Ok(column.clone())
 }
 
 pub(super) fn filter(

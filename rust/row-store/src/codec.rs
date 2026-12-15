@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_types::column_history::{ColumnDefinition, ColumnKind};
+use catalog_types::column_history::ColumnDefinition;
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
@@ -145,27 +145,18 @@ impl RowCodec {
             }
             let nullable = c.nullable && !key;
             let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
-            let logical_type = match c.data_type {
-                ColumnKind::Boolean => LogicalType::I8,
-                ColumnKind::Signed(id) if id.is_signed_integer() => {
-                    LogicalType::integer(id).ok_or(Error::Unsupported)?
+            if key && !c.data_type.supports_native_index_key() {
+                return Err(Error::Unsupported);
+            }
+            let storage_type = c.data_type.declared_type(c.size).ok_or(Error::Unsupported)?;
+            // A catalog column can have more specific semantics than its
+            // storage codec (e.g. regproc and oid share a signed carrier).
+            let logical_type = match &c.logical_type {
+                Some(declared) if declared.physical_type() != storage_type.physical_type() => {
+                    return Err(Error::Unsupported)
                 }
-                ColumnKind::Varchar(rule) | ColumnKind::Char(rule) if !key => {
-                    let max_chars = length.try_into().map_err(|_| Error::Unsupported)?;
-                    if matches!(c.data_type, ColumnKind::Char(_)) {
-                        LogicalType::char(max_chars, rule)
-                    } else {
-                        LogicalType::varchar(max_chars, rule)
-                    }
-                }
-                ColumnKind::Varbinary if !key => {
-                    LogicalType::varbinary(length.try_into().map_err(|_| Error::Unsupported)?)
-                }
-                ColumnKind::Text(id, rule) if !key => {
-                    LogicalType::text(id, rule).ok_or(Error::Unsupported)?
-                }
-                ColumnKind::Blob(id) if !key => LogicalType::blob(id).ok_or(Error::Unsupported)?,
-                _ => return Err(Error::Unsupported),
+                Some(declared) => declared.clone(),
+                None => storage_type,
             };
             let column_type = ColumnDesc::new(logical_type.clone(), nullable);
             let default = if c.storage.has_current_default {
@@ -194,7 +185,6 @@ impl RowCodec {
             });
             defaults.push(default);
             metadata.push(Column {
-                logical_type: c.logical_type,
                 id: c.storage.id,
                 name: c.name.clone(),
                 visibility: if c.visible {
@@ -291,10 +281,18 @@ impl RowCodec {
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
+            let float;
             let logical_type = &column.logical_type;
-            let bytes: Option<&[u8]> = match (logical_type.physical_type(), value.view()) {
+            let bytes: Option<&[u8]> = match (
+                logical_type.physical_type().ok_or(Error::Unsupported)?,
+                value.view(),
+            ) {
                 (_, ScalarValueView::Null(_)) if column.nullable => None,
                 (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
+                (PhysicalType::F32, ScalarValueView::Float32 { value, .. }) => {
+                    float = value.to_le_bytes();
+                    Some(&float)
+                }
                 (PhysicalType::I64, ScalarValueView::Signed { value, .. })
                     if let Some(width) = logical_type
                         .integer_id()
@@ -457,7 +455,10 @@ impl RowCodec {
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let physical_type = descriptor.logical_type.physical_type();
+            let physical_type = descriptor
+                .logical_type
+                .physical_type()
+                .ok_or(Error::Unsupported)?;
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
@@ -568,13 +569,16 @@ fn decode_value<'a>(
     column: &'a ColumnDesc,
 ) -> Option<ScalarValueView<'a>> {
     let declaration = &column.logical_type;
-    match (bytes, declaration.physical_type()) {
+    match (bytes, declaration.physical_type()?) {
         (None, _) if column.nullable => Some(ScalarValueView::Null(declaration)),
-        (Some(bytes), PhysicalType::I64)
-            if let Some(width) = declaration.integer_id().filter(|id| id.is_signed_integer()) =>
-        {
-            ScalarValueView::signed_integer(width, i64::from_le_bytes(bytes.try_into().ok()?)).ok()
-        }
+        (Some(bytes), PhysicalType::I64) => ScalarValueView::signed_with_type(
+            declaration,
+            i64::from_le_bytes(bytes.try_into().ok()?),
+        )
+        .ok(),
+        (Some(bytes), PhysicalType::F32) => Some(ScalarValueView::float32(f32::from_le_bytes(
+            bytes.try_into().ok()?,
+        ))),
         (Some(bytes), PhysicalType::Bytes)
             if declaration.text_collation().is_some()
                 || declaration.id().is_blob()
@@ -603,6 +607,7 @@ pub(super) fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catalog_types::column_history::ColumnKind;
     use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
     #[test]

@@ -56,7 +56,7 @@ pub struct Lowering<'a> {
     inputs: Vec<&'a [u64]>,
     inner_scope: bool,
     inline_width: Option<usize>,
-    parameter_types: BTreeMap<usize, ::types::postgres::TypeRef>,
+    parameter_types: BTreeMap<usize, LogicalType>,
 }
 
 impl<'a> Lowering<'a> {
@@ -102,7 +102,7 @@ impl<'a> Lowering<'a> {
         Ok((predicates, test))
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, ::types::postgres::TypeRef> {
+    pub fn parameter_types(self) -> BTreeMap<usize, LogicalType> {
         self.parameter_types
     }
 
@@ -114,6 +114,9 @@ impl<'a> Lowering<'a> {
         &mut self,
         expression: &Expr,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if let Some(declaration) = expression.try_return_type() {
+            super::check_declaration(declaration)?;
+        }
         let node = match expression {
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::StatementTimestamp { utc, return_type } => {
@@ -157,14 +160,15 @@ impl<'a> Lowering<'a> {
                     target: return_type.clone(),
                 }
             }
-            Expr::Parameter(BoundParameter::Prepare { index, expected, logical_type }) => {
+            Expr::Parameter(BoundParameter::Prepare { index, logical_type }) => {
                 if let Some(ty) = logical_type {
-                    self.parameter_types.insert(*index, *ty);
+                    super::check_declaration(ty)?;
+                    self.parameter_types.insert(*index, ty.clone());
                 }
-                PhysicalExprKind::Parameter { slot: *index, expected: expected.clone() }
+                PhysicalExprKind::Parameter { slot: *index }
             }
             Expr::Parameter(BoundParameter::Value { index, .. }) =>
-                PhysicalExprKind::Parameter { slot: *index, expected: None },
+                PhysicalExprKind::Parameter { slot: *index },
             Expr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
             Expr::SignedInteger { value, .. } => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(*value))
@@ -199,19 +203,19 @@ impl<'a> Lowering<'a> {
                     .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
-            Expr::Call { function, operands, result, .. } => {
+            Expr::Call { function, operands, return_type, .. } => {
                 use ::types::postgres::{Builtin, routines::Implementation};
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
                     (Implementation::Arithmetic(op), [left, right]) => {
-                        let ty = result.builtin().ok_or(LoweringError::Unsupported)?;
+                        let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
                         let mut rhs = self.expression(right)?;
                         if ty == Builtin::Float8 {
                             for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
-                                if expr.logical_type() == Some(Builtin::Float4.type_ref()) {
+                                if expr.logical_type().and_then(|t| t.builtin()) == Some(Builtin::Float4) {
                                     *slot = self.build(PhysicalExprKind::Unary {
                                         input: slot.clone(), function: Implementation::Convert,
-                                        source: Builtin::Float4, result: *result,
+                                        source: Builtin::Float4, result: return_type.clone(),
                                     })?;
                                 }
                             }
@@ -234,7 +238,7 @@ impl<'a> Lowering<'a> {
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?, function,
                         source: input.logical_type().and_then(|ty| ty.builtin()).unwrap_or(Builtin::Text),
-                        result: *result,
+                        result: return_type.clone(),
                     },
                     _ => return Err(LoweringError::Unsupported),
                 }
@@ -278,12 +282,17 @@ impl<'a> Lowering<'a> {
             }
             Expr::Collate { value, .. } => {
                 let input = self.expression(value)?;
-                let target = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
+                let target = resolved_type(expression)?;
+                let collation = target.text_collation().ok_or(LoweringError::Unsupported)?;
                 if value.try_return_type().and_then(LogicalType::text_collation)
-                    .is_some_and(|source| source.charset() != target.charset()) {
+                    .is_some_and(|source| source.charset() != collation.charset()) {
                     return Err(LoweringError::Unsupported);
                 }
-                PhysicalExprKind::ToText { input, target }
+                if target.builtin().is_some() {
+                    PhysicalExprKind::Collate { input, target }
+                } else {
+                    PhysicalExprKind::ToText { input, target: collation }
+                }
             }
             Expr::StringEdit {
                 function:
@@ -345,10 +354,10 @@ impl<'a> Lowering<'a> {
                 for [condition, value] in &case.arms {
                     super::check_projection(value)?;
                     let condition = self.expression(condition)?;
-                    let value = if target == LogicalType::NULL || target.decimal_parts().is_some() { self.expression(value)? } else { self.assignment(value, target.clone())? };
+                    let value = if target == LogicalType::NULL || target.id() == LogicalTypeId::Decimal { self.expression(value)? } else { self.assignment(value, target.clone())? };
                     arms.push((condition, value));
                 }
-                let otherwise = if target == LogicalType::NULL { None } else if target.decimal_parts().is_some() { Some(self.expression(&case.otherwise)?) } else { Some(self.assignment(&case.otherwise, target)?) };
+                let otherwise = if target == LogicalType::NULL { None } else if target.id() == LogicalTypeId::Decimal { Some(self.expression(&case.otherwise)?) } else { Some(self.assignment(&case.otherwise, target)?) };
                 PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
             }
             Expr::StringLength { kind, operands, .. } => {
@@ -462,6 +471,44 @@ impl<'a> Lowering<'a> {
         self.build(node)
     }
 
+    /// Project the leaves with their bound types in evaluation order. Record
+    /// parents are assembled after selection, sorting and hidden key removal.
+    pub(super) fn project_fields(
+        &mut self,
+        expression: &Expr,
+        declaration: &LogicalType,
+        slots: &mut Vec<Arc<PhysicalExpr>>,
+        columns: &mut Vec<types::ColumnDesc>,
+    ) -> Result<(), LoweringError> {
+        if let Expr::Row(children) = expression {
+            let fields = declaration.fields().ok_or(LoweringError::Unsupported)?;
+            if fields.len() != children.len() {
+                return Err(LoweringError::Unsupported);
+            }
+            for (child, field) in children.iter().zip(fields) {
+                self.project_fields(child, &field.logical_type, slots, columns)?;
+            }
+        } else {
+            super::check_declaration(declaration)?;
+            slots.push(self.projected_value(expression, declaration)?);
+            columns.push(types::ColumnDesc::new(declaration.clone(), expression.nullable()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn projected_value(
+        &mut self,
+        expression: &Expr,
+        declaration: &LogicalType,
+    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        // PG resolves literals outside the bigint range to numeric.
+        if declaration.is_dynamic_numeric() && matches!(expression, Expr::UnsignedInteger { .. }) {
+            self.assignment(expression, declaration.clone())
+        } else {
+            self.expression(expression)
+        }
+    }
+
     pub fn assignment(
         &mut self,
         expression: &Expr,
@@ -481,6 +528,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: LogicalType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        super::check_declaration(&target)?;
         if target.id() == LogicalTypeId::Varbinary {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
@@ -554,9 +602,6 @@ fn decimal_literal(
     negative: bool,
 ) -> Result<PhysicalExprKind, LoweringError> {
     let decimal_type = &literal.return_type;
-    if decimal_type.decimal_parts().is_none() {
-        return Err(LoweringError::Unsupported);
-    };
     let signed;
     let bytes = if negative {
         signed = [b"-".as_slice(), literal.bytes.as_ref()].concat();

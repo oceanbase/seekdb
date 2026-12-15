@@ -207,11 +207,7 @@ fn arrow_text_metadata_accepts_charset_aliases_and_requires_canonical_collation(
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarValueView::Text {
-            bytes: "猫😀".as_bytes(),
-            collation: text,
-            kind: crate::TextKind::Varchar(8)
-        }
+        ScalarValueView::try_bytes(&LogicalType::varchar(8, text), "猫😀".as_bytes()).unwrap()
     );
     assert!(import("latin1", "C").is_err());
     assert!(import("binary", "C").is_err());
@@ -260,13 +256,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarValueView::Binary {
-            bytes: &[0xff, 0x20],
-            kind: crate::BinaryKind::String {
-                fixed: false,
-                declaration: bytes
-            }
-        }
+        ScalarValueView::try_bytes(&LogicalType::varbinary(bytes), &[0xff, 0x20]).unwrap()
     );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
@@ -1092,7 +1082,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
     fn check(declared: LogicalType, value: ScalarValue) {
         for sample in [value, ScalarValue::null(declared.clone())] {
             assert_eq!(sample.type_id(), declared.id());
-            assert_eq!(sample.physical_type(), declared.physical_type());
+            assert_eq!(Some(sample.physical_type()), declared.physical_type());
             assert_eq!(sample.to_logical_type(), declared);
             let was_null = sample.is_null();
             let owned = {
@@ -1100,7 +1090,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
                 let view = column.get(2).unwrap();
                 assert_eq!(column.logical_type(), &declared);
                 assert_eq!(view.type_id(), declared.id());
-                assert_eq!(view.physical_type(), declared.physical_type());
+                assert_eq!(Some(view.physical_type()), declared.physical_type());
                 assert!(view.matches_declaration(&declared));
                 assert_eq!(view.to_logical_type(), declared);
                 view.into_owned()
@@ -1388,4 +1378,313 @@ fn long_values_retain_their_sql_attributes_and_share_only_the_bytes() {
         assert!(Arc::ptr_eq(&value.into_bytes().unwrap(), &payload));
     }
     assert_eq!(Arc::strong_count(&payload), 1);
+}
+
+#[test]
+fn unmodified_numeric_keeps_each_rows_scale_across_selection_and_concat() {
+    use types::postgres::Builtin;
+
+    let numeric = Builtin::Numeric.logical_type();
+    let values = [
+        ScalarValue::null(numeric.clone()),
+        decimal_value("-123.450"),
+        decimal_value("0.00"),
+        decimal_value("0"),
+        decimal_value(&"9".repeat(65)),
+        decimal_value("2.5"),
+    ];
+    for rows in [1, 8, 1024] {
+        let mut out = DataChunkWriter::with_types(rows, [Some(&numeric)].into_iter());
+        let dst = out.column(0).unwrap();
+        assert_eq!(dst.set_bytes(0, b"bad numeric"), Err(Error::TypeMismatch));
+        for row in 0..rows {
+            dst.set_view(row, values[row % values.len()].view())
+                .unwrap();
+        }
+        let batch = out.finish().unwrap();
+        let col = batch.column(0).unwrap();
+        assert!(col.logical_type().is_dynamic_numeric());
+        assert_eq!(col.logical_type().typmod(), -1);
+        assert!(col.decimal_view().is_none());
+        for row in 0..rows {
+            assert_eq!(col.get_value(row).unwrap(), values[row % values.len()]);
+        }
+        if rows > 1 {
+            assert_eq!(
+                col.get(2).unwrap().compare(col.get(3).unwrap()),
+                Ok(std::cmp::Ordering::Equal)
+            );
+            assert_ne!(col.get(2).unwrap(), col.get(3).unwrap());
+            let selected = batch.select(vec![5, 0, 1, 5, 4]).unwrap();
+            let combined = DataChunk::concat(vec![selected.clone(), selected]).unwrap();
+            let actual = combined.into_rows();
+            for (i, original) in [5, 0, 1, 5, 4].into_iter().cycle().take(10).enumerate() {
+                assert_eq!(actual[i][0], values[original]);
+            }
+        }
+    }
+    let fixed = LogicalType::numeric(9, 2).unwrap();
+    let source = decimal_column(9, 2, &[decimal_value("123.45")]);
+    let mut output = DataChunkWriter::with_types(1, [Some(&numeric)].into_iter());
+    output
+        .column(0)
+        .unwrap()
+        .set_view(0, source.column(0).unwrap().get(0).unwrap())
+        .unwrap();
+    let dynamic = output.finish().unwrap();
+    assert_eq!(
+        dynamic.column(0).unwrap().get_value(0).unwrap(),
+        decimal_value("123.45")
+    );
+    let mut output = DataChunkWriter::with_types(1, [Some(&fixed)].into_iter());
+    output
+        .column(0)
+        .unwrap()
+        .set_view(0, dynamic.column(0).unwrap().get(0).unwrap())
+        .unwrap();
+    assert_eq!(output.finish().unwrap().into_rows(), source.into_rows());
+}
+
+#[test]
+fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
+    use types::postgres::Builtin;
+
+    for (builtin, n) in [
+        (Builtin::Bool, 1),
+        (Builtin::Oid, i64::from(u32::MAX)),
+        (Builtin::Regtype, 23),
+        (Builtin::Regproc, 100),
+        (Builtin::Int4, -1),
+    ] {
+        let t = builtin.logical_type();
+        let view = ScalarValueView::signed_with_type(&t, n).unwrap();
+        let owned = ScalarValue::bigint(n).with_type(&t).unwrap();
+        assert_eq!(view.into_owned(), owned);
+        assert_eq!(owned.to_logical_type(), t);
+        let batch =
+            DataChunk::from_rows(vec![vec![owned.clone()], vec![ScalarValue::NULL]]).unwrap();
+        let col = batch.column(0).unwrap();
+        assert_eq!(col.get_value(0).unwrap(), owned);
+        assert_eq!(col.get_value(1).unwrap().to_logical_type(), t);
+    }
+    for (builtin, n) in [
+        (Builtin::Bool, 2),
+        (Builtin::Oid, -1),
+        (Builtin::Regproc, i64::MAX),
+    ] {
+        let t = builtin.logical_type();
+        let mut out = DataChunkWriter::with_types(1, [Some(&t)].into_iter());
+        assert_eq!(
+            out.column(0).unwrap().set_i64(0, n),
+            Err(Error::TypeMismatch)
+        );
+    }
+    for t in [
+        Builtin::Text.logical_type(),
+        Builtin::Name.logical_type(),
+        Builtin::Varchar.logical_type(),
+        Builtin::Bpchar.declared(20).unwrap(),
+        Builtin::Varchar.declared(20).unwrap(),
+        Builtin::Bytea.logical_type(),
+    ] {
+        for bytes in [b"A".as_slice(), "A中🙂 repeated".as_bytes()] {
+            let value = ScalarValue::from_bytes(&t, bytes).unwrap();
+            assert_eq!(value.to_logical_type(), t);
+            let batch =
+                DataChunk::from_rows(vec![vec![value.clone()], vec![ScalarValue::NULL]]).unwrap();
+            let col = batch.column(0).unwrap();
+            assert_eq!(col.get(0).unwrap().to_logical_type(), t);
+            assert_eq!(col.get_value(0).unwrap(), value);
+            assert_eq!(col.read_bytes(1), Ok(None));
+        }
+    }
+}
+
+#[test]
+fn collation_forwarding_shares_selected_bytes_without_relabeling_the_input() {
+    use types::postgres::{Builtin, Oid};
+    let t = Builtin::Varchar.declared(20).unwrap();
+    let c = t.with_collation_oid(Oid::C_COLLATION).unwrap();
+    let mut out = DataChunkWriter::with_types(3, [Some(&t)].into_iter());
+    let writer = out.column(0).unwrap();
+    writer.set_bytes(0, b"first").unwrap();
+    writer.set_null(1).unwrap();
+    writer.set_bytes(2, b"last").unwrap();
+    let selected = out.finish().unwrap().select(vec![2, 1, 0]).unwrap();
+    let input = selected.column(0).unwrap();
+    let output = input.with_collation(&c).unwrap();
+    assert_eq!(input.logical_type().collation_oid(), Oid::DEFAULT_COLLATION);
+    assert_eq!(output.logical_type(), &c);
+    assert_eq!(output.logical_type().typmod(), 24);
+    assert_eq!(output.read_bytes(0), Ok(Some(b"last".as_slice())));
+    assert_eq!(
+        output.read_bytes(0).unwrap().unwrap().as_ptr(),
+        input.read_bytes(0).unwrap().unwrap().as_ptr()
+    );
+    assert_eq!(output.get(1).unwrap().to_logical_type(), c);
+    assert_eq!(output.get_value(2).unwrap().to_logical_type(), c);
+    let constant = Vector::constant(input.get_value(0).unwrap(), 1024);
+    assert_eq!(
+        constant
+            .with_collation(&c)
+            .unwrap()
+            .get(1023)
+            .unwrap()
+            .to_logical_type(),
+        c
+    );
+    assert!(input
+        .with_collation(&Builtin::Varchar.declared(19).unwrap())
+        .is_err());
+    assert!(input.with_collation(&Builtin::Text.logical_type()).is_err());
+}
+
+#[test]
+fn typed_nulls_are_allowed_when_a_payload_is_unsupported_or_mismatched() {
+    use types::postgres::Oid;
+    for t in [
+        LogicalType::opaque(Oid(16001), 0, Oid::INVALID).unwrap(),
+        LogicalType::row([LogicalType::I32]),
+        LogicalType::named_enum(Oid(16002), [(Oid(16003), "done".into())]).unwrap(),
+        LogicalType::numeric(100, 2).unwrap(),
+        LogicalType::numeric(5, -2).unwrap(),
+        LogicalType::numeric(3, 5).unwrap(),
+    ] {
+        let mut out = DataChunkWriter::with_types(1, [Some(&t)].into_iter());
+        let writer = out.column(0).unwrap();
+        assert_eq!(writer.set_i64(0, 1), Err(Error::TypeMismatch));
+        assert_eq!(writer.set_bytes(0, b"1"), Err(Error::TypeMismatch));
+        assert_eq!(writer.set(0, decimal_value("1")), Err(Error::TypeMismatch));
+        writer.set_null(0).unwrap();
+        let batch = out.finish().unwrap();
+        let col = batch.column(0).unwrap();
+        assert_eq!(col.logical_type(), &t);
+        assert_eq!(col.get_value(0).unwrap(), ScalarValue::null(t.clone()));
+        assert_eq!(
+            col.physical_type(),
+            t.physical_type().unwrap_or(types::PhysicalType::Null)
+        );
+    }
+}
+
+#[test]
+fn changing_a_text_collation_keeps_the_native_byte_limit() {
+    use types::postgres::Oid;
+
+    for tier in [
+        LogicalTypeId::TinyText,
+        LogicalTypeId::Text,
+        LogicalTypeId::MediumText,
+        LogicalTypeId::LongText,
+    ] {
+        let c = LogicalType::text(tier, charset::TextCollation::C).unwrap();
+        let default = c.with_collation_oid(Oid::DEFAULT_COLLATION).unwrap();
+        for bytes in [b"x".as_slice(), b"longer than inline"] {
+            let original = ScalarValue::from_bytes(&c, bytes).unwrap();
+            let retagged = original.clone().with_type(&default).unwrap();
+            assert_eq!(retagged.to_logical_type(), default);
+            assert_eq!(retagged.view().into_owned().to_logical_type(), default);
+            let batch =
+                DataChunk::from_rows(vec![vec![original], vec![ScalarValue::NULL]]).unwrap();
+            let output = batch.column(0).unwrap().with_collation(&default).unwrap();
+            assert_eq!(output.get_value(0).unwrap(), retagged);
+            assert_eq!(output.get(1).unwrap().to_logical_type(), default);
+            assert_eq!(output.logical_type().max_bytes(), c.max_bytes());
+        }
+        if tier == LogicalTypeId::TinyText {
+            assert_eq!(
+                ScalarValue::from_bytes(&default, &[b'x'; 256]),
+                Err(Error::TypeMismatch)
+            );
+        }
+    }
+}
+
+#[test]
+fn named_enums_compare_by_rank_and_hash_by_member_identity() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use types::postgres::Oid;
+
+    let declaration = |oid| {
+        LogicalType::named_enum(
+            oid,
+            [
+                (Oid(13072), "queued".into()),
+                (Oid(13075), "running".into()),
+                (Oid(13074), "done".into()),
+            ],
+        )
+        .unwrap()
+    };
+    let state = declaration(Oid(13070));
+    let other = declaration(Oid(14070));
+    let running = ScalarValue::named_enum(&state, Oid(13075)).unwrap();
+    let done = ScalarValue::named_enum(&state, Oid(13074)).unwrap();
+    let foreign = ScalarValue::named_enum(&other, Oid(13075)).unwrap();
+    assert!(ScalarValue::named_enum(&state, Oid(13073)).is_err());
+    assert_eq!(
+        running.view().compare(done.view()),
+        Ok(std::cmp::Ordering::Less)
+    );
+    assert_eq!(
+        running.view().compare(foreign.view()),
+        Err(Error::TypeMismatch)
+    );
+    assert_eq!(running.clone().with_type(&other), Err(Error::TypeMismatch));
+    let mut wanted = DefaultHasher::new();
+    (state.oid(), Oid(13075)).hash(&mut wanted);
+    for n in [1, 8, 1024] {
+        let mut output = DataChunkWriter::with_types(n, [Some(&state)].into_iter());
+        let dst = output.column(0).unwrap();
+        assert!(dst.u64_output().is_none());
+        assert_eq!(dst.set_view(0, foreign.view()), Err(Error::TypeMismatch));
+        assert_eq!(dst.set_named_enum(0, Oid(0)), Err(Error::TypeMismatch));
+        for i in 0..n {
+            match i % 4 {
+                0 => dst.set_named_enum(i, Oid(13075)).unwrap(),
+                1 => dst.set_view(i, done.view()).unwrap(),
+                2 => dst.set_named_enum(i, Oid(13072)).unwrap(),
+                _ => dst.set_null(i).unwrap(),
+            }
+        }
+        let batch = output.finish().unwrap();
+        let col = batch.column(0).unwrap();
+        let Some(NumericView::Dense { values, .. }) = col.named_enum_view() else {
+            panic!("missing U32 members");
+        };
+        assert_eq!(size_of_val(values), n * 4);
+        for i in (0..n).step_by(4) {
+            let view = col.get(i).unwrap();
+            let ScalarValueView::NamedEnum {
+                declaration,
+                member,
+                ..
+            } = view
+            else {
+                panic!("missing enum declaration");
+            };
+            assert!(std::ptr::eq(declaration, col.logical_type()));
+            assert_eq!(member, Oid(13075));
+            assert_eq!(view.named_enum_label(), Ok("running"));
+            let mut actual = DefaultHasher::new();
+            view.hash_named_enum(&mut actual).unwrap();
+            assert_eq!(actual.finish(), wanted.finish());
+        }
+        if n > 1 {
+            let selected = batch.select(vec![3, 0, 1, 0]).unwrap();
+            let col = selected.column(0).unwrap();
+            assert!(matches!(
+                col.named_enum_view(),
+                Some(NumericView::Indexed { .. })
+            ));
+            assert!(col.get(0).unwrap().is_null());
+            assert_eq!(col.get_value(1).unwrap(), running);
+            assert_eq!(col.get_value(2).unwrap(), done);
+            assert_eq!(
+                col.get(1).unwrap().compare(col.get(2).unwrap()),
+                Ok(std::cmp::Ordering::Less)
+            );
+        }
+    }
 }

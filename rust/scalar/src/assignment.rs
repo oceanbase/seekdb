@@ -100,6 +100,8 @@ pub(super) fn apply(
                 |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
             )
         }
+        ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
+        ScalarValueView::Binary { .. } if target_type == &types::postgres::Builtin::Bytea.logical_type() => Ok(value),
         ScalarValueView::Binary { bytes, .. } if target_type.id() == LogicalTypeId::Varbinary => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {
