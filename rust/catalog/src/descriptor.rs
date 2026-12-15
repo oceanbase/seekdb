@@ -132,8 +132,7 @@ impl Attribute {
             return Err(Error::InvalidCatalog);
         }
         let ty = resolver.resolve_type(oid, typmod, self.attcollation)?;
-        // The PG signature alone does not describe bounds of a native
-        // TINYINT, binary string or large object.
+        // BYTEA and TEXT do not encode the storage limit in their PG typmod.
         if ty.collation_oid() == expected.collation_oid() {
             Ok(expected)
         } else {

@@ -77,8 +77,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }
     }
 
-    pub fn builtin_type(self, name: &str) -> Result<Option<Builtin>> {
-        Ok(self.named_type(PG_CATALOG, name)?.and_then(Builtin::from_oid))
+    pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.named_type(PG_CATALOG, name)?.and_then(Oid::as_builtin))
     }
 
     pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {

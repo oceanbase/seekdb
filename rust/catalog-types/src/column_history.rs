@@ -29,20 +29,17 @@ pub enum ColumnKind {
 }
 
 impl ColumnKind {
-    /// Native constraints and the catalog identity used in SQL.
+    /// Combine the column storage constraints with its SQL type identity.
     pub fn declared_type(self, size: u32) -> Option<::types::LogicalType> {
-        use ::types::{
-            postgres::{Builtin, Oid},
-            LogicalType,
-        };
+        use ::types::{LogicalType, Oid};
         match self {
-            Self::Boolean => Some(Builtin::Bool.logical_type()),
-            Self::Signed(width) if width.is_signed_integer() => Some(LogicalType::integer(width)),
-            Self::Float4 => Some(Builtin::Float4.logical_type()),
+            Self::Boolean => Some(LogicalType::BOOL),
+            Self::Signed(width) => LogicalType::integer(width),
+            Self::Float4 => Some(LogicalType::F32),
             Self::Varbinary => Some(LogicalType::varbinary(size)),
             Self::Blob(tier) => Some(LogicalType::blob(tier)),
-            Self::Varchar(_) => Builtin::Varchar.declared(size),
-            Self::Char(_) => Builtin::Bpchar.declared(size),
+            Self::Varchar(_) => Oid::VARCHAR.declared(size),
+            Self::Char(_) => Oid::BPCHAR.declared(size),
             Self::Text(tier, rule) => {
                 LogicalType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
             }
@@ -51,8 +48,11 @@ impl ColumnKind {
     }
 
     pub fn supports_native_index_key(self) -> bool {
-        // The native index reader currently accepts signed integer keys only.
-        matches!(self, Self::Boolean) || matches!(self, Self::Signed(id) if id.is_signed_integer())
+        match self {
+            Self::Boolean => true,
+            Self::Signed(width) => types::LogicalType::integer(width).is_some(),
+            _ => false,
+        }
     }
 }
 

@@ -40,6 +40,12 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
         (Some(20), default)
     );
     assert_eq!((explicit.typmod(), explicit.collation_oid()), (24, c));
+    let empty = LogicalType::varchar(0, charset::TextCollation::C);
+    let changed = resolver.with_collation(&empty, default)?;
+    assert_eq!(
+        (changed.max_chars(), changed.collation_oid()),
+        (Some(0), default)
+    );
     let tiny = ColumnKind::Text(::types::LobSize::Tiny, charset::TextCollation::C)
         .declared_type(255)
         .unwrap();
@@ -51,15 +57,15 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
     let unspecified = resolver.resolve_type(varchar, 24, Oid::INVALID)?;
     assert_eq!(unspecified.collation_oid(), Oid::INVALID);
     assert_eq!(
-        resolver.resolve_type(Builtin::Numeric.oid(), 589830, Oid::INVALID)?,
+        resolver.resolve_type(Oid::NUMERIC, 589830, Oid::INVALID)?,
         LogicalType::numeric(9, 2).unwrap()
     );
     for (oid, typmod, collation) in [
         (Oid::INVALID, -1, Oid::INVALID),
         (Oid(999999), -1, Oid::INVALID),
-        (Builtin::Int4.oid(), 24, Oid::INVALID),
-        (Builtin::Int4.oid(), -1, c),
-        (Builtin::Numeric.oid(), 589830 + 2048, Oid::INVALID),
+        (Oid::INT4, 24, Oid::INVALID),
+        (Oid::INT4, -1, c),
+        (Oid::NUMERIC, 589830 + 2048, Oid::INVALID),
         (varchar, 4, default),
         (varchar, 24, Oid(999999)),
     ] {
@@ -315,7 +321,7 @@ fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> Result<()> 
 }
 
 #[test]
-fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> {
+fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let cluster = ClusterCatalog::new(&engine);
@@ -325,8 +331,8 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
         ColumnDefinition::for_create(
             16,
             b"id".to_vec(),
-            ColumnKind::Signed(IntegerWidth::I8),
-            4,
+            ColumnKind::Signed(IntegerWidth::I16),
+            6,
             1,
             false,
         ),
@@ -348,7 +354,7 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
             true,
         ),
     ]);
-    let label = Builtin::Varchar
+    let label = Oid::VARCHAR
         .declared(20)
         .unwrap()
         .with_collation_oid(Oid::C_COLLATION)
@@ -370,20 +376,14 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
         .unwrap()
         .open()?;
     let columns = relation.codec().columns();
-    assert_eq!(
-        columns[0].column_type.logical_type,
-        ::types::LogicalType::I8
-    );
+    assert_eq!(columns[0].column_type.logical_type, LogicalType::I16);
     assert_eq!(columns[1].column_type.logical_type, label);
-    assert_eq!(columns[2].column_type.logical_type.binary_width(), Some(10));
-    assert_eq!(
-        columns[3].column_type.logical_type.lob_size().unwrap(),
-        ::types::LobSize::Tiny
-    );
-    assert_eq!(
-        columns[3].column_type.logical_type.collation_oid(),
-        Oid::DEFAULT_COLLATION
-    );
+    let raw = &columns[2].column_type.logical_type;
+    let note = &columns[3].column_type.logical_type;
+    assert_eq!((raw.oid(), raw.binary_width()), (Oid::BYTEA, Some(10)));
+    assert_eq!(note.oid(), Oid::TEXT);
+    assert_eq!(note.lob_size(), Some(::types::LobSize::Tiny));
+    assert_eq!(note.collation_oid(), Oid::DEFAULT_COLLATION);
     let restored = db.resolver(&before).relation_by_oid(relation.oid())?;
     for (i, column) in columns.iter().enumerate() {
         assert_eq!(

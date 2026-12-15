@@ -14,9 +14,7 @@
 
 use super::*;
 use ::types::postgres::routines::{routine, CallName, Coercion, Routine};
-use ::types::postgres::{
-    comparison_function, Builtin, Comparison, Procedure, SESSION_PROCEDURES,
-};
+use ::types::postgres::{comparison_function, Comparison, Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
 /// binding. Compiled statements never own a snapshot or a cache reference.
@@ -63,8 +61,11 @@ impl<'s> Reader<'s> {
 }
 
 impl Resolver<'_, '_> {
-    pub fn cast(self, from: Builtin, to: Builtin) -> Result<Option<Coercion>> {
-        let key = pair(from.oid(), to.oid().into());
+    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<Coercion>> {
+        if !from.is_builtin() || !to.is_builtin() {
+            return Err(Error::InvalidCatalog);
+        }
+        let key = pair(from, to.into());
         let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
             return Ok(None);
         };
@@ -94,8 +95,8 @@ impl Resolver<'_, '_> {
         }))
     }
 
-    pub fn type_preference(self, ty: Builtin) -> Result<(u8, bool)> {
-        let row = self.type_definition(ty.oid())?.ok_or(Error::InvalidCatalog)?;
+    pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
+        let row = self.type_definition(ty)?.ok_or(Error::InvalidCatalog)?;
         let [category] = *row.typcategory.as_bytes() else {
             return Err(Error::InvalidCatalog);
         };
@@ -104,7 +105,12 @@ impl Resolver<'_, '_> {
 
     /// Probe the unique signature first. Only an unresolved call needs
     /// the name prefix of the index, under the same catalog snapshot.
-    pub fn candidates(self, name: CallName<'_>, args: &[Option<Builtin>]) -> Result<Vec<Routine>> {
+    pub fn candidates(self, name: CallName<'_>, args: &[Option<Oid>]) -> Result<Vec<Routine>> {
+        // Zero in pg_operator.oprleft denotes a unary operator. An invalid
+        // argument OID must never select it for a binary expression.
+        if args.iter().flatten().any(|oid| !oid.is_builtin()) {
+            return Err(Error::InvalidCatalog);
+        }
         match name {
             CallName::Function(name) => {
                 if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
@@ -128,14 +134,14 @@ impl Resolver<'_, '_> {
             }
             CallName::Operator(symbol) => {
                 if let &[Some(r)] = args {
-                    let key = operator_key(symbol, Oid::INVALID, r.oid(), PG_CATALOG);
+                    let key = operator_key(symbol, Oid::INVALID, r, PG_CATALOG);
                     if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
                         return Ok(vec![operator_row(row)?]);
                     }
                 }
                 if let &[l, r] = args {
                     if let (Some(l), Some(r)) = (l.or(r), r.or(l)) {
-                        let key = operator_key(symbol, l.oid(), r.oid(), PG_CATALOG);
+                        let key = operator_key(symbol, l, r, PG_CATALOG);
                         if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
                             return Ok(vec![operator_row(row)?]);
                         }
@@ -180,7 +186,7 @@ impl Resolver<'_, '_> {
                 .ok_or(Error::InvalidCatalog)?;
             if implementation.args != signature.args
                 || row.pronargs != arity as i64
-                || row.prorettype != implementation.result.oid()
+                || row.prorettype != implementation.result
             {
                 return Err(Error::InvalidCatalog);
             }
@@ -189,8 +195,8 @@ impl Resolver<'_, '_> {
         Ok(None)
     }
 
-    pub fn comparison(self, op: Comparison, operands: [Builtin; 2]) -> Result<Comparison> {
-        let [left, right] = operands.map(Builtin::oid);
+    pub fn comparison(self, op: Comparison, operands: [Oid; 2]) -> Result<Comparison> {
+        let [left, right] = operands;
         let key = operator_key(op.symbol(), left, right, PG_CATALOG);
         let row = self
             .reader
@@ -204,7 +210,7 @@ impl Resolver<'_, '_> {
             || row.oprright != right
             || row.oprnamespace != PG_CATALOG
             || row.oprname != op.symbol()
-            || row.oprresult != Builtin::Bool.oid()
+            || row.oprresult != Oid::BOOL
         {
             return Err(Error::InvalidCatalog);
         }
@@ -214,7 +220,7 @@ impl Resolver<'_, '_> {
 
 fn function_row(row: Proc) -> Result<Routine> {
     let p = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-    if row.prorettype != p.result.oid()
+    if row.prorettype != p.result
         || row.proargtypes != argument_vector(p.args)
         || row.pronargs != p.args.len() as i64
         || row.pronamespace != PG_CATALOG
@@ -226,14 +232,14 @@ fn function_row(row: Proc) -> Result<Routine> {
 
 fn operator_row(row: Operator) -> Result<Routine> {
     let p = routine(row.oprcode).ok_or(Error::InvalidCatalog)?;
-    let (l, r) = match p.args {
-        [r] => (Oid::INVALID, r.oid()),
-        [l, r] => (l.oid(), r.oid()),
+    let (l, r) = match *p.args {
+        [r] => (Oid::INVALID, r),
+        [l, r] => (l, r),
         _ => return Err(Error::InvalidCatalog),
     };
     if row.oprleft != l
         || row.oprright != r
-        || row.oprresult != p.result.oid()
+        || row.oprresult != p.result
         || row.oprnamespace != PG_CATALOG
     {
         return Err(Error::InvalidCatalog);
@@ -265,7 +271,7 @@ fn comparison_uses_the_registered_function_after_operator_lookup() -> Result<()>
     assert!(db.local(&changed).get::<Proc>(function.oid)?.is_none());
     assert_eq!(
         db.resolver(&changed)
-            .comparison(Comparison::Eq, [Builtin::Int4; 2])?,
+            .comparison(Comparison::Eq, [Oid::INT4; 2])?,
         Comparison::Eq
     );
     engine.commit(&tx)?;
@@ -287,8 +293,19 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
         .database(&view, DEFAULT_DATABASE)?
         .with_cache(&cache);
     let resolver = db.resolver(&view);
-    for &ty in Builtin::ALL {
+    for &ty in Oid::BUILTINS {
         assert_eq!(resolver.builtin_type(ty.name())?, Some(ty));
+    }
+    assert_eq!(resolver.builtin_type("record")?, None);
+    for oid in [Oid::INVALID, Oid(999999)] {
+        assert!(matches!(
+            resolver.candidates(CallName::Operator("-"), &[Some(oid), Some(Oid::INT4)]),
+            Err(Error::InvalidCatalog)
+        ));
+        assert!(matches!(
+            resolver.cast(Oid::INT4, oid),
+            Err(Error::InvalidCatalog)
+        ));
     }
     for entry in SESSION_PROCEDURES {
         let proc = resolver
@@ -320,7 +337,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
         read: db.local(&view),
         tx: &tx,
     };
-    let ty = writer.read.require::<TypeDefinition>(Builtin::Int4.oid())?;
+    let ty = writer.read.require::<TypeDefinition>(Oid::INT4)?;
     writer.remove(&ty)?;
     // A real function OID with a different input type must not bind.
     let gt = writer.read.require::<Operator>(Oid(521))?;
@@ -359,15 +376,15 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
     );
     for operator in [Comparison::Eq, Comparison::Lt, Comparison::Gt] {
         assert!(matches!(
-            local.comparison(operator, [Builtin::Int4; 2]),
+            local.comparison(operator, [Oid::INT4; 2]),
             Err(Error::InvalidCatalog)
         ));
-        assert_eq!(resolver.comparison(operator, [Builtin::Int4; 2])?, operator);
+        assert_eq!(resolver.comparison(operator, [Oid::INT4; 2])?, operator);
     }
     engine.abort(&tx)?;
     let after = engine.snapshot(None)?;
     let resolver = db.resolver(&after);
-    assert_eq!(resolver.builtin_type("int4")?, Some(Builtin::Int4));
+    assert_eq!(resolver.builtin_type("int4")?, Some(Oid::INT4));
     assert!(resolver.session_procedure("renamed", 1)?.is_none());
     assert_eq!(
         resolver

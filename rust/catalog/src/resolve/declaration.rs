@@ -40,7 +40,7 @@ impl Resolver<'_, '_> {
             }
             self.reader.require::<Collation>(collation)?.validate()?;
         }
-        let ty = if Builtin::from_oid(oid).is_some() {
+        let ty = if oid.is_builtin() {
             LogicalType::from_catalog(oid, typmod, collation)
         } else if row.typtype == "e" {
             if typmod != -1 {
@@ -59,7 +59,7 @@ impl Resolver<'_, '_> {
         }
         let declaration = self.resolve_type(source.oid(), source.typmod(), oid)?;
         if source.builtin().is_some() {
-            // Retain native text tiers in addition to the catalog identity.
+            // Keep character and TEXT bounds that a PG typmod cannot express.
             source.with_collation_oid(oid).ok_or(Error::InvalidCatalog)
         } else {
             Ok(declaration)
@@ -79,7 +79,7 @@ impl TypeDefinition {
         {
             return Err(Error::InvalidCatalog);
         }
-        if let Some(ty) = Builtin::from_oid(self.oid) {
+        if let Some(ty) = self.oid.as_builtin() {
             if self.typnamespace != PG_CATALOG
                 || self.typname != ty.name()
                 || self.typtype != (if ty.pseudo() { "p" } else { "b" })

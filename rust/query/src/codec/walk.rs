@@ -195,9 +195,9 @@ impl<C: Catalog> Context<'_, C> {
                         let routine = ::types::postgres::routines::routine(proc.oid)
                             .ok_or(Error::InvalidDefinition)?;
                         if routine.args.len() != operands.len()
-                            || routine.result.oid() != return_type.oid()
-                            || operands.iter().zip(routine.args).any(|(v, ty)| {
-                                v.logical_type().is_some_and(|arg| arg.oid() != ty.oid())
+                            || routine.result != return_type.oid()
+                            || operands.iter().zip(routine.args).any(|(operand, &oid)| {
+                                operand.logical_type().is_some_and(|arg| arg.oid() != oid)
                             })
                         {
                             return Err(Error::InvalidDefinition);
@@ -269,7 +269,6 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Null
             | Expr::Boolean(_)
             | Expr::Literal(_)
-            | Expr::TemporalLiteral(_)
             | Expr::SignedInteger { .. }
             | Expr::UnsignedInteger { .. } => Ok(()),
             Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => Ok(()),

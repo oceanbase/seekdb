@@ -18,7 +18,7 @@ use crate::*;
 use engine::{Isolation, ScanRange, METADATA_TABLET};
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v8";
+const FORMAT: &[u8] = b"pg-catalog-v9";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -342,8 +342,8 @@ trait Seed: Copy {
         for cast in CASTS {
             self.accept(&Cast {
                 oid: cast.oid,
-                castsource: cast.source.oid(),
-                casttarget: cast.target.oid(),
+                castsource: cast.source,
+                casttarget: cast.target,
                 castfunc: cast.function,
                 castcontext: cast.context.code().into(),
                 castmethod: if cast.function == Oid::INVALID { "b" } else { "f" }.into(),
@@ -434,17 +434,20 @@ pub(super) fn record_type() -> TypeDefinition {
 }
 
 fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
-    ::types::postgres::Builtin::ALL.iter().map(|ty| TypeDefinition {
-        oid: ty.oid(),
-        typname: ty.name().into(),
-        typnamespace: Oid(11),
-        typtype: if ty.pseudo() { "p" } else { "b" }.into(),
-        typrelid: Oid::INVALID,
-        typlen: ty.len_bytes().into(),
-        typcollation: ty.default_collation(),
-        typcategory: ty.category().into(),
-        typispreferred: ty.preferred().into(),
-    }).chain([record_type()])
+    Oid::BUILTINS
+        .iter()
+        .map(|&oid| TypeDefinition {
+            oid,
+            typname: oid.name().into(),
+            typnamespace: Oid(11),
+            typtype: if oid.pseudo() { "p" } else { "b" }.into(),
+            typrelid: Oid::INVALID,
+            typlen: oid.len_bytes().into(),
+            typcollation: oid.default_collation(),
+            typcategory: oid.category().into(),
+            typispreferred: oid.preferred().into(),
+        })
+        .chain([record_type()])
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
@@ -456,16 +459,23 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
             oid,
             proname: name.into(),
             pronamespace: Oid(11),
-            prorettype: result.oid(),
+            prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
         })
 }
 
 fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    use ::types::postgres::{Builtin, OPERATORS};
+    use ::types::postgres::OPERATORS;
     let comparisons = OPERATORS.iter().map(|op| {
-        (op.oid, op.operation.symbol(), op.proc_oid, op.function, &op.operands[..], Builtin::Bool)
+        (
+            op.oid,
+            op.operation.symbol(),
+            op.proc_oid,
+            op.function,
+            &op.operands[..],
+            Oid::BOOL,
+        )
     });
     let arithmetic = ARITHMETIC.iter().map(|(oid, op, proc)| {
         (*oid, op.symbol(), proc.oid, proc.name, proc.args, proc.result)
@@ -473,12 +483,16 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
     let concat = (Oid(654), "||", CONCAT.oid, CONCAT.name, CONCAT.args, CONCAT.result);
     let unary=UNARY.iter().map(|(oid,symbol,p)|(*oid,*symbol,p.oid,p.name,p.args,p.result));
     comparisons.chain(arithmetic).chain([concat]).chain(unary).map(|(oid, symbol, proc_oid, name, args, result)| {
-        let (left,right)=match args { [r]=>(Oid::INVALID,r.oid()), [l,r]=>(l.oid(),r.oid()), _=>unreachable!() };
+        let (left, right) = match *args {
+            [r] => (Oid::INVALID, r),
+            [l, r] => (l, r),
+            _ => unreachable!(),
+        };
         let function = Proc {
             oid: proc_oid,
             proname: name.into(),
             pronamespace: Oid(11),
-            prorettype: result.oid(),
+            prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
         };
@@ -488,7 +502,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             oprnamespace: Oid(11),
             oprleft: left,
             oprright: right,
-            oprresult: result.oid(),
+            oprresult: result,
             oprcode: proc_oid,
         };
         (function, operator)

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{IntegerWidth, LobSize};
+use types::{IntegerWidth, LobSize, LogicalType};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -102,7 +102,7 @@ pub struct InvalidDefinition;
 
 pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
     Ok(match kind {
-        ColumnKind::Signed(width) if width.is_signed_integer() => width.bits(),
+        ColumnKind::Signed(width) if LogicalType::integer(width).is_some() => width.bits(),
         ColumnKind::Boolean => 4,
         ColumnKind::Float4 => 5,
         ColumnKind::Varbinary => 1,
@@ -124,7 +124,9 @@ pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
         40..=43 => ColumnKind::Text(lob_size(code)?, charset::TextCollation::C),
         44..=47 => ColumnKind::Blob(lob_size(code)?),
         _ => ColumnKind::Signed(
-            types::IntegerWidth::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
+            IntegerWidth::from_integer_bits(code, false)
+                .filter(|&width| LogicalType::integer(width).is_some())
+                .ok_or(InvalidDefinition)?,
         ),
     })
 }
@@ -151,6 +153,29 @@ fn lob_size(code: u8) -> Result<LobSize, InvalidDefinition> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_columns_require_an_exact_catalog_type() {
+        use types::Oid;
+        for (width, oid) in [
+            (IntegerWidth::I16, Oid::INT2),
+            (IntegerWidth::I32, Oid::INT4),
+            (IntegerWidth::I64, Oid::INT8),
+        ] {
+            let kind = ColumnKind::Signed(width);
+            let restored = decode_kind(encode_kind(kind).unwrap()).unwrap();
+            assert_eq!(restored.declared_type(0).unwrap().oid(), oid);
+        }
+        for width in [IntegerWidth::I8, IntegerWidth::I24] {
+            let kind = ColumnKind::Signed(width);
+            assert!(kind.declared_type(0).is_none());
+            assert!(!kind.supports_native_index_key());
+            assert!(encode_kind(kind).is_err());
+            assert!(decode_kind(width.bits()).is_err());
+        }
+        let boolean = decode_kind(encode_kind(ColumnKind::Boolean).unwrap()).unwrap();
+        assert_eq!(boolean.declared_type(0), Some(LogicalType::BOOL));
+    }
 
     #[test]
     fn native_column_codes_preserve_size_and_binary_semantics() {

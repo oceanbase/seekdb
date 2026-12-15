@@ -29,24 +29,6 @@ use super::{Literal, Var, ColumnRef};
 pub enum Expr {
     Null,
     Literal(Box<Literal>),
-    TemporalLiteral(BoundTemporalLiteral),
-    #[serde(skip)]
-    StatementTimestamp {
-        utc: bool,
-        return_type: LogicalType,
-    },
-    #[serde(skip)]
-    FromUnixTime {
-        seconds: Box<Self>,
-        return_type: LogicalType,
-    },
-    #[serde(skip)]
-    UnixTimestamp {
-        local: Option<Box<Self>>,
-        return_type: LogicalType,
-    },
-    #[serde(skip)]
-    DateUnit(Vec<u8>),
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -481,21 +463,6 @@ pub enum CastOutput {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum TemporalKind {
-    Date,
-    Time,
-    DateTime,
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BoundTemporalLiteral {
-    pub kind: TemporalKind,
-    /// Checked PG day or microsecond count supplied by the statement converter.
-    pub value: i64,
-    pub return_type: LogicalType,
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
     pub expression: Expr,
@@ -576,27 +543,9 @@ pub struct BoundIntervalUnit {
 impl CastOutput {
     pub fn collation(&self) -> Option<TextCollation> {
         match self {
-            Self::Known { return_type, .. } if return_type.is_json() => {
-                Some(TextCollation::DEFAULT)
-            }
             Self::Known { return_type, .. } => return_type.collation(),
             Self::Deferred { collation, .. } => *collation,
         }
-    }
-}
-
-impl BoundTemporalLiteral {
-    pub fn string_length(&self) -> i32 {
-        let length = match self.kind {
-            TemporalKind::Date => return 10,
-            TemporalKind::DateTime => 19,
-            TemporalKind::Time => 8,
-        };
-        length + i32::from(self.scale()) + i32::from(self.scale() > 0)
-    }
-
-    pub fn scale(&self) -> i16 {
-        i16::from(self.return_type.fractional_seconds_precision().unwrap_or(0))
     }
 }
 
@@ -705,11 +654,9 @@ impl Expr {
             | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. }
             | Self::NullIf { operands, .. } => operands.iter().any(Self::uses_parameter),
-            Self::Negate(value)
-            | Self::Cast { value, .. }
-            | Self::Collate { value, .. }
-            | Self::FromUnixTime { seconds: value, .. } => value.uses_parameter(),
-            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(Self::uses_parameter),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => {
+                value.uses_parameter()
+            }
             Self::Aggregate(aggregate) => aggregate
                 .arguments
                 .iter()
@@ -732,32 +679,32 @@ impl Expr {
     /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&LogicalType> {
         static NULL: LogicalType = LogicalType::NULL;
-        static I8: LogicalType = LogicalType::I8;
+        static BOOL: LogicalType = LogicalType::BOOL;
         static I32: LogicalType = LogicalType::I32;
         static I64: LogicalType = LogicalType::I64;
-        static U64: LogicalType = LogicalType::U64;
+        static NUMERIC: LogicalType = LogicalType::NUMERIC;
         static F64: LogicalType = LogicalType::F64;
         Some(match self {
             Self::Null => &NULL,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
             Self::Parameter(BoundParameter::Prepare { logical_type, .. }) => logical_type.as_ref()?,
-            Self::DateUnit(_)
-            | Self::UserVariable(_)
-            | Self::Quantified { .. }
-            | Self::Row(_) => return None,
-            Self::Boolean(_) => &I8,
+            Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
+            Self::Boolean(_) | Self::Predicate(_) => &BOOL,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 &value.descriptor().logical_type
             }
             Self::InsertedValue(column) => &column.column_type.logical_type,
             Self::DefaultColumn(column) => column.try_return_type()?,
+            Self::SignedInteger { value, .. } if i32::try_from(*value).is_ok() => &I32,
             Self::SignedInteger { .. } => &I64,
-            Self::UnsignedInteger { .. } => &U64,
+            // Integer tokens outside BIGINT use PostgreSQL NUMERIC.
+            Self::UnsignedInteger { .. } => &NUMERIC,
             Self::Negate(operand) => match operand.as_ref() {
-                Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => {
-                    &literal.return_type
-                }
-                _ => &I64,
+                Self::UnsignedInteger { value, .. } if *value == i64::MIN.unsigned_abs() => &I64,
+                _ => operand
+                    .try_return_type()
+                    .filter(|input| input.is_numeric())
+                    .unwrap_or(&I64),
             },
             Self::Collate {
                 target: CollationTarget::Known(declaration),
@@ -768,13 +715,6 @@ impl Expr {
                 ..
             } => return None,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => &F64,
-            Self::Predicate(predicate) => {
-                if matches!(**predicate, Predicate::Like(_)) {
-                    &I64
-                } else {
-                    &I32
-                }
-            }
             Self::Cast {
                 output: CastOutput::Known { return_type, .. },
                 ..
@@ -792,11 +732,7 @@ impl Expr {
                 ..
             } => return None,
             Self::Literal(literal) => &literal.return_type,
-            Self::TemporalLiteral(literal) => &literal.return_type,
-            Self::Call { return_type, .. }
-            | Self::StatementTimestamp { return_type, .. }
-            | Self::FromUnixTime { return_type, .. }
-            | Self::UnixTimestamp { return_type, .. } => return_type,
+            Self::Call { return_type, .. } => return_type,
             Self::InsertSelectColumn { return_type, .. }
             | Self::OuterOutput { return_type, .. }
             | Self::Subquery { return_type, .. }
@@ -836,14 +772,12 @@ impl Expr {
     pub fn nullable(&self) -> bool {
         match self {
             Self::Call { nullable, .. } => *nullable,
-            Self::StatementTimestamp { utc, .. } => !utc,
             Self::Column(value) | Self::OuterColumn { value, .. } => value.descriptor().nullable,
             Self::InsertedValue(value) => value.column_type.nullable,
             Self::DefaultColumn(value) | Self::Negate(value) => value.nullable(),
             Self::SignedInteger { .. }
             | Self::UnsignedInteger { .. }
             | Self::Literal(_)
-            | Self::TemporalLiteral(_)
             | Self::Boolean(_) => false,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => {
                 parameter_type.is_null()
@@ -909,9 +843,6 @@ impl Expr {
                 ..
             } => *width,
             Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
-            Self::UnixTimestamp { local, return_type } if return_type.is_integer() => {
-                ColumnWidth::declared(if local.is_some() { 12 } else { 20 }, -1)
-            }
             Self::Case(case) => case.display_width,
             Self::Window(window) => window.display_width,
             Self::Aggregate(aggregate) => aggregate.display_width,

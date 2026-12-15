@@ -58,8 +58,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-// Q3 stores one complete declaration per slot, including its catalog identity.
-const FORMAT: &[u8] = b"Q3\n";
+/// Q4 stores each declaration as an OID, modifiers and optional type information.
+const FORMAT: &[u8] = b"Q4\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.

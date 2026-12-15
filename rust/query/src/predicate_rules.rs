@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
-use ::types::LogicalType;
+use ::types::{LogicalType, Oid};
 
 impl Predicate {
     pub fn membership(
@@ -107,9 +107,6 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
                 || (left.form == super::LiteralForm::Double
                     && right.form == super::LiteralForm::Double)
         }
-        (Expr::TemporalLiteral(left), Expr::TemporalLiteral(right)) => {
-            left.kind == right.kind
-        }
         (Expr::SignedInteger { .. }, Expr::SignedInteger { .. })
         | (Expr::UnsignedInteger { .. }, Expr::UnsignedInteger { .. })
         | (Expr::Boolean(_), Expr::Boolean(_))
@@ -132,44 +129,40 @@ fn same_decimal_bound_type(left: &::types::LogicalType, right: &::types::Logical
 }
 
 pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
-    // Only comparison-neutral modifiers (length and display width) may
-    // differ. OID alone cannot distinguish native widths or temporal types.
     if left == right {
         return true;
     }
-    ((left.is_char() && right.is_char())
-        || (left.is_varchar() && right.is_varchar())
-        || (left.is_fixed_binary() && right.is_fixed_binary())
-        || (left.is_varbinary() && right.is_varbinary())
-        || (left.is_decimal() && right.is_decimal())
-        || (left.is_floating()
-            && left.physical_type() == right.physical_type()
-            && left.is_unsigned_float() == right.is_unsigned_float()))
-        && left.oid() == right.oid()
-        && left.collation_oid() == right.collation_oid()
-        && left.scale() == right.scale()
+    // Character length and numeric precision may differ. Preserve collation,
+    // scale and the full definition of non-scalar or catalog-defined types.
+    if left.oid() != right.oid() || left.collation_oid() != right.collation_oid() {
+        return false;
+    }
+    match left.oid() {
+        Oid::VARCHAR | Oid::BPCHAR => true,
+        Oid::BYTEA => left.is_varbinary() && right.is_varbinary(),
+        Oid::NUMERIC => {
+            left.numeric_spec().map(|spec| spec.scale)
+                == right.numeric_spec().map(|spec| spec.scale)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::same_comparison_type;
-    use ::types::{Builtin, LogicalType};
+    use ::types::{LogicalType, Oid};
 
     #[test]
     fn comparison_uses_the_sql_domain_even_when_the_buffer_is_identical() {
         let domains = [
-            LogicalType::I8,
             LogicalType::I16,
-            LogicalType::I24,
             LogicalType::I32,
             LogicalType::I64,
-            Builtin::Bool.logical_type(),
-            Builtin::Oid.logical_type(),
-            Builtin::Regtype.logical_type(),
-            LogicalType::TIME,
-            LogicalType::DATETIME,
-            LogicalType::TIMESTAMP,
-            LogicalType::decimal(18, 0).unwrap(),
+            LogicalType::BOOL,
+            Oid::OID.logical_type(),
+            Oid::REGTYPE.logical_type(),
+            LogicalType::numeric(18, 0).unwrap(),
         ];
         for left in &domains {
             for right in &domains {
@@ -189,9 +182,18 @@ mod tests {
             &LogicalType::numeric(9, 2).unwrap(),
             &LogicalType::numeric(9, 3).unwrap()
         ));
+        assert!(!same_comparison_type(
+            &LogicalType::NUMERIC,
+            &LogicalType::numeric(9, -1).unwrap()
+        ));
+        let short = Oid::VARCHAR.declared(2).unwrap();
         assert!(same_comparison_type(
-            &Builtin::Varchar.declared(2).unwrap(),
-            &Builtin::Varchar.declared(20).unwrap()
+            &short,
+            &Oid::VARCHAR.declared(20).unwrap()
+        ));
+        assert!(!same_comparison_type(
+            &short,
+            &short.with_collation_oid(Oid::C_COLLATION).unwrap()
         ));
     }
 }

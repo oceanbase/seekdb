@@ -220,7 +220,7 @@ impl RowCodec {
             })
             .ok_or(Error::UnknownColumn)?;
         match self.layout.column(slot).map(|column| &column.logical_type) {
-            Some(id) if id.is_signed_integer() => Ok(column.id),
+            Some(declaration) if declaration.is_signed_integer() => Ok(column.id),
             _ => Err(Error::Unsupported),
         }
     }
@@ -580,9 +580,7 @@ fn decode_value<'a>(
             bytes.try_into().ok()?,
         ))),
         (Some(bytes), PhysicalType::Bytes)
-            if declaration.text_collation().is_some()
-                || declaration.is_blob()
-                || declaration.is_varbinary() =>
+            if declaration.text_collation().is_some() || declaration.is_binary_string() =>
         {
             ScalarValueView::try_bytes(declaration, bytes).ok()
         }
