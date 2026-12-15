@@ -81,7 +81,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("catalog_storage", 5, Storage, Contract),
     ("storage_row", 5, Storage, Contract),
     ("local", 10, Local, Entry),
-    ("kv_api", 5, Storage, Contract),
+    ("kv_api", 5, Local, Contract),
     ("kv", 10, Local, Entry),
     ("row_data", 20, Data, Contract),
     ("query", 20, Data, Contract),
@@ -202,10 +202,13 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     // Layering alone would allow Catalog entries to depend on SQL diagnostics
     // or write KV directly. Keep both policies at their owning boundaries.
     let catalog = CRATES.iter().filter(|c| c.2 == Catalog).map(|c| c.0);
-    let sql = CRATES.iter().filter(|c| c.2 == Sql).map(|c| c.0);
+    let sql_and_local = CRATES
+        .iter()
+        .filter(|c| matches!(c.2, Sql | Local))
+        .map(|c| c.0);
     rule("catalog operations use the engine and return domain errors")
         .modules(any_of(catalog))
-        .must_not_use(any_of(sql.chain(["kv", "local"])))
+        .must_not_use(any_of(sql_and_local))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
