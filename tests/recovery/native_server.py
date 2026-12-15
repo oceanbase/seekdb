@@ -518,6 +518,12 @@ def run_c_ordering(binary, work):
                                   "FROM samples ORDER BY s,id").fetchall() == (
                 [(None, 1)] + [(s, n) for s in ordered for n in (1, 2)]
             )
+            assert client.execute("SELECT s FROM samples WHERE s IN ('a', 'A') ORDER BY s").fetchall() == [
+                ("A",), ("A",), ("a",), ("a",)
+            ]
+            assert client.execute("SELECT CHAR_LENGTH(s) FROM samples WHERE s = '猫'").fetchall() == []
+            assert client.execute("SELECT CHAR_LENGTH(%s)", ("中😀",), prepare=True).fetchone() == (2,)
+            expect_error(client, "SELECT CONVERT(X'410042' USING utf8)", "22000")
             for s in ordered + [None]:
                 result = client.execute("SELECT s FROM samples WHERE s=%s", (s,), prepare=True)
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])

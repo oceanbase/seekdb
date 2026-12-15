@@ -72,13 +72,13 @@ impl CharacterSet {
 
     /// Validate one character at a time, ending at the first error. Offsets
     /// always refer to the original slice, including after skipped characters.
+    #[inline]
     pub fn char_widths(
         self,
         bytes: &[u8],
     ) -> impl Iterator<Item = Result<usize, EncodingError>> + '_ {
-        let mut offset = 0;
+        let mut tail = bytes;
         std::iter::from_fn(move || {
-            let tail = bytes.get(offset..)?;
             if tail.is_empty() {
                 return None;
             }
@@ -86,11 +86,11 @@ impl CharacterSet {
                 Self::Utf8mb4 => utf8::first_width(tail),
             };
             if let Some(width) = width {
-                offset += width;
+                tail = &tail[width..];
                 Some(Ok(width))
             } else {
-                let valid_up_to = offset;
-                offset = bytes.len();
+                let valid_up_to = bytes.len() - tail.len();
+                tail = &[];
                 Some(Err(EncodingError::InvalidInput { valid_up_to }))
             }
         })
@@ -98,7 +98,9 @@ impl CharacterSet {
 
     /// (byte end, characters consumed). The unvisited suffix is not validated.
     pub fn prefix_by_chars(self, bytes: &[u8], n: usize) -> Result<(usize, usize), EncodingError> {
-        if n >= bytes.len() {
+        // For long inputs that fit even in the single-byte case, let the
+        // encoding use its bulk validator and count implementation.
+        if n >= bytes.len() && bytes.len() >= 32 {
             return Ok((bytes.len(), self.char_count(bytes)?));
         }
         self.char_widths(bytes)

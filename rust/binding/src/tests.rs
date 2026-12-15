@@ -3275,7 +3275,21 @@ fn encoded_result_widths_use_the_input_declaration() {
             }), "{text}");
         }
     }
-    use crate::scalar::base64_result_layout;
+    use crate::scalar::{base64_result_layout, encoding_input_width, encoding_unit_width};
+    assert_eq!(encoding_input_width(&BoundExpr::Null, C), Some(0));
+    let mut parameter = BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected: None });
+    assert_eq!(encoding_unit_width(&parameter), None);
+    crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
+    assert_eq!(encoding_unit_width(&parameter), Some(4));
+    let binary = LogicalType::varbinary(4);
+    let mut parameter = BoundExpr::Parameter(BoundParameter::Prepare {
+        index: 0, expected: Some(binary.clone()),
+    });
+    crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
+    assert_eq!(encoding_unit_width(&parameter), Some(1));
+    assert!(matches!(parameter, BoundExpr::Parameter(BoundParameter::Prepare {
+        expected: Some(expected), ..
+    }) if expected == binary));
     assert_eq!(base64_result_layout(16_383, 4, true), (65_532, false));
     assert_eq!(base64_result_layout(16_384, 4, true), (65_536, true));
     assert_eq!(base64_result_layout(i64::from(i32::MAX), 4, true), (16_777_216, true));

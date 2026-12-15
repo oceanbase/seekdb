@@ -122,6 +122,32 @@ coefficient 350 at scale 2. SQL compares it equal to 3.5 while Rust structural
 equality preserves the scale. SQL text and PG NUMERIC retain both fractional
 digits.
 
+## Text values and comparisons
+
+Read the rule from the vector declaration or a `ScalarValueView::Text`.
+The internal Arrow BinaryArray stores bytes for both text and binary
+strings. For the UTF-8 bytes of 好, SQL SUBSTRING at position 2 with length
+1 produces empty text for VARCHAR and byte A5 for VARBINARY.
+
+Supply a declaration to `ScalarValue::from_bytes`, `ScalarValue::bytes`
+or `ScalarValueView::try_bytes`. They validate the encoding and width before
+accepting a value. The vector writer applies the same checks before appending.
+Slices, projections and repeated selections retain the validated buffers.
+A successful prefix scan only validates the characters it consumed.
+
+| Previous API | Migration |
+| --- | --- |
+| ScalarValue::text and with_text_type | Handle the Result. Use the former to validate bytes without a declared length. The latter requires compatible encodings. |
+| utf8_character_widths and decode_utf8 | Use rule.charset() and its char_widths, char_count, char_range, prefix_by_chars or prefix_by_bytes methods. InvalidInput carries the byte offset valid_up_to. |
+| fixed_char_key | Use compare_text with the bound rule. Only two fixed CHAR operands trim U+0020. Use the same Padding for compare_with_padding and hash_into. |
+| ToUtf8Text and ConvertUtf8 | Use ToText for a checked conversion and ConvertCharset for explicit SQL CONVERT. The latter returns NULL on invalid input and reports InvalidEncoding with the character set and borrowed suffix. |
+
+At the Arrow boundary, CHAR and VARCHAR require SQL type, character limit,
+character set and canonical collation metadata. Utf8 imports accept the
+utf8mb4 spelling and its utf8 and utf8mb3 aliases. Binary fields reject
+text metadata. TEXT exchange remains unsupported. The PostgreSQL adapter
+uses UTF-8 for text, rejects embedded NUL and preserves every BYTEA byte.
+
 ## Time and interchange
 
 Use checked [temporal constructors](src/temporal.rs) for finite values.

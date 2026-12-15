@@ -54,6 +54,7 @@ impl TextCollation {
     }
 
     /// Compare validated text. VARCHAR and TEXT retain all trailing bytes.
+    #[inline]
     pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
         self.compare_with_padding(left, right, Padding::Preserve)
     }
@@ -65,6 +66,7 @@ impl TextCollation {
         }
     }
 
+    #[inline]
     pub fn compare_with_padding(self, left: &[u8], right: &[u8], padding: Padding) -> Ordering {
         match self {
             Self::C => self.key(left, padding).cmp(self.key(right, padding)),
@@ -102,10 +104,6 @@ impl TextCollation {
             None => Some(explicit.map_or(inherited, CharacterSet::default_collation)),
         }
     }
-}
-
-pub fn fixed_char_key(bytes: &[u8]) -> &[u8] {
-    TextCollation::C.charset().trim_end_spaces(bytes)
 }
 
 #[cfg(test)]

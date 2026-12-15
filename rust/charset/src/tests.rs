@@ -88,3 +88,20 @@ fn comparison_and_hash_share_the_selected_padding() {
         }
     }
 }
+
+#[test]
+fn incremental_scanning_matches_strict_decoding_at_utf8_boundaries() {
+    let cs = CharacterSet::Utf8mb4;
+    for lead in 0..=255 {
+        for next in [0, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xff] {
+            for end in [0x7f, 0x80, 0xbf, 0xc0] {
+                let sample = [b'a', lead, next, 0x80, end];
+                for len in 1..=sample.len() {
+                    let input = &sample[..len];
+                    let actual = cs.char_widths(input).try_fold(0, |n, w| w.map(|_| n + 1));
+                    assert_eq!(actual, cs.char_count(input), "{input:x?}");
+                }
+            }
+        }
+    }
+}

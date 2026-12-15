@@ -20,15 +20,21 @@ pub(super) fn decode(bytes: &[u8]) -> Result<&str, EncodingError> {
     })
 }
 
+/// Validate one scalar without decoding a code point or scanning the rest.
+/// The lead-specific ranges exclude overlong forms, surrogates and > U+10FFFF.
+#[inline]
 pub(super) fn first_width(bytes: &[u8]) -> Option<usize> {
-    let width = match *bytes.first()? {
-        0..=0x7f => return Some(1),
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return None,
-    };
-    std::str::from_utf8(bytes.get(..width)?).ok().map(|_| width)
+    match bytes {
+        [0..=0x7f, ..] => Some(1),
+        [0xc2..=0xdf, 0x80..=0xbf, ..] => Some(2),
+        [0xe0, 0xa0..=0xbf, 0x80..=0xbf, ..]
+        | [0xe1..=0xec | 0xee..=0xef, 0x80..=0xbf, 0x80..=0xbf, ..]
+        | [0xed, 0x80..=0x9f, 0x80..=0xbf, ..] => Some(3),
+        [0xf0, 0x90..=0xbf, 0x80..=0xbf, 0x80..=0xbf, ..]
+        | [0xf1..=0xf3, 0x80..=0xbf, 0x80..=0xbf, 0x80..=0xbf, ..]
+        | [0xf4, 0x80..=0x8f, 0x80..=0xbf, 0x80..=0xbf, ..] => Some(4),
+        _ => None,
+    }
 }
 
 pub(super) fn prefix(bytes: &[u8], limit: usize) -> Result<&[u8], EncodingError> {
@@ -55,43 +61,4 @@ pub(super) fn append_spaces(out: &mut Vec<u8>, n: usize) -> Result<(), EncodingE
     out.try_reserve(n).map_err(|_| EncodingError::Capacity)?;
     out.resize(out.len() + n, b' ');
     Ok(())
-}
-
-/// Decode a single character for the SQL character-width functions.
-pub fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
-    let lead = *bytes.first()?;
-    let (width, min, max) = match lead {
-        0..=0x7f => return Some((u32::from(lead), 1)),
-        0xc2..=0xdf => (2, 0x80, 0xbf),
-        0xe0 => (3, 0xa0, 0xbf),
-        0xe1..=0xef => (3, 0x80, 0xbf),
-        0xf0 => (4, 0x90, 0xbf),
-        0xf1..=0xf3 => (4, 0x80, 0xbf),
-        0xf4 => (4, 0x80, 0x8f),
-        _ => return None,
-    };
-    let tail = bytes.get(1..width)?;
-    if !(min..=max).contains(&tail[0]) {
-        return None;
-    }
-    let mut code = u32::from(lead & (0x7f >> width));
-    for &byte in tail {
-        if byte & 0xc0 != 0x80 {
-            return None;
-        }
-        code = (code << 6) | u32::from(byte & 0x3f);
-    }
-    Some((code, width))
-}
-
-/// Count each malformed byte as one character when advancing through legacy SQL byte strings.
-pub fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    std::iter::from_fn(move || {
-        if bytes.is_empty() {
-            return None;
-        }
-        let width = decode_utf8(bytes).map_or(1, |(_, width)| width);
-        bytes = &bytes[width..];
-        Some(width)
-    })
 }

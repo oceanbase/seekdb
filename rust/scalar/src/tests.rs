@@ -1232,3 +1232,20 @@ fn selector_and_range_follow_the_same_char_padding_rule() {
     assert_eq!(program[3].evaluate(&[]), Ok(ScalarValue::bigint(8)));
     assert_eq!(program[4].evaluate(&[]), Ok(ScalarValue::bigint(1)));
 }
+
+#[test]
+fn character_count_checks_cancellation_after_retrieving_the_operand() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let cancelled = AtomicBool::new(false);
+    let control = ExecControl::new(Instant::now() + Duration::from_secs(5), false, Some(&cancelled));
+    let expr = PhysicalExpr::try_new(PhysicalExprKind::CharacterLength(
+        PhysicalExpr::input(InputSlot(0)),
+    )).unwrap();
+    let text = ScalarValue::text("😀".repeat(4096).into_bytes().into(), TextCollation::C).unwrap();
+    let result = expr.evaluate_with_input(|_| {
+        cancelled.store(true, Ordering::Release);
+        Ok(text.clone())
+    }, &[], EvalContext { control, ..EvalContext::default() });
+    assert_eq!(result, Err(Error::Interrupted(ExecutionInterruption::Cancelled)));
+}
