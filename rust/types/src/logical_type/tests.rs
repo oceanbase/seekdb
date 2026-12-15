@@ -708,3 +708,64 @@ fn a_catalog_collation_does_not_erase_native_length_limits() {
         assert_eq!(declared.with_collation_oid(Oid::C_COLLATION), Some(native));
     }
 }
+
+#[test]
+fn catalog_and_direct_builtins_normalize_to_the_same_declaration() {
+    use std::collections::HashSet;
+    for &builtin in Builtin::ALL {
+        let original = builtin.logical_type();
+        let mut variants = HashSet::from([original.clone()]);
+        let restored =
+            LogicalType::from_catalog(builtin.oid(), -1, builtin.default_collation()).unwrap();
+        assert!(!variants.insert(restored));
+        if builtin.default_collation() != Oid::INVALID {
+            for collation in [Oid::INVALID, Oid::DEFAULT_COLLATION, Oid::C_COLLATION] {
+                let other = original.with_collation_oid(collation).unwrap();
+                assert_eq!(other.collation_oid(), collation);
+                assert_eq!(
+                    other.with_collation_oid(builtin.default_collation()),
+                    Some(original.clone())
+                );
+                variants.insert(other);
+            }
+            assert_eq!(variants.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn shared_definitions_survive_moves_and_independent_reconstruction() {
+    use std::collections::HashSet;
+    let make = || {
+        LogicalType::row([
+            LogicalType::named_enum(Oid(u32::MAX), [(Oid(20001), "ok".into())]).unwrap(),
+            LogicalType::opaque(Oid(22000), i32::MIN, Oid(u32::MAX)).unwrap(),
+            LogicalType::set(vec![Arc::from(&b"x"[..])], TEXT).unwrap(),
+        ])
+    };
+    let row = make();
+    let copied = row.clone();
+    assert!(std::ptr::eq(
+        row.fields().unwrap(),
+        copied.fields().unwrap()
+    ));
+    drop(row);
+    let copy = std::thread::spawn(move || {
+        let fields = copied.fields().unwrap();
+        assert_eq!(
+            fields[0]
+                .logical_type
+                .enum_members()
+                .unwrap()
+                .label(Oid(20001)),
+            Some("ok")
+        );
+        assert_eq!(fields[1].logical_type.typmod(), i32::MIN);
+        assert_eq!(fields[1].logical_type.collation_oid(), Oid(u32::MAX));
+        assert_eq!(fields[2].logical_type.labels().unwrap()[0].as_ref(), b"x");
+        copied
+    })
+    .join()
+    .unwrap();
+    assert!(HashSet::from([copy]).contains(&make()));
+}

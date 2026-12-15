@@ -168,6 +168,48 @@ mod tests {
     }
 
     #[test]
+    fn stored_declarations_keep_q3_fields_and_validate_before_use() {
+        for (declaration, json) in [
+            (
+                LogicalType::I64,
+                r#"{"Builtin":{"oid":20,"typmod":-1,"collation":0}}"#,
+            ),
+            (
+                LogicalType::numeric(9, 2).unwrap(),
+                r#"{"Builtin":{"oid":1700,"typmod":589830,"collation":0}}"#,
+            ),
+            (
+                Builtin::Varchar.declared(20).unwrap(),
+                r#"{"Builtin":{"oid":1043,"typmod":24,"collation":100}}"#,
+            ),
+            (
+                LogicalType::row([]),
+                r#"{"Shared":{"Record":{"fields":[]}}}"#,
+            ),
+            (
+                LogicalType::varbinary(u32::MAX),
+                r#"{"Varbinary":{"max_bytes":4294967295}}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&declaration).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<LogicalType>(json).unwrap(),
+                declaration
+            );
+        }
+        for bad in [
+            r#"{"Builtin":{"oid":20,"typmod":24,"collation":0}}"#,
+            r#"{"Builtin":{"oid":1043,"typmod":24,"collation":65536}}"#,
+            r#"{"Builtin":{"oid":65556,"typmod":-1,"collation":0}}"#,
+            r#"{"Shared":{"Opaque":{"oid":20,"typmod":-1,"collation":0}}}"#,
+            r#"{"Bit":{"width":0}}"#,
+            "12345678",
+        ] {
+            assert!(serde_json::from_str::<LogicalType>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn expression_result_keeps_only_shared_modifiers() {
         let first = LogicalType::numeric(9, 2).unwrap();
         let second = LogicalType::numeric(10, 2).unwrap();
