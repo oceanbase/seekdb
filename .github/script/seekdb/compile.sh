@@ -24,7 +24,7 @@ import sys
 
 from native_binary import build_artifacts
 
-binary, _ = build_artifacts(Path(sys.argv[1]))
+binary, *_ = build_artifacts(Path(sys.argv[1]))
 print(f"Verified Cargo dependencies for {binary}")
 PYCODE
 echo "[compile.sh] total elapsed=$((SECONDS - started))s"
