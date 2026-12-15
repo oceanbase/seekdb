@@ -35,8 +35,5 @@ sql-types = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 
-[build-dependencies]
-refpact = "=0.9.0"
-
 [features]
 catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

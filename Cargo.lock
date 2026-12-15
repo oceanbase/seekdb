@@ -1089,23 +1089,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
-name = "refpact"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "045fea4b57093b4244fe1af506b7d6f511d4fab8aee57218db1d08ea31571f2d"
-dependencies = [
- "proc-macro2",
- "refpact-core",
- "syn 3.0.6",
-]
-
-[[package]]
-name = "refpact-core"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be1fa58169b44fd4a7098079e939aca2defc3efd8dbc25e113b0ad69f5b48155"
-
-[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1333,7 +1316,6 @@ dependencies = [
  "pgwire",
  "postgres-types",
  "rand",
- "refpact",
  "row-data",
  "socket2",
  "sql",
