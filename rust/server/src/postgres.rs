@@ -57,6 +57,7 @@ use sql_error::SqlState;
 use variables::instance::Config;
 
 use sql::{PreparedMetadata, Reply, Session};
+use ::types::Oid;
 
 pub(crate) enum Authentication {
     Local(RowStore),
@@ -433,11 +434,14 @@ impl QueryParser for QueryHandler {
         let database = client.metadata().get("database").map(String::as_str);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
-        let hints = supplied.iter().map(|ty| {
-            ty.as_ref().and_then(|ty| ::types::postgres::Builtin::from_oid(
-                ::types::postgres::Oid(ty.oid()),
-            )).map(|ty| ty.logical_type())
-        }).collect::<Vec<_>>();
+        let hints = supplied
+            .iter()
+            .map(|ty| {
+                ty.as_ref()
+                    .and_then(|ty| Oid(ty.oid()).as_builtin())
+                    .map(Oid::logical_type)
+            })
+            .collect::<Vec<_>>();
         let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;
         if supplied.len() > metadata.parameters.len() {
             return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));

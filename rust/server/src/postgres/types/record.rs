@@ -189,7 +189,7 @@ impl ToSqlText for Record<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::types::postgres::{Builtin, Oid};
+    use ::types::postgres::Oid;
     use bytes::Buf;
     use pgwire::api::results::{FieldFormat, FieldInfo};
     use values::ScalarValue;
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn record_quotes_empty_and_special_values_but_leaves_null_empty() {
-        let text = Builtin::Unknown.logical_type();
+        let text = Oid::UNKNOWN.logical_type();
         let ty = LogicalType::row([text.clone(), text.clone(), text.clone(), text.clone()]);
         let mut fields = vec![ScalarValue::NULL];
         for bytes in [b"".as_slice(), b"x y", br#"a"b\c"#] {

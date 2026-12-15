@@ -13,8 +13,7 @@
 // limitations under the License.
 mod record;
 
-use ::types::postgres::{Builtin, Oid};
-use ::types::LogicalType;
+use ::types::{LogicalType, Oid};
 use charset::{CharacterSet, TextCollation};
 use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
@@ -37,8 +36,7 @@ use super::Prepared;
 pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     for &oid in oids {
         if oid != 0
-            && (Type::from_oid(oid).is_none()
-                || Builtin::from_oid(Oid(oid)).is_none_or(Builtin::pseudo))
+            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(Oid::pseudo))
         {
             return Err(error(
                 SqlState::FEATURE_NOT_SUPPORTED,
@@ -49,8 +47,8 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     Ok(())
 }
 
-fn wire_type(ty: Builtin) -> error::Result<Type> {
-    Type::from_oid(ty.oid().0).ok_or_else(sql_error::unsupported)
+fn wire_type(ty: Oid) -> error::Result<Type> {
+    Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
 }
 
 pub(super) fn parameter_type(ty: Option<&LogicalType>) -> PgWireResult<Type> {
@@ -113,18 +111,13 @@ fn encode_value(
     ty: &LogicalType,
     value: ScalarValueView<'_>,
 ) -> error::Result<()> {
-    let builtin = ty.builtin();
+    let oid = ty.oid();
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-        ScalarValueView::Signed { value, .. } => {
-            encode_integer(encoder, builtin, value.into())?
-        }
-        ScalarValueView::Unsigned { value, .. } => {
-            encode_integer(encoder, builtin, value.into())?
-        }
+        ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
         ScalarValueView::Float32 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
-        ScalarValueView::Decimal { value, .. } if builtin == Some(Builtin::Numeric) => {
+        ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
             encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
         }
         ScalarValueView::Text {
@@ -138,10 +131,8 @@ fn encode_value(
             if text.contains('\0') {
                 return Err(sql_error::invalid_row());
             }
-            match builtin {
-                Some(Builtin::OidVector | Builtin::Int2Vector) => {
-                    encoder.encode_field(&Vector(text))
-                }
+            match oid {
+                Oid::OID_VECTOR | Oid::INT2_VECTOR => encoder.encode_field(&Vector(text)),
                 _ => encoder.encode_field(&text),
             }
         }
@@ -159,29 +150,27 @@ fn encode_value(
 
 fn encode_integer(
     encoder: &mut impl record::FieldWriter,
-    ty: Option<Builtin>,
-    value: i128,
+    ty: Oid,
+    value: i64,
 ) -> error::Result<PgWireResult<()>> {
     Ok(match ty {
-        Some(Builtin::Bool) => encoder.encode_field(&(value != 0)),
-        Some(Builtin::Oid) => {
+        Oid::BOOL => encoder.encode_field(&(value != 0)),
+        Oid::OID => {
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Regtype) => encoder.encode_field(&Regtype(
+        Oid::REGTYPE => encoder.encode_field(&Regtype(
             value.try_into().map_err(|_| sql_error::invalid_row())?,
         )),
-        Some(Builtin::Regproc) => encoder.encode_field(&Procedure(
+        Oid::REGPROC => encoder.encode_field(&Procedure(
             value.try_into().map_err(|_| sql_error::invalid_row())?,
         )),
-        Some(Builtin::Int2) => {
+        Oid::INT2 => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Int4) => {
+        Oid::INT4 => {
             encoder.encode_field(&i32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Int8) => {
-            encoder.encode_field(&i64::try_from(value).map_err(|_| sql_error::invalid_row())?)
-        }
+        Oid::INT8 => encoder.encode_field(&value),
         _ => return Err(sql_error::invalid_row()),
     })
 }
@@ -199,7 +188,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
     }
     // Parse has already combined supplied and inferred declarations.
     // Use the same declaration for ParameterDescription, NULL and data.
-    let text_type = Builtin::Text.logical_type();
+    let text_type = LogicalType::TEXT;
     expected
         .iter()
         .enumerate()
@@ -312,9 +301,10 @@ mod tests {
     #[test]
     fn bind_keeps_supplied_and_inferred_declarations_on_data_and_nulls() {
         assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
+        assert!(check_parameter_oids(&[Type::DATE.oid()]).is_err());
+        assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
-        let types = [Builtin::Oid, Builtin::Bool, Builtin::Numeric, Builtin::Varchar]
-            .map(Builtin::logical_type);
+        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::logical_type);
         let prepared = Prepared {
             sql: "SELECT $1, $2, $3, $4".into(),
             metadata: sql::PreparedMetadata {

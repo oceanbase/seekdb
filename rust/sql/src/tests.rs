@@ -88,7 +88,7 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: ColumnDesc::new(types::postgres::Builtin::Int4.logical_type(), false),
+                    column_type: ColumnDesc::new(LogicalType::I32, false),
                     width: catalog_types::ColumnWidth::Default,
                 }],
             },
@@ -153,7 +153,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            logical_type: types::postgres::Builtin::Int4.logical_type(),
+            logical_type: LogicalType::I32,
             nullable: false,
         }]))
     }
@@ -337,7 +337,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let ordered = compile(
         b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec(),
     );
-    let key_type = types::postgres::Builtin::Int4.logical_type();
+    let key_type = LogicalType::I32;
     assert_eq!(
         ordered.parameter_types(2),
         [Some(key_type.clone()), Some(key_type)]
@@ -425,14 +425,14 @@ fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
 
     let base = CompileSettings { sql_mode: SqlMode::parse(b"").unwrap(), ..CompileSettings::default() };
     let execution = CompileSettings {
-        sql_mode: SqlMode::parse(b"STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ZERO_DATE,TIME_TRUNCATE_FRACTIONAL").unwrap(),
+        sql_mode: SqlMode::parse(b"STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ZERO_DATE,TIME_TRUNCATE_FRACTIONAL,NO_UNSIGNED_SUBTRACTION").unwrap(),
         ..base
     };
     assert!(execution.same_plan_inputs(base));
     assert!(execution.sql_mode.division_by_zero_is_error());
-    assert!(execution.sql_mode.assignment_mode().truncate_fraction);
+    assert!(execution.sql_mode.assignment_mode().strict);
 
-    for mode in [b"NO_BACKSLASH_ESCAPES".as_slice(), b"ANSI_QUOTES", b"NO_UNSIGNED_SUBTRACTION"] {
+    for mode in [b"NO_BACKSLASH_ESCAPES".as_slice(), b"ANSI_QUOTES"] {
         let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
         assert!(!changed.same_plan_inputs(base));
     }
@@ -471,96 +471,34 @@ fn extended_explain_describes_the_physical_operators() {
 }
 
 #[test]
-fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
-    use scalar::{EvalContext, Temporal, TimestampTimeZone};
-
-    struct Zone;
-    impl TimestampTimeZone for Zone {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> { Ok(19_800) }
-        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(19_800) }
-    }
-
-    let sql = b"SELECT NOW(6), CURRENT_TIMESTAMP(6), UTC_TIMESTAMP(6), NOW()";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
-    let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let timestamp = 1_700_000_000_987_654;
-    let value = |timestamp| {
-        ScalarValue::temporal(
-            Temporal::from_unix_micros(&LogicalType::DATETIME, timestamp).unwrap(),
+fn temporal_functions_are_rejected_during_planning() {
+    for sql in [
+        "SELECT NOW(6)",
+        "SELECT CURRENT_TIMESTAMP(6)",
+        "SELECT UTC_TIMESTAMP(6)",
+        "SELECT FROM_UNIXTIME(3600.125)",
+        "SELECT FROM_UNIXTIME(NULL)",
+    ] {
+        let parsed = parse_statement(
+            sql.as_bytes(),
+            StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+            crate::CompileSettings::default(),
         )
-    };
-    let context = EvalContext {
-        time_zone: Some(&Zone),
-        statement_unix_micros: Some(timestamp),
-        ..scalar::EvalContext::default()
-    };
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
-        let local = timestamp + 19_800_000_000;
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
-            value(local), value(local), value(timestamp),
-            value((local / 1_000_000 + 1) * 1_000_000)
-                .with_type(&plan.columns()[3].descriptor.logical_type).unwrap(),
-        ]]);
-        Ok(())
-    }).unwrap();
-}
-
-#[test]
-fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
-    use scalar::{EvalContext, Temporal, TimestampTimeZone};
-
-    struct Transition;
-    impl TimestampTimeZone for Transition {
-        fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
-            Ok(if seconds < 7200 { 7200 } else { 3600 })
-        }
-
-        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> {
-            Err(values::Error::InvalidTemporal)
-        }
+        .unwrap_or_else(|_| panic!("expected SQL: {sql}"));
+        let Statement::Select { query, .. } = parsed.classify().unwrap() else {
+            panic!("expected SELECT: {sql}");
+        };
+        let result = prepare_select(b"test", query, false, || Ok(LocalCatalog));
+        assert!(
+            matches!(result,
+                Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)
+            ),
+            "{sql}"
+        );
     }
-
-    let parsed = parse_statement(
-        b"SELECT FROM_UNIXTIME(3600.125), FROM_UNIXTIME(7200.125), FROM_UNIXTIME(-1), FROM_UNIXTIME(NULL)",
-        StackBounds { low: 0, high: usize::MAX },
-        crate::CompileSettings::default(),
-    ).unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected an executable time conversion"));
-    let context = EvalContext {
-        time_zone: Some(&Transition),
-        ..EvalContext::default()
-    };
-    plan.execute(
-        &[],
-        &PointReader::default(),
-        ExecContext::default(),
-        context,
-        |mut batches| {
-            let repeated = ScalarValue::temporal(
-                Temporal::from_unix_micros(&LogicalType::DATETIME, 10_800_125_000).unwrap(),
-            )
-            .with_type(&plan.columns()[0].descriptor.logical_type)
-            .unwrap();
-            assert_eq!(
-                batches.next_batch(NonZeroUsize::MIN)?,
-                Some(vec![vec![
-                    repeated.clone(),
-                    repeated,
-                    ScalarValue::null(plan.columns()[2].descriptor.logical_type.clone()),
-                    ScalarValue::null(plan.columns()[3].descriptor.logical_type.clone()),
-                ]])
-            );
-            Ok(())
-        },
-    )
-    .unwrap();
 }
 
 #[test]
@@ -677,20 +615,7 @@ fn searched_case_converts_only_the_selected_result() {
 }
 
 #[test]
-fn projection_shares_computed_values_and_keeps_context_calls_independent() {
-    use std::cell::Cell;
-    use scalar::{EvalContext, TimestampTimeZone};
-
-    #[derive(Default)]
-    struct Zone(Cell<usize>);
-    impl TimestampTimeZone for Zone {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> {
-            self.0.set(self.0.get() + 1);
-            Ok(0)
-        }
-        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(0) }
-    }
-
+fn projection_shares_computed_values_and_skips_unreachable_expressions() {
     let compile = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected SQL"));
@@ -698,27 +623,20 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
     };
-    let plan = compile(b"SELECT CONCAT('abcdefgh', 'i'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'i') END, NOW(6), NOW(6)")
+    let plan = compile(b"SELECT CONCAT('abcdefgh', 'i'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'i') END")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let zone = Zone::default();
-    let context = EvalContext {
-        time_zone: Some(&zone),
-        statement_unix_micros: Some(1_700_000_000_100_000),
-        ..scalar::EvalContext::default()
-    };
+    let context = scalar::EvalContext::default();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
-        let [left, right, first_time, second_time] = batch[0].as_slice() else {
-            panic!("expected two strings and two clocks");
+        let [left, right] = batch[0].as_slice() else {
+            panic!("expected two strings");
         };
         let left=left.as_bytes().unwrap().unwrap();
         let right=right.as_bytes().unwrap().unwrap();
         assert_eq!(left,b"abcdefghi");
         assert!(std::ptr::eq(left,right));
-        assert_eq!(first_time, second_time);
         Ok(())
     }).unwrap();
-    assert_eq!(zone.0.get(), 2);
     let unreachable = compile(b"SELECT CASE WHEN 1=1 THEN 7 ELSE 9223372036854775807+1 END, \
         1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
     unreachable.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
@@ -802,7 +720,7 @@ fn row_number_uses_window_order_and_retains_partition_state() {
     assert!(!plan.columns()[1].descriptor.nullable);
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
-            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(id), ScalarValue::unsigned(number)]]);
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(id), ScalarValue::bigint(number)]]);
         }
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
@@ -1006,68 +924,6 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
             Ok(())
         }).unwrap();
         assert_eq!(results, [[3, 6, 3], [4, 8, 4], [5, 10, 5]]);
-    }
-}
-
-#[test]
-fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
-    use executor::plan::{PhysicalNode, Projection};
-    use scalar::{
-        EvalContext, PhysicalExpr,
-        PhysicalExprKind, Temporal, TimestampTimeZone,
-    };
-
-    struct FixedOffset(i32);
-
-    impl TimestampTimeZone for FixedOffset {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, values::Error> { Ok(self.0) }
-
-        fn offset_at_local(&self, _: i64) -> Result<i32, values::Error> { Ok(self.0) }
-    }
-
-    let target = types::LogicalType::timestamp(6).unwrap();
-    let layout = RowLayout::new(vec![ColumnDesc {
-        logical_type: target.clone(),
-        nullable: false,
-    }]);
-    let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
-        input: PhysicalExpr::constant(ScalarValue::temporal(Temporal::time(3_600_000_000).unwrap())),
-        target,
-    }).unwrap();
-    let plan = PhysicalNode::Projection {
-        input: Box::new(PhysicalNode::OneRow),
-        expressions: Projection::bind(vec![cast], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
-    };
-
-    let plan = executor::plan::PhysicalPlan { root: plan, output: layout };
-    for (offset, timestamp, expected) in [
-        (0, 86_400_000_000, 90_000_000_000),
-        (7200, 86_400_000_000, 82_800_000_000),
-        (0, 172_800_000_000, 176_400_000_000),
-    ] {
-        let zone = FixedOffset(offset);
-        let eval = EvalContext {
-            time_zone: Some(&zone),
-            statement_unix_micros: Some(timestamp),
-            ..scalar::EvalContext::default()
-        };
-        executor::execute(
-            &plan,
-            &[],
-            &PointReader::default(),
-            ExecContext::default(),
-            eval,
-            |mut batches| {
-                assert_eq!(
-                    batches.next_batch(NonZeroUsize::MIN)?,
-                    Some(vec![vec![ScalarValue::temporal(
-                        Temporal::from_unix_micros(&LogicalType::TIMESTAMP, expected).unwrap()
-                    )]])
-                );
-                Ok(())
-            },
-        )
-        .unwrap();
     }
 }
 

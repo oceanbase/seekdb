@@ -371,8 +371,6 @@ fn make_plan<T, I>(
         };
         let display_length = match &item.expression {
             Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
-            Expr::UnixTimestamp { return_type, .. } if return_type.is_integer() =>
-                u32::try_from(item.expression.precision()).ok(),
             _ => None,
         };
         let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });

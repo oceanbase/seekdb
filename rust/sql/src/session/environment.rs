@@ -72,7 +72,7 @@ impl SessionEnvironment {
     pub(super) fn show(&self) -> QueryRows {
         let value = system_view::text(self.path_setting());
         (
-            vec![system_view::column(b"search_path", ::types::postgres::Builtin::Text)],
+            vec![system_view::column(b"search_path", types::Oid::TEXT)],
             vec![vec![value]],
         )
     }

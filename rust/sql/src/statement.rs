@@ -402,8 +402,7 @@ fn variable_value(node: &Node) -> VariableValue<'_> {
     };
     match node.literal() {
         Some(literal) => match literal.kind {
-            LiteralKind::String | LiteralKind::Date | LiteralKind::Time | LiteralKind::Timestamp
-                if !negative => VariableValue::Text(literal.text),
+            LiteralKind::String if !negative => VariableValue::Text(literal.text),
             LiteralKind::Null if !negative => VariableValue::Null,
             kind => numeric_value(kind, literal.integer, literal.text, negative),
         },
@@ -419,18 +418,5 @@ fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -
             VariableValue::Integer(i128::from(integer)),
         LiteralKind::Decimal | LiteralKind::Float => VariableValue::Decimal { text, negative },
         _ => VariableValue::Invalid,
-    }
-}
-
-/// Capture once for this execution. Cached expressions never own a clock value.
-pub(crate) fn evaluation_context() -> scalar::EvalContext<'static> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let micros = match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => elapsed.as_micros() as i128,
-        Err(error) => -(error.duration().as_micros() as i128),
-    };
-    scalar::EvalContext {
-        statement_unix_micros: i64::try_from(micros).ok(),
-        ..Default::default()
     }
 }

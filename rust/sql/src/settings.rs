@@ -97,12 +97,7 @@ impl SqlMode {
     pub fn assignment_mode(self) -> scalar::AssignmentMode {
         scalar::AssignmentMode {
             strict: self.has(21) || self.has(22),
-            truncate_fraction: self.has(33),
         }
-    }
-
-    fn no_unsigned_subtraction(self) -> bool {
-        self.has(6)
     }
 
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
@@ -138,16 +133,13 @@ impl CompileSettings {
     pub fn same_plan_inputs(self, previous: Self) -> bool {
         self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
-            && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
     }
 
     pub(crate) fn binding(self, schema: &[u8], parallel: bool) -> BindingContext<'_> {
         let mut context = BindingContext::for_session(schema, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
-        context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
         context.connection_collation = self.connection_collation;
         context.cast_default_collation = context.connection_collation;
-        context.temporal_converter = Some(&crate::temporal::NativeTemporalLiterals);
         context
     }
 }

@@ -75,7 +75,13 @@ impl Session {
             }
             let table = access.resolve(&plan.table)?;
             let (_, changed) = plan
-                .execute(writer, &table, parameters, crate::statement::evaluation_context(), control)
+                .execute(
+                    writer,
+                    &table,
+                    parameters,
+                    scalar::EvalContext::default(),
+                    control,
+                )
                 .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",

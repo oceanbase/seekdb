@@ -17,7 +17,8 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use types::LogicalType;
+use types::postgres::routines::{CallName, Coercion, Routine};
+use types::{LogicalType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
@@ -51,11 +52,6 @@ impl<'a, F> Snapshot<'a, F> {
     }
 }
 
-use ::types::postgres::{
-    routines::{CallName, Coercion, Routine},
-    Builtin,
-};
-
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     fn infer_parameter(&self, slot: usize, ty: &LogicalType) -> error::Result<()> {
         if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
@@ -76,47 +72,43 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
     }
 
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<::types::postgres::Oid>> {
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
     }
 
-    fn collation_oid(&self, name: &str) -> error::Result<Option<::types::postgres::Oid>> {
+    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
     }
 
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<::types::postgres::Oid>> {
+    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .procedure_oids(name)?)
     }
 
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>> {
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .builtin_type(name)?)
     }
 
-    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .cast(from, to)?)
     }
 
-    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)> {
+    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .type_preference(ty)?)
     }
 
-    fn candidates(
-        &self,
-        name: CallName<'_>,
-        args: &[Option<Builtin>],
-    ) -> error::Result<Vec<Routine>> {
+    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
@@ -139,7 +131,7 @@ where
     fn resolve_comparison(
         &self,
         operator: ::types::postgres::Comparison,
-        operands: [::types::postgres::Builtin; 2],
+        operands: [Oid; 2],
     ) -> error::Result<::types::postgres::Comparison> {
         match self.resolver {
             Some(resolver) => Ok(resolver.comparison(operator, operands)?),

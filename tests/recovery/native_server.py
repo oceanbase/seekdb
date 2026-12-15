@@ -172,29 +172,19 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            # Binding, execution, and extended-protocol parameters use the same checks.
-            for literal in ("DATE '2026-02-30'", "TIMESTAMP '2026-02-30 00:00:00'",
-                            "TIME '-01:00:00'", "TIME '24:00:00.000001'",
-                            "CAST('0000-00-00' AS DATETIME)", "CAST('2026-02-30' AS DATE)"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
-            expect_error(cursor, "SELECT CAST('oops' AS DATETIME) IS NULL", "22007")
-            query = "SELECT CAST(%s AS DATETIME) IS NULL"
-            for text, state in [("not-a-date", "22007"), ("2026-01-00", "22008")]:
+            # Unsupported types fail during binding, even for NULL or valid input.
+            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'", "TIME '24:00:00'",
+                            "CAST(NULL AS DATETIME(3))", "CAST('2026-02-28' AS DATE)"):
+                expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
+            for text in ("not-a-date", "2000-01-01", None):
                 try:
-                    cursor.execute(query, (text,), prepare=True)
+                    cursor.execute("SELECT CAST(%s AS DATETIME) IS NULL", (text,), prepare=True)
                 except psycopg.Error as error:
-                    assert error.sqlstate == state, error
+                    assert error.sqlstate == "0A000", error
                 else:
-                    raise AssertionError(f"accepted invalid date {text}")
-            for text, expected in [("2000-01-01", 0), (None, 1)]:
-                cursor.execute(query, (text,), prepare=True)
-                assert cursor.fetchall() == [(expected,)]
-            cursor.execute("SELECT TIME '24:00:00' IS NULL, TIMESTAMP 'infinity' IS NULL,"
-                           " UNIX_TIMESTAMP(TIMESTAMP '1999-12-31 23:59:59')")
-            assert cursor.fetchall() == [(0, 0, 946684799)]
-            cursor.execute("SELECT DATE '-infinity' < DATE '2000-01-01',"
-                           " CAST(TIMESTAMP 'infinity' AS TIME) IS NULL, 3.5 = 3.50")
-            assert cursor.fetchall() == [(1, 1, 1)]
+                    raise AssertionError(f"accepted an unsupported DATETIME cast for {text!r}")
+            cursor.execute("SELECT 3.5 = 3.50")
+            assert cursor.fetchall() == [(1,)]
             for binary in (False, True):
                 with client.cursor(binary=binary) as numeric:
                     numeric.execute("SELECT 3.50, -3.50, 0.00")
@@ -464,11 +454,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v8"
-    marker.write_bytes(b"pg-catalog-v7")
+    assert version == b"pg-catalog-v9"
+    marker.write_bytes(b"pg-catalog-v8")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v7"
+    assert marker.read_bytes() == b"pg-catalog-v8"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.

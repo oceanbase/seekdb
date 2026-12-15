@@ -16,7 +16,7 @@ use super::{system_view, QueryRows, Session, SessionCommand, Statement};
 use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
 use values::{ScalarValue, ScalarValueView};
-use ::types::postgres::{Builtin, Procedure, SessionFunction};
+use ::types::postgres::{Oid, Procedure, SessionFunction};
 use ::types::LogicalType;
 
 fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
@@ -181,8 +181,8 @@ impl Session {
             let Some(literal) = arg.literal() else { continue };
             if !matches!((literal.kind, *expected),
                 (LiteralKind::Null | LiteralKind::Placeholder | LiteralKind::String, _)
-                | (LiteralKind::Boolean, Builtin::Bool)
-                | (LiteralKind::Integer, Builtin::Int4))
+                | (LiteralKind::Boolean, Oid::BOOL)
+                | (LiteralKind::Integer, Oid::INT4))
             {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} does not exist for the given argument types")).into());

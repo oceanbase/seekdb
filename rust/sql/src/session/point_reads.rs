@@ -17,7 +17,7 @@ use std::{collections::VecDeque, sync::Arc};
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
 use values::ScalarValueView;
-use ::types::postgres::Builtin;
+use types::Oid;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -127,7 +127,7 @@ fn compile_template(
     }
     let table = access.resolve(plan.primary_point_table()?).ok()?;
     let key = plan.parameter_type(0)?;
-    if !matches!(key.builtin()?, Builtin::Int2 | Builtin::Int4 | Builtin::Int8) {
+    if !matches!(key.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
         return None;
     }
     let max_key = u64::try_from(key.integer_bounds()?.1)

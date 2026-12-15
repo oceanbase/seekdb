@@ -16,6 +16,7 @@ use error::transaction::Failure as TxFailure;
 use super::{RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
+use types::{LogicalType, Oid};
 use values::ScalarValue;
 use std::path::Path;
 use std::sync::Arc;
@@ -220,12 +221,27 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     assert_eq!(crate::into_diagnostic(overflow.unwrap_err()).unwrap().state,
         sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
     query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
-    use types::postgres::Builtin;
     for (sql, expected, ty) in [
-        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200, Builtin::Oid),
-        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2, Builtin::Int2),
-        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259, Builtin::Oid),
-        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65, Builtin::Oid),
+        (
+            "SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200",
+            2200,
+            Oid::OID,
+        ),
+        (
+            "SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'",
+            2,
+            Oid::INT2,
+        ),
+        (
+            "SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662",
+            1259,
+            Oid::OID,
+        ),
+        (
+            "SELECT oid FROM pg_proc WHERE proname='int4eq'",
+            65,
+            Oid::OID,
+        ),
     ] {
         let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
         let crate::Statement::Select { query: source, .. } =
@@ -240,8 +256,6 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
 
 #[test]
 fn empty_results_retain_catalog_types_and_projection_collations() {
-    use types::postgres::{Builtin, Oid};
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
@@ -249,7 +263,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
     let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
-    assert_eq!(original.columns[0].descriptor.logical_type, Builtin::Int4.logical_type());
+    assert_eq!(original.columns[0].descriptor.logical_type, LogicalType::I32);
     let mut empty_types = |sql: &[u8]| {
         let mut types = Vec::new();
         session.query(sql, None, false, |columns, batch| {
@@ -265,14 +279,14 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     };
     assert_eq!(
         empty_types(b"SELECT * FROM pg_enum LIMIT 0"),
-        [Builtin::Oid, Builtin::Oid, Builtin::Float4, Builtin::Name].map(Builtin::logical_type),
+        [Oid::OID, Oid::OID, Oid::FLOAT4, Oid::NAME].map(Oid::logical_type),
     );
-    let label = Builtin::Varchar.declared(20).unwrap();
+    let label = Oid::VARCHAR.declared(20).unwrap();
     assert_eq!(label.collation_oid(), Oid::DEFAULT_COLLATION);
     let c = label.with_collation_oid(Oid::C_COLLATION).unwrap();
     assert_eq!(
         empty_types(br#"SELECT id, label COLLATE "C", label, c FROM labels"#),
-        [Builtin::Int8.logical_type(), c.clone(), label, c],
+        [LogicalType::I64, c.clone(), label, c],
     );
 }
 
@@ -512,90 +526,90 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     assert_eq!(crate::into_diagnostic(output.into()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
 }
 
-fn datetime_query(sql: &str) -> error::Result<Vec<ScalarValue>> {
+#[test]
+fn unsupported_integer_widths_cannot_replace_a_stored_column() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
-    Ok(query(&mut session, sql)?.pop().unwrap())
-}
-
-#[test]
-fn datetime_cast_and_literal_share_the_pg_epoch() {
-    let values = datetime_query("SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME)").unwrap();
-    for (value, expected) in values.iter().zip([
-        850_139_151_124_000,
-        850_139_151_123_000,
-        850_089_600_000_000,
-    ]) {
-        assert_eq!(value.as_temporal().unwrap().unwrap().encoded(), expected);
+    query(&mut session, "CREATE TABLE widths (n INT)").unwrap();
+    query(&mut session, "INSERT INTO widths VALUES (256)").unwrap();
+    for ty in ["TINYINT", "MEDIUMINT", "INT UNSIGNED"] {
+        for sql in [
+            format!("CREATE TABLE invalid (v {ty})"),
+            format!("ALTER TABLE widths ADD COLUMN v {ty}"),
+            format!("ALTER TABLE widths ALTER COLUMN n TYPE {ty}"),
+        ] {
+            let error = query(&mut session, &sql).unwrap_err();
+            assert_eq!(
+                crate::into_diagnostic(error).unwrap().state,
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "{sql}"
+            );
+        }
     }
-    assert_eq!(values.len(), 3);
     assert_eq!(
-        values[0].to_logical_type(),
-        types::LogicalType::datetime(3).unwrap()
+        query(&mut session, "SELECT * FROM widths").unwrap(),
+        [vec![ScalarValue::integer(256)]]
     );
 }
 
 #[test]
-fn datetime_null_keeps_its_declared_precision() {
-    let values = datetime_query("SELECT CAST(NULL AS DATETIME(3))").unwrap();
-    assert_eq!(
-        values,
-        [ScalarValue::null(types::LogicalType::datetime(3).unwrap())]
-    );
-}
-
-#[test]
-fn invalid_datetime_input_fails_in_binding_or_evaluation() {
-    for (sql, state) in [
-        (
-            "SELECT CAST('0000-00-00' AS DATETIME)",
-            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
-        ),
-        (
-            "SELECT CAST('2026-02-30' AS DATETIME)",
-            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
-        ),
-        (
-            "SELECT TIMESTAMP '2026-02-30 00:00:00'",
-            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
-        ),
-        (
-            "SELECT CAST('oops' AS DATETIME)",
-            sql_error::SqlState::INVALID_DATETIME_FORMAT,
-        ),
+fn unregistered_temporal_types_fail_before_evaluation() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    for sql in [
+        "SELECT DATE '2026-12-09'",
+        "SELECT TIME '12:34:56'",
+        "SELECT TIMESTAMP '2026-12-09 13:45:51.123'",
+        "SELECT NULL::timestamp",
+        "SELECT CAST(NULL AS DATETIME(3))",
+        "SELECT CAST('oops' AS DATETIME)",
+        "SELECT CAST('2026-02-30' AS DATE)",
+        "SELECT CAST('00:00:00' AS TIME) LIMIT 0",
     ] {
-        let error = datetime_query(sql).unwrap_err();
-        assert_eq!(crate::into_diagnostic(error).unwrap().state, state, "{sql}");
+        let error = query(&mut session, sql).unwrap_err();
+        assert_eq!(
+            crate::into_diagnostic(error).unwrap().state,
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "{sql}"
+        );
     }
+    let Err(error) = session.describe_prepared(b"SELECT $1::timestamp", &[]) else {
+        panic!("unexpectedly prepared a timestamp");
+    };
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED
+    );
 }
 
 #[test]
-fn temporal_conversion_observes_selection_short_circuit_and_first_error_order() {
+fn integer_conversion_observes_selection_short_circuit_and_first_error_order() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let mut run = |sql: &str| query(&mut session, sql);
-    run("CREATE TABLE dates(id BIGINT PRIMARY KEY, d VARCHAR(20))").unwrap();
-    run("INSERT INTO dates VALUES (1, '2000-01-01'), (2, '2026-02-30')").unwrap();
-    let rows = run("SELECT CAST(d AS DATETIME) FROM dates WHERE id = 1").unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0][0].as_temporal().unwrap().unwrap().encoded(), 0);
+    run("CREATE TABLE inputs(id BIGINT PRIMARY KEY, n INT, s VARCHAR(20))").unwrap();
+    run("INSERT INTO inputs VALUES (1, 0, 'oops'), (2, 32768, '1')").unwrap();
+    let rows = run("SELECT n::int2 FROM inputs WHERE id = 1").unwrap();
+    assert_eq!(rows, [vec![ScalarValue::smallint(0)]]);
     for sql in [
-        "SELECT CASE WHEN id = 2 THEN FALSE ELSE CAST(d AS DATETIME) IS NULL END FROM dates",
-        "SELECT id = 1 AND CAST(d AS DATETIME) IS NULL FROM dates",
-        "SELECT id = 2 OR CAST(d AS DATETIME) IS NULL FROM dates",
+        "SELECT CASE WHEN id = 2 THEN FALSE ELSE n::int2 IS NULL END FROM inputs",
+        "SELECT id = 1 AND n::int2 IS NULL FROM inputs",
+        "SELECT id = 2 OR n::int2 IS NULL FROM inputs",
     ] {
         assert_eq!(run(sql).unwrap().len(), 2, "{sql}");
     }
     // Row one fails in the second expression. Evaluating entire columns
     // independently would incorrectly report row two's range error first.
-    let error = run("SELECT CAST(d AS DATETIME), CAST('oops' AS DATETIME) FROM dates").unwrap_err();
+    let error = run("SELECT n::int2, s::int4 FROM inputs").unwrap_err();
     assert_eq!(
         crate::into_diagnostic(error).unwrap().state,
-        sql_error::SqlState::INVALID_DATETIME_FORMAT
+        sql_error::SqlState::INVALID_TEXT_REPRESENTATION
     );
 }
 
@@ -621,18 +635,19 @@ fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
 
 #[test]
 fn integer_sums_are_typed_before_wire_encoding() {
-    use types::postgres::Builtin;
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
     let sql = "SELECT sum(i), sum(b) FROM totals";
-    let numeric = Builtin::Numeric.logical_type();
+    let numeric = LogicalType::NUMERIC;
     assert_eq!(
         query(&mut session, sql).unwrap(),
-        [vec![ScalarValue::null(Builtin::Int8.logical_type()), ScalarValue::null(numeric.clone())]],
+        [vec![
+            ScalarValue::null(LogicalType::I64),
+            ScalarValue::null(numeric.clone())
+        ]],
     );
     query(&mut session, "INSERT INTO totals VALUES (2147483647,9223372036854775807), (1,1)").unwrap();
     let rows = query(&mut session, sql).unwrap();
@@ -644,15 +659,13 @@ fn integer_sums_are_typed_before_wire_encoding() {
 
 #[test]
 fn prepared_numeric_constraints_apply_per_use_including_null_results() {
-    use types::{postgres::Builtin, LogicalType};
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
     let metadata = session.describe_prepared(sql, &[]).unwrap();
-    let numeric = Builtin::Numeric.logical_type();
+    let numeric = LogicalType::NUMERIC;
     assert_eq!(metadata.parameters, [Some(numeric.clone())]);
     let expected = [LogicalType::numeric(9, 2).unwrap(), LogicalType::numeric(10, 3).unwrap()];
     assert_eq!(metadata.columns.len(), expected.len());

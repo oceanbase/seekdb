@@ -94,11 +94,11 @@ impl ToSql for Regtype {
 
 impl ToSqlText for Regtype {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        match ::types::postgres::Builtin::from_oid(Oid(self.0)) {
-            Some(ty) => out.put_slice(ty.display_name().as_bytes()),
-            None if Oid(self.0) == Oid::RECORD => out.put_slice(b"record"),
-            None if self.0 == 0 => out.put_slice(b"-"),
-            None => out.put_slice(self.0.to_string().as_bytes()),
+        match Oid(self.0) {
+            Oid::INVALID => out.put_slice(b"-"),
+            Oid::RECORD => out.put_slice(b"record"),
+            oid if oid.is_builtin() => out.put_slice(oid.display_name().as_bytes()),
+            _ => out.put_slice(self.0.to_string().as_bytes()),
         }
         Ok(IsNull::No)
     }

@@ -120,13 +120,13 @@ impl Session {
                     })
                     .map_err(|_| sql_error::unsupported())?
                     .ok_or_else(sql_error::unsupported)?;
-                let width = ty.integer_type;
-                if !width.is_signed_integer() {
-                    return Err(sql_error::unsupported());
-                };
-                let kind = match syntax.name {
-                    parser::TypeName::Boolean => ColumnKind::Boolean,
-                    _ => ColumnKind::Signed(width),
+                let logical_type = syntax
+                    .integer_logical_type()
+                    .ok_or_else(sql_error::unsupported)?;
+                let kind = if logical_type == types::LogicalType::BOOL {
+                    ColumnKind::Boolean
+                } else {
+                    ColumnKind::Signed(ty.integer_type)
                 };
                 let previous = column.definition.data_type;
                 if previous == kind {

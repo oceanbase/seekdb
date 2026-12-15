@@ -22,7 +22,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
 use crate::catalog::Parameters;
-use ::types::{postgres::Builtin, LogicalType};
+use types::{LogicalType, Oid};
 use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
@@ -70,18 +70,16 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
     let inputs = (0..layout.len()).filter_map(|slot| layout.column(slot));
     let mut row_bytes = size_of::<usize>();
     for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
-        use types::PhysicalType::*;
         if column.logical_type.is_record() {
             return Ok(NonZeroUsize::MIN);
         }
-        let width = match column.logical_type.physical_type().ok_or_else(sql_error::unsupported)? {
-            Null => 0,
-            U16 => 2,
-            I32 | U32 | F32 => 4,
-            I64 | U64 | F64 => 8,
-            I128 => 16,
-            I256 => 32,
-            Bytes => {
+        let physical = column
+            .logical_type
+            .physical_type()
+            .ok_or_else(sql_error::unsupported)?;
+        let width = match physical.fixed_width() {
+            Some(width) => width,
+            None => {
                 let Some(payload) = column.logical_type.max_bytes() else {
                     return Ok(NonZeroUsize::MIN);
                 };
@@ -493,7 +491,7 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), crate::statement::evaluation_context(), |mut batches| {
+            plan.execute(parameters, access, Default::default(), scalar::EvalContext::default(), |mut batches| {
                 while let Some(batch) = batches.next_chunk(limit)? {
                     emit(columns, batch)?;
                 }
@@ -702,8 +700,8 @@ impl Session {
             rows.push(vec![system_view::text(key.name()), system_view::text(value.to_string())]);
         }
         Ok((vec![
-            system_view::column(b"Variable_name", Builtin::Text),
-            system_view::column(b"Value", Builtin::Text),
+            system_view::column(b"Variable_name", Oid::TEXT),
+            system_view::column(b"Value", Oid::TEXT),
         ], rows))
     }
 
@@ -842,21 +840,21 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn sql_value(value: &Setting) -> error::Result<(Builtin, ScalarValue)> {
+fn sql_value(value: &Setting) -> error::Result<(Oid, ScalarValue)> {
     Ok(match value {
-        Setting::Charset(None) => (Builtin::Text, ScalarValue::NULL),
-        Setting::Signed(value) => (Builtin::Int8, ScalarValue::bigint(*value)),
-        Setting::Bool(value) => (Builtin::Int8, ScalarValue::bigint(i64::from(*value))),
+        Setting::Charset(None) => (Oid::TEXT, ScalarValue::NULL),
+        Setting::Signed(value) => (Oid::INT8, ScalarValue::bigint(*value)),
+        Setting::Bool(value) => (Oid::INT8, ScalarValue::bigint(i64::from(*value))),
         Setting::Integer(value) => match i64::try_from(*value) {
-            Ok(n) => (Builtin::Int8, ScalarValue::bigint(n)),
+            Ok(n) => (Oid::INT8, ScalarValue::bigint(n)),
             Err(_) => (
-                Builtin::Numeric,
+                Oid::NUMERIC,
                 ScalarValue::decimal(values::Decimal::from_integer((*value).into()))
                     .map_err(|_| sql_error::invalid_row())?,
             ),
         },
-        Setting::Text(value) => (Builtin::Text, system_view::text(value.as_bytes())),
-        other => (Builtin::Text, system_view::text(other.to_string())),
+        Setting::Text(value) => (Oid::TEXT, system_view::text(value.as_bytes())),
+        other => (Oid::TEXT, system_view::text(other.to_string())),
     })
 }
 

@@ -24,9 +24,8 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use values::{Row, RowAccess, ScalarValue};
-use types::{ColumnDesc, RowLayout};
+use types::{ColumnDesc, LogicalType, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use ::types::postgres::Builtin;
 use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
@@ -70,13 +69,13 @@ impl Relation {
     }
 
     fn field_type(self, slot: usize) -> ColumnDesc {
-        let builtin = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => Builtin::Bool,
-            b"sourceline" | b"seqno" => Builtin::Int4,
-            _ => Builtin::Text,
+        let ty = match self.fields()[slot] {
+            b"pending_restart" | b"applied" => LogicalType::BOOL,
+            b"sourceline" | b"seqno" => LogicalType::I32,
+            _ => LogicalType::TEXT,
         };
         let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
-        ColumnDesc::new(builtin.logical_type(), nullable)
+        ColumnDesc::new(ty, nullable)
     }
 
     fn layout(self) -> &'static RowLayout {
@@ -104,7 +103,7 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
         .expect("system strings are UTF-8")
 }
 
-pub(crate) fn column(name: &[u8], ty: Builtin) -> SelectColumn {
+pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
         display_length: None,
         computed: true,
@@ -390,9 +389,9 @@ mod tests {
         let layout = Relation::FileSettings.layout();
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
-        assert_eq!(setting.logical_type, Builtin::Text.logical_type());
-        assert_eq!(layout.column(1).unwrap().logical_type, Builtin::Int4.logical_type());
-        assert_eq!(layout.column(5).unwrap().logical_type, Builtin::Bool.logical_type());
+        assert_eq!(setting.logical_type, LogicalType::TEXT);
+        assert_eq!(layout.column(1).unwrap().logical_type, LogicalType::I32);
+        assert_eq!(layout.column(5).unwrap().logical_type, LogicalType::BOOL);
         let mut writer = values::DataChunkWriter::with_types(3, std::iter::once(Some(&setting.logical_type)));
         let output = writer.column(0).unwrap();
         for (index, value) in [text("x"), text("a longer string"), ScalarValue::NULL].into_iter().enumerate() {

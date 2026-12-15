@@ -281,7 +281,7 @@ pub(crate) fn resolve_column_type(
             name: name.to_owned(),
             offset: target.span().start,
         })?;
-    if ::types::postgres::Builtin::from_oid(oid).is_none() {
+    if !oid.is_builtin() {
         return Err(sql_error::unsupported());
     }
     Ok(())

@@ -140,14 +140,26 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    // Keep scale 2 but corrupt numeric(6,2) by setting precision to zero.
-    let damaged = encoded.replace(r#""typmod":393222"#, r#""typmod":6"#);
-    assert_ne!(encoded, damaged);
-    assert!(matches!(
-        load(&instance, damaged.as_bytes()),
-        Err(codec::Error::InvalidEncoding(_))
-    ));
-    for old in [b"Q1\n{}", b"Q2\n{}"] {
+    assert!(encoded.starts_with("Q4\n"));
+    let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
+    for invalid in [
+        // Precision zero with scale two.
+        r#"{"oid":1700,"typmod":6,"collation":0}"#,
+        // A former type tag must not become valid by updating only the header.
+        r#"{"DateTime":{"precision":3}}"#,
+        r#""U64""#,
+    ] {
+        let damaged = encoded.replace(numeric, invalid);
+        assert_ne!(encoded, damaged);
+        assert!(
+            matches!(
+                load(&instance, damaged.as_bytes()),
+                Err(codec::Error::InvalidEncoding(_))
+            ),
+            "{invalid}"
+        );
+    }
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}"] {
         assert!(matches!(
             load(&instance, old),
             Err(codec::Error::UnknownFormat)
