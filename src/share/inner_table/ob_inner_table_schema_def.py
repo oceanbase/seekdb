@@ -6695,8 +6695,7 @@ def mysql_integer_numeric_precision_cases(data_type):
     WHEN {data_type} = 8 THEN 8
     WHEN {data_type} IN (4, 9) THEN 10
     WHEN {data_type} = 5 THEN 19
-    WHEN {data_type} = 10 THEN 20
-  """
+    WHEN {data_type} = 10 THEN 20"""
 
 
 def_table_schema(
@@ -6746,7 +6745,7 @@ def_table_schema(
                                           ELSE CAST(NULL AS SIGNED)
                                         END
                                           AS CHARACTER_OCTET_LENGTH,
-                                          CAST(CASE {mysql_integer_numeric_precision_cases("rp.param_type")}
+                                          CAST(CASE{mysql_integer_numeric_precision_cases("rp.param_type")}
                                             WHEN rp.param_type IN (15, 16, 50) THEN rp.param_precision
                                             ELSE NULL
                                           END AS UNSIGNED) AS NUMERIC_PRECISION,
@@ -7342,7 +7341,7 @@ UNION ALL
        inner_info_cols_data_type_printer(C.DATA_TYPE, C.COLLATION_TYPE, C.EXTENDED_TYPE_INFO, C.SRS_ID) AS DATA_TYPE,
        CAST (CASE WHEN (C.DATA_TYPE = 22 OR C.DATA_TYPE = 23 OR (C.DATA_TYPE >= 27 AND C.DATA_TYPE <= 30) OR C.DATA_TYPE = 36 OR C.DATA_TYPE = 37) THEN C.DATA_LENGTH ELSE NULL END AS UNSIGNED)  AS CHARACTER_MAXIMUM_LENGTH,
        inner_info_cols_char_len_printer(C.DATA_TYPE, C.COLLATION_TYPE, C.DATA_LENGTH) AS CHARACTER_OCTET_LENGTH,
-       CAST (CASE {mysql_integer_numeric_precision_cases("C.DATA_TYPE")}
+       CAST (CASE{mysql_integer_numeric_precision_cases("C.DATA_TYPE")}
          WHEN C.DATA_SCALE < 0 AND C.DATA_TYPE IN (11, 13) THEN 12
          WHEN C.DATA_SCALE < 0 AND C.DATA_TYPE IN (12, 14) THEN 22
          WHEN C.DATA_TYPE IN (11, 12, 13, 14, 15, 16, 31, 39) AND C.DATA_PRECISION >= 0 THEN C.DATA_PRECISION
@@ -10473,7 +10472,7 @@ def_table_schema(
                                               )
                                               ELSE CAST(NULL AS SIGNED)
                                             END AS CHARACTER_OCTET_LENGTH,
-                                            CAST(CASE {mysql_integer_numeric_precision_cases("rp.param_type")}
+                                            CAST(CASE{mysql_integer_numeric_precision_cases("rp.param_type")}
                                               WHEN rp.param_type IN (15, 16, 31, 50) THEN rp.param_precision
                                               WHEN rp.param_type IN (11, 13) THEN if(rp.param_scale = -1, 12, rp.param_precision)
                                               WHEN rp.param_type IN (12, 14) THEN if(rp.param_scale = -1, 22, rp.param_precision)
@@ -13588,11 +13587,11 @@ SELECT e.graph_schema AS GRAPH_SCHEMA, e.graph_name AS GRAPH_NAME,
                  THEN c.data_length END AS UNSIGNED) AS CHARACTER_MAXIMUM_LENGTH,
        CAST(inner_info_cols_char_len_printer(c.data_type, c.collation_type, c.data_length)
             AS UNSIGNED) AS CHARACTER_OCTET_LENGTH,
-       CAST(CASE WHEN c.data_scale < 0 AND c.data_type IN (11, 13) THEN 12
-                 WHEN c.data_scale < 0 AND c.data_type IN (12, 14) THEN 22
-                 WHEN (c.data_type BETWEEN 1 AND 16 OR c.data_type IN (31, 39))
-                      AND c.data_precision >= 0 THEN c.data_precision
-            END AS UNSIGNED) AS NUMERIC_PRECISION,
+       CAST(CASE{mysql_integer_numeric_precision_cases("c.data_type")}
+         WHEN c.data_scale < 0 AND c.data_type IN (11, 13) THEN 12
+         WHEN c.data_scale < 0 AND c.data_type IN (12, 14) THEN 22
+         WHEN c.data_type IN (11, 12, 13, 14, 15, 16, 31, 39) AND c.data_precision >= 0 THEN c.data_precision
+         ELSE NULL END AS UNSIGNED) AS NUMERIC_PRECISION,
        CAST(CASE WHEN (c.data_type BETWEEN 1 AND 16 OR c.data_type IN (31, 39))
                       AND c.data_scale >= 0 THEN c.data_scale
             END AS UNSIGNED) AS NUMERIC_SCALE,
