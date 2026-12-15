@@ -29,6 +29,7 @@
 #include "share/schema/ob_ai_column_schema.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "lib/string/ob_sql_string.h"
+#include "storage/tablelock/ob_lock_inner_connection_util.h"
 
 using namespace oceanbase::share;
 using namespace oceanbase::common;
@@ -355,7 +356,13 @@ int lock_ai_definition(observer::ObInnerSQLConnection &conn,
   sqlclient::ObMySQLResult *result = nullptr;
   int64_t version = 0;
   current = false;
-  if (OB_FAIL(sql.assign_fmt("SELECT spec_version FROM oceanbase.%s WHERE table_id = %lu"
+  using namespace transaction::tablelock;
+  if (OB_FAIL(ObInnerConnectionLockUtil::lock_table(
+          definition.get_table_id(), ROW_EXCLUSIVE, 0, &conn))) {
+    if (ret == OB_TABLE_NOT_EXIST) {
+      ret = OB_SUCCESS;
+    }
+  } else if (OB_FAIL(sql.assign_fmt("SELECT spec_version FROM oceanbase.%s WHERE table_id = %lu"
                              " AND column_id = %lu FOR UPDATE", OB_ALL_AI_COLUMN_TNAME,
                              schema::ObSchemaUtils::get_extract_schema_id(definition.get_table_id()),
                              definition.get_column_id()))) {
