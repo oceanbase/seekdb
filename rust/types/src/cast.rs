@@ -33,7 +33,7 @@ pub enum CastLength {
 /// Validated syntax, retained only while the input or its context is unknown.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastSyntax {
-    Integer(crate::ValueKind),
+    Integer(crate::IntegerWidth),
     Decimal {
         precision: u8,
         scale: u8,
@@ -72,7 +72,7 @@ pub enum TemporalCastKind {
 /// The explicitly supplied arguments of a scalar CAST target.
 #[derive(Clone, Copy)]
 pub enum CastDeclaration {
-    Integer(crate::ValueKind),
+    Integer(crate::IntegerWidth),
     Decimal {
         precision: Option<u64>,
         scale: Option<u64>,
@@ -95,7 +95,7 @@ pub enum CastDeclaration {
 impl CastDeclaration {
     pub fn bind(self) -> Option<CastSyntax> {
         let target = match self {
-            Self::Integer(kind) => CastSyntax::Integer(kind.integer_kind()?),
+            Self::Integer(kind) => CastSyntax::Integer(kind),
             Self::Decimal { precision, scale } => {
                 let precision = precision.unwrap_or(10);
                 let scale = scale.unwrap_or(0);

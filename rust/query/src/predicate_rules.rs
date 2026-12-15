@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
-use ::types::{LogicalType, ValueKind};
+use ::types::LogicalType;
 
 impl Predicate {
     pub fn membership(
@@ -128,14 +128,23 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
 
 fn same_decimal_bound_type(left: &::types::LogicalType, right: &::types::LogicalType) -> bool {
     // Decimal comparisons do not depend on the scale of either constant.
-    left.value_kind() == ValueKind::Decimal && right.value_kind() == ValueKind::Decimal
+    left.is_decimal() && right.is_decimal()
 }
 
 pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
-    if left.type_info().is_some() || right.type_info().is_some() || left.value_kind().is_enum_or_set() {
-        return left == right;
+    // Only comparison-neutral modifiers (length and display width) may
+    // differ. OID alone cannot distinguish native widths or temporal types.
+    if left == right {
+        return true;
     }
-    left.value_kind() == right.value_kind()
+    ((left.is_char() && right.is_char())
+        || (left.is_varchar() && right.is_varchar())
+        || (left.is_fixed_binary() && right.is_fixed_binary())
+        || (left.is_varbinary() && right.is_varbinary())
+        || (left.is_decimal() && right.is_decimal())
+        || (left.is_floating()
+            && left.physical_type() == right.physical_type()
+            && left.is_unsigned_float() == right.is_unsigned_float()))
         && left.oid() == right.oid()
         && left.collation_oid() == right.collation_oid()
         && left.scale() == right.scale()

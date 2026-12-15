@@ -154,7 +154,7 @@ fn coalesced_column_type(
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();
-    if output.value_kind().is_enum_or_set() || other.value_kind().is_enum_or_set() {
+    if output.logical_type.is_enum_or_set() || other.logical_type.is_enum_or_set() {
         let values = [
             Expr::Column(left.clone()),
             Expr::Column(right.clone()),
@@ -1011,7 +1011,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
     use parser::{JsonColumnKind, TypeName};
 
     if kind == JsonColumnKind::Ordinality {
-        let precision = crate::types::integer_display_precision(::types::ValueKind::I32);
+        let precision = crate::types::integer_display_precision(::types::IntegerWidth::I32);
         return (
             ColumnDesc::new(::types::LogicalType::I64, true),
             ColumnWidth::declared(precision, precision.into()),
@@ -1032,7 +1032,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
         }
     };
     let integer =
-        ::types::ValueKind::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
+        ::types::IntegerWidth::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
             .expect("SQL integer width");
     let precision = if syntax.name == TypeName::Boolean {
         1
@@ -1042,10 +1042,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
         crate::types::integer_display_precision(integer)
     };
     (
-        ColumnDesc::new(
-            ::types::LogicalType::integer(integer).expect("integer"),
-            true,
-        ),
+        ColumnDesc::new(::types::LogicalType::integer(integer), true),
         ColumnWidth::declared(precision, precision.into()),
     )
 }

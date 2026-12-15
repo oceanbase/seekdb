@@ -24,7 +24,7 @@ use types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDec
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
-    pub fn integer_type(&self) -> Option<types::ValueKind> {
+    pub fn integer_type(&self) -> Option<types::IntegerWidth> {
         let width = match self.name {
             TypeName::TinyInteger | TypeName::Boolean => 8,
             TypeName::SmallInteger => 16,
@@ -33,7 +33,7 @@ impl<'a> TypeSyntax<'a> {
             TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => 64,
             _ => return None,
         };
-        types::ValueKind::from_integer_bits(
+        types::IntegerWidth::from_integer_bits(
             width,
             self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
         )
@@ -71,8 +71,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => types::ValueKind::F32,
-            TypeName::Double => types::ValueKind::F64,
+            TypeName::Float => ::types::LogicalType::F32,
+            TypeName::Double => ::types::LogicalType::F64,
             _ => return Ok(None),
         };
         let mut precision = self.precision;
@@ -164,8 +164,8 @@ impl<'a> TypeSyntax<'a> {
         }
         let temporal = |kind, scale| CastDeclaration::Temporal { kind, scale };
         let target = match self.name {
-            TypeName::Signed => CastDeclaration::Integer(types::ValueKind::I64),
-            TypeName::Unsigned => CastDeclaration::Integer(types::ValueKind::U64),
+            TypeName::Signed => CastDeclaration::Integer(types::IntegerWidth::I64),
+            TypeName::Unsigned => CastDeclaration::Integer(types::IntegerWidth::U64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),

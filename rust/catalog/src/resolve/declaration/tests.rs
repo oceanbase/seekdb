@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use ::types::ValueKind;
+use ::types::IntegerWidth;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use engine::Isolation;
 use query::codec::Catalog;
@@ -40,13 +40,13 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
         (Some(20), default)
     );
     assert_eq!((explicit.typmod(), explicit.collation_oid()), (24, c));
-    let tiny = ColumnKind::Text(ValueKind::TinyText, charset::TextCollation::C)
+    let tiny = ColumnKind::Text(::types::LobSize::Tiny, charset::TextCollation::C)
         .declared_type(255)
         .unwrap();
     let collated = resolver.with_collation(&tiny, c)?;
     assert_eq!(
-        (collated.value_kind(), collated.collation_oid()),
-        (ValueKind::TinyText, c)
+        (collated.lob_size().unwrap(), collated.collation_oid()),
+        (::types::LobSize::Tiny, c)
     );
     let unspecified = resolver.resolve_type(varchar, 24, Oid::INVALID)?;
     assert_eq!(unspecified.collation_oid(), Oid::INVALID);
@@ -325,7 +325,7 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
         ColumnDefinition::for_create(
             16,
             b"id".to_vec(),
-            ColumnKind::Signed(ValueKind::I8),
+            ColumnKind::Signed(IntegerWidth::I8),
             4,
             1,
             false,
@@ -342,7 +342,7 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
         ColumnDefinition::for_create(
             19,
             b"note".to_vec(),
-            ColumnKind::Text(ValueKind::TinyText, charset::TextCollation::C),
+            ColumnKind::Text(::types::LobSize::Tiny, charset::TextCollation::C),
             255,
             0,
             true,
@@ -370,12 +370,15 @@ fn restored_columns_keep_native_constraints_and_dropped_history() -> Result<()> 
         .unwrap()
         .open()?;
     let columns = relation.codec().columns();
-    assert_eq!(columns[0].column_type.logical_type.value_kind(), ValueKind::I8);
+    assert_eq!(
+        columns[0].column_type.logical_type,
+        ::types::LogicalType::I8
+    );
     assert_eq!(columns[1].column_type.logical_type, label);
     assert_eq!(columns[2].column_type.logical_type.binary_width(), Some(10));
     assert_eq!(
-        columns[3].column_type.logical_type.value_kind(),
-        ValueKind::TinyText
+        columns[3].column_type.logical_type.lob_size().unwrap(),
+        ::types::LobSize::Tiny
     );
     assert_eq!(
         columns[3].column_type.logical_type.collation_oid(),

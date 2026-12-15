@@ -16,9 +16,9 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
+use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
+use ::types::LogicalType;
 use catalog_types::ColumnWidth;
-use ::types::{LogicalType, ValueKind};
-use crate::{BindingCatalog, ColumnScope, Expr, Namespace, BindingContext};
 
 pub use query::CaseExpr;
 
@@ -188,19 +188,15 @@ pub(crate) fn result_type<'a>(
         }
         let mut arm_type = value.operand_type()?.clone();
         if let Some(collation) = collation {
-            if arm_type.value_kind() == ValueKind::Varchar && arm_type.collation() != Some(collation) {
+            if arm_type.is_varchar() && arm_type.collation() != Some(collation) {
                 arm_type = LogicalType::varchar(arm_type.max_chars()?, collation);
             }
         }
-        let exact = arm_type.is_integer() || arm_type.value_kind() == ValueKind::Decimal;
-        if (!exact
-            && !matches!(
-                arm_type.value_kind(),
-                ValueKind::Varchar | ValueKind::Varbinary
-            ))
+        let exact = arm_type.is_integer() || arm_type.is_decimal();
+        if (!exact && !(arm_type.is_varchar() || arm_type.is_varbinary()))
             || merged
                 .as_ref()
-                .is_some_and(|(previous, _)| previous.value_kind().is_numeric() != exact)
+                .is_some_and(|(previous, _)| previous.is_numeric() != exact)
         {
             return None;
         }
@@ -222,10 +218,10 @@ pub(crate) fn result_type<'a>(
     let Some((mut declaration, mut width)) = merged else {
         return Some(None);
     };
-    if declaration.value_kind().is_numeric() {
+    if declaration.is_numeric() {
         promote_small_integer(&mut declaration);
         let precision = integral.checked_add(fractional)?.min(65);
-        declaration = crate::types::number(declaration.value_kind(), precision, fractional.min(30))?;
+        declaration = crate::types::number(declaration, precision, fractional.min(30))?;
         width = ColumnWidth::declared(precision, precision.into());
     }
     Some(Some((declaration, width, nullable)))

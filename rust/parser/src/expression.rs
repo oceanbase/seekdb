@@ -892,11 +892,11 @@ impl Node {
         (target.kind == Kind::CastType).then(|| (cast_argument(node), type_syntax(target)))
     }
 
-    pub fn integer_cast(&self) -> Option<(&Node, types::ValueKind)> {
+    pub fn integer_cast(&self) -> Option<(&Node, types::IntegerWidth)> {
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
-            TypeName::Signed => types::ValueKind::I64,
-            TypeName::Unsigned => types::ValueKind::U64,
+            TypeName::Signed => types::IntegerWidth::I64,
+            TypeName::Unsigned => types::IntegerWidth::U64,
             _ => return None,
         };
         Some((argument, integer))

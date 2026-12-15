@@ -18,7 +18,7 @@ use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
 use storage_row::{Encoder, Layout, Selection};
 use types::{ColumnDesc, RowLayout};
-use types::{LogicalType, ValueKind, PhysicalType};
+use types::{IntegerWidth, LogicalType, PhysicalType};
 use values::{Row, ScalarValue, ScalarValueView};
 
 use super::Error;
@@ -164,7 +164,7 @@ impl RowCodec {
                 let value = match &logical_type {
                     default_type if default_type.is_integer() => {
                         // A wider constant survives ALTER TYPE. Enforce the target width when used.
-                        match decode_integer(ValueKind::I64, raw) {
+                        match decode_integer(IntegerWidth::I64, raw) {
                             Ok(IntegerDefault::Signed(value)) => ScalarValue::bigint(value),
                             _ => return Err(Error::Unsupported),
                         }
@@ -219,7 +219,7 @@ impl RowCodec {
                     && catalog_types::name_matches(false, &column.name, name)
             })
             .ok_or(Error::UnknownColumn)?;
-        match self.layout.column(slot).map(ColumnDesc::value_kind) {
+        match self.layout.column(slot).map(|column| &column.logical_type) {
             Some(id) if id.is_signed_integer() => Ok(column.id),
             _ => Err(Error::Unsupported),
         }
@@ -295,10 +295,10 @@ impl RowCodec {
                 }
                 (PhysicalType::I64, ScalarValueView::Signed { value, .. })
                     if let Some(width) = logical_type
-                        .integer_kind()
+                        .integer_width()
                         .filter(|id| id.is_signed_integer()) =>
                 {
-                    let shift = 64 - u32::from(width.integer_bits().expect("signed integer"));
+                    let shift = 64 - u32::from(width.bits());
                     if (value << shift) >> shift != value {
                         return Err(Error::NumericOverflow);
                     }
@@ -465,7 +465,7 @@ impl RowCodec {
             } else {
                 let raw = &storage.original_default;
                 Some(match &descriptor.logical_type {
-                    logical_type if let Some(kind) = logical_type.integer_kind() => {
+                    logical_type if let Some(kind) = logical_type.integer_width() => {
                         match decode_integer(kind, raw) {
                             Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                             Err(catalog_types::integer_defaults::DecodeError::OutOfRange) => {
@@ -557,7 +557,7 @@ impl RowCodec {
 fn stored_text<'a>(declaration: &LogicalType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
     let rule = declaration.text_collation().ok_or(Error::InvalidRow)?;
     ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
-    Ok(if declaration.value_kind() == ValueKind::Char {
+    Ok(if declaration.is_char() {
         rule.charset().trim_end_spaces(bytes)
     } else {
         bytes
@@ -581,8 +581,8 @@ fn decode_value<'a>(
         ))),
         (Some(bytes), PhysicalType::Bytes)
             if declaration.text_collation().is_some()
-                || declaration.value_kind().is_blob()
-                || declaration.value_kind() == ValueKind::Varbinary =>
+                || declaration.is_blob()
+                || declaration.is_varbinary() =>
         {
             ScalarValueView::try_bytes(declaration, bytes).ok()
         }
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn projected_chunks_keep_the_primary_key_in_its_declared_slot() {
-        use ValueKind::{I32, I64};
+        use IntegerWidth::{I32, I64};
         let columns = VersionedColumns::initial(vec![
             ColumnDefinition::for_create(
                 16,
@@ -666,7 +666,7 @@ mod tests {
             ColumnDefinition::for_create(
                 id,
                 vec![b'x'],
-                ColumnKind::Signed(ValueKind::I64),
+                ColumnKind::Signed(IntegerWidth::I64),
                 8,
                 key,
                 key == 0,
@@ -719,7 +719,7 @@ mod tests {
             let column = ColumnDefinition::for_create(
                 id,
                 vec![b'k'],
-                ColumnKind::Signed(ValueKind::I64),
+                ColumnKind::Signed(IntegerWidth::I64),
                 8,
                 1,
                 false,

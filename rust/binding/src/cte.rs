@@ -29,7 +29,6 @@ use crate::{
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
-    types::{ValueKind},
 };
 
 pub use query::{CommonTableExpr, CommonTableRef};
@@ -344,7 +343,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         if crate::set::is_null_output(&output.expression) {
             column.column_type =
                 ::types::ColumnDesc::new(::types::LogicalType::varbinary(0), true);
-        } else if column.column_type.value_kind() == ValueKind::Null {
+        } else if column.column_type.logical_type.is_null() {
             return Ok(None);
         }
         column.column_type.nullable = true;

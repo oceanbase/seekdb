@@ -27,14 +27,19 @@ pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, Assi
 pub use diagnostics::overflow_details;
 use values::TemporalInputs;
 
-mod enumset;
 mod control;
+mod enumset;
+pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, Temporal, TimestampTimeZone, Truth, ScalarValue, ScalarValueView};
+pub use types::{
+    CollationCoercibility, FloatingDeclarationError, IntegerWidth, LogicalType, PhysicalType,
+};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
-pub use types::{CollationCoercibility, FloatingDeclarationError, LogicalType, ValueKind, PhysicalType};
-pub use charset::TextCollation;
+pub use values::{
+    NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Temporal,
+    TimestampTimeZone, Truth,
+};
 
 /// The session semantics used by every scalar expression in one execution.
 #[derive(Clone, Copy, Default)]
@@ -148,14 +153,26 @@ fn compare_temporal_in_choice(
         return Ok(ordering);
     }
     // Only a comparison involving an instant needs a time zone.
-    let target = if [left.value_kind(), right.value_kind()].contains(&ValueKind::Timestamp) {
-        ValueKind::Timestamp
-    } else { ValueKind::DateTime };
+    let target = if left.is_timestamp() || right.is_timestamp() {
+        LogicalType::timestamp(6)
+    } else {
+        LogicalType::datetime(6)
+    }
+    .expect("microsecond precision");
     let convert = |value: Temporal| {
-        value.assign(target, 6, TemporalInputs { time_zone: zone, ..Default::default() })?
+        value
+            .assign(
+                &target,
+                TemporalInputs {
+                    time_zone: zone,
+                    ..Default::default()
+                },
+            )?
             .ok_or(Error::TypeMismatch)
     };
-    convert(left)?.compare(convert(right)?).ok_or(Error::TypeMismatch)
+    convert(left)?
+        .compare(convert(right)?)
+        .ok_or(Error::TypeMismatch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,11 +227,11 @@ pub enum Error {
     IntegerDomainOutOfRange,
     Decimal(DecimalError),
     SignedOutOfRange {
-        width: ValueKind,
+        width: IntegerWidth,
         value: i64,
     },
     UnsignedOutOfRange {
-        width: ValueKind,
+        width: IntegerWidth,
         value: u64,
     },
 }
@@ -235,13 +252,10 @@ impl From<values::Error> for Error {
 }
 
 pub fn cast_integer(
-    target: ValueKind,
+    target: IntegerWidth,
     value: &ScalarValue,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    if target.integer_bits().is_none() {
-        return Err(Error::TypeMismatch);
-    }
     match &value.view() {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         ScalarValueView::Text { bytes, .. } => {
@@ -287,7 +301,7 @@ fn cast_bit(target: u8, value: &ScalarValue, overflow: OverflowPolicy) -> Result
         ScalarValueView::Binary { bytes, .. } if bytes.len() <= 8 => bytes
             .iter()
             .fold(0, |bits, &byte| (bits << 8) | u64::from(byte)),
-        ScalarValueView::Decimal { .. } => cast_integer(ValueKind::U64, value, overflow)?
+        ScalarValueView::Decimal { .. } => cast_integer(IntegerWidth::U64, value, overflow)?
             .view()
             .integer_bits()?,
         _ => value.view().integer_bits()?,
@@ -300,13 +314,13 @@ fn cast_bit(target: u8, value: &ScalarValue, overflow: OverflowPolicy) -> Result
 }
 
 fn exact_to_integer(
-    target: ValueKind,
+    target: IntegerWidth,
     value: i128,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     match target {
         width if width.is_signed_integer() => {
-            let (min, max) = width.integer_bounds().ok_or(Error::TypeMismatch)?;
+            let (min, max) = width.bounds();
             let clamped = value.clamp(min, max);
             if clamped != value && overflow == OverflowPolicy::Error {
                 return Err(i64::try_from(value).map_or(
@@ -317,7 +331,7 @@ fn exact_to_integer(
             Ok(ScalarValue::bigint(clamped as i64))
         }
         width => {
-            let clamped = value.clamp(0, width.integer_bounds().ok_or(Error::TypeMismatch)?.1);
+            let clamped = value.clamp(0, width.bounds().1);
             if clamped != value && overflow == OverflowPolicy::Error {
                 return Err(u64::try_from(value).map_or(
                     Error::IntegerDomainOutOfRange,
@@ -330,7 +344,7 @@ fn exact_to_integer(
 }
 
 fn floating_to_integer(
-    target: ValueKind,
+    target: IntegerWidth,
     value: f64,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
@@ -792,10 +806,7 @@ fn assign_floating(
     } else {
         f64::MAX
     };
-    let min = if matches!(
-        target.value_kind(),
-        ValueKind::UnsignedF32 | ValueKind::UnsignedF64
-    ) {
+    let min = if target.is_unsigned_float() {
         0.0
     } else {
         -max
@@ -842,12 +853,12 @@ fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64
         return Ok(value);
     }
     // Exclude TIME, BIT and SET before selecting the numeric implementation.
-    if !result.value_kind().is_numeric() {
+    if !result.is_numeric() {
         return Err(Error::TypeMismatch);
     }
     match (result.physical_type(), value.view()) {
         (Some(PhysicalType::I64), ScalarValueView::Signed { value, .. })
-            if result.value_kind().is_signed_integer() =>
+            if result.is_signed_integer() =>
         {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 {
@@ -950,7 +961,7 @@ fn to_text(
         ScalarValueView::Text { collation, bytes, .. } => {
             let src = collation.charset();
             if src == charset {
-                if value.value_kind() == ValueKind::Varchar {
+                if value.to_logical_type().is_varchar() {
                     return Ok(value.with_text_type(Some(target))?);
                 }
                 value.into_bytes()?
@@ -1112,7 +1123,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     CastInteger {
         input: T,
-        target: ValueKind,
+        target: IntegerWidth,
         overflow: OverflowPolicy,
     },
     CastBit {
@@ -1405,7 +1416,7 @@ impl<T> PhysicalExprKind<T> {
     pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
         use PhysicalType::*;
         Some(match target.physical_type()? {
-            I64 | U64 if let Some(target) = target.integer_kind() => Self::CastInteger {
+            I64 | U64 if let Some(target) = target.integer_width() => Self::CastInteger {
                 input,
                 target,
                 overflow,
@@ -1434,23 +1445,29 @@ impl<T> PhysicalExprKind<T> {
                 input,
                 target: target.clone(),
                 overflow,
-                assignment: if target.value_kind() == ValueKind::Char {
+                assignment: if target.is_char() {
                     CharacterAssignment::Fixed { pad: false }
                 } else {
                     CharacterAssignment::Varying
                 },
             },
-            Bytes if target.value_kind().is_text_lob() => Self::AssignText {
+            Bytes if target.is_text_lob() => Self::AssignText {
                 input,
                 target: target.clone(),
                 overflow,
             },
-            Bytes if target.max_bytes().is_none()
-                && matches!(target.value_kind(), ValueKind::Varchar | ValueKind::Char | ValueKind::Varbinary) =>
-                Self::AssignSqlValue { input, target: target.clone() },
-            Bytes => match target.value_kind() {
-                ValueKind::Json => Self::AssignJson(input),
-                ValueKind::Geometry => Self::AssignGeometry(input),
+            Bytes
+                if target.max_bytes().is_none()
+                    && (target.is_varchar() || target.is_char() || target.is_varbinary()) =>
+            {
+                Self::AssignSqlValue {
+                    input,
+                    target: target.clone(),
+                }
+            }
+            Bytes => match target {
+                _ if target.is_json() => Self::AssignJson(input),
+                _ if target.is_geometry() => Self::AssignGeometry(input),
                 _ => {
                     let max_bytes = target.max_bytes().filter(|_| target.is_binary_string())?;
                     Self::AssignBinary {
@@ -1692,8 +1709,12 @@ impl PhysicalExpr {
                 let Some(micros) = micros.filter(|micros| *micros >= 0) else {
                     return Ok(ScalarValue::NULL);
                 };
-                let local = Temporal::from_unix_micros(ValueKind::Timestamp, micros)?
-                    .assign(ValueKind::DateTime, *precision, context.temporal())?
+                let local = Temporal::from_unix_micros(&LogicalType::TIMESTAMP, micros)?
+                    .assign(
+                        &LogicalType::datetime((*precision).into())
+                            .ok_or(Error::InvalidTemporal)?,
+                        context.temporal(),
+                    )?
                     .ok_or(Error::InvalidTemporal)?;
                 Ok(ScalarValue::temporal_at(local, *precision)?)
             }
@@ -1706,7 +1727,11 @@ impl PhysicalExpr {
                         ScalarValueView::Temporal { value, .. } => value,
                         _ => return Err(Error::TypeMismatch),
                     };
-                    let Some(instant) = value.assign(ValueKind::Timestamp, 6, context.temporal())? else {
+                    let Some(instant) = value.assign(
+                        &LogicalType::timestamp(6).expect("microsecond precision"),
+                        context.temporal(),
+                    )?
+                    else {
                         return Ok(ScalarValue::NULL);
                     };
                     instant.unix_micros()?
@@ -1733,8 +1758,12 @@ impl PhysicalExpr {
                 if *utc {
                     temporal.time_zone = None;
                 }
-                let local = Temporal::from_unix_micros(ValueKind::Timestamp, timestamp)?
-                    .assign(ValueKind::DateTime, *precision, temporal)?
+                let local = Temporal::from_unix_micros(&LogicalType::TIMESTAMP, timestamp)?
+                    .assign(
+                        &LogicalType::datetime((*precision).into())
+                            .ok_or(Error::InvalidTemporal)?,
+                        temporal,
+                    )?
                     .ok_or(Error::InvalidTemporal)?;
                 Ok(ScalarValue::temporal_at(local, *precision)?)
             }

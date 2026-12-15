@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use crate::{
-    CharacterAssignment, Error, EvalContext, ScalarValue, ScalarValueView, Warning, assign_character,
-    cast_integer,
+    assign_character, cast_integer, CharacterAssignment, Error, EvalContext, ScalarValue,
+    ScalarValueView, Warning,
 };
+use types::LogicalType;
 use values::{OverflowPolicy, Temporal};
-use types::{LogicalType, ValueKind};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -63,7 +63,7 @@ pub(super) fn apply(
 ) -> Result<ScalarValue, Error> {
     match value.view() {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-        _ if let Some(target) = target_type.integer_kind() => apply_policy(
+        _ if let Some(target) = target_type.integer_width() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
             |error| {
@@ -78,9 +78,13 @@ pub(super) fn apply(
             |overflow| cast_integer(target, &value, overflow),
         ),
         ScalarValueView::Text { collation, .. }
-            if target_type.text_collation().is_none_or(|rule| rule.charset() != collation.charset()) =>
-                Err(Error::TypeMismatch),
-        ScalarValueView::Text { bytes, .. } if target_type.value_kind().is_text_lob() => apply_policy(
+            if target_type
+                .text_collation()
+                .is_none_or(|rule| rule.charset() != collation.charset()) =>
+        {
+            Err(Error::TypeMismatch)
+        }
+        ScalarValueView::Text { bytes, .. } if target_type.is_text_lob() => apply_policy(
             context,
             AssignmentIssue::TooLong,
             |error| error == Error::ValueTooLong,
@@ -88,7 +92,7 @@ pub(super) fn apply(
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
-            let assignment = if target_type.value_kind() == ValueKind::Char {
+            let assignment = if target_type.is_char() {
                 CharacterAssignment::Fixed { pad: false }
             } else {
                 CharacterAssignment::Varying
@@ -101,8 +105,12 @@ pub(super) fn apply(
             )
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
-        ScalarValueView::Binary { .. } if target_type == &types::postgres::Builtin::Bytea.logical_type() => Ok(value),
-        ScalarValueView::Binary { bytes, .. } if target_type.value_kind() == ValueKind::Varbinary => {
+        ScalarValueView::Binary { .. }
+            if target_type == &types::postgres::Builtin::Bytea.logical_type() =>
+        {
+            Ok(value)
+        }
+        ScalarValueView::Binary { bytes, .. } if target_type.is_varbinary() => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {
                 return Ok(ScalarValue::from_bytes(target_type, bytes)?);
@@ -185,16 +193,22 @@ pub(super) fn assign_temporal(
         ScalarValueView::Null(_) => return Ok(ScalarValue::null(target.clone())),
         ScalarValueView::Temporal { value, .. } => value,
         ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
-            let kind = match target.value_kind() {
-                ValueKind::Timestamp => ValueKind::DateTime,
-                kind => kind,
-            };
-            Temporal::parse_canonical_literal(bytes, kind, 6)?
+            // Parse at full precision before rounding once to the target.
+            // A timestamp literal denotes local time until assignment.
+            let input = if target.is_datetime() || target.is_timestamp() {
+                LogicalType::datetime(6)
+            } else if target.is_time() {
+                LogicalType::time(6)
+            } else {
+                Some(target.clone())
+            }
+            .ok_or(Error::TypeMismatch)?;
+            Temporal::parse_canonical_literal(bytes, &input)?
         }
         _ => return Err(Error::TypeMismatch),
     };
     let precision = target.fractional_seconds_precision().unwrap_or(0);
-    match temporal.assign(target.value_kind(), precision, context.temporal())? {
+    match temporal.assign(target, context.temporal())? {
         Some(value) => Ok(ScalarValue::temporal_at(value, precision)?),
         None => Ok(ScalarValue::null(target.clone())),
     }

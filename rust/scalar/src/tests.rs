@@ -185,11 +185,8 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
         assign(ScalarValue::unsigned(4), bit),
         Err(Error::ValueTooLong)
     );
-    for kind in [
-        types::ValueKind::Enum,
-        types::ValueKind::Set,
-    ] {
-        let domain = (if kind == types::ValueKind::Enum {
+    for kind in [true, false] {
+        let domain = (if kind {
             LogicalType::enumeration
         } else {
             LogicalType::set
@@ -268,7 +265,7 @@ fn c_comparison_strips_only_spaces_and_only_between_fixed_char_values() {
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let text_type = TextCollation::C;
     let definition = |kind, labels: &[&[u8]]| {
-        (if kind == types::ValueKind::Enum {
+        (if kind {
             LogicalType::enumeration
         } else {
             LogicalType::set
@@ -278,8 +275,8 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
         )
         .unwrap()
     };
-    let enumeration = definition(types::ValueKind::Enum, &[b"z", b"a", b"3", b""]);
-    let set = definition(types::ValueKind::Set, &[b"z", b"a", b"b", b""]);
+    let enumeration = definition(true, &[b"z", b"a", b"3", b""]);
+    let set = definition(false, &[b"z", b"a", b"b", b""]);
     let enum_type = enumeration.clone();
     let set_type = set.clone();
     let varchar = LogicalType::varchar(32, text_type);
@@ -633,7 +630,7 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
 
 #[test]
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
-    let width = types::ValueKind::I8;
+    let width = types::IntegerWidth::I8;
     let target = width;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
@@ -670,7 +667,7 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
 
 #[test]
 fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
-    let width = types::ValueKind::U24;
+    let width = types::IntegerWidth::U24;
     let narrow = width;
     let full_range = ScalarValue::unsigned(u64::MAX);
     assert_eq!(
@@ -682,19 +679,15 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
         Ok(ScalarValue::unsigned(16_777_215))
     );
     assert_eq!(
-        cast_integer(
-            types::ValueKind::U64,
-            &full_range,
-            OverflowPolicy::Error
-        ),
+        cast_integer(types::IntegerWidth::U64, &full_range, OverflowPolicy::Error),
         Ok(full_range)
     );
 }
 
 #[test]
 fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
-    let signed = types::ValueKind::I8;
-    let unsigned = types::ValueKind::U64;
+    let signed = types::IntegerWidth::I8;
+    let unsigned = types::IntegerWidth::U64;
     let decimal =
         |text: &str| ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
     let strict = OverflowPolicy::Error;
@@ -711,7 +704,7 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
     assert_eq!(
         cast_integer(signed, &decimal("127.5"), strict),
         Err(Error::SignedOutOfRange {
-            width: types::ValueKind::I8,
+            width: types::IntegerWidth::I8,
             value: 128
         }),
     );
@@ -775,7 +768,7 @@ fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
     );
     assert_eq!(
         cast_integer(
-            types::ValueKind::I64,
+            types::IntegerWidth::I64,
             &ScalarValue::bit_value(full, u64::MAX).unwrap(),
             strict
         ),
@@ -820,7 +813,7 @@ fn decimal_structure_preserves_scale_and_sql_compares_magnitudes() {
 
 #[test]
 fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
-    let target = LogicalType::declare_floating(types::ValueKind::F32, 5, Some(2)).unwrap();
+    let target = LogicalType::declare_floating(LogicalType::F32, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -985,7 +978,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextCollation::C;
-    let target = LogicalType::text(types::ValueKind::TinyText, text).unwrap();
+    let target = LogicalType::text(::types::LobSize::Tiny, text);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -1013,7 +1006,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
-    let target = LogicalType::blob(types::ValueKind::TinyBlob).unwrap();
+    let target = LogicalType::blob(::types::LobSize::Tiny);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),

@@ -47,11 +47,11 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
-                types::ValueKind::I8 => 1,
-                types::ValueKind::I16 => 2,
-                types::ValueKind::I24 => 3,
-                types::ValueKind::I32 => 4,
-                types::ValueKind::I64 => 5,
+                types::IntegerWidth::I8 => 1,
+                types::IntegerWidth::I16 => 2,
+                types::IntegerWidth::I24 => 3,
+                types::IntegerWidth::I32 => 4,
+                types::IntegerWidth::I64 => 5,
                 _ => return Err(Error::InvalidArgument),
             };
             (kind, BINARY)

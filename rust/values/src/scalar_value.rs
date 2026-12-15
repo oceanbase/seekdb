@@ -16,11 +16,12 @@
 //! padding. Large payloads and ordered label sets retain their own owners.
 
 use crate::record::RecordData;
+use crate::{scalar_value_view::ByteFormat, temporal::Encoding};
 use crate::{Decimal, DecimalRef, Error, ScalarValueView, Temporal, Truth};
 use charset::TextCollation;
 use std::sync::Arc;
 use types::postgres::{Builtin, Oid};
-use types::{LogicalType, ValueKind, PhysicalType};
+use types::{IntegerWidth, LobSize, LogicalType, PhysicalType};
 
 #[derive(Clone, Debug)]
 pub struct ScalarValue(Repr);
@@ -30,11 +31,11 @@ pub struct ScalarValue(Repr);
 enum Repr {
     Null(LogicalType),
     Signed(&'static LogicalType, i64),
-    Unsigned(types::ValueKind, u64),
+    Unsigned(IntegerWidth, u64),
     Float32(crate::scalar_value_view::FloatFormat, f32),
     Float64(crate::scalar_value_view::FloatFormat, f64),
     Bit(u8, u64),
-    Temporal(ValueKind, u8, i64),
+    Temporal(Encoding, u8, i64),
     Enum(u16, LogicalType),
     NamedEnum(Oid, LogicalType),
     Record(Arc<(LogicalType, RecordData)>),
@@ -49,7 +50,7 @@ enum Repr {
     },
     ShortBlob {
         len: u8,
-        kind: ValueKind,
+        size: LobSize,
         bytes: [u8; 12],
     },
     ShortVarchar {
@@ -75,7 +76,7 @@ enum Repr {
     // The declaration attributes fit alongside the shared slice. Avoid a
     // second allocation for every materialized string, including sort keys.
     Long {
-        kind: ValueKind,
+        format: ByteFormat,
         collation: Option<TextCollation>,
         width: u32,
         bytes: Arc<[u8]>,
@@ -110,7 +111,7 @@ impl ScalarValue {
         Self(Repr::Signed(&crate::scalar_value_view::INT8, n))
     }
     pub const fn unsigned(n: u64) -> Self {
-        Self(Repr::Unsigned(types::ValueKind::U64, n))
+        Self(Repr::Unsigned(IntegerWidth::U64, n))
     }
     pub const fn float(n: f32) -> Self {
         Self(Repr::Float32(crate::scalar_value_view::FloatFormat::UNSCALED, n))
@@ -119,14 +120,12 @@ impl ScalarValue {
         Self(Repr::Float64(crate::scalar_value_view::FloatFormat::UNSCALED, n))
     }
 
-    pub fn signed_integer(width: types::ValueKind, n: i64) -> Result<Self, Error> {
+    pub fn signed_integer(width: IntegerWidth, n: i64) -> Result<Self, Error> {
         Ok(ScalarValueView::signed_integer(width, n)?.into_owned())
     }
 
-    pub fn unsigned_integer(width: types::ValueKind, n: u64) -> Result<Self, Error> {
-        if !width.is_unsigned_integer()
-            || i128::from(n) > width.integer_bounds().ok_or(Error::TypeMismatch)?.1
-        {
+    pub fn unsigned_integer(width: IntegerWidth, n: u64) -> Result<Self, Error> {
+        if !width.is_unsigned_integer() || i128::from(n) > width.bounds().1 {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Unsigned(width, n)))
@@ -152,7 +151,7 @@ impl ScalarValue {
 
     pub fn enumeration(declaration: &LogicalType, index: u16) -> Result<Self, Error> {
         let domain = declaration.labels().ok_or(Error::TypeMismatch)?;
-        if declaration.value_kind() != ValueKind::Enum || usize::from(index) > domain.len() {
+        if !declaration.is_enum() || usize::from(index) > domain.len() {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Enum(index, declaration.clone())))
@@ -160,7 +159,7 @@ impl ScalarValue {
 
     pub fn set(declaration: &LogicalType, mask: u64) -> Result<Self, Error> {
         let domain = declaration.labels().ok_or(Error::TypeMismatch)?;
-        if declaration.value_kind() != ValueKind::Set || mask.checked_shr(domain.len() as u32).unwrap_or(0) != 0 {
+        if !declaration.is_set() || mask.checked_shr(domain.len() as u32).unwrap_or(0) != 0 {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Set(Arc::new((declaration.clone(), mask)))))
@@ -195,8 +194,16 @@ impl ScalarValue {
 
     pub fn temporal_at(value: Temporal, precision: u8) -> Result<Self, Error> {
         value.check_precision(precision)?;
-        let precision = if matches!(value.value_kind(), ValueKind::Date | ValueKind::Year) { 0 } else { precision };
-        Ok(Self(Repr::Temporal(value.value_kind(), precision, value.encoded())))
+        let precision = if matches!(value.encoding(), Encoding::Date | Encoding::Year) {
+            0
+        } else {
+            precision
+        };
+        Ok(Self(Repr::Temporal(
+            value.encoding(),
+            precision,
+            value.encoded(),
+        )))
     }
 
     pub fn binary(bytes: Arc<[u8]>) -> Self {
@@ -259,12 +266,12 @@ impl ScalarValue {
     }
 
     pub(crate) fn needs_byte_declaration(t: &LogicalType) -> bool {
-        match t.value_kind() {
-            ValueKind::Varchar | ValueKind::Char => {
+        match t {
+            _ if t.is_varchar() || t.is_char() => {
                 t.max_chars().is_none() || t.collation_oid() != Oid::C_COLLATION
             }
-            id if id.is_text_lob() => t.collation_oid() != Oid::C_COLLATION,
-            ValueKind::Varbinary => t.binary_width().is_none(),
+            _ if t.is_text_lob() => t.collation_oid() != Oid::C_COLLATION,
+            _ if t.is_varbinary() => t.binary_width().is_none(),
             _ => false,
         }
     }
@@ -274,7 +281,7 @@ impl ScalarValue {
             return Self(Repr::DeclaredBytes(Arc::new((declaration.clone(), bytes))));
         }
         Self(Repr::Long {
-            kind: declaration.value_kind(),
+            format: ByteFormat::of(declaration),
             width: declaration
                 .max_chars()
                 .or(declaration.binary_width())
@@ -311,21 +318,21 @@ impl ScalarValue {
             }
             return Ok(());
         }
-        if declaration.value_kind() == ValueKind::Varbinary && declaration.binary_width().is_none() {
+        if declaration.is_varbinary() && declaration.binary_width().is_none() {
             return Ok(());
         }
         if let Some(b) = declaration.binary_width() {
-            let fixed = declaration.value_kind() == ValueKind::Binary;
+            let fixed = declaration.is_fixed_binary();
             if bytes.len() > b as usize || fixed && bytes.len() != b as usize {
                 return Err(Error::TypeMismatch);
             }
             return Ok(());
         }
-        if let Some(limit) = declaration.value_kind().lob_max_bytes() {
-            if !declaration.value_kind().is_blob() || bytes.len() > limit as usize {
+        if let Some(limit) = declaration.lob_size().map(LobSize::max_bytes) {
+            if !declaration.is_blob() || bytes.len() > limit as usize {
                 return Err(Error::TypeMismatch);
             }
-        } else if !matches!(declaration.value_kind(), ValueKind::Json | ValueKind::Geometry) {
+        } else if !declaration.is_json() && !declaration.is_geometry() {
             return Err(Error::TypeMismatch);
         }
         Ok(())
@@ -342,7 +349,7 @@ impl ScalarValue {
         }
         (len <= 8 && t.max_chars().is_some())
             || (len <= 10 && t.binary_width().is_some_and(|b| b <= u16::MAX.into()))
-            || (len <= 12 && t.value_kind().is_blob())
+            || (len <= 12 && t.is_blob())
     }
 
     pub fn bytes(declaration: &LogicalType, bytes: Arc<[u8]>) -> Result<Self, Error> {
@@ -356,7 +363,11 @@ impl ScalarValue {
     /// Reuse the payload when a SQL assignment needs to change its declaration.
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
-            Repr::Long { kind, bytes, .. } if !matches!(kind, ValueKind::Json | ValueKind::Geometry) => Ok(bytes),
+            Repr::Long { format, bytes, .. }
+                if !matches!(format, ByteFormat::Json | ByteFormat::Geometry) =>
+            {
+                Ok(bytes)
+            }
             Repr::DeclaredBytes(pair) => Ok(Arc::unwrap_or_clone(pair).1),
             _ => Ok(self.as_bytes()?.ok_or(Error::TypeMismatch)?.into()),
         }
@@ -408,9 +419,6 @@ impl ScalarValue {
     pub fn to_logical_type(&self) -> LogicalType {
         self.view().to_logical_type()
     }
-    pub fn value_kind(&self) -> ValueKind {
-        self.view().value_kind()
-    }
     pub fn physical_type(&self) -> PhysicalType {
         self.view().physical_type()
     }
@@ -423,7 +431,7 @@ impl ScalarValue {
     pub fn as_decimal(&self) -> Result<Option<&Decimal>, Error> {
         match &self.0 {
             Repr::Decimal(pair) => Ok(Some(&pair.1)),
-            Repr::Null(t) if t.value_kind() == ValueKind::Decimal => Ok(None),
+            Repr::Null(t) if t.is_decimal() => Ok(None),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -444,7 +452,10 @@ impl ScalarValue {
                 value: *n,
                 declaration,
             },
-            Repr::Unsigned(w, n) => V::Unsigned { value: *n, id: *w },
+            Repr::Unsigned(w, n) => V::Unsigned {
+                value: *n,
+                width: *w,
+            },
             Repr::Bit(t, n) => V::Bit {
                 value: *n,
                 width: *t,
@@ -481,13 +492,17 @@ impl ScalarValue {
                 bytes,
             } => V::Binary {
                 bytes: &bytes[..*len as usize],
-                id: if *fixed { ValueKind::Binary } else { ValueKind::Varbinary },
+                format: if *fixed {
+                    ByteFormat::Fixed
+                } else {
+                    ByteFormat::Varying
+                },
                 width: u32::from(*max_bytes),
                 declaration: None,
             },
-            Repr::ShortBlob { len, kind, bytes } => V::Binary {
+            Repr::ShortBlob { len, size, bytes } => V::Binary {
                 bytes: &bytes[..*len as usize],
-                id: *kind,
+                format: ByteFormat::Lob(*size),
                 width: 0,
                 declaration: None,
             },
@@ -505,10 +520,10 @@ impl ScalarValue {
             } => V::Text {
                 bytes: &bytes[..*len as usize],
                 collation: *text,
-                id: if matches!(self.0, Repr::ShortChar { .. }) {
-                    ValueKind::Char
+                format: if matches!(self.0, Repr::ShortChar { .. }) {
+                    ByteFormat::Fixed
                 } else {
-                    ValueKind::Varchar
+                    ByteFormat::Varying
                 },
                 width: *max_chars,
                 declaration: None,
@@ -520,13 +535,13 @@ impl ScalarValue {
             } => V::from_bytes(declaration, &bytes[..*len as usize]),
             Repr::DeclaredBytes(pair) => V::from_bytes(&pair.0, &pair.1),
             Repr::Long {
-                kind,
+                format,
                 width,
                 collation,
                 bytes,
-            } => V::from_byte_parts(*kind, *width, *collation, bytes, None),
-            Repr::Temporal(id, precision, encoded) => V::Temporal {
-                value: Temporal::validated(*id, *encoded),
+            } => V::from_byte_parts(*format, *width, *collation, bytes, None),
+            Repr::Temporal(encoding, precision, encoded) => V::Temporal {
+                value: Temporal::validated(*encoding, *encoded),
                 precision: *precision,
             },
         }
@@ -538,15 +553,20 @@ impl ScalarValueView<'_> {
     pub(crate) fn matches_declaration(self, t: &LogicalType) -> bool {
         match self {
             Self::Signed { declaration, .. } => declaration == t,
-            Self::Unsigned { id: w, .. } => t.value_kind() == w && w.is_unsigned_integer(),
+            Self::Unsigned { width: w, .. } => {
+                t.integer_width() == Some(w) && w.is_unsigned_integer()
+            }
             Self::Bit { width: b, .. } => t.bit_width() == Some(b),
-            Self::Float32 { format: f, .. } | Self::Float64 { format: f, .. } => {
-                self.value_kind() == t.value_kind() && f == crate::scalar_value_view::FloatFormat::from_type(t)
+            Self::Float32 { format, .. } => {
+                t.is_f32() && format == crate::scalar_value_view::FloatFormat::from_type(t)
+            }
+            Self::Float64 { format, .. } => {
+                t.is_f64() && format == crate::scalar_value_view::FloatFormat::from_type(t)
             }
             Self::Temporal {
                 value: v,
                 precision: p,
-            } => v.value_kind() == t.value_kind() && p == t.fractional_seconds_precision().unwrap_or(0),
+            } => v.matches_type(t) && p == t.fractional_seconds_precision().unwrap_or(0),
             Self::Decimal { declaration: d, .. }
             | Self::NamedEnum { declaration: d, .. }
             | Self::Record { declaration: d, .. } => t == d,
@@ -568,23 +588,25 @@ impl ScalarValueView<'_> {
                 ..
             } => d == t,
             Self::Text {
-                id,
+                format,
                 collation,
                 width,
                 ..
             } => {
-                id == t.value_kind()
+                t.is_text()
+                    && format == ByteFormat::of(t)
                     && t.text_collation() == Some(collation)
                     && !ScalarValue::needs_byte_declaration(t)
                     && t.max_chars().unwrap_or(0) == width
             }
-            Self::Binary { id, width, .. } => {
-                id == t.value_kind()
+            Self::Binary { format, width, .. } => {
+                t.is_binary_string()
+                    && format == ByteFormat::of(t)
                     && !ScalarValue::needs_byte_declaration(t)
                     && t.binary_width().unwrap_or(0) == width
             }
-            Self::Json(_) => t.value_kind() == ValueKind::Json,
-            Self::Geometry(_) => t.value_kind() == ValueKind::Geometry,
+            Self::Json(_) => t.is_json(),
+            Self::Geometry(_) => t.is_geometry(),
         }
     }
     /// Retain a borrowed value, including the original SQL width and domain.
@@ -603,12 +625,14 @@ impl ScalarValueView<'_> {
                     Some(Builtin::Oid) => &OID,
                     Some(Builtin::Regproc) => &REGPROC,
                     Some(Builtin::Regtype) => &REGTYPE,
-                    _ => crate::scalar_value_view::signed_declaration(declaration.value_kind())
-                        .expect("checked signed integer"),
+                    _ => crate::scalar_value_view::signed_declaration(
+                        declaration.integer_width().expect("signed integer"),
+                    )
+                    .expect("checked signed integer"),
                 };
                 Repr::Signed(t, value)
             }
-            Self::Unsigned { value: n, id: w } => Repr::Unsigned(w, n),
+            Self::Unsigned { value: n, width: w } => Repr::Unsigned(w, n),
             Self::Bit { value: n, width: t } => Repr::Bit(t, n),
             Self::Float32 {
                 value: n,
@@ -664,13 +688,13 @@ impl ScalarValueView<'_> {
             Self::Text {
                 bytes,
                 collation,
-                id,
+                format,
                 width,
                 ..
-            } if bytes.len() <= 8 && matches!(id, ValueKind::Char | ValueKind::Varchar) => {
+            } if bytes.len() <= 8 && matches!(format, ByteFormat::Fixed | ByteFormat::Varying) => {
                 let len = bytes.len() as u8;
                 let bytes = inline(bytes);
-                if id == ValueKind::Char {
+                if format == ByteFormat::Fixed {
                     Repr::ShortChar {
                         len,
                         text: collation,
@@ -687,47 +711,59 @@ impl ScalarValueView<'_> {
                 }
             }
             Self::Binary {
-                bytes, id, width, ..
-            } if matches!(id, ValueKind::Binary | ValueKind::Varbinary)
+                bytes,
+                format,
+                width,
+                ..
+            } if matches!(format, ByteFormat::Fixed | ByteFormat::Varying)
                 && bytes.len() <= 10
                 && width <= u16::MAX.into() =>
             {
                 Repr::ShortBinary {
                     len: bytes.len() as u8,
-                    fixed: id == ValueKind::Binary,
+                    fixed: format == ByteFormat::Fixed,
                     max_bytes: width as u16,
                     bytes: inline(bytes),
                 }
             }
-            Self::Binary { bytes, id, .. } if id.is_blob() && bytes.len() <= 12 => {
-                Repr::ShortBlob {
-                    len: bytes.len() as u8,
-                    kind: id,
-                    bytes: inline(bytes),
-                }
-            }
+            Self::Binary {
+                bytes,
+                format: ByteFormat::Lob(size),
+                ..
+            } if bytes.len() <= 12 => Repr::ShortBlob {
+                len: bytes.len() as u8,
+                size,
+                bytes: inline(bytes),
+            },
             Self::Text {
                 bytes,
-                id,
+                format,
                 width,
                 collation,
                 ..
             } => Repr::Long {
-                kind: id,
+                format,
                 collation: Some(collation),
                 width,
                 bytes: bytes.into(),
             },
             Self::Binary {
-                bytes, id, width, ..
+                bytes,
+                format,
+                width,
+                ..
             } => Repr::Long {
-                kind: id,
+                format,
                 collation: None,
                 width,
                 bytes: bytes.into(),
             },
             Self::Json(bytes) | Self::Geometry(bytes) => Repr::Long {
-                kind: self.value_kind(),
+                format: if matches!(self, Self::Json(_)) {
+                    ByteFormat::Json
+                } else {
+                    ByteFormat::Geometry
+                },
                 collation: None,
                 width: 0,
                 bytes: bytes.into(),
@@ -749,7 +785,9 @@ impl ScalarValue {
                 Ok(ScalarValueView::signed_with_type(target, value)?.into_owned())
             }
             ScalarValueView::Unsigned { value: n, .. }
-                if let Some(width) = target.integer_kind().filter(|id| id.is_unsigned_integer()) =>
+                if let Some(width) = target
+                    .integer_width()
+                    .filter(|width| width.is_unsigned_integer()) =>
             {
                 Self::unsigned_integer(width, n)
             }
@@ -757,7 +795,7 @@ impl ScalarValue {
                 Self::bit_value(target.bit_width().ok_or(mismatch)?, n)
             }
             ScalarValueView::Float32 { value: n, .. }
-                if target.value_kind() == ValueKind::F32 || target.value_kind() == ValueKind::UnsignedF32 && n >= 0. =>
+                if target.is_f32() && (!target.is_unsigned_float() || n >= 0.) =>
             {
                 Ok(Self(Repr::Float32(
                     crate::scalar_value_view::FloatFormat::from_type(target),
@@ -765,17 +803,17 @@ impl ScalarValue {
                 )))
             }
             ScalarValueView::Float64 { value: n, .. }
-                if target.value_kind() == ValueKind::F64 || target.value_kind() == ValueKind::UnsignedF64 && n >= 0. =>
+                if target.is_f64() && (!target.is_unsigned_float() || n >= 0.) =>
             {
                 Ok(Self(Repr::Float64(
                     crate::scalar_value_view::FloatFormat::from_type(target),
                     n,
                 )))
             }
-            ScalarValueView::Temporal { value: v, .. } if v.value_kind() == target.value_kind() => {
+            ScalarValueView::Temporal { value: v, .. } if v.matches_type(target) => {
                 Self::temporal_at(v, target.fractional_seconds_precision().unwrap_or(0))
             }
-            ScalarValueView::Decimal { declaration, .. } if target.value_kind() == ValueKind::Decimal => {
+            ScalarValueView::Decimal { declaration, .. } if target.is_decimal() => {
                 if declaration == target {
                     return Ok(self);
                 }
@@ -796,9 +834,8 @@ impl ScalarValue {
             {
                 Ok(self)
             }
-            ScalarValueView::Json(_) | ScalarValueView::Geometry(_) if self.value_kind() == target.value_kind() => {
-                Ok(self)
-            }
+            ScalarValueView::Json(_) if target.is_json() => Ok(self),
+            ScalarValueView::Geometry(_) if target.is_geometry() => Ok(self),
             _ => Err(mismatch),
         }
     }

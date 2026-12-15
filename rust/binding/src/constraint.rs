@@ -15,7 +15,6 @@
 use crate::{
     BindingCatalog, RangeTableEntry, RelationRef, ColumnScope, ConcatSyntax, Expr, BindingContext, RelationIndex,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
-    types::ValueKind,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,18 +167,9 @@ fn supported_operand(expression: &Expr) -> bool {
 }
 
 fn is_text(expression: &Expr) -> bool {
-    expression.operand_type().is_some_and(|column_type| {
-        matches!(
-            column_type.value_kind(),
-            ValueKind::Char
-                | ValueKind::Varchar
-                | ValueKind::Varbinary
-                | ValueKind::TinyText
-                | ValueKind::Text
-                | ValueKind::MediumText
-                | ValueKind::LongText
-        )
-    })
+    expression
+        .operand_type()
+        .is_some_and(|column_type| column_type.is_text() || column_type.is_varbinary())
 }
 
 #[cfg(test)]

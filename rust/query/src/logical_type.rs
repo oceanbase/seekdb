@@ -74,11 +74,7 @@ impl Expr {
                 ..
             } => return operands.first()?.logical_type(),
             Self::Round { .. } => Numeric,
-            Self::UnixTimestamp { return_type, .. }
-                if return_type.value_kind() == types::ValueKind::Decimal =>
-            {
-                Numeric
-            }
+            Self::UnixTimestamp { return_type, .. } if return_type.is_decimal() => Numeric,
             Self::UnixTimestamp { .. } => Int8,
             Self::StringLength { .. } => Int4,
             Self::StringEdit { .. } | Self::Concat { .. } => Text,
@@ -211,7 +207,6 @@ mod tests {
 
     #[test]
     fn stored_native_and_extension_parameters_round_trip_without_narrowing() {
-        use ::types::ValueKind;
         use std::sync::Arc;
 
         let collation = Builtin::Text.logical_type().collation().unwrap();
@@ -224,13 +219,13 @@ mod tests {
             LogicalType::datetime(6).unwrap(),
             LogicalType::timestamp(6).unwrap(),
             LogicalType::time(6).unwrap(),
-            LogicalType::computed_floating(ValueKind::F32, Some(0)).unwrap(),
-            LogicalType::declare_floating(ValueKind::UnsignedF64, 255, Some(30)).unwrap(),
-            LogicalType::text(ValueKind::MediumText, collation)
-                .unwrap()
+            LogicalType::computed_floating(::types::LogicalType::F32, Some(0)).unwrap(),
+            LogicalType::declare_floating(::types::LogicalType::UNSIGNED_F64, 255, Some(30))
+                .unwrap(),
+            LogicalType::text(::types::LobSize::Medium, collation)
                 .with_collation_oid(Oid::DEFAULT_COLLATION)
                 .unwrap(),
-            LogicalType::blob(ValueKind::LongBlob).unwrap(),
+            LogicalType::blob(::types::LobSize::Long),
             LogicalType::enumeration(labels(), collation).unwrap(),
             LogicalType::set(labels(), collation).unwrap(),
             LogicalType::opaque(Oid(u32::MAX), i32::MIN, Oid(u32::MAX)).unwrap(),

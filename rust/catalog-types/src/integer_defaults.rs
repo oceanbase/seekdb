@@ -35,7 +35,7 @@ pub struct StoredDefaults<'a> {
 impl StoredDefaults<'_> {
     pub fn decode(
         self,
-        kind: types::ValueKind,
+        kind: types::IntegerWidth,
     ) -> Result<(Option<IntegerDefault>, Option<IntegerDefault>), DecodeError> {
         let decode = |bytes: Option<&[u8]>| bytes.map(|raw| decode_integer(kind, raw)).transpose();
         // Validate each field in storage order, including fields superseded by v2.
@@ -48,7 +48,7 @@ impl StoredDefaults<'_> {
 }
 
 pub fn decode_integer(
-    kind: types::ValueKind,
+    kind: types::IntegerWidth,
     raw: &[u8],
 ) -> Result<IntegerDefault, DecodeError> {
     let text = std::str::from_utf8(raw).map_err(|_| DecodeError::Invalid)?;
@@ -56,7 +56,7 @@ pub fn decode_integer(
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => DecodeError::OutOfRange,
         _ => DecodeError::Invalid,
     })?;
-    let (min, max) = kind.integer_bounds().ok_or(DecodeError::Invalid)?;
+    let (min, max) = kind.bounds();
     if !(min..=max).contains(&value) {
         return Err(DecodeError::OutOfRange);
     }
@@ -73,8 +73,8 @@ mod tests {
 
     #[test]
     fn integer_defaults_validate_width_without_datetime_context() {
-        let tiny = types::ValueKind::I8;
-        let big = types::ValueKind::U64;
+        let tiny = types::IntegerWidth::I8;
+        let big = types::IntegerWidth::U64;
         assert_eq!(
             decode_integer(tiny, b"-128"),
             Ok(IntegerDefault::Signed(-128))
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn stored_defaults_replace_with_v2_only_after_checking_v1() {
-        let kind = types::ValueKind::I64;
+        let kind = types::IntegerWidth::I64;
         let mut fields = StoredDefaults {
             original: Some(b"12"),
             current: Some(b"3"),

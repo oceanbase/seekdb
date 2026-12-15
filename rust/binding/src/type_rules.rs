@@ -14,18 +14,15 @@
 
 //! Comparison admissibility and prepared parameter types.
 
-use query::{
-    Assignment, AssignmentValue, BoundParameter, ComparisonType, Expr, ColumnRef,
-    same_comparison_type,
-};
-use ::types::{LogicalType, ValueKind};
+use ::types::LogicalType;
+use ::types::{postgres::Oid, CollationCoercibility};
 use charset::TextCollation;
-use ::types::{CollationCoercibility, postgres::Oid};
+use query::{
+    same_comparison_type, Assignment, AssignmentValue, BoundParameter, ColumnRef, ComparisonType,
+    Expr,
+};
 
-pub(crate) fn bind_comparison(
-    left: &mut Expr,
-    right: &mut Expr,
-) -> Option<ComparisonType> {
+pub(crate) fn bind_comparison(left: &mut Expr, right: &mut Expr) -> Option<ComparisonType> {
     if !comparable_expressions(left, right) {
         return None;
     }
@@ -138,7 +135,11 @@ pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
 }
 
 pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<LogicalType> {
-    crate::types::string(ValueKind::Varchar, i32::from(u16::MAX), collation)
+    crate::types::string(
+        crate::types::StringShape::Varying,
+        i32::from(u16::MAX),
+        collation,
+    )
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: Option<TextCollation>) {
@@ -226,15 +227,13 @@ pub(crate) fn comparable_columns(left: &ColumnRef, right: &ColumnRef) -> bool {
         &left.descriptor().logical_type,
         &right.descriptor().logical_type,
     );
-    same_comparison_type(left, right) || enum_set_comparison(left.value_kind(), right.value_kind())
+    same_comparison_type(left, right) || enum_set_comparison(left, right)
 }
 
-fn enum_set_comparison(left: ValueKind, right: ValueKind) -> bool {
+fn enum_set_comparison(left: &LogicalType, right: &LogicalType) -> bool {
     // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: ValueKind| {
-        other.is_enum_or_set()
-            || other.is_numeric()
-            || matches!(other, ValueKind::Char | ValueKind::Varchar)
+    let comparable = |other: &LogicalType| {
+        other.is_enum_or_set() || other.is_numeric() || other.is_char() || other.is_varchar()
     };
     (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
 }
@@ -248,18 +247,11 @@ fn comparable_expressions(left: &Expr, right: &Expr) -> bool {
         return compatible_text;
     }
     same_comparison_type(left, right)
-        || enum_set_comparison(left.value_kind(), right.value_kind())
+        || enum_set_comparison(left, right)
         || compatible_text
-        || (left.value_kind().is_numeric() && right.value_kind().is_numeric())
-        || (left.value_kind() == right.value_kind()
-            && left.collation() == right.collation()
-            && matches!(left.value_kind(), ValueKind::Varchar | ValueKind::Char))
-        || (left.value_kind() == right.value_kind()
-            && matches!(
-                left.value_kind(),
-                ValueKind::Time
-                    | ValueKind::DateTime
-                    | ValueKind::Timestamp
-            ))
+        || (left.is_numeric() && right.is_numeric())
+        || (left.is_time() && right.is_time())
+        || (left.is_datetime() && right.is_datetime())
+        || (left.is_timestamp() && right.is_timestamp())
         || (left.binary_width().is_some() && right.binary_width().is_some())
 }

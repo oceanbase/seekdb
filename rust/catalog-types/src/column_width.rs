@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{LogicalType, ValueKind};
+use types::{IntegerWidth, LogicalType};
 
 /// Display information that survives column aliases. Never copied to an
 /// execution slot or used to determine the storage or arithmetic range.
@@ -46,7 +46,9 @@ impl ColumnWidth {
         }
         match self {
             Self::Numeric { precision, .. } => precision,
-            Self::Default => integer_display_precision(declaration.value_kind()),
+            Self::Default => declaration
+                .integer_width()
+                .map_or(-1, integer_display_precision),
             Self::Length(_) => -1,
         }
     }
@@ -60,7 +62,11 @@ impl ColumnWidth {
         }
         match self {
             Self::Numeric { length, .. } | Self::Length(length) => length,
-            Self::Default => i32::from(integer_display_precision(declaration.value_kind())),
+            Self::Default => i32::from(
+                declaration
+                    .integer_width()
+                    .map_or(-1, integer_display_precision),
+            ),
         }
     }
 
@@ -74,17 +80,16 @@ impl ColumnWidth {
     }
 }
 
-pub fn integer_display_precision(integer: ValueKind) -> i16 {
+pub fn integer_display_precision(integer: IntegerWidth) -> i16 {
     match integer {
-        ValueKind::I8 => 4,
-        ValueKind::I16 => 6,
-        ValueKind::I24 => 9,
-        ValueKind::I32 => 11,
-        ValueKind::I64 | ValueKind::U64 => 20,
-        ValueKind::U8 => 3,
-        ValueKind::U16 => 5,
-        ValueKind::U24 => 8,
-        ValueKind::U32 => 10,
-        _ => -1,
+        IntegerWidth::I8 => 4,
+        IntegerWidth::I16 => 6,
+        IntegerWidth::I24 => 9,
+        IntegerWidth::I32 => 11,
+        IntegerWidth::I64 | IntegerWidth::U64 => 20,
+        IntegerWidth::U8 => 3,
+        IntegerWidth::U16 => 5,
+        IntegerWidth::U24 => 8,
+        IntegerWidth::U32 => 10,
     }
 }

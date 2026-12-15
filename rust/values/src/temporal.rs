@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use types::{LogicalType, ValueKind};
+use types::LogicalType;
 
 use crate::Error;
 
@@ -30,7 +30,7 @@ const TIMESTAMP_MICROS: std::ops::Range<i64> = -211_813_488_000_000_000..9_223_3
 /// TIME counts microseconds from midnight, including the 24:00 endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Temporal {
-    id: ValueKind,
+    encoding: Encoding,
     encoded: i64,
 }
 
@@ -48,83 +48,137 @@ pub struct TemporalInputs<'a> {
     pub statement_unix_micros: Option<i64>,
 }
 
+// Scalar payloads keep only the encoding. The SQL declaration additionally
+// specifies the fractional precision at each use site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Encoding {
+    Date,
+    DateTime,
+    Time,
+    Timestamp,
+    Year,
+}
+
+impl Encoding {
+    pub(crate) fn of(declaration: &LogicalType) -> Result<Self, Error> {
+        if declaration.is_date() {
+            Ok(Self::Date)
+        } else if declaration.is_datetime() {
+            Ok(Self::DateTime)
+        } else if declaration.is_timestamp() {
+            Ok(Self::Timestamp)
+        } else if declaration.is_time() {
+            Ok(Self::Time)
+        } else if declaration.is_year() {
+            Ok(Self::Year)
+        } else {
+            Err(Error::TypeMismatch)
+        }
+    }
+}
+
 impl Temporal {
-    pub const fn value_kind(self) -> ValueKind {
-        self.id
+    pub fn is_timestamp(self) -> bool {
+        self.encoding == Encoding::Timestamp
+    }
+    pub(crate) fn matches_type(self, declaration: &LogicalType) -> bool {
+        Encoding::of(declaration) == Ok(self.encoding)
+    }
+    pub(crate) fn declaration(self, precision: u8) -> LogicalType {
+        match self.encoding {
+            Encoding::Year => LogicalType::YEAR,
+            Encoding::Date => LogicalType::DATE,
+            Encoding::DateTime => {
+                LogicalType::datetime(precision.into()).expect("checked precision")
+            }
+            Encoding::Time => LogicalType::time(precision.into()).expect("checked precision"),
+            Encoding::Timestamp => {
+                LogicalType::timestamp(precision.into()).expect("checked precision")
+            }
+        }
+    }
+    pub(crate) const fn encoding(self) -> Encoding {
+        self.encoding
     }
     pub const fn encoded(self) -> i64 {
         self.encoded
     }
 
     /// Already checked by the scalar constructor or the immutable vector.
-    pub(crate) const fn validated(id: ValueKind, encoded: i64) -> Self {
-        Self { id, encoded }
+    pub(crate) const fn validated(encoding: Encoding, encoded: i64) -> Self {
+        Self { encoding, encoded }
     }
 
-    pub fn finite(id: ValueKind, encoded: i64) -> Result<Self, Error> {
-        let in_range = match id {
-            ValueKind::Date => DATE_DAYS.contains(&encoded),
-            ValueKind::DateTime | ValueKind::Timestamp => TIMESTAMP_MICROS.contains(&encoded),
-            ValueKind::Time => (0..=MICROS_PER_DAY).contains(&encoded),
-            ValueKind::Year => u16::try_from(encoded).is_ok(),
-            _ => return Err(Error::TypeMismatch),
+    pub fn finite(declaration: &LogicalType, encoded: i64) -> Result<Self, Error> {
+        Self::finite_encoded(Encoding::of(declaration)?, encoded)
+    }
+
+    fn finite_encoded(encoding: Encoding, encoded: i64) -> Result<Self, Error> {
+        let in_range = match encoding {
+            Encoding::Date => DATE_DAYS.contains(&encoded),
+            Encoding::DateTime | Encoding::Timestamp => TIMESTAMP_MICROS.contains(&encoded),
+            Encoding::Time => (0..=MICROS_PER_DAY).contains(&encoded),
+            Encoding::Year => u16::try_from(encoded).is_ok(),
         };
         in_range
-            .then_some(Self { id, encoded })
+            .then_some(Self { encoding, encoded })
             .ok_or(Error::TemporalOutOfRange)
     }
 
     pub fn date(days: i32) -> Result<Self, Error> {
-        Self::finite(ValueKind::Date, days.into())
+        Self::finite_encoded(Encoding::Date, days.into())
     }
     pub fn datetime(micros: i64) -> Result<Self, Error> {
-        Self::finite(ValueKind::DateTime, micros)
+        Self::finite_encoded(Encoding::DateTime, micros)
     }
     pub fn timestamp(micros: i64) -> Result<Self, Error> {
-        Self::finite(ValueKind::Timestamp, micros)
+        Self::finite_encoded(Encoding::Timestamp, micros)
     }
     pub fn time(micros: i64) -> Result<Self, Error> {
-        Self::finite(ValueKind::Time, micros)
+        Self::finite_encoded(Encoding::Time, micros)
     }
     pub fn year(year: u16) -> Self {
-        Self::validated(ValueKind::Year, year.into())
+        Self::validated(Encoding::Year, year.into())
     }
 
-    fn infinity_codes(id: ValueKind) -> Option<(i64, i64)> {
-        match id {
-            ValueKind::Date => Some((i32::MIN.into(), i32::MAX.into())),
-            ValueKind::DateTime | ValueKind::Timestamp => Some((i64::MIN, i64::MAX)),
+    fn infinity_codes(encoding: Encoding) -> Option<(i64, i64)> {
+        match encoding {
+            Encoding::Date => Some((i32::MIN.into(), i32::MAX.into())),
+            Encoding::DateTime | Encoding::Timestamp => Some((i64::MIN, i64::MAX)),
             _ => None,
         }
     }
 
-    pub fn infinity(id: ValueKind, negative: bool) -> Result<Self, Error> {
-        let (low, high) = Self::infinity_codes(id).ok_or(Error::TemporalOutOfRange)?;
-        Ok(Self::validated(id, if negative { low } else { high }))
+    pub fn infinity(declaration: &LogicalType, negative: bool) -> Result<Self, Error> {
+        let encoding = Encoding::of(declaration)?;
+        let (low, high) = Self::infinity_codes(encoding).ok_or(Error::TemporalOutOfRange)?;
+        Ok(Self::validated(encoding, if negative { low } else { high }))
     }
 
     pub fn is_infinite(self) -> bool {
-        Self::infinity_codes(self.id)
+        Self::infinity_codes(self.encoding)
             .is_some_and(|(lo, hi)| self.encoded == lo || self.encoded == hi)
     }
 
     /// Decode a known PG-epoch payload. Legacy Unix-epoch data must be
     /// converted at its source and must never pass through this entry point.
-    pub fn from_pg_encoded(id: ValueKind, encoded: i64) -> Result<Self, Error> {
-        let candidate = Self::validated(id, encoded);
+    pub fn from_pg_encoded(declaration: &LogicalType, encoded: i64) -> Result<Self, Error> {
+        let encoding = Encoding::of(declaration)?;
+        let candidate = Self::validated(encoding, encoded);
         if candidate.is_infinite() {
             Ok(candidate)
         } else {
-            Self::finite(id, encoded)
+            Self::finite_encoded(encoding, encoded)
         }
     }
 
-    pub fn from_unix_micros(id: ValueKind, micros: i64) -> Result<Self, Error> {
-        if !matches!(id, ValueKind::DateTime | ValueKind::Timestamp) {
+    pub fn from_unix_micros(declaration: &LogicalType, micros: i64) -> Result<Self, Error> {
+        let encoding = Encoding::of(declaration)?;
+        if !matches!(encoding, Encoding::DateTime | Encoding::Timestamp) {
             return Err(Error::TypeMismatch);
         }
-        Self::finite(
-            id,
+        Self::finite_encoded(
+            encoding,
             micros
                 .checked_sub(UNIX_TO_PG_MICROS)
                 .ok_or(Error::TemporalOutOfRange)?,
@@ -132,7 +186,7 @@ impl Temporal {
     }
 
     pub fn unix_micros(self) -> Result<i64, Error> {
-        if !matches!(self.id, ValueKind::DateTime | ValueKind::Timestamp) {
+        if !matches!(self.encoding, Encoding::DateTime | Encoding::Timestamp) {
             return Err(Error::TypeMismatch);
         }
         if self.is_infinite() {
@@ -146,7 +200,10 @@ impl Temporal {
     pub(crate) fn check_precision(self, precision: u8) -> Result<(), Error> {
         let unit = precision_unit(precision)?;
         if !self.is_infinite()
-            && matches!(self.id, ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp)
+            && matches!(
+                self.encoding,
+                Encoding::Time | Encoding::DateTime | Encoding::Timestamp
+            )
             && self.encoded % unit != 0
         {
             return Err(Error::TemporalOutOfRange);
@@ -154,13 +211,14 @@ impl Temporal {
         Ok(())
     }
 
-    pub fn parse_canonical_literal(text: &[u8], target: ValueKind, precision: u8) -> Result<Self, Error> {
-        precision_unit(precision)?;
+    pub fn parse_canonical_literal(text: &[u8], declaration: &LogicalType) -> Result<Self, Error> {
+        let target = Encoding::of(declaration)?;
+        let precision = declaration.fractional_seconds_precision().unwrap_or(0);
         if text.eq_ignore_ascii_case(b"infinity") || text.eq_ignore_ascii_case(b"-infinity") {
-            return Self::infinity(target, text.starts_with(b"-"));
+            return Self::infinity(declaration, text.starts_with(b"-"));
         }
         let value = match target {
-            ValueKind::Date | ValueKind::DateTime => {
+            Encoding::Date | Encoding::DateTime => {
                 let (text, bc) =
                     if text.len() >= 3 && text[text.len() - 3..].eq_ignore_ascii_case(b" BC") {
                         (&text[..text.len() - 3], true)
@@ -172,25 +230,25 @@ impl Temporal {
                     None => (text, None),
                 };
                 let days = parse_days(date, bc)?;
-                if target == ValueKind::Date {
+                if target == Encoding::Date {
                     if clock.is_some() {
                         return Err(Error::InvalidTemporal);
                     }
-                    return Self::finite(target, days);
+                    return Self::finite_encoded(target, days);
                 }
                 let time = clock.map(parse_clock).transpose()?.unwrap_or(0);
                 days.checked_mul(MICROS_PER_DAY)
                     .and_then(|day| day.checked_add(time))
                     .ok_or(Error::TemporalOutOfRange)?
             }
-            ValueKind::Time => parse_clock(text)?,
+            Encoding::Time => parse_clock(text)?,
             _ => return Err(Error::TypeMismatch),
         };
-        Self::finite(target, value)?.rounded(precision)
+        Self::finite_encoded(target, value)?.rounded(precision)
     }
 
     pub fn compare(self, right: Self) -> Option<Ordering> {
-        (self.id == right.id).then(|| self.encoded.cmp(&right.encoded))
+        (self.encoding == right.encoding).then(|| self.encoded.cmp(&right.encoded))
     }
 
     fn rounded(self, precision: u8) -> Result<Self, Error> {
@@ -203,64 +261,63 @@ impl Temporal {
         let value = i128::from(self.encoded);
         let unit = i128::from(unit);
         let result = (value + value.signum() * (unit / 2)) / unit * unit;
-        Self::finite(
-            self.id,
+        Self::finite_encoded(
+            self.encoding,
             i64::try_from(result).map_err(|_| Error::TemporalOutOfRange)?,
         )
     }
 
     pub fn assign(
         self,
-        target: ValueKind,
-        precision: u8,
+        declaration: &LogicalType,
         context: TemporalInputs<'_>,
     ) -> Result<Option<Self>, Error> {
-        precision_unit(precision)?;
-        if self.id == target {
+        let target = Encoding::of(declaration)?;
+        let precision = declaration.fractional_seconds_precision().unwrap_or(0);
+        if self.encoding == target {
             return match target {
-                ValueKind::Date | ValueKind::Year => Ok(Some(self)),
+                Encoding::Date | Encoding::Year => Ok(Some(self)),
                 _ => self.rounded(precision).map(Some),
             };
         }
-        if self.id == ValueKind::Year
-            || target == ValueKind::Year
-            || !matches!(target, ValueKind::Date | ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp)
-        {
+        if self.encoding == Encoding::Year || target == Encoding::Year {
             return Err(Error::TypeMismatch);
         }
         if self.is_infinite() {
-            if target == ValueKind::Time && matches!(self.id, ValueKind::Timestamp | ValueKind::DateTime) {
+            if target == Encoding::Time
+                && matches!(self.encoding, Encoding::Timestamp | Encoding::DateTime)
+            {
                 return Ok(None);
             }
-            return Self::infinity(target, self.encoded < 0).map(Some);
+            return Self::infinity(declaration, self.encoded < 0).map(Some);
         }
         let zone = context.time_zone;
-        let local = match self.id {
-            ValueKind::Date if target == ValueKind::Time => return Err(Error::TypeMismatch),
-            ValueKind::Date => self
+        let local = match self.encoding {
+            Encoding::Date if target == Encoding::Time => return Err(Error::TypeMismatch),
+            Encoding::Date => self
                 .encoded
                 .checked_mul(MICROS_PER_DAY)
                 .ok_or(Error::TemporalOutOfRange)?,
-            ValueKind::DateTime => self.encoded,
-            ValueKind::Timestamp => shift_by_zone(self.encoded, zone, true)?,
-            ValueKind::Time => {
+            Encoding::DateTime => self.encoded,
+            Encoding::Timestamp => shift_by_zone(self.encoded, zone, true)?,
+            Encoding::Time => {
                 let now = context
                     .statement_unix_micros
                     .ok_or(Error::MissingStatementTimestamp)?;
-                let now = Self::from_unix_micros(ValueKind::Timestamp, now)?;
+                let now = Self::from_unix_micros(&LogicalType::TIMESTAMP, now)?;
                 let today = shift_by_zone(now.encoded, zone, true)?.div_euclid(MICROS_PER_DAY);
                 today
                     .checked_mul(MICROS_PER_DAY)
                     .and_then(|v| v.checked_add(self.encoded))
                     .ok_or(Error::TemporalOutOfRange)?
             }
-            _ => return Err(Error::TypeMismatch),
+            Encoding::Year => return Err(Error::TypeMismatch),
         };
         let result = match target {
-            ValueKind::Date => Self::finite(target, local.div_euclid(MICROS_PER_DAY))?,
-            ValueKind::Time => Self::time(local.rem_euclid(MICROS_PER_DAY))?.rounded(precision)?,
-            ValueKind::DateTime => Self::datetime(local)?.rounded(precision)?,
-            ValueKind::Timestamp => {
+            Encoding::Date => Self::finite_encoded(target, local.div_euclid(MICROS_PER_DAY))?,
+            Encoding::Time => Self::time(local.rem_euclid(MICROS_PER_DAY))?.rounded(precision)?,
+            Encoding::DateTime => Self::datetime(local)?.rounded(precision)?,
+            Encoding::Timestamp => {
                 Self::timestamp(shift_by_zone(local, zone, false)?)?.rounded(precision)?
             }
             _ => return Err(Error::TypeMismatch),

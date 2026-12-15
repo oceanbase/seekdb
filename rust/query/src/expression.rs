@@ -20,7 +20,6 @@ use ::types::expression::{
     StringLengthKind, TrimFunction,
 };
 use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use ::types::ValueKind;
 use ::types::{CollationCoercibility, LogicalType};
 use charset::TextCollation;
 
@@ -577,7 +576,7 @@ pub struct BoundIntervalUnit {
 impl CastOutput {
     pub fn collation(&self) -> Option<TextCollation> {
         match self {
-            Self::Known { return_type, .. } if return_type.value_kind() == ValueKind::Json => {
+            Self::Known { return_type, .. } if return_type.is_json() => {
                 Some(TextCollation::DEFAULT)
             }
             Self::Known { return_type, .. } => return_type.collation(),
@@ -631,12 +630,9 @@ fn result_text_coercibility<'a>(
 ) -> CollationCoercibility {
     values
         .filter(|value| {
-            value.operand_type().is_some_and(|column_type| {
-                matches!(
-                    column_type.value_kind(),
-                    ValueKind::Varchar | ValueKind::Char
-                )
-            })
+            value
+                .operand_type()
+                .is_some_and(|column_type| column_type.is_varchar() || column_type.is_char())
         })
         .map(Expr::collation_coercibility)
         .min()
@@ -850,7 +846,7 @@ impl Expr {
             | Self::TemporalLiteral(_)
             | Self::Boolean(_) => false,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => {
-                parameter_type.value_kind() == ValueKind::Null
+                parameter_type.is_null()
             }
             Self::Predicate(p) => p.nullable(),
             Self::Cast {
@@ -953,7 +949,7 @@ impl Expr {
             return None;
         }
         self.try_return_type()
-            .filter(|declaration| declaration.value_kind() != ValueKind::Null)
+            .filter(|declaration| !declaration.is_null())
     }
 
     pub fn precision(&self) -> i16 {

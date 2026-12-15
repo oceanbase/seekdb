@@ -17,12 +17,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scalar::{
-    BinaryOp, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy,
-    Truth, ScalarValue,
-};
 use charset::TextCollation;
-use types::{LogicalType, ValueKind};
+use scalar::{
+    BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
+    Truth,
+};
+use types::{IntegerWidth, LogicalType};
 
 use query::{
     ArithmeticOperator, Literal, BoundParameter,
@@ -141,20 +141,26 @@ impl<'a> Lowering<'a> {
                     .as_deref()
                     .map(|value| self.expression(value))
                     .transpose()?,
-                decimal: (return_type.value_kind() == ValueKind::Decimal).then(|| return_type.clone()),
+                decimal: (return_type.is_decimal()).then(|| return_type.clone()),
             },
             Expr::TemporalLiteral(literal) => {
-                let value = scalar::Temporal::from_pg_encoded(literal.return_type.value_kind(), literal.value)
+                let value = scalar::Temporal::from_pg_encoded(&literal.return_type, literal.value)
                     .map_err(|_| LoweringError::Unsupported)?;
                 PhysicalExprKind::Constant(
-                    ScalarValue::temporal_at(value, literal.return_type.fractional_seconds_precision().unwrap_or(0))
-                        .map_err(|_| LoweringError::Unsupported)?
+                    ScalarValue::temporal_at(
+                        value,
+                        literal
+                            .return_type
+                            .fractional_seconds_precision()
+                            .unwrap_or(0),
+                    )
+                    .map_err(|_| LoweringError::Unsupported)?,
                 )
             }
             Expr::Cast {
                 value,
                 output: query::CastOutput::Known { return_type, .. },
-            } if matches!(return_type.value_kind(), ValueKind::DateTime | ValueKind::Date | ValueKind::Time) => {
+            } if return_type.is_datetime() || return_type.is_date() || return_type.is_time() => {
                 PhysicalExprKind::AssignTemporal {
                     input: self.expression(value)?,
                     target: return_type.clone(),
@@ -243,9 +249,7 @@ impl<'a> Lowering<'a> {
                     _ => return Err(LoweringError::Unsupported),
                 }
             }
-            Expr::Arithmetic(operation)
-                if expression.return_type().value_kind().is_signed_integer() =>
-            {
+            Expr::Arithmetic(operation) if expression.return_type().is_signed_integer() => {
                 let operator = match operation.operator {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
@@ -354,17 +358,39 @@ impl<'a> Lowering<'a> {
                 for [condition, value] in &case.arms {
                     super::check_projection(value)?;
                     let condition = self.expression(condition)?;
-                    let value = if target == LogicalType::NULL || target.value_kind() == ValueKind::Decimal { self.expression(value)? } else { self.assignment(value, target.clone())? };
+                    let value = if target == LogicalType::NULL || target.is_decimal() {
+                        self.expression(value)?
+                    } else {
+                        self.assignment(value, target.clone())?
+                    };
                     arms.push((condition, value));
                 }
-                let otherwise = if target == LogicalType::NULL { None } else if target.value_kind() == ValueKind::Decimal { Some(self.expression(&case.otherwise)?) } else { Some(self.assignment(&case.otherwise, target)?) };
-                PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
+                let otherwise = if target == LogicalType::NULL {
+                    None
+                } else if target.is_decimal() {
+                    Some(self.expression(&case.otherwise)?)
+                } else {
+                    Some(self.assignment(&case.otherwise, target)?)
+                };
+                PhysicalExprKind::Case {
+                    selector: None,
+                    arms,
+                    otherwise,
+                    text_type: None,
+                    fixed_scales: Vec::new(),
+                }
             }
             Expr::StringLength { kind, operands, .. } => {
-                let [operand] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let [operand] = operands.as_ref() else {
+                    return Err(LoweringError::Unsupported);
+                };
                 match kind {
-                    StringLengthKind::Bytes => PhysicalExprKind::ByteLength(self.expression(operand)?),
-                    StringLengthKind::Characters => PhysicalExprKind::CharacterLength(self.expression(operand)?),
+                    StringLengthKind::Bytes => {
+                        PhysicalExprKind::ByteLength(self.expression(operand)?)
+                    }
+                    StringLengthKind::Characters => {
+                        PhysicalExprKind::CharacterLength(self.expression(operand)?)
+                    }
                     StringLengthKind::Bits => return Err(LoweringError::Unsupported),
                 }
             }
@@ -381,8 +407,8 @@ impl<'a> Lowering<'a> {
         {
             use ::types::postgres::Builtin;
             let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
-                Some(Builtin::Int2) => ValueKind::I16,
-                Some(Builtin::Int4) => ValueKind::I32,
+                Some(Builtin::Int2) => IntegerWidth::I16,
+                Some(Builtin::Int4) => IntegerWidth::I32,
                 _ => return Ok(value),
             };
             return self.build(PhysicalExprKind::CastInteger {
@@ -529,12 +555,15 @@ impl<'a> Lowering<'a> {
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: LogicalType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
-        if target.value_kind() == ValueKind::Varbinary {
+        if target.is_varbinary() {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
         if target.is_integer()
-            || matches!(target.value_kind(), ValueKind::Varchar | ValueKind::Char | ValueKind::Varbinary
-                | ValueKind::Timestamp | ValueKind::DateTime)
+            || (target.is_varchar()
+                || target.is_char()
+                || target.is_varbinary()
+                || target.is_timestamp()
+                || target.is_datetime())
         {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }

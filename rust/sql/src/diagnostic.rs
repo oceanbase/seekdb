@@ -288,7 +288,6 @@ pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::
 }
 
 pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {
-    use types::ValueKind;
     let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
         return error;
     };
@@ -303,13 +302,13 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
     diagnostic.table = Some(table.name.to_string());
     diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
     if let (AssignmentIssue::TooLong, Some(length)) = (assignment.issue, column.column_type.logical_type.max_chars()) {
-        let ty = match column.column_type.value_kind() {
-            ValueKind::Varchar => Some("character varying"),
-            ValueKind::Char => Some("character"),
+        let type_name = match &column.column_type.logical_type {
+            declaration if declaration.is_varchar() => Some("character varying"),
+            declaration if declaration.is_char() => Some("character"),
             _ => None,
         };
-        if let Some(ty) = ty {
-            diagnostic.message = format!("value too long for type {ty}({length})");
+        if let Some(type_name) = type_name {
+            diagnostic.message = format!("value too long for type {type_name}({length})");
         }
     }
     diagnostic.into()

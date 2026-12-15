@@ -17,8 +17,8 @@ use catalog_types::{
     column_history::{ColumnDefinition, ColumnKind},
     native_table::VersionedColumns,
 };
-use types::ValueKind;
 use storage_row::{Encoder, Fields, Layout};
+use types::IntegerWidth;
 
 use ::types::postgres::Builtin;
 
@@ -65,7 +65,7 @@ impl Field for i64 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const KIND: ColumnKind = ColumnKind::Signed(ValueKind::I64);
+    const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
     fn field_bytes(&self) -> Vec<u8> {
         self.to_le_bytes().to_vec()
     }

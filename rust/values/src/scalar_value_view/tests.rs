@@ -81,7 +81,7 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 #[test]
 fn infinity_epoch_and_null_have_separate_ordering() {
     let zero = ScalarValueView::Temporal {
-        value: Temporal::infinity(types::ValueKind::Date, true).unwrap(),
+        value: Temporal::infinity(&::types::LogicalType::DATE, true).unwrap(),
         precision: 0,
     };
     let before_epoch = ScalarValueView::Temporal {

@@ -20,24 +20,41 @@
 //! 11  A native declaration with no exact catalog equivalent.
 //!
 //! Inline fields, from high bits to low bits:
-//! `[typmod or native data:32][collation:10][builtin OID:14][kind:6][tag:2]`.
+//! `[typmod or native data:32][collation:10][builtin OID or native tag:20][tag:2]`.
 //! Only the closed set of builtins uses these OID fields. Extension OIDs
 //! and their modifiers stay at full width in shared definitions.
 //! The word never appears in a persisted query or a protocol message.
 
-use super::{Builtin, Declaration, Oid, ValueKind};
+use super::{Builtin, Declaration, Oid};
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+
+// Only native declarations require a private tag. Catalog declarations
+// already carry their OID and shared ones carry their complete definition.
+macro_rules! native_tags {
+    ($($tag:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(super) enum Native { $($tag,)+ }
+        impl Native {
+            const ALL: &[Self] = &[$(Self::$tag,)+];
+        }
+    };
+}
+native_tags! {
+    Null, I8, I24, U8, U16, U24, U32, U64, Bit,
+    F32, F64, UnsignedF32, UnsignedF64, Date, DateTime, Time, Timestamp, Year,
+    Char, Varchar, Binary, Varbinary, TinyText, Text, MediumText, LongText,
+    TinyBlob, Blob, MediumBlob, LongBlob, Json, Geometry,
+}
 
 const TAG: u64 = 3;
 const BUILTIN: u64 = 1;
 const MODIFIED: u64 = 2;
 const NATIVE: u64 = 3;
 
-const KIND_SHIFT: u32 = 2;
-const OID_SHIFT: u32 = 8;
+const OID_SHIFT: u32 = 2;
 const COLLATION_SHIFT: u32 = 22;
 const DATA_SHIFT: u32 = 32;
 const OID_LIMIT: u32 = 1 << (COLLATION_SHIFT - OID_SHIFT);
@@ -46,7 +63,7 @@ const COLLATION_LIMIT: u32 = 1 << (DATA_SHIFT - COLLATION_SHIFT);
 const _: () = {
     assert!(align_of::<Declaration>() >= 4);
     assert!(size_of::<usize>() <= size_of::<u64>());
-    assert!(ValueKind::ALL.len() <= 1 << (OID_SHIFT - KIND_SHIFT));
+    assert!(Native::ALL.len() <= OID_LIMIT as usize);
     assert!(Oid::DEFAULT_COLLATION.0 < COLLATION_LIMIT);
     assert!(Oid::C_COLLATION.0 < COLLATION_LIMIT);
     let mut index = 0;
@@ -65,8 +82,7 @@ impl Repr {
     pub(super) const SHARED_BYTES: usize = 2 * size_of::<usize>() + size_of::<Declaration>();
 
     pub(super) const fn builtin(builtin: Builtin) -> Self {
-        let head =
-            ((builtin.oid().0 as u64) << OID_SHIFT) | ((builtin.kind() as u64) << KIND_SHIFT);
+        let head = (builtin.oid().0 as u64) << OID_SHIFT;
         Self(NonZeroU64::new(head | BUILTIN).unwrap(), PhantomData)
     }
 
@@ -79,13 +95,12 @@ impl Repr {
         assert!(collation.0 < COLLATION_LIMIT);
         let bits = ((typmod as u32 as u64) << DATA_SHIFT)
             | ((collation.0 as u64) << COLLATION_SHIFT)
-            | ((builtin.oid().0 as u64) << OID_SHIFT)
-            | ((builtin.kind() as u64) << KIND_SHIFT);
+            | ((builtin.oid().0 as u64) << OID_SHIFT);
         Self(NonZeroU64::new(bits | MODIFIED).unwrap(), PhantomData)
     }
 
-    pub(super) const fn native(kind: ValueKind, data: u32) -> Self {
-        let bits = ((data as u64) << DATA_SHIFT) | ((kind as u64) << KIND_SHIFT);
+    pub(super) const fn native(tag: Native, data: u32) -> Self {
+        let bits = ((data as u64) << DATA_SHIFT) | ((tag as u64) << OID_SHIFT);
         Self(NonZeroU64::new(bits | NATIVE).unwrap(), PhantomData)
     }
 
@@ -112,9 +127,11 @@ impl Repr {
         self.tag() == MODIFIED
     }
 
-    pub(super) const fn inline_kind(&self) -> ValueKind {
-        debug_assert!(self.tag() != 0);
-        ValueKind::ALL[(self.0.get() as u8 >> KIND_SHIFT) as usize]
+    pub(super) const fn native_tag(&self) -> Option<Native> {
+        if !self.is_native() {
+            return None;
+        }
+        Some(Native::ALL[((self.0.get() as u32 >> OID_SHIFT) & (OID_LIMIT - 1)) as usize])
     }
 
     pub(super) const fn builtin_oid(&self) -> Option<Oid> {

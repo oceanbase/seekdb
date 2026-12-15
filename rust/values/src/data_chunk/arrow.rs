@@ -33,7 +33,7 @@ use charset::{CharacterSet, TextCollation};
 use std::sync::Arc;
 use types::postgres::{Builtin, Oid};
 use types::RowLayout;
-use types::{CollationCoercibility, LogicalType, ValueKind};
+use types::{CollationCoercibility, LogicalType};
 
 fn invalid(message: &str) -> ArrowError {
     ArrowError::InvalidArgumentError(message.into())
@@ -52,9 +52,7 @@ fn catalog_mapping(t: &LogicalType) -> Option<DataType> {
         Builtin::Bool => Some(DataType::Int8),
         Builtin::Oid | Builtin::Regproc | Builtin::Regtype => Some(DataType::Int64),
         Builtin::Bytea if ScalarValue::needs_byte_declaration(t) => Some(DataType::Binary),
-        _ if matches!(t.value_kind(), ValueKind::Char | ValueKind::Varchar)
-            && ScalarValue::needs_byte_declaration(t) =>
-        {
+        _ if (t.is_char() || t.is_varchar()) && ScalarValue::needs_byte_declaration(t) => {
             Some(DataType::Utf8)
         }
         _ => None,
@@ -242,38 +240,36 @@ fn make_arrow_schema(
                     Field::new(name.as_ref(), arrow_type, desc.nullable).with_metadata(metadata)
                 );
             }
-            use ValueKind::*;
-            if matches!(desc.logical_type.value_kind(), I24 | U24) {
+            use types::IntegerWidth::*;
+            let declaration = &desc.logical_type;
+            if declaration.integer_bits() == Some(24) {
                 metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
             }
-            let arrow_type = match desc.logical_type.value_kind() {
-                Null => DataType::Null,
-                Decimal => decimal_type(&desc.logical_type)?,
-                Date => DataType::Date32,
-                DateTime | Timestamp | Time => {
-                    let precision = desc
-                        .logical_type
-                        .fractional_seconds_precision()
-                        .ok_or_else(|| invalid("missing temporal precision"))?;
+            let arrow_type = match declaration.integer_width() {
+                _ if declaration.is_null() => DataType::Null,
+                _ if declaration.is_decimal() => decimal_type(declaration)?,
+                _ if declaration.is_date() => DataType::Date32,
+                _ if let Some(precision) = declaration.fractional_seconds_precision() => {
                     metadata.insert(FRACTIONAL_SECONDS.into(), precision.to_string());
-                    match desc.logical_type.value_kind() {
-                        DateTime => DataType::Timestamp(TimeUnit::Microsecond, None),
-                        Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-                        _ => DataType::Time64(TimeUnit::Microsecond),
+                    if declaration.is_time() {
+                        DataType::Time64(TimeUnit::Microsecond)
+                    } else {
+                        let zone = declaration.is_timestamp().then(|| "UTC".into());
+                        DataType::Timestamp(TimeUnit::Microsecond, zone)
                     }
                 }
-                I8 => DataType::Int8,
-                I16 => DataType::Int16,
-                I24 | I32 => DataType::Int32,
-                I64 => DataType::Int64,
-                U8 => DataType::UInt8,
-                U16 => DataType::UInt16,
-                U24 | U32 => DataType::UInt32,
-                U64 => DataType::UInt64,
-                F32 if desc.logical_type == LogicalType::F32 => DataType::Float32,
-                F64 if desc.logical_type == LogicalType::F64 => DataType::Float64,
-                Binary | Varbinary if let Some(b) = desc.logical_type.binary_width() => {
-                    let kind = if desc.logical_type.value_kind() == Binary {
+                Some(I8) => DataType::Int8,
+                Some(I16) => DataType::Int16,
+                Some(I24 | I32) => DataType::Int32,
+                Some(I64) => DataType::Int64,
+                Some(U8) => DataType::UInt8,
+                Some(U16) => DataType::UInt16,
+                Some(U24 | U32) => DataType::UInt32,
+                Some(U64) => DataType::UInt64,
+                _ if desc.logical_type == LogicalType::F32 => DataType::Float32,
+                _ if desc.logical_type == LogicalType::F64 => DataType::Float64,
+                _ if let Some(b) = desc.logical_type.binary_width() => {
+                    let kind = if declaration.is_fixed_binary() {
                         "BINARY"
                     } else {
                         "VARBINARY"
@@ -287,12 +283,12 @@ fn make_arrow_schema(
                     );
                     DataType::Binary
                 }
-                Varchar | Char if let Some(c) = desc.logical_type.max_chars() => {
+                _ if let Some(c) = desc.logical_type.max_chars() => {
                     let collation = desc.logical_type.text_collation().ok_or_else(|| invalid("missing text rule"))?;
                     if collation.charset() != CharacterSet::Utf8mb4 {
                         return Err(invalid("Arrow Utf8 requires a UTF-8 declaration"));
                     }
-                    let kind = if desc.logical_type.value_kind() == Char {
+                    let kind = if declaration.is_char() {
                         "CHAR"
                     } else {
                         "VARCHAR"
@@ -538,7 +534,7 @@ impl Vector {
                 Arc::new(output)
             }};
         }
-        let decimal = self.value_kind() == ValueKind::Decimal;
+        let decimal = self.logical_type().is_decimal();
         Ok(match self.physical_type() {
             I32 if decimal => take!(Decimal32Array),
             I64 if decimal => take!(Decimal64Array),
@@ -572,9 +568,9 @@ impl Vector {
 
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let expected = declaration(field)?;
-        let narrow_integer = expected.value_kind().is_signed_integer()
-            && self.value_kind().is_signed_integer()
-            || expected.value_kind().is_unsigned_integer() && self.value_kind().is_unsigned_integer();
+        let narrow_integer = expected.is_signed_integer()
+            && self.logical_type().is_signed_integer()
+            || expected.is_unsigned_integer() && self.logical_type().is_unsigned_integer();
         if &expected != self.logical_type()
             && !(narrow_integer
                 && catalog_mapping(&expected).is_none()
@@ -619,9 +615,11 @@ impl Vector {
                 })?,
             ),
             DataType::Timestamp(_, zone) => {
+                let encoding = crate::temporal::Encoding::of(self.logical_type())
+                    .map_err(|_| invalid("expected timestamp"))?;
                 let times = concrete::<Int64Array>(&array)?
                     .try_unary::<_, TimestampMicrosecondType, _>(|value| {
-                        let temporal = Temporal::validated(self.value_kind(), value);
+                        let temporal = Temporal::validated(encoding, value);
                         if temporal.is_infinite() {
                             return Err(invalid("Arrow timestamps cannot represent infinity"));
                         }
@@ -697,7 +695,7 @@ impl Vector {
             DataType::Timestamp(..) => Arc::new(
                 concrete::<TimestampMicrosecondArray>(array)?.try_unary::<_, Int64Type, _>(
                     |value| {
-                        let time = Temporal::from_unix_micros(declaration.value_kind(), value)
+                        let time = Temporal::from_unix_micros(&declaration, value)
                             .map_err(|_| invalid("timestamp outside SQL range"))?;
                         check_precision(time)?;
                         Ok::<_, ArrowError>(time.encoded())
@@ -722,7 +720,7 @@ impl Vector {
             DataType::Decimal256(p, _) => decimal!(Decimal256Array, p),
             _ => array.clone(),
         };
-        if declaration.value_kind().is_signed_integer() && catalog_mapping(&declaration).is_some() {
+        if declaration.is_signed_integer() && catalog_mapping(&declaration).is_some() {
             for n in concrete::<Int64Array>(&data)?.iter().flatten() {
                 ScalarValueView::signed_with_type(&declaration, n)
                     .map_err(|_| invalid("integer outside catalog type domain"))?;

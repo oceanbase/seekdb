@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::ValueKind;
+use types::{IntegerWidth, LobSize};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -48,7 +48,7 @@ pub fn row_id() -> ColumnDefinition {
     let mut id = ColumnDefinition::for_create(
         1,
         b"__rowid".to_vec(),
-        ColumnKind::Signed(ValueKind::I64),
+        ColumnKind::Signed(IntegerWidth::I64),
         8,
         1,
         false,
@@ -102,21 +102,14 @@ pub struct InvalidDefinition;
 
 pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
     Ok(match kind {
-        ColumnKind::Signed(width) => width
-            .integer_bits()
-            .filter(|_| width.is_signed_integer())
-            .ok_or(InvalidDefinition)?,
+        ColumnKind::Signed(width) if width.is_signed_integer() => width.bits(),
         ColumnKind::Boolean => 4,
         ColumnKind::Float4 => 5,
         ColumnKind::Varbinary => 1,
         ColumnKind::Varchar(_) => 2,
         ColumnKind::Char(_) => 3,
-        ColumnKind::Text(tier, _) => lob_code(tier)
-            .filter(|_| tier.is_text_lob())
-            .ok_or(InvalidDefinition)?,
-        ColumnKind::Blob(tier) => lob_code(tier)
-            .filter(|_| tier.is_blob())
-            .ok_or(InvalidDefinition)?,
+        ColumnKind::Text(size, _) => 40 + lob_code(size),
+        ColumnKind::Blob(size) => 44 + lob_code(size),
         _ => return Err(InvalidDefinition),
     })
 }
@@ -128,38 +121,29 @@ pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
         1 => ColumnKind::Varbinary,
         2 => ColumnKind::Varchar(charset::TextCollation::C),
         3 => ColumnKind::Char(charset::TextCollation::C),
-        40..=43 => ColumnKind::Text(lob_kind(code)?, charset::TextCollation::C),
-        44..=47 => ColumnKind::Blob(lob_kind(code)?),
+        40..=43 => ColumnKind::Text(lob_size(code)?, charset::TextCollation::C),
+        44..=47 => ColumnKind::Blob(lob_size(code)?),
         _ => ColumnKind::Signed(
-            types::ValueKind::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
+            types::IntegerWidth::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
         ),
     })
 }
 
-fn lob_code(id: ValueKind) -> Option<u8> {
-    Some(match id {
-        ValueKind::TinyText => 40,
-        ValueKind::Text => 41,
-        ValueKind::MediumText => 42,
-        ValueKind::LongText => 43,
-        ValueKind::TinyBlob => 44,
-        ValueKind::Blob => 45,
-        ValueKind::MediumBlob => 46,
-        ValueKind::LongBlob => 47,
-        _ => return None,
-    })
+fn lob_code(size: LobSize) -> u8 {
+    match size {
+        LobSize::Tiny => 0,
+        LobSize::Normal => 1,
+        LobSize::Medium => 2,
+        LobSize::Long => 3,
+    }
 }
 
-fn lob_kind(code: u8) -> Result<ValueKind, InvalidDefinition> {
+fn lob_size(code: u8) -> Result<LobSize, InvalidDefinition> {
     match code {
-        40 => Ok(ValueKind::TinyText),
-        41 => Ok(ValueKind::Text),
-        42 => Ok(ValueKind::MediumText),
-        43 => Ok(ValueKind::LongText),
-        44 => Ok(ValueKind::TinyBlob),
-        45 => Ok(ValueKind::Blob),
-        46 => Ok(ValueKind::MediumBlob),
-        47 => Ok(ValueKind::LongBlob),
+        40 | 44 => Ok(LobSize::Tiny),
+        41 | 45 => Ok(LobSize::Normal),
+        42 | 46 => Ok(LobSize::Medium),
+        43 | 47 => Ok(LobSize::Long),
         _ => Err(InvalidDefinition),
     }
 }

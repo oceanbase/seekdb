@@ -15,7 +15,7 @@
 //! Owned SQL declarations. Catalog identity, use-site modifiers and collations
 //! travel together. Only variable-sized definitions require shared storage.
 
-use crate::{Builtin, FloatingDeclarationError, Oid, PhysicalType, ValueKind};
+use crate::{Builtin, FloatingDeclarationError, IntegerWidth, LobSize, Oid, PhysicalType};
 use charset::TextCollation;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ mod repr;
 mod stored;
 pub use catalog::NumericSpec;
 pub use info::{EnumMembers, FieldError, RecordField, TypeInfo};
-use repr::Repr;
+use repr::{Native, Repr};
 use stored::Declaration;
 
 /// A SQL declaration. Copies of variable-size definitions share ownership.
@@ -95,139 +95,291 @@ pub enum DecimalDeclarationError {
 }
 
 impl LogicalType {
-    /// Native operations can share a value family even when SQL identities
-    /// differ. Check the full declaration before forwarding a typed value.
-    #[inline]
-    pub fn value_kind(&self) -> ValueKind {
-        match self.0.definition() {
-            Some(Declaration::Shared(info)) => info.kind(),
-            Some(Declaration::Enum(_)) => ValueKind::Enum,
-            Some(Declaration::Set(_)) => ValueKind::Set,
-            Some(_) => unreachable!("only variable-size declarations are shared"),
-            None => self.0.inline_kind(),
-        }
+    const fn native(tag: Native, data: u32) -> Self {
+        Self(Repr::native(tag, data))
     }
 
-    const fn native(kind: ValueKind, data: u32) -> Self {
-        Self(Repr::native(kind, data))
-    }
-
-    const fn native_kind(&self) -> Option<ValueKind> {
-        if self.0.is_native() {
-            Some(self.0.inline_kind())
-        } else {
-            None
+    // Only exact catalog declarations, never a native type's wire alias.
+    const fn catalog_builtin(&self) -> Option<Builtin> {
+        match self.0.builtin_oid() {
+            Some(oid) => Builtin::from_oid(oid),
+            None => None,
         }
     }
 
     pub const MAX_DECIMAL_PRECISION: u8 = 65;
     pub const MAX_DECIMAL_SCALE: u8 = 30;
 
-    pub const NULL: Self = Self::native(ValueKind::Null, 0);
-    pub const I8: Self = Self::native(ValueKind::I8, 0);
+    pub const NULL: Self = Self::native(Native::Null, 0);
+    pub const NUMERIC: Self = Builtin::Numeric.logical_type();
+    pub const I8: Self = Self::native(Native::I8, 0);
     pub const I16: Self = Builtin::Int2.logical_type();
-    pub const I24: Self = Self::native(ValueKind::I24, 0);
+    pub const I24: Self = Self::native(Native::I24, 0);
     pub const I32: Self = Builtin::Int4.logical_type();
     pub const I64: Self = Builtin::Int8.logical_type();
-    pub const U8: Self = Self::native(ValueKind::U8, 0);
-    pub const U16: Self = Self::native(ValueKind::U16, 0);
-    pub const U24: Self = Self::native(ValueKind::U24, 0);
-    pub const U32: Self = Self::native(ValueKind::U32, 0);
-    pub const U64: Self = Self::native(ValueKind::U64, 0);
+    pub const U8: Self = Self::native(Native::U8, 0);
+    pub const U16: Self = Self::native(Native::U16, 0);
+    pub const U24: Self = Self::native(Native::U24, 0);
+    pub const U32: Self = Self::native(Native::U32, 0);
+    pub const U64: Self = Self::native(Native::U64, 0);
     pub const F32: Self = Builtin::Float4.logical_type();
     pub const F64: Self = Builtin::Float8.logical_type();
-    pub const DATE: Self = Self::native(ValueKind::Date, 0);
-    pub const YEAR: Self = Self::native(ValueKind::Year, 0);
-    pub const JSON: Self = Self::native(ValueKind::Json, 0);
-    pub const GEOMETRY: Self = Self::native(ValueKind::Geometry, 0);
+    pub const DATE: Self = Self::native(Native::Date, 0);
+    pub const DATETIME: Self = Self::native(Native::DateTime, 0);
+    pub const TIMESTAMP: Self = Self::native(Native::Timestamp, 0);
+    pub const TIME: Self = Self::native(Native::Time, 0);
+    pub const YEAR: Self = Self::native(Native::Year, 0);
+    pub const JSON: Self = Self::native(Native::Json, 0);
+    pub const GEOMETRY: Self = Self::native(Native::Geometry, 0);
 
     /// None means the catalog knows this declaration but this engine has
     /// no representation for its values. Check once when building a plan.
     #[inline]
     pub fn physical_type(&self) -> Option<PhysicalType> {
-        match self.value_kind() {
-            ValueKind::Decimal => Some(match self.numeric_spec().map(|spec| spec.precision) {
-                Some(1..=9) => PhysicalType::I32,
-                Some(10..=18) => PhysicalType::I64,
-                Some(19..=38) => PhysicalType::I128,
-                Some(39..=76) => PhysicalType::I256,
-                _ => PhysicalType::Bytes,
-            }),
-            ValueKind::Record => {
-                self.fields()?
+        use PhysicalType as P;
+        if let Some(tag) = self.0.native_tag() {
+            use Native::*;
+            return Some(match tag {
+                Null => P::Null,
+                I8 | I24 | Time | Timestamp | DateTime => P::I64,
+                U8 | U16 | U24 | U32 | U64 | Bit => P::U64,
+                F32 | UnsignedF32 => P::F32,
+                F64 | UnsignedF64 => P::F64,
+                Date => P::I32,
+                Year => P::U16,
+                Char | Varchar | Binary | Varbinary | TinyText | Text | MediumText | LongText
+                | TinyBlob | Blob | MediumBlob | LongBlob | Json | Geometry => P::Bytes,
+            });
+        }
+        if let Some(builtin) = self.catalog_builtin() {
+            use Builtin::*;
+            return Some(match builtin {
+                Bool | Int2 | Int4 | Int8 | Oid | Regproc | Regtype => P::I64,
+                Float4 => P::F32,
+                Float8 => P::F64,
+                Numeric => match self.numeric_spec().map(|spec| spec.precision) {
+                    Some(1..=9) => P::I32,
+                    Some(10..=18) => P::I64,
+                    Some(19..=38) => P::I128,
+                    Some(39..=76) => P::I256,
+                    _ => P::Bytes,
+                },
+                Bpchar | Bytea | Text | Name | Varchar | Char | Any | Unknown | PgNodeTree
+                | Int2Vector | OidVector | Int4Array => P::Bytes,
+            });
+        }
+        match self.0.definition()? {
+            Declaration::Enum(_) => Some(P::U16),
+            Declaration::Set(_) => Some(P::U64),
+            Declaration::Shared(TypeInfo::NamedEnum { .. }) => Some(P::U32),
+            Declaration::Shared(TypeInfo::Record { fields, .. }) => {
+                fields
                     .iter()
                     .try_for_each(|field| field.logical_type.physical_type().map(|_| ()))?;
-                Some(PhysicalType::Struct)
+                Some(P::Struct)
             }
-            other => other.physical_type(),
+            _ => None,
         }
     }
 
-    pub fn is_integer(&self) -> bool {
-        self.integer_kind().is_some()
+    /// Width and sign of the integer carrier used by scalar and column
+    /// conversions. BOOL and OID aliases retain their own SQL domains.
+    pub const fn integer_width(&self) -> Option<IntegerWidth> {
+        use IntegerWidth as W;
+        Some(match self.0.native_tag() {
+            Some(Native::I8) => W::I8,
+            Some(Native::I24) => W::I24,
+            Some(Native::U8) => W::U8,
+            Some(Native::U16) => W::U16,
+            Some(Native::U24) => W::U24,
+            Some(Native::U32) => W::U32,
+            Some(Native::U64) => W::U64,
+            Some(_) => return None,
+            None => match self.catalog_builtin() {
+                Some(Builtin::Bool) => W::I8,
+                Some(Builtin::Int2) => W::I16,
+                Some(Builtin::Int4) => W::I32,
+                Some(Builtin::Int8 | Builtin::Oid | Builtin::Regproc | Builtin::Regtype) => W::I64,
+                _ => return None,
+            },
+        })
     }
 
-    pub fn is_floating(&self) -> bool {
+    pub const fn integer(width: IntegerWidth) -> Self {
+        match width {
+            IntegerWidth::I8 => Self::I8,
+            IntegerWidth::I16 => Self::I16,
+            IntegerWidth::I24 => Self::I24,
+            IntegerWidth::I32 => Self::I32,
+            IntegerWidth::I64 => Self::I64,
+            IntegerWidth::U8 => Self::U8,
+            IntegerWidth::U16 => Self::U16,
+            IntegerWidth::U24 => Self::U24,
+            IntegerWidth::U32 => Self::U32,
+            IntegerWidth::U64 => Self::U64,
+        }
+    }
+
+    pub fn integer_bits(&self) -> Option<u8> {
+        self.integer_width().map(IntegerWidth::bits)
+    }
+    pub fn integer_bounds(&self) -> Option<(i128, i128)> {
+        self.integer_width().map(IntegerWidth::bounds)
+    }
+    pub fn is_integer(&self) -> bool {
+        self.integer_width().is_some()
+    }
+    pub fn is_signed_integer(&self) -> bool {
+        self.integer_width()
+            .is_some_and(IntegerWidth::is_signed_integer)
+    }
+    pub fn is_unsigned_integer(&self) -> bool {
+        self.integer_width()
+            .is_some_and(IntegerWidth::is_unsigned_integer)
+    }
+    pub const fn is_decimal(&self) -> bool {
+        matches!(self.catalog_builtin(), Some(Builtin::Numeric))
+    }
+    pub fn is_numeric(&self) -> bool {
+        self.is_integer() || self.is_decimal() || self.is_floating()
+    }
+    pub fn is_f32(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::F32 | Native::UnsignedF32))
+            || matches!(self.catalog_builtin(), Some(Builtin::Float4))
+    }
+    pub fn is_f64(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::F64 | Native::UnsignedF64))
+            || matches!(self.catalog_builtin(), Some(Builtin::Float8))
+    }
+    pub fn is_unsigned_float(&self) -> bool {
         matches!(
-            self.value_kind(),
-            ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64
+            self.0.native_tag(),
+            Some(Native::UnsignedF32 | Native::UnsignedF64)
         )
     }
-
+    pub fn is_floating(&self) -> bool {
+        self.is_f32() || self.is_f64()
+    }
     pub fn is_temporal(&self) -> bool {
         matches!(
-            self.value_kind(),
-            ValueKind::Date
-                | ValueKind::DateTime
-                | ValueKind::Time
-                | ValueKind::Timestamp
-                | ValueKind::Year
+            self.0.native_tag(),
+            Some(Native::Date | Native::Time | Native::Timestamp | Native::DateTime | Native::Year)
         )
     }
+    pub fn is_enum(&self) -> bool {
+        matches!(self.0.definition(), Some(Declaration::Enum(_)))
+    }
+    pub fn is_set(&self) -> bool {
+        matches!(self.0.definition(), Some(Declaration::Set(_)))
+    }
+    pub fn is_enum_or_set(&self) -> bool {
+        self.labels().is_some()
+    }
+    pub fn is_named_enum(&self) -> bool {
+        self.enum_members().is_some()
+    }
+    pub fn is_record(&self) -> bool {
+        self.fields().is_some()
+    }
+    pub const fn is_date(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Date))
+    }
+    pub const fn is_time(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Time))
+    }
+    pub const fn is_timestamp(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Timestamp))
+    }
+    pub const fn is_datetime(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::DateTime))
+    }
+    pub const fn is_year(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Year))
+    }
+    pub const fn is_json(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Json))
+    }
+    pub const fn is_geometry(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Geometry))
+    }
+    pub const fn is_null(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Null))
+    }
+    pub const fn is_bit(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Bit))
+    }
+    pub const fn is_fixed_binary(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Binary))
+    }
 
+    pub fn is_char(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Char))
+            || matches!(self.catalog_builtin(), Some(Builtin::Bpchar))
+    }
+    /// Variable character semantics, including catalog types such as
+    /// NAME and TEXT. Inspect builtin() for their exact catalog identity.
+    pub fn is_varchar(&self) -> bool {
+        use Builtin::*;
+        matches!(self.0.native_tag(), Some(Native::Varchar))
+            || matches!(
+                self.catalog_builtin(),
+                Some(
+                    Text | Name
+                        | Varchar
+                        | Char
+                        | Any
+                        | Unknown
+                        | PgNodeTree
+                        | Int2Vector
+                        | OidVector
+                        | Int4Array
+                )
+            )
+    }
+    pub fn is_varbinary(&self) -> bool {
+        matches!(self.0.native_tag(), Some(Native::Varbinary))
+            || matches!(self.catalog_builtin(), Some(Builtin::Bytea))
+    }
+    pub fn is_text(&self) -> bool {
+        self.is_char() || self.is_varchar() || self.is_text_lob()
+    }
+    pub fn is_text_lob(&self) -> bool {
+        matches!(
+            self.0.native_tag(),
+            Some(Native::TinyText | Native::Text | Native::MediumText | Native::LongText)
+        )
+    }
+    pub fn is_blob(&self) -> bool {
+        matches!(
+            self.0.native_tag(),
+            Some(Native::TinyBlob | Native::Blob | Native::MediumBlob | Native::LongBlob)
+        )
+    }
     pub fn is_lob(&self) -> bool {
-        self.value_kind().lob_max_bytes().is_some()
+        self.lob_size().is_some()
+    }
+    pub fn lob_size(&self) -> Option<LobSize> {
+        use Native::*;
+        Some(match self.0.native_tag()? {
+            TinyText | TinyBlob => LobSize::Tiny,
+            Text | Blob => LobSize::Normal,
+            MediumText | MediumBlob => LobSize::Medium,
+            LongText | LongBlob => LobSize::Long,
+            _ => return None,
+        })
     }
     pub fn is_binary_string(&self) -> bool {
-        matches!(self.value_kind(), ValueKind::Binary | ValueKind::Varbinary)
-            || self.value_kind().is_blob()
+        self.is_fixed_binary() || self.is_varbinary() || self.is_blob()
     }
 
     #[inline]
     pub fn text_collation(&self) -> Option<TextCollation> {
-        self.value_kind().is_text().then_some(TextCollation::C)
-    }
-
-    pub fn integer_bits(&self) -> Option<u8> {
-        self.value_kind().integer_bits()
-    }
-    pub fn integer_bounds(&self) -> Option<(i128, i128)> {
-        self.value_kind().integer_bounds()
-    }
-
-    pub const fn integer(id: ValueKind) -> Option<Self> {
-        Some(match id {
-            ValueKind::I8 => Self::I8,
-            ValueKind::I16 => Self::I16,
-            ValueKind::I24 => Self::I24,
-            ValueKind::I32 => Self::I32,
-            ValueKind::I64 => Self::I64,
-            ValueKind::U8 => Self::U8,
-            ValueKind::U16 => Self::U16,
-            ValueKind::U24 => Self::U24,
-            ValueKind::U32 => Self::U32,
-            ValueKind::U64 => Self::U64,
-            _ => return None,
-        })
-    }
-
-    pub fn integer_kind(&self) -> Option<ValueKind> {
-        self.value_kind().integer_kind()
+        self.is_text().then_some(TextCollation::C)
     }
 
     pub fn bit(width: u8) -> Option<Self> {
         Self::bit_max(width)?;
-        Some(Self::native(ValueKind::Bit, width.into()))
+        Some(Self::native(Native::Bit, width.into()))
     }
 
     pub fn declare_bit(width: u64) -> Option<Self> {
@@ -243,8 +395,8 @@ impl LogicalType {
     }
 
     pub const fn bit_width(&self) -> Option<u8> {
-        match self.native_kind() {
-            Some(ValueKind::Bit) => Some(self.0.data() as u8),
+        match self.0.native_tag() {
+            Some(Native::Bit) => Some(self.0.data() as u8),
             _ => None,
         }
     }
@@ -298,29 +450,31 @@ impl LogicalType {
         self.decimal_parts().map(|(_, scale)| scale)
     }
 
-    pub const UNSIGNED_F32: Self = Self::native(ValueKind::UnsignedF32, 0);
-    pub const UNSIGNED_F64: Self = Self::native(ValueKind::UnsignedF64, 0);
+    pub const UNSIGNED_F32: Self = Self::native(Native::UnsignedF32, 0);
+    pub const UNSIGNED_F64: Self = Self::native(Native::UnsignedF64, 0);
     pub const MAX_FLOATING_SCALE: u8 = 30;
     pub const MAX_FRACTIONAL_SECONDS: u8 = 6;
 
-    fn floating(id: ValueKind, spec: FloatSpec) -> Option<Self> {
-        match id {
-            ValueKind::F32 if spec == FloatSpec::Unscaled => Some(Self::F32),
-            ValueKind::F64 if spec == FloatSpec::Unscaled => Some(Self::F64),
-            ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64 => {
-                Some(Self::native(id, spec.encode()))
-            }
-            _ => None,
-        }
+    fn floating(base: &Self, spec: FloatSpec) -> Option<Self> {
+        let tag = match (base.is_f32(), base.is_f64(), base.is_unsigned_float()) {
+            (true, _, true) => Native::UnsignedF32,
+            (_, true, true) => Native::UnsignedF64,
+            (true, _, false) if spec == FloatSpec::Unscaled => return Some(Self::F32),
+            (_, true, false) if spec == FloatSpec::Unscaled => return Some(Self::F64),
+            (true, _, false) => Native::F32,
+            (_, true, false) => Native::F64,
+            _ => return None,
+        };
+        Some(Self::native(tag, spec.encode()))
     }
 
     pub fn declare_floating(
-        id: ValueKind,
+        base: Self,
         precision: u64,
         scale: Option<u64>,
     ) -> Result<Self, FloatingDeclarationError> {
         use FloatingDeclarationError::*;
-        let unscaled = Self::floating(id, FloatSpec::Unscaled).ok_or(BinaryPrecision)?;
+        let unscaled = Self::floating(&base, FloatSpec::Unscaled).ok_or(BinaryPrecision)?;
         if let Some(scale) = scale {
             if scale > u64::from(Self::MAX_FLOATING_SCALE) {
                 return Err(ScaleTooLarge);
@@ -332,7 +486,7 @@ impl LogicalType {
                 return Err(ScaleExceedsPrecision);
             }
             return Self::floating(
-                id,
+                &base,
                 FloatSpec::Fixed {
                     digits: precision as u8,
                     scale: scale as u8,
@@ -343,26 +497,26 @@ impl LogicalType {
         if precision > 53 {
             return Err(BinaryPrecision);
         }
-        Ok(if id == ValueKind::F32 && precision > 24 {
+        Ok(if unscaled == Self::F32 && precision > 24 {
             Self::F64
         } else {
             unscaled
         })
     }
 
-    pub fn computed_floating(id: ValueKind, scale: Option<u8>) -> Option<Self> {
+    pub fn computed_floating(base: Self, scale: Option<u8>) -> Option<Self> {
         let spec = match scale {
             Some(scale) if scale <= Self::MAX_FLOATING_SCALE => FloatSpec::Computed { scale },
             _ => FloatSpec::Unscaled,
         };
-        Self::floating(id, spec)
+        Self::floating(&base, spec)
     }
 
     const fn float_spec(&self) -> Option<FloatSpec> {
-        match self.native_kind() {
-            Some(
-                ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64,
-            ) => Some(FloatSpec::decode(self.0.data())),
+        match self.0.native_tag() {
+            Some(Native::F32 | Native::F64 | Native::UnsignedF32 | Native::UnsignedF64) => {
+                Some(FloatSpec::decode(self.0.data()))
+            }
             _ => None,
         }
     }
@@ -387,39 +541,37 @@ impl LogicalType {
 
     pub fn datetime(digits: u64) -> Option<Self> {
         Some(Self::native(
-            ValueKind::DateTime,
+            Native::DateTime,
             Self::check_fractional_seconds(digits)?.into(),
         ))
     }
     pub fn timestamp(digits: u64) -> Option<Self> {
         Some(Self::native(
-            ValueKind::Timestamp,
+            Native::Timestamp,
             Self::check_fractional_seconds(digits)?.into(),
         ))
     }
     pub fn time(digits: u64) -> Option<Self> {
         Some(Self::native(
-            ValueKind::Time,
+            Native::Time,
             Self::check_fractional_seconds(digits)?.into(),
         ))
     }
 
     pub const fn fractional_seconds_precision(&self) -> Option<u8> {
-        match self.native_kind() {
-            Some(ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp) => {
-                Some(self.0.data() as u8)
-            }
+        match self.0.native_tag() {
+            Some(Native::Time | Native::DateTime | Native::Timestamp) => Some(self.0.data() as u8),
             _ => None,
         }
     }
 
     pub fn common_temporal_type(&self, other: &Self) -> Option<Self> {
-        use ValueKind::*;
+        use Native::*;
         let precision = self
             .fractional_seconds_precision()
             .max(other.fractional_seconds_precision())
             .unwrap_or(0);
-        match (self.value_kind(), other.value_kind()) {
+        match (self.0.native_tag()?, other.0.native_tag()?) {
             (Date, Date) | (Year, Year) => Some(self.clone()),
             (Time, Time) => Self::time(precision.into()),
             (Timestamp, Timestamp) => Self::timestamp(precision.into()),
@@ -435,27 +587,27 @@ impl LogicalType {
 
     pub fn char(max_chars: u32, collation: TextCollation) -> Self {
         Self::character(Builtin::Bpchar, max_chars, collation)
-            .unwrap_or_else(|| Self::native(ValueKind::Char, max_chars))
+            .unwrap_or_else(|| Self::native(Native::Char, max_chars))
     }
 
     pub fn varchar(max_chars: u32, collation: TextCollation) -> Self {
         Self::character(Builtin::Varchar, max_chars, collation)
-            .unwrap_or_else(|| Self::native(ValueKind::Varchar, max_chars))
+            .unwrap_or_else(|| Self::native(Native::Varchar, max_chars))
     }
 
     pub fn binary(max_bytes: u32) -> Self {
-        Self::native(ValueKind::Binary, max_bytes)
+        Self::native(Native::Binary, max_bytes)
     }
 
     pub fn varbinary(max_bytes: u32) -> Self {
-        Self::native(ValueKind::Varbinary, max_bytes)
+        Self::native(Native::Varbinary, max_bytes)
     }
 
     /// Width of BINARY and VARBINARY, excluding large objects.
     #[inline]
     pub const fn binary_width(&self) -> Option<u32> {
-        match self.native_kind() {
-            Some(ValueKind::Binary | ValueKind::Varbinary) => Some(self.0.data()),
+        match self.0.native_tag() {
+            Some(Native::Binary | Native::Varbinary) => Some(self.0.data()),
             _ => None,
         }
     }
@@ -476,36 +628,40 @@ impl LogicalType {
             return length.checked_mul(self.max_bytes_per_unit()?.into());
         }
         self.binary_width()
-            .or_else(|| self.value_kind().lob_max_bytes())
+            .or_else(|| self.lob_size().map(LobSize::max_bytes))
     }
 
-    pub fn text(id: ValueKind, collation: TextCollation) -> Option<Self> {
+    pub fn text(size: LobSize, collation: TextCollation) -> Self {
         let oid = match collation {
             TextCollation::C => Oid::C_COLLATION,
         };
-        Self::text_with_collation(id, oid)
+        Self::text_with_collation(size, oid).expect("valid native collation")
     }
 
-    fn text_with_collation(tier: ValueKind, collation: Oid) -> Option<Self> {
-        if !tier.is_text_lob()
-            || !matches!(
-                collation,
-                Oid::C_COLLATION | Oid::DEFAULT_COLLATION | Oid::INVALID
-            )
-        {
+    fn text_with_collation(size: LobSize, collation: Oid) -> Option<Self> {
+        if !matches!(
+            collation,
+            Oid::C_COLLATION | Oid::DEFAULT_COLLATION | Oid::INVALID
+        ) {
             return None;
         }
-        Some(Self::native(tier, collation.0))
+        let tag = match size {
+            LobSize::Tiny => Native::TinyText,
+            LobSize::Normal => Native::Text,
+            LobSize::Medium => Native::MediumText,
+            LobSize::Long => Native::LongText,
+        };
+        Some(Self::native(tag, collation.0))
     }
 
-    pub const fn blob(id: ValueKind) -> Option<Self> {
-        Some(match id {
-            ValueKind::TinyBlob => Self::native(ValueKind::TinyBlob, 0),
-            ValueKind::Blob => Self::native(ValueKind::Blob, 0),
-            ValueKind::MediumBlob => Self::native(ValueKind::MediumBlob, 0),
-            ValueKind::LongBlob => Self::native(ValueKind::LongBlob, 0),
-            _ => return None,
-        })
+    pub const fn blob(size: LobSize) -> Self {
+        let tag = match size {
+            LobSize::Tiny => Native::TinyBlob,
+            LobSize::Normal => Native::Blob,
+            LobSize::Medium => Native::MediumBlob,
+            LobSize::Long => Native::LongBlob,
+        };
+        Self::native(tag, 0)
     }
 
     pub fn enumeration(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {

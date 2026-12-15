@@ -16,15 +16,15 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Boolean,
-    Signed(types::ValueKind),
+    Signed(types::IntegerWidth),
     Float4,
     Varbinary,
     Varchar(charset::TextCollation),
     Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(types::ValueKind, charset::TextCollation),
-    Blob(types::ValueKind),
+    Text(types::LobSize, charset::TextCollation),
+    Blob(types::LobSize),
     Other,
 }
 
@@ -37,14 +37,14 @@ impl ColumnKind {
         };
         match self {
             Self::Boolean => Some(Builtin::Bool.logical_type()),
-            Self::Signed(width) if width.is_signed_integer() => LogicalType::integer(width),
+            Self::Signed(width) if width.is_signed_integer() => Some(LogicalType::integer(width)),
             Self::Float4 => Some(Builtin::Float4.logical_type()),
             Self::Varbinary => Some(LogicalType::varbinary(size)),
-            Self::Blob(tier) => LogicalType::blob(tier),
+            Self::Blob(tier) => Some(LogicalType::blob(tier)),
             Self::Varchar(_) => Builtin::Varchar.declared(size),
             Self::Char(_) => Builtin::Bpchar.declared(size),
             Self::Text(tier, rule) => {
-                LogicalType::text(tier, rule)?.with_collation_oid(Oid::DEFAULT_COLLATION)
+                LogicalType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
             }
             _ => None,
         }
@@ -70,18 +70,18 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<types::ValueKind> {
+pub fn catalog_integer_type(physical_id: i64) -> Option<types::IntegerWidth> {
     Some(match physical_id {
-        1 => types::ValueKind::I8,
-        2 => types::ValueKind::I16,
-        3 => types::ValueKind::I24,
-        4 => types::ValueKind::I32,
-        5 => types::ValueKind::I64,
-        6 => types::ValueKind::U8,
-        7 => types::ValueKind::U16,
-        8 => types::ValueKind::U24,
-        9 => types::ValueKind::U32,
-        10 => types::ValueKind::U64,
+        1 => types::IntegerWidth::I8,
+        2 => types::IntegerWidth::I16,
+        3 => types::IntegerWidth::I24,
+        4 => types::IntegerWidth::I32,
+        5 => types::IntegerWidth::I64,
+        6 => types::IntegerWidth::U8,
+        7 => types::IntegerWidth::U16,
+        8 => types::IntegerWidth::U24,
+        9 => types::IntegerWidth::U32,
+        10 => types::IntegerWidth::U64,
         _ => return None,
     })
 }
@@ -176,6 +176,6 @@ mod tests {
         assert!(column_kind(22, 63) == ColumnKind::Varbinary);
         assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
         assert!(!ColumnKind::Varbinary.supports_native_index_key());
-        assert!(ColumnKind::Signed(types::ValueKind::I64).supports_native_index_key());
+        assert!(ColumnKind::Signed(types::IntegerWidth::I64).supports_native_index_key());
     }
 }

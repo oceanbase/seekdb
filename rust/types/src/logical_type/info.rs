@@ -15,7 +15,7 @@
 //! Definitions shared by declarations within a catalog snapshot.
 //! The catalog owns database isolation and invalidation, not the type.
 
-use super::{Declaration, LogicalType, Repr, ValueKind};
+use super::{Declaration, LogicalType, Repr};
 use crate::{Builtin, Oid};
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
@@ -153,14 +153,6 @@ impl TypeInfo {
         match self {
             Self::NamedEnum { oid, .. } | Self::Opaque { oid, .. } => user_defined(*oid),
             Self::Record { .. } => true,
-        }
-    }
-
-    pub(super) fn kind(&self) -> ValueKind {
-        match self {
-            Self::NamedEnum { .. } => ValueKind::NamedEnum,
-            Self::Record { .. } => ValueKind::Record,
-            Self::Opaque { .. } => ValueKind::Opaque,
         }
     }
 }

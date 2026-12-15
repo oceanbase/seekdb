@@ -16,7 +16,7 @@ use super::*;
 use crate::{ScalarValue, ScalarValueView};
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use types::{LogicalType, ValueKind};
+use types::{IntegerWidth, LobSize, LogicalType};
 
 fn schema(names: &[&str]) -> Arc<Schema> {
     Arc::new(Schema::new(
@@ -162,8 +162,8 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
         );
     }
     for floating_type in [
-        LogicalType::computed_floating(types::ValueKind::F64, Some(2)).unwrap(),
-        LogicalType::declare_floating(types::ValueKind::F32, 8, Some(2)).unwrap(),
+        LogicalType::computed_floating(LogicalType::F64, Some(2)).unwrap(),
+        LogicalType::declare_floating(LogicalType::F32, 8, Some(2)).unwrap(),
         LogicalType::UNSIGNED_F32,
     ] {
         assert!(field(floating_type).is_err());
@@ -370,9 +370,9 @@ fn typed_temporal_columns_keep_infinity_epoch_and_null_distinct_after_selection(
     let mut writer = DataChunkWriter::with_types(4, types.iter().map(Some));
     let rows = [
         [
-            Temporal::infinity(types[0].value_kind(), true).unwrap(),
-            Temporal::infinity(types[1].value_kind(), true).unwrap(),
-            Temporal::infinity(types[2].value_kind(), false).unwrap(),
+            Temporal::infinity(&types[0], true).unwrap(),
+            Temporal::infinity(&types[1], true).unwrap(),
+            Temporal::infinity(&types[2], false).unwrap(),
             Temporal::time(86_400_000_000).unwrap(),
             Temporal::year(0),
         ],
@@ -408,9 +408,9 @@ fn typed_temporal_columns_keep_infinity_epoch_and_null_distinct_after_selection(
         assert!(matches!(column.repr(), VectorRepr::Flat(_)));
         assert_eq!(
             column.array().unwrap().data_type(),
-            &match column.value_kind() {
-                ValueKind::Year => DataType::UInt16,
-                ValueKind::Date => DataType::Int32,
+            &match column.logical_type() {
+                declaration if declaration.is_year() => DataType::UInt16,
+                declaration if declaration.is_date() => DataType::Int32,
                 _ => DataType::Int64,
             }
         );
@@ -479,7 +479,7 @@ fn invalid_last_datetime_is_rejected_without_rebuilding_the_prefix() {
 fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
     use charset::TextCollation;
     let labeled = |kind| {
-        (if kind == types::ValueKind::Enum {
+        (if kind {
             LogicalType::enumeration
         } else {
             LogicalType::set
@@ -488,8 +488,8 @@ fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
     };
     let types = [
         LogicalType::bit(1).unwrap(),
-        labeled(types::ValueKind::Enum),
-        labeled(types::ValueKind::Set),
+        labeled(true),
+        labeled(false),
         LogicalType::U64,
     ];
     let mut writer = DataChunkWriter::with_types(2, types.iter().map(Some));
@@ -724,8 +724,8 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
     let types = [
         LogicalType::char(2, text),
         LogicalType::varbinary(2),
-        LogicalType::text(types::ValueKind::Text, text).unwrap(),
-        LogicalType::blob(types::ValueKind::Blob).unwrap(),
+        LogicalType::text(LobSize::Normal, text),
+        LogicalType::blob(LobSize::Normal),
         LogicalType::JSON,
         LogicalType::GEOMETRY,
     ];
@@ -995,7 +995,7 @@ fn checked_construction_rejects_wrong_ranges_and_label_domains() {
         ScalarValue::bit_value(LogicalType::declare_bit(3).unwrap().bit_width().unwrap(), 8)
             .is_err()
     );
-    assert!(ScalarValue::unsigned_integer(types::ValueKind::U8, 256).is_err());
+    assert!(ScalarValue::unsigned_integer(types::IntegerWidth::U8, 256).is_err());
     assert_eq!(
         ScalarValue::unsigned(u64::MAX).view().integer_bits(),
         Ok(u64::MAX)
@@ -1012,7 +1012,7 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
     for (t, limit) in [
         (LogicalType::varchar(20, text), 8),
         (LogicalType::varbinary(32), 10),
-        (LogicalType::blob(types::ValueKind::Blob).unwrap(), 12),
+        (LogicalType::blob(LobSize::Normal), 12),
     ] {
         for len in [limit - 1, limit, limit + 1] {
             let bytes = vec![b'x'; len];
@@ -1080,7 +1080,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
 
     fn check(declared: LogicalType, value: ScalarValue) {
         for sample in [value, ScalarValue::null(declared.clone())] {
-            assert_eq!(sample.value_kind(), declared.value_kind());
+            assert_eq!(sample.to_logical_type(), declared);
             assert_eq!(Some(sample.physical_type()), declared.physical_type());
             assert_eq!(sample.to_logical_type(), declared);
             let was_null = sample.is_null();
@@ -1088,7 +1088,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
                 let column = Vector::constant(sample, 3);
                 let view = column.get(2).unwrap();
                 assert_eq!(column.logical_type(), &declared);
-                assert_eq!(view.value_kind(), declared.value_kind());
+                assert_eq!(view.to_logical_type(), declared);
                 assert_eq!(Some(view.physical_type()), declared.physical_type());
                 assert!(view.matches_declaration(&declared));
                 assert_eq!(view.to_logical_type(), declared);
@@ -1100,15 +1100,27 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
     }
 
     check(LogicalType::NULL, ScalarValue::NULL);
-    for id in [ValueKind::I8, ValueKind::I16, ValueKind::I24, ValueKind::I32, ValueKind::I64] {
+    for id in [
+        IntegerWidth::I8,
+        IntegerWidth::I16,
+        IntegerWidth::I24,
+        IntegerWidth::I32,
+        IntegerWidth::I64,
+    ] {
         check(
-            LogicalType::integer(id).unwrap(),
+            LogicalType::integer(id),
             ScalarValue::signed_integer(id, -1).unwrap(),
         );
     }
-    for id in [ValueKind::U8, ValueKind::U16, ValueKind::U24, ValueKind::U32, ValueKind::U64] {
+    for id in [
+        IntegerWidth::U8,
+        IntegerWidth::U16,
+        IntegerWidth::U24,
+        IntegerWidth::U32,
+        IntegerWidth::U64,
+    ] {
         check(
-            LogicalType::integer(id).unwrap(),
+            LogicalType::integer(id),
             ScalarValue::unsigned_integer(id, 1).unwrap(),
         );
     }
@@ -1147,12 +1159,22 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
     ]
     .into_iter()
     .chain(
-        [ValueKind::TinyBlob, ValueKind::Blob, ValueKind::MediumBlob, ValueKind::LongBlob]
-            .map(|id| LogicalType::blob(id).unwrap()),
+        [
+            LobSize::Tiny,
+            LobSize::Normal,
+            LobSize::Medium,
+            LobSize::Long,
+        ]
+        .map(LogicalType::blob),
     )
     .chain(
-        [ValueKind::TinyText, ValueKind::Text, ValueKind::MediumText, ValueKind::LongText]
-            .map(|id| LogicalType::text(id, rule).unwrap()),
+        [
+            LobSize::Tiny,
+            LobSize::Normal,
+            LobSize::Medium,
+            LobSize::Long,
+        ]
+        .map(|id| LogicalType::text(id, rule)),
     ) {
         let value = ScalarValue::from_bytes(&declaration, b"x").unwrap();
         check(declaration, value);
@@ -1307,7 +1329,7 @@ fn invalid_calendar_input_does_not_mutate_a_date_prefix() {
     let mut out = DataChunkWriter::with_types(1024, std::iter::once(Some(&declaration)));
     let writer = out.column(0).unwrap();
     let mut append = |row_index, text: &[u8]| {
-        let date = Temporal::parse_canonical_literal(text, ValueKind::Date, 0)?;
+        let date = Temporal::parse_canonical_literal(text, &LogicalType::DATE)?;
         writer.set(row_index, ScalarValue::temporal(date))
     };
     for row_index in 0..1023 {
@@ -1364,10 +1386,10 @@ fn long_values_retain_their_sql_attributes_and_share_only_the_bytes() {
     for declaration in [
         LogicalType::char(30, TextCollation::C),
         LogicalType::varchar(40, TextCollation::C),
-        LogicalType::text(ValueKind::LongText, TextCollation::C).unwrap(),
+        LogicalType::text(LobSize::Long, TextCollation::C),
         LogicalType::binary(len),
         LogicalType::varbinary(u32::MAX),
-        LogicalType::blob(ValueKind::MediumBlob).unwrap(),
+        LogicalType::blob(LobSize::Medium),
     ] {
         let value = ScalarValue::bytes(&declaration, payload.clone()).unwrap();
         assert_eq!(value.view().to_logical_type(), declaration);
@@ -1571,12 +1593,12 @@ fn changing_a_text_collation_keeps_the_native_byte_limit() {
     use types::postgres::Oid;
 
     for tier in [
-        ValueKind::TinyText,
-        ValueKind::Text,
-        ValueKind::MediumText,
-        ValueKind::LongText,
+        LobSize::Tiny,
+        LobSize::Normal,
+        LobSize::Medium,
+        LobSize::Long,
     ] {
-        let c = LogicalType::text(tier, charset::TextCollation::C).unwrap();
+        let c = LogicalType::text(tier, charset::TextCollation::C);
         let default = c.with_collation_oid(Oid::DEFAULT_COLLATION).unwrap();
         for bytes in [b"x".as_slice(), b"longer than inline"] {
             let original = ScalarValue::from_bytes(&c, bytes).unwrap();
@@ -1590,7 +1612,7 @@ fn changing_a_text_collation_keeps_the_native_byte_limit() {
             assert_eq!(output.get(1).unwrap().to_logical_type(), default);
             assert_eq!(output.logical_type().max_bytes(), c.max_bytes());
         }
-        if tier == ValueKind::TinyText {
+        if tier == LobSize::Tiny {
             assert_eq!(
                 ScalarValue::from_bytes(&default, &[b'x'; 256]),
                 Err(Error::TypeMismatch)

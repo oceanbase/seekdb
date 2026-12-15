@@ -19,7 +19,7 @@ use crate::{DecimalRef, Error, ScalarValue, Temporal};
 use charset::TextCollation;
 use std::cmp::Ordering;
 use types::postgres::{Builtin, Oid};
-use types::{LogicalType, PhysicalType, ValueKind};
+use types::{IntegerWidth, LobSize, LogicalType, PhysicalType};
 
 /// Inline attributes of an evaluated floating value. Its payload fixes the width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,20 +37,44 @@ impl FloatFormat {
     };
     pub(crate) fn from_type(t: &LogicalType) -> Self {
         Self {
-            unsigned: matches!(
-                t.value_kind(),
-                ValueKind::UnsignedF32 | ValueKind::UnsignedF64
-            ),
+            unsigned: t.is_unsigned_float(),
             digits: t.floating_fixed_digits(),
             scale: t.floating_scale(),
         }
     }
-    fn declaration(self, id: ValueKind) -> LogicalType {
+    fn declaration(self, base: LogicalType) -> LogicalType {
         if let Some(digits) = self.digits {
-            LogicalType::declare_floating(id, digits.into(), self.scale.map(u64::from))
+            LogicalType::declare_floating(base, digits.into(), self.scale.map(u64::from))
                 .expect("checked float")
         } else {
-            LogicalType::computed_floating(id, self.scale).expect("float payload")
+            LogicalType::computed_floating(base, self.scale).expect("float payload")
+        }
+    }
+}
+
+/// Inline attributes shared by short and long byte payloads. The enclosing
+/// view distinguishes text from binary and carries the declared length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ByteFormat {
+    Fixed,
+    Varying,
+    Lob(LobSize),
+    Json,
+    Geometry,
+}
+
+impl ByteFormat {
+    pub(crate) fn of(declaration: &LogicalType) -> Self {
+        if let Some(size) = declaration.lob_size() {
+            Self::Lob(size)
+        } else if declaration.is_char() || declaration.is_fixed_binary() {
+            Self::Fixed
+        } else if declaration.is_json() {
+            Self::Json
+        } else if declaration.is_geometry() {
+            Self::Geometry
+        } else {
+            Self::Varying
         }
     }
 }
@@ -80,7 +104,7 @@ pub enum ScalarValueView<'a> {
     #[non_exhaustive]
     Unsigned {
         value: u64,
-        id: types::ValueKind,
+        width: IntegerWidth,
     },
     #[non_exhaustive]
     Bit {
@@ -130,7 +154,7 @@ pub enum ScalarValueView<'a> {
     #[non_exhaustive]
     Binary {
         bytes: &'a [u8],
-        id: ValueKind,
+        format: ByteFormat,
         width: u32,
         declaration: Option<&'a LogicalType>,
     },
@@ -138,7 +162,7 @@ pub enum ScalarValueView<'a> {
     Text {
         bytes: &'a [u8],
         collation: TextCollation,
-        id: ValueKind,
+        format: ByteFormat,
         width: u32,
         declaration: Option<&'a LogicalType>,
     },
@@ -165,7 +189,7 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
-    pub fn signed_integer(width: ValueKind, value: i64) -> Result<Self, Error> {
+    pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
         Self::signed_with_type(signed_declaration(width)?, value)
     }
 
@@ -178,7 +202,7 @@ impl<'a> ScalarValueView<'a> {
                 u32::try_from(value).is_ok()
             }
             _ => {
-                declaration.value_kind().is_signed_integer()
+                declaration.is_signed_integer()
                     && declaration
                         .integer_bounds()
                         .is_some_and(|(min, max)| (min..=max).contains(&i128::from(value)))
@@ -237,7 +261,7 @@ impl<'a> ScalarValueView<'a> {
     #[inline]
     pub(crate) fn from_bytes(t: &'a LogicalType, bytes: &'a [u8]) -> Self {
         Self::from_byte_parts(
-            t.value_kind(),
+            ByteFormat::of(t),
             t.max_chars().or(t.binary_width()).unwrap_or(0),
             t.text_collation(),
             bytes,
@@ -246,28 +270,28 @@ impl<'a> ScalarValueView<'a> {
     }
 
     /// A catalog declaration must survive a round trip through a borrowed read.
-    /// Native inline strings carry just their width, kind and comparison rule.
+    /// Native inline strings carry their width, length format and comparison rule.
     #[inline]
     pub(crate) fn from_byte_parts(
-        id: ValueKind,
+        format: ByteFormat,
         width: u32,
         collation: Option<TextCollation>,
         bytes: &'a [u8],
         declaration: Option<&'a LogicalType>,
     ) -> Self {
-        match id {
-            ValueKind::Json => Self::Json(bytes),
-            ValueKind::Geometry => Self::Geometry(bytes),
+        match format {
+            ByteFormat::Json => Self::Json(bytes),
+            ByteFormat::Geometry => Self::Geometry(bytes),
             _ if let Some(collation) = collation => Self::Text {
                 bytes,
                 collation,
-                id,
+                format,
                 width,
                 declaration,
             },
             _ => Self::Binary {
                 bytes,
-                id,
+                format,
                 width,
                 declaration,
             },
@@ -292,38 +316,35 @@ impl<'a> ScalarValueView<'a> {
             | Self::Record { declaration: t, .. }
             | Self::Enum { declaration: t, .. }
             | Self::Set { declaration: t, .. } => t.clone(),
-            Self::Unsigned { id: w, .. } => LogicalType::integer(w).expect("unsigned integer"),
-            Self::Float32 { format: t, .. } | Self::Float64 { format: t, .. } => {
-                t.declaration(self.value_kind())
-            }
-            Self::Temporal {
-                value,
-                precision: p,
-            } => match value.value_kind() {
-                ValueKind::Year => LogicalType::YEAR,
-                ValueKind::Date => LogicalType::DATE,
-                ValueKind::DateTime => LogicalType::datetime(p.into()).expect("checked precision"),
-                ValueKind::Time => LogicalType::time(p.into()).expect("checked precision"),
-                ValueKind::Timestamp => {
-                    LogicalType::timestamp(p.into()).expect("checked precision")
-                }
-                _ => unreachable!(),
-            },
+            Self::Unsigned { width, .. } => LogicalType::integer(width),
+            Self::Float32 { format, .. } => format.declaration(if format.unsigned {
+                LogicalType::UNSIGNED_F32
+            } else {
+                LogicalType::F32
+            }),
+            Self::Float64 { format, .. } => format.declaration(if format.unsigned {
+                LogicalType::UNSIGNED_F64
+            } else {
+                LogicalType::F64
+            }),
+            Self::Temporal { value, precision } => value.declaration(precision),
             Self::Bit { width: t, .. } => LogicalType::bit(t).expect("BIT width"),
             Self::Text {
-                id,
+                format,
                 collation,
                 width,
                 ..
-            } => match id {
-                ValueKind::Char => LogicalType::char(width, collation),
-                ValueKind::Varchar => LogicalType::varchar(width, collation),
-                _ => LogicalType::text(id, collation).expect("TEXT"),
+            } => match format {
+                ByteFormat::Fixed => LogicalType::char(width, collation),
+                ByteFormat::Varying => LogicalType::varchar(width, collation),
+                ByteFormat::Lob(size) => LogicalType::text(size, collation),
+                _ => unreachable!("text payload"),
             },
-            Self::Binary { id, width, .. } => match id {
-                ValueKind::Binary => LogicalType::binary(width),
-                ValueKind::Varbinary => LogicalType::varbinary(width),
-                _ => LogicalType::blob(id).expect("BLOB"),
+            Self::Binary { format, width, .. } => match format {
+                ByteFormat::Fixed => LogicalType::binary(width),
+                ByteFormat::Varying => LogicalType::varbinary(width),
+                ByteFormat::Lob(size) => LogicalType::blob(size),
+                _ => unreachable!("binary payload"),
             },
             Self::Json(_) => LogicalType::JSON,
             Self::Geometry(_) => LogicalType::GEOMETRY,
@@ -331,57 +352,24 @@ impl<'a> ScalarValueView<'a> {
     }
 
     #[inline]
-    pub fn value_kind(self) -> ValueKind {
-        match self {
-            Self::Null(t)
-            | Self::Signed { declaration: t, .. }
-            | Self::NamedEnum { declaration: t, .. }
-            | Self::Record { declaration: t, .. }
-            | Self::Enum { declaration: t, .. }
-            | Self::Set { declaration: t, .. } => t.value_kind(),
-            Self::Bit { .. } => ValueKind::Bit,
-            Self::Decimal { .. } => ValueKind::Decimal,
-            Self::Float32 { format: t, .. } => {
-                if t.unsigned {
-                    ValueKind::UnsignedF32
-                } else {
-                    ValueKind::F32
-                }
-            }
-            Self::Float64 { format: t, .. } => {
-                if t.unsigned {
-                    ValueKind::UnsignedF64
-                } else {
-                    ValueKind::F64
-                }
-            }
-            Self::Temporal { value, .. } => value.value_kind(),
-            Self::Binary { id, .. } | Self::Text { id, .. } | Self::Unsigned { id, .. } => id,
-            Self::Json(_) => ValueKind::Json,
-            Self::Geometry(_) => ValueKind::Geometry,
-        }
-    }
-
-    #[inline]
     pub fn physical_type(self) -> PhysicalType {
         match self {
-            // A typed NULL can also refer to a precision-dependent DECIMAL.
             Self::Null(t)
             | Self::Decimal { declaration: t, .. }
-            | Self::Record { declaration: t, .. } => {
-                t.physical_type().unwrap_or(PhysicalType::Null)
-            }
-            _ => self
-                .value_kind()
-                .physical_type()
-                .unwrap_or(PhysicalType::Null),
+            | Self::Record { declaration: t, .. }
+            | Self::NamedEnum { declaration: t, .. }
+            | Self::Enum { declaration: t, .. }
+            | Self::Set { declaration: t, .. }
+            | Self::Signed { declaration: t, .. } => t.physical_type(),
+            _ => self.to_logical_type().physical_type(),
         }
+        .unwrap_or(PhysicalType::Null)
     }
 
     pub fn as_i64(self) -> Result<Option<i64>, Error> {
         match self {
             Self::Signed { value: n, .. } => Ok(Some(n)),
-            Self::Null(t) if t.value_kind().is_signed_integer() => Ok(None),
+            Self::Null(t) if t.is_signed_integer() => Ok(None),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -418,13 +406,13 @@ impl<'a> ScalarValueView<'a> {
             Self::Text {
                 bytes: a,
                 collation: left_rule,
-                id: left_kind,
+                format: left_format,
                 ..
             },
             ScalarValueView::Text {
                 bytes: b,
                 collation: right_rule,
-                id: right_kind,
+                format: right_format,
                 ..
             },
         ) = (self, right)
@@ -434,8 +422,8 @@ impl<'a> ScalarValueView<'a> {
         if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
             return Err(Error::TypeMismatch);
         }
-        let padding = match (left_kind, right_kind) {
-            (ValueKind::Char, ValueKind::Char) => Padding::TrimTrailingSpaces,
+        let padding = match (left_format, right_format) {
+            (ByteFormat::Fixed, ByteFormat::Fixed) => Padding::TrimTrailingSpaces,
             _ => Padding::Preserve,
         };
         Ok(rule.compare_with_padding(a, b, padding))
@@ -603,15 +591,15 @@ pub(crate) static INT8: LogicalType = LogicalType::I64;
 
 /// Native signed scalars can borrow their declaration without storing a
 /// second copy of it alongside the integer.
-pub(crate) fn signed_declaration(id: ValueKind) -> Result<&'static LogicalType, Error> {
+pub(crate) fn signed_declaration(width: IntegerWidth) -> Result<&'static LogicalType, Error> {
     static TINYINT: LogicalType = LogicalType::I8;
     static MEDIUMINT: LogicalType = LogicalType::I24;
-    Ok(match id {
-        ValueKind::I8 => &TINYINT,
-        ValueKind::I16 => &INT2,
-        ValueKind::I24 => &MEDIUMINT,
-        ValueKind::I32 => &INT4,
-        ValueKind::I64 => &INT8,
+    Ok(match width {
+        IntegerWidth::I8 => &TINYINT,
+        IntegerWidth::I16 => &INT2,
+        IntegerWidth::I24 => &MEDIUMINT,
+        IntegerWidth::I32 => &INT4,
+        IntegerWidth::I64 => &INT8,
         _ => return Err(Error::TypeMismatch),
     })
 }

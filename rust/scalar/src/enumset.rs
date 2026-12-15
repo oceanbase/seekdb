@@ -15,7 +15,7 @@
 use crate::{Error, OverflowPolicy, ScalarValue, ScalarValueView, TextCollation};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use types::{LogicalType, ValueKind};
+use types::LogicalType;
 
 pub(crate) fn cast(
     declaration: &LogicalType,
@@ -31,7 +31,7 @@ pub(crate) fn cast(
             index,
             declaration: source,
             ..
-        } if source.value_kind() == ValueKind::Enum && declaration.value_kind() == ValueKind::Enum => {
+        } if source.is_enum() && declaration.is_enum() => {
             if index == 0 {
                 return Ok(ScalarValue::enumeration(declaration, 0)?);
             }
@@ -41,13 +41,18 @@ pub(crate) fn cast(
                 .ok_or(Error::DataTruncated)?;
             parse_enum(declaration, label, policy)
         }
-        ScalarValueView::Text { bytes, collation, .. }
-            if declaration.collation().is_some_and(|rule| rule.charset() == collation.charset()) =>
-        match declaration.value_kind() {
-            ValueKind::Enum => parse_enum(declaration, bytes, policy),
-            ValueKind::Set => parse_set(declaration, bytes, policy),
-            _ => Err(Error::TypeMismatch),
-        },
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } if declaration
+            .collation()
+            .is_some_and(|rule| rule.charset() == collation.charset()) =>
+        {
+            match declaration {
+                _ if declaration.is_enum() => parse_enum(declaration, bytes, policy),
+                _ if declaration.is_set() => parse_set(declaration, bytes, policy),
+                _ => Err(Error::TypeMismatch),
+            }
+        }
         _ => Err(Error::TypeMismatch),
     }
 }
@@ -57,24 +62,18 @@ pub(crate) fn to_text(
     value: ScalarValueView<'_>,
     text_type: TextCollation,
 ) -> Result<ScalarValue, Error> {
-    let bytes = match (declaration.value_kind(), value) {
-        (_, ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
-        (
-            ValueKind::Enum,
-            ScalarValueView::Enum {
-                index,
-                declaration: t,
-                ..
-            },
-        ) if t == declaration => enum_label(declaration, index)?,
-        (
-            ValueKind::Set,
-            ScalarValueView::Set {
-                mask,
-                declaration: t,
-                ..
-            },
-        ) if t == declaration => set_labels(declaration, mask)?,
+    let bytes = match value {
+        ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
+        ScalarValueView::Enum {
+            index,
+            declaration: t,
+            ..
+        } if t == declaration => enum_label(declaration, index)?,
+        ScalarValueView::Set {
+            mask,
+            declaration: t,
+            ..
+        } if t == declaration => set_labels(declaration, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
     let source = declaration.collation().ok_or(Error::TypeMismatch)?.charset();
@@ -124,17 +123,18 @@ fn cast_integer(
     value: u64,
     policy: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    match declaration.value_kind() {
-        ValueKind::Enum
-            if value != 0 && value <= declaration.labels().expect("label domain").len() as u64 =>
+    match declaration {
+        _ if declaration.is_enum()
+            && value != 0
+            && value <= declaration.labels().expect("label domain").len() as u64 =>
         {
             Ok(ScalarValue::enumeration(declaration, value as u16)?)
         }
-        ValueKind::Enum => truncated(ScalarValue::enumeration(declaration, 0)?, policy),
-        ValueKind::Set if value <= mask_limit(declaration) => {
+        _ if declaration.is_enum() => truncated(ScalarValue::enumeration(declaration, 0)?, policy),
+        _ if declaration.is_set() && value <= mask_limit(declaration) => {
             Ok(ScalarValue::set(declaration, value)?)
         }
-        ValueKind::Set => truncated(
+        _ if declaration.is_set() => truncated(
             ScalarValue::set(declaration, value & mask_limit(declaration))?,
             policy,
         ),

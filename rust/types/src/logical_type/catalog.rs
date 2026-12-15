@@ -14,7 +14,7 @@
 
 //! Use-site modifiers. Only this module knows how a catalog typmod is packed.
 
-use super::{LogicalType, Repr, TypeInfo, ValueKind};
+use super::{LogicalType, Native, Repr, TypeInfo};
 use crate::{Builtin, Oid};
 use charset::TextCollation;
 
@@ -68,24 +68,6 @@ impl Builtin {
             Some(self.logical_type())
         }
     }
-
-    /// Select a kernel family independently of the type's catalog identity.
-    pub(super) const fn kind(self) -> ValueKind {
-        use Builtin::*;
-        match self {
-            Bool => ValueKind::I8,
-            Int2 => ValueKind::I16,
-            Int4 => ValueKind::I32,
-            Int8 | Oid | Regproc | Regtype => ValueKind::I64,
-            Float4 => ValueKind::F32,
-            Float8 => ValueKind::F64,
-            Numeric => ValueKind::Decimal,
-            Bytea => ValueKind::Varbinary,
-            Bpchar => ValueKind::Char,
-            Text | Name | Varchar | Char | Any | Unknown | PgNodeTree | Int2Vector | OidVector
-            | Int4Array => ValueKind::Varchar,
-        }
-    }
 }
 
 impl LogicalType {
@@ -131,10 +113,7 @@ impl LogicalType {
 
     #[inline]
     pub const fn max_chars(&self) -> Option<u32> {
-        if matches!(
-            self.native_kind(),
-            Some(ValueKind::Char | ValueKind::Varchar)
-        ) {
+        if matches!(self.0.native_tag(), Some(Native::Char | Native::Varchar)) {
             return Some(self.0.data());
         }
         match self.builtin() {
@@ -151,7 +130,7 @@ impl LogicalType {
     }
 
     pub const fn numeric_spec(&self) -> Option<NumericSpec> {
-        if self.0.is_modified() && matches!(self.0.inline_kind(), ValueKind::Decimal) {
+        if self.0.is_modified() && self.is_decimal() {
             Some(NumericSpec::decode(self.0.typmod()))
         } else {
             None
@@ -168,8 +147,8 @@ impl LogicalType {
         if let Some(oid) = self.0.builtin_oid() {
             return Builtin::from_oid(oid);
         }
-        use ValueKind::*;
-        match self.native_kind() {
+        use Native::*;
+        match self.0.native_tag() {
             Some(I8) => Some(Builtin::Int2),
             Some(I24) => Some(Builtin::Int4),
             Some(Varbinary | TinyBlob | Blob | MediumBlob | LongBlob) => Some(Builtin::Bytea),
@@ -200,10 +179,10 @@ impl LogicalType {
 
     #[inline]
     pub fn collation_oid(&self) -> Oid {
-        if let Some(kind) = self.native_kind() {
+        if let Some(kind) = self.0.native_tag() {
             return match kind {
-                ValueKind::Varchar | ValueKind::Char => Oid::C_COLLATION,
-                tier if tier.is_text_lob() => Oid(self.0.data()),
+                Native::Varchar | Native::Char => Oid::C_COLLATION,
+                _ if self.is_text_lob() => Oid(self.0.data()),
                 _ => Oid::INVALID,
             };
         }
@@ -230,7 +209,7 @@ impl LogicalType {
     }
 
     pub fn with_collation_oid(&self, collation: Oid) -> Option<Self> {
-        if let Some(tier) = self.native_kind().filter(|k| k.is_text_lob()) {
+        if let Some(tier) = self.lob_size().filter(|_| self.is_text_lob()) {
             return Self::text_with_collation(tier, collation);
         }
         let builtin = self.builtin()?;

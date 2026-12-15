@@ -15,7 +15,8 @@
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
 use ::types::LogicalType;
-pub use ::types::{ColumnDesc, ValueKind};
+pub use ::types::ColumnDesc;
+use ::types::LobSize;
 pub use catalog_types::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 
@@ -23,58 +24,46 @@ pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet
 
 /// String conversion of JSON yields UTF-8. Raw byte strings have no collation.
 pub(crate) fn string_collation(declaration: &LogicalType) -> Option<TextCollation> {
-    if declaration.value_kind() == ValueKind::Json {
+    if declaration.is_json() {
         Some(TextCollation::DEFAULT)
     } else {
         declaration.collation()
     }
 }
 
-pub(crate) fn number(id: ValueKind, precision: i16, scale: i16) -> Option<LogicalType> {
-    use ValueKind::*;
-    match id {
-        Decimal => LogicalType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok(),
-        F32 | UnsignedF32 | F64 | UnsignedF64 => {
-            LogicalType::computed_floating(id, scale.try_into().ok())
-        }
-        _ => LogicalType::integer(id),
+pub(crate) fn number(base: LogicalType, precision: i16, scale: i16) -> Option<LogicalType> {
+    if base.is_decimal() {
+        LogicalType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok()
+    } else if base.is_floating() {
+        LogicalType::computed_floating(base, scale.try_into().ok())
+    } else {
+        base.is_integer().then_some(base)
     }
 }
 
-pub(crate) fn temporal(id: ValueKind, scale: i16) -> Option<LogicalType> {
-    use ValueKind::*;
-    let temporal = match id {
-        Date => LogicalType::DATE,
-        DateTime => LogicalType::datetime(scale.try_into().ok()?)?,
-        Timestamp => LogicalType::timestamp(scale.try_into().ok()?)?,
-        Time => LogicalType::time(scale.try_into().ok()?)?,
-        Year => LogicalType::YEAR,
-        _ => return None,
-    };
-    Some(temporal)
+/// String result inference decides the length class before resolving
+/// collation. A missing collation requests a binary string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StringShape {
+    Fixed,
+    Varying,
+    Lob(LobSize),
 }
 
 pub(crate) fn string(
-    id: ValueKind,
+    shape: StringShape,
     length: i32,
     collation: Option<TextCollation>,
 ) -> Option<LogicalType> {
-    use ValueKind::*;
-    let binary = collation.is_none();
-    let logical_type = match id {
-        Char | Binary if binary => LogicalType::binary(length.try_into().ok()?),
-        Varchar | Varbinary if binary => LogicalType::varbinary(length.try_into().ok()?),
-        Char => LogicalType::char(length.try_into().ok()?, collation?),
-        Varchar => LogicalType::varchar(length.try_into().ok()?, collation?),
-        _ => {
-            if binary {
-                LogicalType::blob(id.blob_kind()?)?
-            } else {
-                LogicalType::text(id, collation?)?
-            }
-        }
-    };
-    Some(logical_type)
+    use StringShape::*;
+    Some(match (shape, collation) {
+        (Fixed, None) => LogicalType::binary(length.try_into().ok()?),
+        (Varying, None) => LogicalType::varbinary(length.try_into().ok()?),
+        (Fixed, Some(rule)) => LogicalType::char(length.try_into().ok()?, rule),
+        (Varying, Some(rule)) => LogicalType::varchar(length.try_into().ok()?, rule),
+        (Lob(size), None) => LogicalType::blob(size),
+        (Lob(size), Some(rule)) => LogicalType::text(size, rule),
+    })
 }
 
 pub(crate) fn label_string(declaration: &LogicalType) -> Option<LogicalType> {
@@ -83,10 +72,12 @@ pub(crate) fn label_string(declaration: &LogicalType) -> Option<LogicalType> {
     let mut width = 0usize;
     for (index, label) in labels.iter().enumerate() {
         let count = rule.charset().char_count(label).ok()?;
-        width = match declaration.value_kind() {
-            ValueKind::Enum => width.max(count),
-            ValueKind::Set => width.checked_add(usize::from(index > 0))?.checked_add(count)?,
-            _ => return None,
+        width = if declaration.is_enum() {
+            width.max(count)
+        } else {
+            width
+                .checked_add(usize::from(index > 0))?
+                .checked_add(count)?
         };
     }
     Some(LogicalType::varchar(width.try_into().ok()?, rule))

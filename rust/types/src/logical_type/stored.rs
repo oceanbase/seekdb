@@ -16,7 +16,8 @@
 //! parameters through the same constructors as the binder.
 
 use super::{
-    Builtin, FloatSpec, LabelDomain, LogicalType, Oid, Repr, TextCollation, TypeInfo, ValueKind,
+    Builtin, FloatSpec, LabelDomain, LobSize, LogicalType, Native, Oid, Repr, TextCollation,
+    TypeInfo,
 };
 use std::fmt;
 
@@ -73,7 +74,7 @@ pub(super) enum Declaration {
         max_bytes: u32,
     },
     Text {
-        tier: ValueKind,
+        tier: LobSize,
         collation: Oid,
     },
     TinyBlob,
@@ -100,9 +101,9 @@ impl LogicalType {
             });
         }
         use Declaration as D;
-        use ValueKind::*;
+        use Native::*;
         let data = self.0.data();
-        use_declaration(&match self.0.inline_kind() {
+        use_declaration(&match self.0.native_tag().expect("native declaration") {
             Null => D::Null,
             I8 => D::I8,
             I24 => D::I24,
@@ -137,8 +138,8 @@ impl LogicalType {
             },
             Binary => D::Binary { max_bytes: data },
             Varbinary => D::Varbinary { max_bytes: data },
-            tier @ (TinyText | Text | MediumText | LongText) => D::Text {
-                tier,
+            TinyText | Text | MediumText | LongText => D::Text {
+                tier: self.lob_size().expect("TEXT"),
                 collation: Oid(data),
             },
             TinyBlob => D::TinyBlob,
@@ -147,9 +148,6 @@ impl LogicalType {
             LongBlob => D::LongBlob,
             Json => D::Json,
             Geometry => D::Geometry,
-            I16 | I32 | I64 | Decimal | Enum | Set | NamedEnum | Record | Opaque => {
-                unreachable!("non-native declaration")
-            }
         })
     }
 }
@@ -170,13 +168,13 @@ impl fmt::Debug for LogicalType {
     }
 }
 
-fn floating(kind: ValueKind, spec: FloatSpec) -> Option<LogicalType> {
+fn floating(base: LogicalType, spec: FloatSpec) -> Option<LogicalType> {
     match spec {
         FloatSpec::Fixed { digits, scale } => {
-            LogicalType::declare_floating(kind, digits.into(), Some(scale.into())).ok()
+            LogicalType::declare_floating(base, digits.into(), Some(scale.into())).ok()
         }
         FloatSpec::Computed { scale } if scale > LogicalType::MAX_FLOATING_SCALE => None,
-        _ => LogicalType::floating(kind, spec),
+        _ => LogicalType::floating(&base, spec),
     }
 }
 
@@ -208,10 +206,10 @@ impl TryFrom<Declaration> for LogicalType {
             U32 => Some(Self::U32),
             U64 => Some(Self::U64),
             Bit { width } => Self::bit(width),
-            F32(spec) => floating(ValueKind::F32, spec),
-            F64(spec) => floating(ValueKind::F64, spec),
-            UnsignedF32(spec) => floating(ValueKind::UnsignedF32, spec),
-            UnsignedF64(spec) => floating(ValueKind::UnsignedF64, spec),
+            F32(spec) => floating(Self::F32, spec),
+            F64(spec) => floating(Self::F64, spec),
+            UnsignedF32(spec) => floating(Self::UNSIGNED_F32, spec),
+            UnsignedF64(spec) => floating(Self::UNSIGNED_F64, spec),
             Date => Some(Self::DATE),
             DateTime { precision } => Self::datetime(precision.into()),
             Timestamp { precision } => Self::timestamp(precision.into()),
@@ -228,10 +226,10 @@ impl TryFrom<Declaration> for LogicalType {
             Binary { max_bytes } => Some(Self::binary(max_bytes)),
             Varbinary { max_bytes } => Some(Self::varbinary(max_bytes)),
             Text { tier, collation } => Self::text_with_collation(tier, collation),
-            TinyBlob => Self::blob(ValueKind::TinyBlob),
-            Blob => Self::blob(ValueKind::Blob),
-            MediumBlob => Self::blob(ValueKind::MediumBlob),
-            LongBlob => Self::blob(ValueKind::LongBlob),
+            TinyBlob => Some(Self::blob(LobSize::Tiny)),
+            Blob => Some(Self::blob(LobSize::Normal)),
+            MediumBlob => Some(Self::blob(LobSize::Medium)),
+            LongBlob => Some(Self::blob(LobSize::Long)),
             Json => Some(Self::JSON),
             Geometry => Some(Self::GEOMETRY),
         }

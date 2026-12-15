@@ -188,9 +188,7 @@ impl<'sql> TailInput<'sql> {
                         bound.map(|expression| {
                             let cast_signed = expression
                                 .operand_type()
-                                .is_none_or(|column_type| {
-                                    !matches!(column_type.integer_kind(), Some(id) if id.is_signed_integer())
-                                });
+                                .is_none_or(|column_type| !column_type.is_signed_integer());
                             LimitValue {
                                 expression,
                                 cast_signed,

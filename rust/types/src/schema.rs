@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{LogicalType, ValueKind};
+use crate::LogicalType;
 
 /// A catalog column or execution slot, independent of the value buffer.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -27,10 +27,6 @@ impl ColumnDesc {
             logical_type,
             nullable,
         }
-    }
-
-    pub fn value_kind(&self) -> ValueKind {
-        self.logical_type.value_kind()
     }
 }
 

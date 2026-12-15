@@ -12,24 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::aggregate::BindAggregate;
 use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
-use crate::aggregate::BindAggregate;
-use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use parser::{expression::WindowSpec as ParsedWindowSpec, query::SortDirection};
+use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
-use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use catalog_types::ColumnWidth;
-use ::types::{LogicalType, ValueKind};
+use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::window_frame::{
-    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
-    FrameInput,
+    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
-use crate::{
-    BindingCatalog, SortKey, ColumnScope, Expr, Namespace, BindingContext,
-    ColumnRef,
-};
+use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
+use ::types::LogicalType;
+use catalog_types::ColumnWidth;
 
 pub use query::WindowFunction;
 
@@ -353,9 +349,11 @@ fn offset_value_type(
     };
     let left = input(value)?;
     let right = input(default)?;
-    if left.iter().chain(&right).any(|(column_type, _)| {
-        !matches!(column_type.value_kind(), ValueKind::Decimal) && column_type.integer_kind().is_none()
-    }) {
+    if left
+        .iter()
+        .chain(&right)
+        .any(|(column_type, _)| !column_type.is_decimal() && column_type.integer_width().is_none())
+    {
         return None;
     }
     let mut result = crate::set::merge_types(left, right)?;

@@ -168,7 +168,7 @@ pub(super) fn project_query<'sql, T, I>(
                     (AggregateFunction::Sum, [argument])
                         if output_column(argument)?.logical_type.is_integer()
                             && (descriptor.logical_type == LogicalType::I64
-                                || descriptor.logical_type.value_kind() == types::ValueKind::Decimal) =>
+                                || descriptor.logical_type.is_decimal()) =>
                     {
                         aggregates.push(AggregateExpr::Sum {
                             slot,
@@ -332,7 +332,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 // Reject it when constructing an executable plan, even for LIMIT 0.
 fn check_declaration(declaration: &LogicalType) -> Result<(), LoweringError> {
     if declaration.physical_type().is_none()
-        || declaration.value_kind() == types::ValueKind::Record
+        || declaration.is_record()
         || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
     {
         return Err(LoweringError::Unsupported);

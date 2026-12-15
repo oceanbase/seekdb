@@ -14,7 +14,7 @@
 
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
-use crate::{LogicalType, ValueKind};
+use crate::LogicalType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingDeclarationError {
@@ -61,13 +61,13 @@ pub enum TemporalDeclarationError<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDeclaration {
-    pub integer_type: crate::ValueKind,
+    pub integer_type: crate::IntegerWidth,
     pub declared_display_width: Option<i16>,
 }
 
 #[derive(Clone, Copy)]
 pub struct IntegerDeclarationInput {
-    pub integer_type: crate::ValueKind,
+    pub integer_type: crate::IntegerWidth,
     pub length: u64,
     pub boolean: bool,
 }
@@ -86,26 +86,32 @@ impl IntegerDeclarationInput {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct FloatingDeclaration {
-    pub id: ValueKind,
+    pub base: LogicalType,
     pub precision: u64,
     pub scale: Option<u64>,
 }
 
 impl FloatingDeclaration {
     pub fn new(
-        id: ValueKind,
+        base: LogicalType,
         unsigned: bool,
         zerofill: bool,
         precision: u64,
         scale: Option<u64>,
     ) -> Self {
         Self {
-            id: match (id, unsigned || zerofill) {
-                (ValueKind::F32, true) => ValueKind::UnsignedF32,
-                (ValueKind::F64, true) => ValueKind::UnsignedF64,
-                _ => id,
+            base: if unsigned || zerofill {
+                if base.is_f32() {
+                    LogicalType::UNSIGNED_F32
+                } else if base.is_f64() {
+                    LogicalType::UNSIGNED_F64
+                } else {
+                    base
+                }
+            } else {
+                base
             },
             precision,
             scale,
@@ -113,7 +119,7 @@ impl FloatingDeclaration {
     }
 
     pub fn bind(self) -> Result<LogicalType, FloatingDeclarationError> {
-        LogicalType::declare_floating(self.id, self.precision, self.scale)
+        LogicalType::declare_floating(self.base, self.precision, self.scale)
     }
 }
 
