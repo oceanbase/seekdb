@@ -1,0 +1,20 @@
+[package]
+name = "hnsw-perf"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "bench"
+path = "host.rs"
+
+[dependencies]
+wasmtime = { version = "=38.0.4", default-features = false, features = ["std","runtime","component-model","cranelift"] }
+
+[profile.release]
+opt-level = 2
+codegen-units = 32
+[workspace]
+
+[[bin]]
+name = "parallel"
+path = "parallel.rs"
