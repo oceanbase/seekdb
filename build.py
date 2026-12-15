@@ -2,6 +2,8 @@
 """Prepare dependencies, check Rust architecture, or build the server and Bazel targets."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -9,9 +11,11 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from typing import Dict, List, Tuple
@@ -190,20 +194,93 @@ def _route_options(
     return startup, forwarded, defaults
 
 
-def _run_arch_check(root: Path, *, install: bool = False, offline: bool = False) -> int:
+def _run_arch_check(root: Path, *, install: bool = False, offline: bool = False,
+                    capture: bool = False) -> subprocess.CompletedProcess:
     environment = os.environ.copy()
     # The checker runs on the build host, even when the server is cross-compiled.
     environment.pop("CARGO_BUILD_TARGET", None)
     if offline:
         environment["CARGO_NET_OFFLINE"] = "true"
-    target = Path(environment.get("CARGO_TARGET_DIR", "target")) / "arch"
+    # A custom Cargo build directory must not put both concurrent jobs under one lock.
+    target = root / environment.get("CARGO_TARGET_DIR", "target") / "arch"
+    environment["CARGO_BUILD_BUILD_DIR"] = str(target)
     command = [
         "cargo", "run", "--quiet", "--locked", "--manifest-path",
         "tools/arch/Cargo.toml", "--target-dir", str(target),
     ]
     if install:
         command.extend(["--", "--init"])
-    return subprocess.run(command, cwd=root, env=environment).returncode
+    elif capture:
+        command.extend(["--", "--quiet"])
+    return subprocess.run(command, cwd=root, env=environment,
+                          stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.STDOUT if capture else None)
+
+
+def _cancel_server_build(build: subprocess.Popen) -> bool:
+    if build.poll() is not None:
+        return False
+    # Cargo may still have rustc, linker and build-script children.
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(build.pid)], stdout=subprocess.DEVNULL)
+        if build.poll() is None:
+            build.kill()
+        return True
+
+    try:
+        os.killpg(build.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    with suppress(subprocess.TimeoutExpired):
+        build.wait(timeout=5)
+    # A child can ignore SIGTERM and outlive Cargo, even when wait() succeeded.
+    with suppress(ProcessLookupError):
+        os.killpg(build.pid, signal.SIGKILL)
+    return True
+
+
+def _build_server(root: Path, options: List[str]) -> int:
+    command = ["cargo", "build", "--locked", "-p", "server", "--bin", "seekdb", *options]
+    if "--help" in options or "-h" in options:
+        return subprocess.run(command, cwd=root).returncode
+
+    def collect_build(build: subprocess.Popen) -> Tuple[bytes, float]:
+        # Leave progress on stderr live, but hold back the artifact list until the check passes.
+        output, _ = build.communicate()
+        return output, time.monotonic() - started
+
+    offline = "--offline" in options or "--frozen" in options
+    print("Building seekdb and checking architecture in parallel", file=sys.stderr, flush=True)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+        command, cwd=root, stdout=subprocess.PIPE, start_new_session=os.name != "nt"
+    ) as build:
+        try:
+            compiling = pool.submit(collect_build, build)
+            check = _run_arch_check(root, offline=offline, capture=True)
+            check_time = time.monotonic() - started
+            cancelled = check.returncode != 0 and _cancel_server_build(build)
+            output, build_time = compiling.result()
+        except BaseException:
+            _cancel_server_build(build)
+            raise
+
+    if cancelled:
+        status = "CANCELLED"
+    else:
+        status = "FAIL" if build.returncode else "PASS"
+        # Preserve compiler diagnostics in JSON mode even when both tasks fail.
+        if build.returncode or not check.returncode:
+            sys.stdout.buffer.write(output)
+            sys.stdout.flush()
+    print(f"[{status}] build seekdb {build_time:.1f}s", file=sys.stderr)
+    print(f"[{'FAIL' if check.returncode else 'PASS'}] check-arch   {check_time:.1f}s", file=sys.stderr)
+    if check.returncode:
+        print(file=sys.stderr, flush=True)
+        sys.stderr.buffer.write(check.stdout)
+    if build.returncode or check.returncode:
+        print("BUILD FAILED", file=sys.stderr)
+    return check.returncode if cancelled else build.returncode or check.returncode
 
 
 def main(arguments: List[str]) -> int:
@@ -221,24 +298,18 @@ def main(arguments: List[str]) -> int:
         ], cwd=root).returncode
         if status or len(arguments) > 1:
             return status
-        return _run_arch_check(root, install=True)
+        return _run_arch_check(root, install=True).returncode
     if arguments and arguments[0] == "check-arch":
         parser = argparse.ArgumentParser(prog="build.py check-arch", description="Check Rust dependencies and public APIs.")
         parser.add_argument("--offline", action="store_true", help="use the local Cargo cache")
-        return _run_arch_check(root, offline=parser.parse_args(arguments[1:]).offline)
+        return _run_arch_check(root, offline=parser.parse_args(arguments[1:]).offline).returncode
 
     # Explicit Bazel labels still select the C++ build below.
     if arguments and arguments[0] == "build" and not any(
         arg.startswith(("//", "@", ":")) for arg in arguments[1:]
     ):
         options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
-        if "--help" not in options and "-h" not in options:
-            status = _run_arch_check(root, offline="--offline" in options or "--frozen" in options)
-            if status:
-                return status
-        return subprocess.run([
-            "cargo", "build", "--locked", "-p", "server", "--bin", "seekdb", *options,
-        ], cwd=root).returncode
+        return _build_server(root, options)
 
     # Find the binary before asking it which options belong before the command.
     bootstrap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)

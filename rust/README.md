@@ -32,7 +32,9 @@ reference. Cargo excludes it from the workspace.
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.
-`./build.py build` checks the architecture before starting the server build.
+`./build.py build` runs the architecture checks and server build in parallel.
+Both must pass. A failed check cancels any server compilation still in progress
+and prints its diagnostics after the compiler stops.
 From the repository root you can run the same checks separately.
 
 ```sh

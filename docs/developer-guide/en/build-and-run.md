@@ -27,8 +27,12 @@ the registry cache, add `--offline` for a local build.
 ## Rust build declarations
 
 Declare server dependencies in `rust/server/Cargo.toml` and update
-`Cargo.lock` when dependencies change. Before starting the server build,
-`./build.py build` runs the [workspace architecture checks](../../../rust/README.md#verify-the-boundary).
+`Cargo.lock` when dependencies change. `./build.py build` compiles the server
+and runs the [workspace architecture checks](../../../rust/README.md#verify-the-boundary)
+in parallel and reports both results on stderr. A failed check stops any
+server compilation still in progress before printing the diagnostics.
+If compilation already finished, its binary may remain on disk. The command
+exits with an error and withholds the successful Cargo artifact list from stdout.
 Run `./build.py check-arch` to check dependencies and public APIs on their own.
 Direct Cargo commands skip these checks.
 Cargo runs `rust/variables/build.rs` when the variable registry changes.

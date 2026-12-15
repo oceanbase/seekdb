@@ -105,15 +105,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--init") {
-        return install();
-    }
+    let quiet = match std::env::args().nth(1).as_deref() {
+        Some("--init") => return install(),
+        Some("--quiet") => true,
+        _ => false,
+    };
     // RefPact runs its own unlocked metadata query. Check the product lockfile first.
     let metadata = MetadataCommand::new()
         .features(CargoOpt::AllFeatures)
         .other_options(["--locked".into()])
         .exec()?;
-    eprintln!("Checking workspace dependencies");
+    if !quiet {
+        eprintln!("Checking workspace dependencies");
+    }
     let workspace = Workspace::options(&metadata.workspace_root)
         .reading_dependencies()
         .load()?;
@@ -129,7 +133,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         libraries.iter().map(|(_, target)| target.name.as_str()),
     )?;
 
-    check_public_api(&metadata, &libraries)
+    check_public_api(&metadata, &libraries, quiet)
 }
 
 fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
@@ -265,6 +269,7 @@ fn allowed_crates<'a>(metadata: &'a Metadata, node: &Node) -> BTreeSet<&'a str> 
 fn check_public_api(
     metadata: &Metadata,
     libraries: &[(&Package, &Target)],
+    quiet: bool,
 ) -> Result<(), Box<dyn Error>> {
     let graph = metadata
         .resolve
@@ -287,10 +292,12 @@ fn check_public_api(
                     if failure.get().is_some() {
                         break;
                     }
-                    eprintln!("Checking public API of {}", target.name);
+                    if !quiet {
+                        eprintln!("Checking public API of {}", target.name);
+                    }
                     let allowed = allowed_crates(metadata, &graph[&package.id]);
                     if let Err(error) =
-                        check_library(package, allowed, dir.as_str(), jobs / workers)
+                        check_library(package, allowed, dir.as_str(), jobs / workers, quiet)
                     {
                         let _ = failure.set(format!("public API of {} ({error})", target.name));
                         break;
@@ -310,6 +317,7 @@ fn check_library(
     allowed: BTreeSet<&str>,
     dir: &str,
     jobs: usize,
+    quiet: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut config = tempfile::NamedTempFile::new()?;
     writeln!(config, "allowed_external_types = [")?;
@@ -338,7 +346,18 @@ fn check_library(
     if !result.status.success() {
         let mut stderr = std::io::stderr().lock();
         stderr.write_all(&result.stderr)?;
-        stderr.write_all(&result.stdout)?;
+        for line in result.stdout.split_inclusive(|&byte| byte == b'\n') {
+            // The generated allowlist includes Shared types that this library may never use.
+            if quiet
+                && line.starts_with(b"warning: Approved external type `")
+                && line
+                    .trim_ascii_end()
+                    .ends_with(b"` wasn't referenced in public API")
+            {
+                continue;
+            }
+            stderr.write_all(line)?;
+        }
         return Err(result.status.to_string().into());
     }
     Ok(())
