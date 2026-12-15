@@ -74,8 +74,12 @@ impl Drop for Reservation<'_> {
 }
 
 pub(super) fn row_bytes(row: &Vec<ScalarValue>) -> usize {
+    retained_bytes(row, row.capacity())
+}
+
+pub(super) fn retained_bytes(row: &[ScalarValue], capacity: usize) -> usize {
     row.iter().fold(
-        row.capacity().saturating_mul(size_of::<ScalarValue>()),
+        capacity.saturating_mul(size_of::<ScalarValue>()),
         |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
     )
 }

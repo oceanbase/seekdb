@@ -37,9 +37,11 @@ fn same_group(
 }
 
 fn group_keys(chunk: &DataChunk, row: usize, keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
-    keys.iter()
-        .map(|k| Ok(chunk.column(k.slot.0)?.get_value(row)?))
-        .collect()
+    let mut values = Vec::with_capacity(keys.len());
+    for key in keys {
+        values.push(chunk.column(key.slot.0)?.get_value(row)?);
+    }
+    Ok(values)
 }
 
 pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
@@ -122,8 +124,6 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
 
 struct Group {
     key: Vec<ScalarValue>,
-    // Only GROUP BY outputs and accumulator states survive an input chunk.
-    output_keys: Vec<ScalarValue>,
     states: Vec<Option<i128>>,
 }
 
@@ -135,30 +135,18 @@ impl Group {
         expressions: &[AggregateExpr],
     ) -> Result<Self, Error> {
         let key = group_keys(chunk, row, keys)?;
-        let output_keys = expressions
-            .iter()
-            .filter_map(|expr| match expr {
-                AggregateExpr::GroupKey(slot) => {
-                    Some(chunk.column(slot.0).and_then(|c| c.get_value(row)))
-                }
-                _ => None,
-            })
-            .collect::<Result<_, _>>()?;
         Ok(Self {
             key,
-            output_keys,
             states: vec![None; expressions.len()],
         })
     }
 
     fn bytes(&self) -> usize {
-        row_bytes(&self.key)
-            .saturating_add(row_bytes(&self.output_keys))
-            .saturating_add(
-                self.states
-                    .capacity()
-                    .saturating_mul(size_of::<Option<i128>>()),
-            )
+        row_bytes(&self.key).saturating_add(
+            self.states
+                .capacity()
+                .saturating_mul(size_of::<Option<i128>>()),
+        )
     }
 
     fn accumulate(
@@ -196,12 +184,20 @@ impl Group {
         self,
         out: &mut DataChunkWriter,
         row: usize,
+        keys: &[SortKey],
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
-        let mut keys = self.output_keys.into_iter();
         for (slot, (expr, state)) in expressions.iter().zip(self.states).enumerate() {
             let value = match expr {
-                AggregateExpr::GroupKey(_) => keys.next().ok_or(Error::InvalidRow)?,
+                // Reuse the comparison key, including repeated or reordered projections.
+                AggregateExpr::GroupKey(input) => {
+                    let index = keys
+                        .iter()
+                        .position(|key| key.slot == *input)
+                        .ok_or(Error::InvalidRow)?;
+                    out.column(slot)?.set_view(row, self.key[index].view())?;
+                    continue;
+                }
                 AggregateExpr::CountAll | AggregateExpr::Count(_) => ScalarValue::bigint(
                     i64::try_from(state.unwrap_or_default())
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
@@ -255,12 +251,11 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 if group.is_none() && keys.is_empty() {
                     group = Some(Group {
                         key: Vec::new(),
-                        output_keys: Vec::new(),
                         states: vec![None; exprs.len()],
                     });
                 }
                 if let Some(last) = group.take() {
-                    last.emit(&mut out, count, exprs)?;
+                    last.emit(&mut out, count, keys, exprs)?;
                     count += 1;
                 }
                 memory.resize(0)?;
@@ -275,7 +270,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 let new = Group::new(&pending, next, keys, exprs)?;
                 memory.resize(new.bytes())?;
                 if let Some(old) = group.replace(new) {
-                    old.emit(&mut out, count, exprs)?;
+                    old.emit(&mut out, count, keys, exprs)?;
                     count += 1;
                 }
             }
@@ -288,4 +283,25 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             Ok(Some(out.finish_rows(count).map_err(Error::from)?))
         }
     })
+}
+
+#[test]
+fn group_projection_can_repeat_and_reorder_the_retained_keys() {
+    let key = |slot| SortKey {
+        slot: InputSlot(slot),
+        descending: false,
+        nulls_first: false,
+    };
+    let keys = [key(2), key(0)];
+    let expressions = [0, 2, 0].map(|slot| AggregateExpr::GroupKey(InputSlot(slot)));
+    let value = ScalarValue::bigint;
+    let input = DataChunk::from_rows(vec![vec![value(17), value(21), value(42)]]).unwrap();
+    let group = Group::new(&input, 0, &keys, &expressions).unwrap();
+    drop(input);
+    let mut out = DataChunkWriter::new(1, expressions.len());
+    group.emit(&mut out, 0, &keys, &expressions).unwrap();
+    assert_eq!(
+        out.finish().unwrap().into_rows(),
+        [vec![value(17), value(42), value(17)]]
+    );
 }

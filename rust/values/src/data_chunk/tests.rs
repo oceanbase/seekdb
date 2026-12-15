@@ -121,9 +121,9 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     assert_eq!(null.as_i64(), Ok(None));
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(size_of::<ScalarValue>(), 16);
-        // Adding wide coefficients and byte buffers must not enlarge simple values.
-        assert!(size_of::<ScalarValue>() <= 32);
+        // A typed NULL retains the full declaration without a separate allocation.
+        assert!(size_of::<ScalarValue>() <= 24);
+        assert!(size_of::<Option<ScalarValue>>() <= 24);
         assert!(size_of::<ScalarValueView<'_>>() <= 32);
         assert!(size_of::<VectorWriter>() <= 96);
     }
@@ -1361,4 +1361,29 @@ fn decimal_repacking_checks_scale_and_precision_across_widths() {
             assert_eq!(value.as_decimal().unwrap().unwrap().to_sql_text(), "3.50");
         }
     }
+}
+
+#[test]
+fn long_values_retain_their_sql_attributes_and_share_only_the_bytes() {
+    use charset::TextCollation;
+    use std::sync::Arc;
+
+    let payload: Arc<[u8]> = Arc::from("A中🙂 repeated   ".as_bytes());
+    let len = payload.len() as u32;
+    for declaration in [
+        LogicalType::char(30, TextCollation::C),
+        LogicalType::varchar(40, TextCollation::C),
+        LogicalType::text(LogicalTypeId::LongText, TextCollation::C).unwrap(),
+        LogicalType::binary(len),
+        LogicalType::varbinary(u32::MAX),
+        LogicalType::blob(LogicalTypeId::MediumBlob).unwrap(),
+    ] {
+        let value = ScalarValue::bytes(&declaration, payload.clone()).unwrap();
+        assert_eq!(value.view().to_logical_type(), declaration);
+        assert_eq!(value.view().into_owned(), value);
+        let rebound = value.clone().with_type(&declaration).unwrap();
+        assert!(Arc::ptr_eq(&rebound.into_bytes().unwrap(), &payload));
+        assert!(Arc::ptr_eq(&value.into_bytes().unwrap(), &payload));
+    }
+    assert_eq!(Arc::strong_count(&payload), 1);
 }

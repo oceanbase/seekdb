@@ -138,9 +138,10 @@ impl<'a> RowView<'a> {
         self.chunk.column(column_index)?.get(self.row_index)
     }
     pub fn to_owned_row(self) -> Result<Row, Error> {
-        let values = (0..self.column_count())
-            .map(|index| self.chunk.column(index)?.get_value(self.row_index))
-            .collect::<Result<_, _>>()?;
+        let mut values = Vec::with_capacity(self.column_count());
+        for index in 0..self.column_count() {
+            values.push(self.chunk.column(index)?.get_value(self.row_index)?);
+        }
         Ok(Row { values })
     }
 }

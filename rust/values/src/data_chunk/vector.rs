@@ -192,6 +192,7 @@ impl Vector {
             .map_or(row_index, |indices| indices[row_index]))
     }
 
+    #[inline]
     pub fn get(&self, row_index: usize) -> Result<ScalarValueView<'_>, Error> {
         let index = self.index(row_index)?;
         match &self.repr {
@@ -266,21 +267,13 @@ impl Vector {
         LogicalTypeId::F64 | LogicalTypeId::UnsignedF64
     ));
 
+    #[inline]
     pub fn get_value(&self, row_index: usize) -> Result<ScalarValue, Error> {
         if let VectorRepr::Constant(value) = &self.repr {
             self.index(row_index)?;
             return Ok(value.clone());
         }
-        let view = self.get(row_index)?;
-        Ok(match view {
-            ScalarValueView::Text { bytes, .. }
-            | ScalarValueView::Binary { bytes, .. }
-            | ScalarValueView::Json(bytes)
-            | ScalarValueView::Geometry(bytes) => {
-                ScalarValue::retain_bytes(&self.logical_type, bytes)
-            }
-            _ => view.into_owned(),
-        })
+        Ok(self.get(row_index)?.into_owned())
     }
 
     /// DataChunk has checked the logical indices once for all columns.

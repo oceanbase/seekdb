@@ -72,17 +72,6 @@ pub(super) fn limited<E>(
     Ok(chunk)
 }
 
-/// Row-oriented sorting/spilling and cursor protocols materialize only at their boundaries.
-struct Rows<'a, 'b, E>(&'a mut Pull<'b, E>);
-
-impl<E> BatchSource for Rows<'_, '_, E> {
-    type Row = Vec<ScalarValue>;
-    type Error = E;
-    fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
-        Ok((self.0)(max)?.map(DataChunk::into_rows))
-    }
-}
-
 fn send_rows<E: From<Error>>(
     mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
@@ -268,7 +257,8 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Sort { input, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                send_rows(Sort::new(Rows(child), keys, &check, memory), run)
+                let mut sort = Sort::new(keys, &check, memory);
+                run(&mut |max| sort.next_chunk(child, max))
             })
         }
         PhysicalNode::Distinct { input, keys } => {

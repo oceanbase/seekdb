@@ -244,3 +244,17 @@ fn decimal_import_checks_coefficients_and_shares_valid_buffers() {
     let field = Field::new("x", invalid.data_type().clone(), true);
     assert!(import(Arc::new(invalid), field).is_err());
 }
+
+#[test]
+fn decimal_import_rejects_negative_scale_and_noncanonical_width() {
+    let negative_scale = Decimal32Array::from(vec![1])
+        .with_precision_and_scale(8, -1)
+        .unwrap();
+    let wide = Decimal64Array::from(vec![1])
+        .with_precision_and_scale(9, 2)
+        .unwrap();
+    for array in [Arc::new(negative_scale) as ArrayRef, Arc::new(wide)] {
+        let field = Field::new("d", array.data_type().clone(), true);
+        assert!(import(array, field).is_err());
+    }
+}

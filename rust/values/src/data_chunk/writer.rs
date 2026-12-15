@@ -271,7 +271,7 @@ impl DataChunkWriter {
         Self::with_types(row_count, std::iter::repeat_n(None, column_count))
     }
 
-    /// Keep the one-word declaration until the first non-null write. Forwarded,
+    /// Keep the inline declaration until the first non-null write. Forwarded,
     /// constant and all-null columns never allocate a payload buffer.
     pub fn with_types<'a>(
         row_count: usize,

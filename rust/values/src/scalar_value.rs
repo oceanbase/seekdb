@@ -61,7 +61,14 @@ enum Repr {
         max_chars: u32,
         bytes: [u8; 8],
     },
-    Long(Arc<(LogicalType, Arc<[u8]>)>),
+    // The declaration attributes fit alongside the shared slice. Avoid a
+    // second allocation for every materialized string, including sort keys.
+    Long {
+        kind: Id,
+        collation: Option<TextCollation>,
+        width: u32,
+        bytes: Arc<[u8]>,
+    },
 }
 
 impl PartialEq for ScalarValue {
@@ -182,7 +189,7 @@ impl ScalarValue {
         } else {
             LogicalType::varbinary(declaration)
         };
-        Self::shared_bytes(logical_type, bytes)
+        Self::shared_bytes(&logical_type, bytes)
     }
 
     /// Construct a VARCHAR without an explicit SQL length. Retain the original
@@ -218,18 +225,26 @@ impl ScalarValue {
         } else {
             LogicalType::varchar(max_chars, text)
         };
-        Self::shared_bytes(logical_type, bytes)
+        Self::shared_bytes(&logical_type, bytes)
     }
 
-    fn shared_bytes(declaration: LogicalType, bytes: Arc<[u8]>) -> Self {
-        Self(Repr::Long(Arc::new((declaration, bytes))))
+    fn shared_bytes(declaration: &LogicalType, bytes: Arc<[u8]>) -> Self {
+        Self(Repr::Long {
+            kind: declaration.id(),
+            width: declaration
+                .max_chars()
+                .or(declaration.binary_width())
+                .unwrap_or(0),
+            collation: declaration.text_collation(),
+            bytes,
+        })
     }
 
     pub fn json(bytes: Arc<[u8]>) -> Self {
-        Self::shared_bytes(LogicalType::JSON, bytes)
+        Self::shared_bytes(&LogicalType::JSON, bytes)
     }
     pub fn geometry(bytes: Arc<[u8]>) -> Self {
-        Self::shared_bytes(LogicalType::GEOMETRY, bytes)
+        Self::shared_bytes(&LogicalType::GEOMETRY, bytes)
     }
 
     /// Construct an already converted SQL payload. Padding and truncation belong to assignment.
@@ -268,18 +283,9 @@ impl ScalarValue {
 
     pub fn from_bytes(declaration: &LogicalType, bytes: &[u8]) -> Result<Self, Error> {
         Self::validate_bytes(declaration, bytes)?;
-        Ok(Self::retain_bytes(declaration, bytes))
+        Ok(ScalarValueView::from_bytes(declaration, bytes).into_owned())
     }
 
-    /// The caller already validated a byte column. Retain its declaration
-    /// directly instead of allocating an equivalent type for every long value.
-    pub(crate) fn retain_bytes(declaration: &LogicalType, bytes: &[u8]) -> Self {
-        if Self::fits_inline(declaration, bytes.len()) {
-            ScalarValueView::from_bytes(declaration, bytes).into_owned()
-        } else {
-            Self::shared_bytes(declaration.clone(), bytes.into())
-        }
-    }
     fn fits_inline(t: &LogicalType, len: usize) -> bool {
         (len <= 8 && t.max_chars().is_some())
             || (len <= 10 && t.binary_width().is_some_and(|b| b <= u16::MAX.into()))
@@ -291,15 +297,13 @@ impl ScalarValue {
         if Self::fits_inline(declaration, bytes.len()) {
             return Ok(ScalarValueView::from_bytes(declaration, &bytes).into_owned());
         }
-        Ok(Self::shared_bytes(declaration.clone(), bytes))
+        Ok(Self::shared_bytes(declaration, bytes))
     }
 
     /// Reuse the payload when a SQL assignment needs to change its declaration.
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
-        match &self.0 {
-            Repr::Long(pair) if pair.0.text_collation().is_some() || pair.0.is_binary_string() => {
-                Ok(pair.1.clone())
-            }
+        match self.0 {
+            Repr::Long { kind, bytes, .. } if !matches!(kind, Id::Json | Id::Geometry) => Ok(bytes),
             _ => Ok(self.as_bytes()?.ok_or(Error::TypeMismatch)?.into()),
         }
     }
@@ -326,10 +330,7 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
-            Repr::Long(data) => data
-                .1
-                .len()
-                .saturating_add(2 * HEADER + size_of::<(LogicalType, Arc<[u8]>)>()),
+            Repr::Long { bytes, .. } => HEADER.saturating_add(bytes.len()),
             Repr::Set(_) => HEADER + size_of::<(LogicalType, u64)>(),
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<(LogicalType, Decimal)>() + 64,
@@ -345,9 +346,6 @@ impl ScalarValue {
     }
     /// Share an existing declaration or reconstruct it from an inline value.
     pub fn to_logical_type(&self) -> LogicalType {
-        if let Repr::Long(pair) = &self.0 {
-            return pair.0.clone();
-        }
         self.view().to_logical_type()
     }
     pub fn type_id(&self) -> Id {
@@ -377,6 +375,7 @@ impl ScalarValue {
         }
     }
 
+    #[inline]
     pub fn view(&self) -> ScalarValueView<'_> {
         use ScalarValueView as V;
         match &self.0 {
@@ -444,7 +443,12 @@ impl ScalarValue {
                 collation: *text,
                 kind: TextKind::Varchar(*max_chars),
             },
-            Repr::Long(pair) => V::from_bytes(&pair.0, &pair.1),
+            Repr::Long {
+                kind,
+                width,
+                collation,
+                bytes,
+            } => V::from_byte_parts(*kind, *width, *collation, bytes),
             Repr::Temporal(id, precision, encoded) => V::Temporal {
                 value: Temporal::validated(*id, *encoded),
                 precision: *precision,
@@ -467,6 +471,7 @@ pub enum TextKind {
 }
 
 impl ScalarValueView<'_> {
+    #[inline]
     pub(crate) fn matches_declaration(self, t: &LogicalType) -> bool {
         match self {
             Self::Signed { id: w, .. } => t.id() == w && w.is_signed_integer(),
@@ -593,12 +598,33 @@ impl ScalarValueView<'_> {
                 kind,
                 bytes: inline(bytes),
             },
-            Self::Text { bytes, .. }
-            | Self::Binary { bytes, .. }
-            | Self::Json(bytes)
-            | Self::Geometry(bytes) => {
-                return ScalarValue::shared_bytes(self.to_logical_type(), bytes.into())
-            }
+            // The view already has the attributes needed by the owned value.
+            // Keep them without reconstructing a declaration for every row.
+            Self::Text {
+                bytes,
+                kind,
+                collation,
+            } => Repr::Long {
+                kind: self.type_id(),
+                collation: Some(collation),
+                width: match kind {
+                    TextKind::Char(width) | TextKind::Varchar(width) => width,
+                    TextKind::Text(_) => 0,
+                },
+                bytes: bytes.into(),
+            },
+            Self::Binary { bytes, .. } | Self::Json(bytes) | Self::Geometry(bytes) => Repr::Long {
+                kind: self.type_id(),
+                collation: None,
+                width: match self {
+                    Self::Binary {
+                        kind: BinaryKind::String { declaration, .. },
+                        ..
+                    } => declaration,
+                    _ => 0,
+                },
+                bytes: bytes.into(),
+            },
         })
     }
 }
@@ -674,11 +700,11 @@ impl ScalarValue {
     }
 
     fn bind_bytes(self, target: &LogicalType) -> Result<Self, Error> {
-        if let Repr::Long(pair) = &self.0 {
-            if &pair.0 == target {
+        if let Repr::Long { bytes, .. } = &self.0 {
+            if self.view().matches_declaration(target) {
                 return Ok(self);
             }
-            return Self::bytes(target, pair.1.clone());
+            return Self::bytes(target, bytes.clone());
         }
         Self::from_bytes(target, self.as_bytes()?.ok_or(Error::TypeMismatch)?)
     }

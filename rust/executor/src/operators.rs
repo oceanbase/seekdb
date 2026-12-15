@@ -17,19 +17,34 @@ use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
 use crate::plan::SortKey;
-use values::{NullOrder, ScalarValue, ScalarValueView};
 use scalar::Error;
+use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView};
 
-use crate::{BatchSource, MemoryLimit, memory::{MemoryBudget, Reservation}};
 use crate::spill::{SortRow, Spill, SpillBudget};
+use crate::{
+    execute::Pull,
+    memory::{MemoryBudget, Reservation},
+    MemoryLimit,
+};
 
-type SortValues = Vec<ScalarValue>;
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-fn compare(left: &SortValues, right: &SortValues, keys: &[SortKey]) -> Result<Ordering, Error> {
+fn compare(left: &SortRow, right: &SortRow, keys: &[SortKey]) -> Result<Ordering, Error> {
     for key in keys {
-        let left = left.get(key.slot.0).ok_or(Error::InvalidRow)?.view();
-        let right = right.get(key.slot.0).ok_or(Error::InvalidRow)?.view();
+        let slot = key.slot.0;
+        if let (Some(a), Some(b)) = (left.signed_key(slot), right.signed_key(slot)) {
+            let order = a.cmp(&b);
+            if order != Ordering::Equal {
+                return Ok(if key.descending {
+                    order.reverse()
+                } else {
+                    order
+                });
+            }
+            continue;
+        }
+        let left = left.get(slot)?;
+        let right = right.get(slot)?;
         let nulls = if key.nulls_first {
             NullOrder::First
         } else {
@@ -52,7 +67,11 @@ fn compare(left: &SortValues, right: &SortValues, keys: &[SortKey]) -> Result<Or
     Ok(Ordering::Equal)
 }
 
-fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_, E>) -> Result<(), E> {
+fn sort<E: From<Error>>(
+    rows: &mut [SortRow],
+    keys: &[SortKey],
+    check: Check<'_, E>,
+) -> Result<(), E> {
     // A fallible heapsort keeps memory bounded and can abort between comparisons.
     let mut comparisons = 0usize;
     let mut greater = |left: &SortRow, right: &SortRow| -> Result<bool, E> {
@@ -60,7 +79,7 @@ fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_,
         if comparisons.is_multiple_of(1024) {
             check()?;
         }
-        Ok(compare(&left.values, &right.values, keys)?
+        Ok(compare(left, right, keys)?
             .then_with(|| left.ordinal.cmp(&right.ordinal))
             .is_gt())
     };
@@ -69,16 +88,25 @@ fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_,
         mut root: usize,
         greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
     ) -> Result<(), E> {
+        // Bottom-up heapsort compares the siblings on the way down. The
+        // replacement usually belongs near a leaf, so compare it with its
+        // parents only on the way back up. SQL comparisons can be expensive.
+        let start = root;
         while root < rows.len() / 2 {
             let mut child = root * 2 + 1;
             if child + 1 < rows.len() && greater(&rows[child + 1], &rows[child])? {
                 child += 1;
             }
-            if !greater(&rows[child], &rows[root])? {
-                break;
-            }
             rows.swap(root, child);
             root = child;
+        }
+        while root > start {
+            let parent = (root - 1) / 2;
+            if !greater(&rows[root], &rows[parent])? {
+                break;
+            }
+            rows.swap(root, parent);
+            root = parent;
         }
         Ok(())
     }
@@ -92,41 +120,49 @@ fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_,
     Ok(())
 }
 
-pub(super) struct Sort<'a, S: BatchSource> {
-    input: Option<S>,
+pub(super) struct Sort<'a, E> {
+    loaded: bool,
     keys: &'a [SortKey],
-    check: Check<'a, S::Error>,
+    check: Check<'a, E>,
     sorted: IntoIter<SortRow>,
     memory: Reservation<'a>,
     spill_budget: Option<&'a SpillBudget>,
     spill: Option<Spill<'a>>,
 }
 
-impl<'a, S: BatchSource> Sort<'a, S> {
-    pub(super) fn new(
-        input: S, keys: &'a [SortKey], check: Check<'a, S::Error>,
-        memory: &'a MemoryBudget,
-    ) -> Self {
+impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
+    pub(super) fn new(keys: &'a [SortKey], check: Check<'a, E>, memory: &'a MemoryBudget) -> Self {
         Self {
-            input: Some(input), keys, check, sorted: Vec::new().into_iter(),
-            memory: memory.reserve(), spill_budget: memory.spill.as_ref(), spill: None,
+            loaded: false,
+            keys,
+            check,
+            sorted: Vec::new().into_iter(),
+            memory: memory.reserve(),
+            spill_budget: memory.spill.as_ref(),
+            spill: None,
         }
     }
-}
 
-impl<S: BatchSource<Row = SortValues>> Sort<'_, S>
-where
-    S::Error: From<Error> + From<MemoryLimit>,
-{
-    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), S::Error> {
+    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
         let capacity = rows.capacity();
-        let target = if rows.len() == capacity { capacity.saturating_mul(2).max(4) } else { capacity };
+        let target = if rows.len() == capacity {
+            capacity.saturating_mul(2).max(4)
+        } else {
+            capacity
+        };
         let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
         if let Some(spill) = &mut self.spill {
             row.spill(spill, self.keys)?;
         }
-        if self.memory.grow(added_slots.saturating_add(row.retained_bytes())).is_err() {
-            let budget = self.spill_budget.filter(|_| self.spill.is_none()).ok_or(MemoryLimit)?;
+        if self
+            .memory
+            .grow(added_slots.saturating_add(row.retained_bytes()))
+            .is_err()
+        {
+            let budget = self
+                .spill_budget
+                .filter(|_| self.spill.is_none())
+                .ok_or(MemoryLimit)?;
             if !row.can_spill(self.keys) && !rows.iter().any(|row| row.can_spill(self.keys)) {
                 return Err(MemoryLimit.into());
             }
@@ -143,69 +179,86 @@ where
                 }
             }
             row.spill(&mut file, self.keys)?;
-            self.memory.grow(added_slots.saturating_add(row.retained_bytes()))?;
+            self.memory
+                .grow(added_slots.saturating_add(row.retained_bytes()))?;
             self.spill = Some(file);
         }
         if target > capacity {
-            rows.try_reserve_exact(target - rows.len()).map_err(|_| MemoryLimit)?;
-            self.memory.grow((rows.capacity() - target).saturating_mul(size_of::<SortRow>()))?;
+            rows.try_reserve_exact(target - rows.len())
+                .map_err(|_| MemoryLimit)?;
+            self.memory
+                .grow((rows.capacity() - target).saturating_mul(size_of::<SortRow>()))?;
         }
         rows.push(row);
         Ok(())
     }
-}
 
-impl<S: BatchSource<Row = SortValues>> BatchSource for Sort<'_, S>
-where
-    S::Error: From<Error> + From<MemoryLimit>,
-{
-    type Row = SortValues;
-    type Error = S::Error;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<SortValues>>, S::Error> {
-        if let Some(mut input) = self.input.take() {
+    pub(super) fn next_chunk(
+        &mut self,
+        input: &mut Pull<'_, E>,
+        max_rows: NonZeroUsize,
+    ) -> Result<Option<DataChunk>, E> {
+        if !self.loaded {
+            self.loaded = true;
             let mut rows = Vec::new();
-            while let Some(batch) = input.next_batch(max_rows)? {
-                for row in batch {
+            while let Some(chunk) = input(max_rows)? {
+                for next in SortRow::from_chunk(&chunk, rows.len()) {
                     (self.check)()?;
-                    let ordinal = rows.len();
-                    self.retain(&mut rows, SortRow::new(row, ordinal))?;
+                    let next = next?;
+                    self.retain(&mut rows, next)?;
                 }
             }
             sort(&mut rows, self.keys, self.check)?;
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
-        let mut batch = Vec::new();
-        for row in self.sorted.by_ref().take(max_rows.get()) {
+        let Some(first) = self.sorted.as_slice().first() else {
+            return Ok(None);
+        };
+        let count = self.sorted.len().min(max_rows.get());
+        let mut out = DataChunkWriter::new(count, first.width());
+        for (i, row) in self.sorted.by_ref().take(count).enumerate() {
             (self.check)()?;
             self.memory.release(row.retained_bytes());
-            batch.push(row.restore(self.spill.as_mut())?);
+            row.write(self.spill.as_mut(), &mut out, i)?;
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
             self.memory.resize(0)?;
             self.spill = None;
         }
-        Ok((!batch.is_empty()).then_some(batch))
+        Ok(Some(out.finish().map_err(Error::from)?))
     }
 }
 
 #[test]
 fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     use scalar::{InputSlot, LogicalType, TextCollation};
+    use values::ScalarValue;
     let key = LogicalType::char(4, TextCollation::C);
     let payload = LogicalType::varchar(200, TextCollation::C);
-    let keys = [SortKey { slot: InputSlot(0), descending: false, nulls_first: false }];
+    let keys = [SortKey {
+        slot: InputSlot(0),
+        descending: false,
+        nulls_first: false,
+    }];
     let budget = SpillBudget::new(4096);
     let mut file = Spill::create(&budget).unwrap();
     let mut rows = Vec::new();
     let mut originals = Vec::new();
-    for (i, name) in [Some("é"), Some("a  "), None, Some("a"), Some("A")].into_iter().enumerate() {
-        let label = name.map_or_else(|| ScalarValue::null(key.clone()),
-            |s| ScalarValue::from_bytes(&key, s.as_bytes()).unwrap());
+    for (i, name) in [Some("é"), Some("a  "), None, Some("a"), Some("A")]
+        .into_iter()
+        .enumerate()
+    {
+        let label = name.map_or_else(
+            || ScalarValue::null(key.clone()),
+            |s| ScalarValue::from_bytes(&key, s.as_bytes()).unwrap(),
+        );
         let bytes = format!("{i}{}", "中😀".repeat(32));
-        let values = vec![label, ScalarValue::from_bytes(&payload, bytes.as_bytes()).unwrap()];
+        let values = vec![
+            label,
+            ScalarValue::from_bytes(&payload, bytes.as_bytes()).unwrap(),
+        ];
         let mut row = SortRow::new(values.clone(), i);
         originals.push(values);
         assert!(row.can_spill(&keys));
@@ -213,9 +266,176 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
         rows.push(row);
     }
     sort::<Error>(&mut rows, &keys, &|| Ok(())).unwrap();
-    assert_eq!(rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(), [4, 1, 3, 0, 2]);
+    assert_eq!(
+        rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
+        [4, 1, 3, 0, 2]
+    );
     for row in rows {
         let expected = &originals[row.ordinal];
-        assert_eq!(&row.restore(Some(&mut file)).unwrap(), expected);
+        let mut out = DataChunkWriter::new(1, expected.len());
+        row.write(Some(&mut file), &mut out, 0).unwrap();
+        assert_eq!(&out.finish().unwrap().into_rows()[0], expected);
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod budget_tests {
+    use super::*;
+    use scalar::{InputSlot, LogicalType, TextCollation};
+    use values::ScalarValue;
+
+    #[derive(Debug)]
+    enum Failure {
+        Limit,
+        Query(Error),
+        Cancelled,
+    }
+
+    impl From<Error> for Failure {
+        fn from(value: Error) -> Self {
+            Self::Query(value)
+        }
+    }
+
+    impl From<MemoryLimit> for Failure {
+        fn from(_: MemoryLimit) -> Self {
+            Self::Limit
+        }
+    }
+
+    const KEY: SortKey = SortKey {
+        slot: InputSlot(0),
+        descending: false,
+        nulls_first: false,
+    };
+
+    fn sorted(
+        input: &DataChunk,
+        budget: &MemoryBudget,
+        check: Check<'_, Failure>,
+    ) -> Result<Vec<Vec<ScalarValue>>, Failure> {
+        let mut sort = Sort::new(&[KEY], check, budget);
+        let mut source = Some(input.clone());
+        let mut rows = Vec::new();
+        let max = NonZeroUsize::new(input.row_count()).unwrap();
+        while let Some(chunk) = sort.next_chunk(&mut |_| Ok(source.take()), max)? {
+            rows.extend(chunk.into_rows());
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn sort_respects_the_existing_integer_and_spill_budgets() {
+        let mut rows = Vec::new();
+        for n in (0..64).rev() {
+            let mut row = vec![ScalarValue::bigint(n); 8];
+            row[2] = ScalarValue::null(LogicalType::I64);
+            rows.push(row);
+        }
+        // Previous limit for 64 eight-column rows, including their sort headers.
+        let input = DataChunk::from_rows(rows.clone()).unwrap();
+        rows.reverse();
+        let budget = MemoryBudget::new(11776, None);
+        assert_eq!(sorted(&input, &budget, &|| Ok(())).unwrap(), rows);
+
+        let text = LogicalType::varchar(256, TextCollation::C);
+        let binary = LogicalType::varbinary(256);
+        let mut rows = Vec::new();
+        for n in 0..64 {
+            let mut bytes = format!("中{n}").into_bytes();
+            bytes.resize(33, b' ');
+            let value = |declaration: &LogicalType, data: &[u8], null: bool| {
+                if null {
+                    ScalarValue::null(declaration.clone())
+                } else {
+                    ScalarValue::from_bytes(declaration, data).unwrap()
+                }
+            };
+            rows.push(vec![
+                ScalarValue::bigint(n % 11),
+                value(&text, &bytes, n % 5 == 1),
+                value(&binary, &[0xff; 33], n % 7 == 1),
+            ]);
+        }
+        let input = DataChunk::from_rows(rows.clone()).unwrap();
+        rows.sort_by_key(|row| row[0].as_i64().unwrap());
+        // The former threshold allowed 106 non-key values of exactly 33 bytes.
+        let limit = 10048;
+        let disk = 106 * 33;
+        let budget = MemoryBudget::new(limit, Some(disk));
+        assert!(matches!(
+            sorted(&input, &MemoryBudget::new(limit, None), &|| Ok(())),
+            Err(Failure::Limit)
+        ));
+        assert!(matches!(
+            sorted(
+                &input,
+                &MemoryBudget::new(limit, Some(disk - 1)),
+                &|| Ok(())
+            ),
+            Err(Failure::Query(Error::SpillLimit))
+        ));
+        let calls = std::cell::Cell::new(0);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 65 {
+                Err(Failure::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        assert!(matches!(
+            sorted(&input, &budget, &cancel),
+            Err(Failure::Cancelled)
+        ));
+        // Cancellation and successful completion must both release the two reservations.
+        for _ in 0..2 {
+            let result = sorted(&input, &budget, &|| Ok(())).unwrap();
+            assert_eq!(result, rows);
+            for (actual, expected) in result.iter().flatten().zip(rows.iter().flatten()) {
+                assert_eq!(actual.to_logical_type(), expected.to_logical_type());
+                assert_eq!(actual.as_bytes(), expected.as_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_sort_keeps_null_order_and_stable_ties_across_chunks() {
+    use scalar::{InputSlot, LogicalType};
+    use values::ScalarValue;
+
+    let keys = [
+        SortKey {
+            slot: InputSlot(0),
+            descending: true,
+            nulls_first: false,
+        },
+        SortKey {
+            slot: InputSlot(1),
+            descending: false,
+            nulls_first: true,
+        },
+    ];
+    let mut rows = Vec::new();
+    let mut expected = Vec::new();
+    for ordinal in 0..513 {
+        let a = (ordinal % 5 != 0).then_some(ordinal % 7 - 3);
+        let b = (ordinal % 3 != 0).then_some(ordinal % 11);
+        expected.push((std::cmp::Reverse(a), b, ordinal));
+        let value = |n: Option<i64>| {
+            n.map_or_else(|| ScalarValue::null(LogicalType::I64), ScalarValue::bigint)
+        };
+        rows.push(vec![value(a), value(b)]);
+    }
+    expected.sort_unstable();
+    let mut sorted = Vec::new();
+    for batch in rows.chunks(31) {
+        let chunk = DataChunk::from_rows(batch.to_vec()).unwrap();
+        sorted.extend(SortRow::from_chunk(&chunk, sorted.len()).map(Result::unwrap));
+    }
+    sort::<Error>(&mut sorted, &keys, &|| Ok(())).unwrap();
+    for (actual, (_, _, ordinal)) in sorted.iter().zip(expected) {
+        assert_eq!(actual.ordinal, ordinal as usize);
     }
 }

@@ -152,42 +152,50 @@ impl<'a> ScalarValueView<'a> {
         matches!(self, Self::Null(_))
     }
 
+    #[inline]
     pub(crate) fn from_bytes(t: &LogicalType, bytes: &'a [u8]) -> Self {
-        if let Some(c) = t.max_chars() {
-            let kind = if t.id() == Id::Char {
-                TextKind::Char(c)
-            } else {
-                TextKind::Varchar(c)
-            };
-            return Self::Text {
+        Self::from_byte_parts(
+            t.id(),
+            t.max_chars().or(t.binary_width()).unwrap_or(0),
+            t.text_collation(),
+            bytes,
+        )
+    }
+
+    /// Only CHAR/VARCHAR and BINARY/VARBINARY use the declared width.
+    #[inline]
+    pub(crate) fn from_byte_parts(
+        id: Id,
+        width: u32,
+        collation: Option<TextCollation>,
+        bytes: &'a [u8],
+    ) -> Self {
+        match id {
+            Id::Char | Id::Varchar => Self::Text {
                 bytes,
-                collation: t.collation().expect("character"),
-                kind,
-            };
-        }
-        if t.id().is_text_lob() {
-            return Self::Text {
+                collation: collation.expect("character"),
+                kind: if id == Id::Char {
+                    TextKind::Char(width)
+                } else {
+                    TextKind::Varchar(width)
+                },
+            },
+            id if id.is_text_lob() => Self::Text {
                 bytes,
-                collation: t.collation().expect("TEXT"),
-                kind: TextKind::Text(t.id()),
-            };
-        }
-        if let Some(declaration) = t.binary_width() {
-            return Self::Binary {
+                collation: collation.expect("TEXT"),
+                kind: TextKind::Text(id),
+            },
+            Id::Binary | Id::Varbinary => Self::Binary {
                 bytes,
                 kind: BinaryKind::String {
-                    fixed: t.id() == Id::Binary,
-                    declaration,
+                    fixed: id == Id::Binary,
+                    declaration: width,
                 },
-            };
-        }
-        if t.id().is_blob() {
-            return Self::Binary {
+            },
+            id if id.is_blob() => Self::Binary {
                 bytes,
-                kind: BinaryKind::Blob(t.id()),
-            };
-        }
-        match t.id() {
+                kind: BinaryKind::Blob(id),
+            },
             Id::Json => Self::Json(bytes),
             Id::Geometry => Self::Geometry(bytes),
             _ => unreachable!("byte storage requires a byte declaration"),
@@ -367,6 +375,7 @@ impl<'a> ScalarValueView<'a> {
 
     /// The binder has resolved coercibility. Only two CHAR operands use
     /// space-insensitive comparison, even when they share a rule with VARCHAR.
+    #[inline]
     pub fn compare_text(
         self,
         right: ScalarValueView<'_>,
@@ -434,6 +443,7 @@ impl<'a> ScalarValueView<'a> {
 
     /// Compare SQL sort keys with explicit NULL placement. Text collation can
     /// order two different byte sequences as equal.
+    #[inline]
     pub fn compare_for_ordering(
         self,
         right: ScalarValueView<'_>,
