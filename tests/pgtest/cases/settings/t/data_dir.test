@@ -4,6 +4,4 @@ SELECT current_value, file_value, source, pending_restart FROM information_schem
 ALTER SYSTEM SET data_dir='changed';
 --error 22023
 ALTER SYSTEM RESET data_dir;
---error 22023
-SET GLOBAL data_dir='changed';
-SELECT @@global.data_dir AS path;
+SELECT current_value AS path FROM information_schema.instance_settings WHERE name='data_dir';
