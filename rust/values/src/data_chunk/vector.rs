@@ -23,7 +23,7 @@ use arrow_array::{
     PrimitiveArray, UInt16Array, UInt32Array, UInt64Array,
 };
 use arrow_buffer::NullBuffer;
-use types::{LogicalType, LogicalTypeId, PhysicalType};
+use types::{LogicalType, ValueKind, PhysicalType};
 
 use super::{DataChunk, DecimalRef};
 use crate::record::RecordData;
@@ -77,7 +77,7 @@ macro_rules! numeric_reader {
     ($method:ident, $native:ty, $kind:ident, $array:ty, $allowed:expr) => {
         /// Borrow the existing buffers or a broadcast constant without gathering.
         pub fn $method(&self) -> Option<NumericView<'_, $native>> {
-            if !($allowed)(self.type_id()) {
+            if !($allowed)(self.value_kind()) {
                 return None;
             }
             if let VectorRepr::Constant(value) = &self.repr {
@@ -119,7 +119,7 @@ impl Vector {
                 PhysicalType::I256 => decimal!(Decimal256Array),
                 _ => false,
             }
-        } else if logical_type.id() == LogicalTypeId::Decimal {
+        } else if logical_type.value_kind() == ValueKind::Decimal {
             logical_type.is_dynamic_numeric() && data.is::<BinaryArray>()
         } else {
             match physical {
@@ -206,8 +206,8 @@ impl Vector {
     pub fn logical_type(&self) -> &LogicalType {
         &self.logical_type
     }
-    pub fn type_id(&self) -> LogicalTypeId {
-        self.logical_type.id()
+    pub fn value_kind(&self) -> ValueKind {
+        self.logical_type.value_kind()
     }
     pub fn physical_type(&self) -> PhysicalType {
         self.logical_type
@@ -219,7 +219,7 @@ impl Vector {
     /// type and modifiers. Keep the source declaration and selection intact.
     pub fn with_collation(&self, target: &LogicalType) -> Result<Self, Error> {
         if target.text_collation().is_none()
-            || self.type_id() != target.id()
+            || self.value_kind() != target.value_kind()
             || self.logical_type.text_collation() != target.text_collation()
             || self
                 .logical_type
@@ -277,7 +277,7 @@ impl Vector {
 
     pub fn read_i64(&self, row_index: usize) -> Result<Option<i64>, Error> {
         let index = self.index(row_index)?;
-        if !self.type_id().is_signed_integer() {
+        if !self.value_kind().is_signed_integer() {
             return Err(Error::TypeMismatch);
         }
         if let VectorRepr::Constant(value) = &self.repr {
@@ -335,22 +335,22 @@ impl Vector {
         i64,
         Signed,
         Int64Array,
-        LogicalTypeId::is_signed_integer
+        ValueKind::is_signed_integer
     );
     numeric_reader!(
         u64_view,
         u64,
         Unsigned,
         UInt64Array,
-        LogicalTypeId::is_unsigned_integer
+        ValueKind::is_unsigned_integer
     );
     numeric_reader!(f32_view, f32, Float32, Float32Array, |id| matches!(
         id,
-        LogicalTypeId::F32 | LogicalTypeId::UnsignedF32
+        ValueKind::F32 | ValueKind::UnsignedF32
     ));
     numeric_reader!(f64_view, f64, Float64, Float64Array, |id| matches!(
         id,
-        LogicalTypeId::F64 | LogicalTypeId::UnsignedF64
+        ValueKind::F64 | ValueKind::UnsignedF64
     ));
 
     #[inline]
@@ -444,56 +444,56 @@ fn read_array_value<'a>(
             column
         }};
     }
-    let id = declaration.id();
+    let id = declaration.value_kind();
     Ok(match id {
-        LogicalTypeId::I8
-        | LogicalTypeId::I16
-        | LogicalTypeId::I24
-        | LogicalTypeId::I32
-        | LogicalTypeId::I64 => ScalarValueView::Signed {
+        ValueKind::I8
+        | ValueKind::I16
+        | ValueKind::I24
+        | ValueKind::I32
+        | ValueKind::I64 => ScalarValueView::Signed {
             value: data!(Int64Array).value(index),
             declaration,
         },
-        LogicalTypeId::U8
-        | LogicalTypeId::U16
-        | LogicalTypeId::U24
-        | LogicalTypeId::U32
-        | LogicalTypeId::U64 => ScalarValueView::Unsigned {
+        ValueKind::U8
+        | ValueKind::U16
+        | ValueKind::U24
+        | ValueKind::U32
+        | ValueKind::U64 => ScalarValueView::Unsigned {
             value: data!(UInt64Array).value(index),
             id,
         },
-        LogicalTypeId::Bit => ScalarValueView::Bit {
+        ValueKind::Bit => ScalarValueView::Bit {
             value: data!(UInt64Array).value(index),
             width: declaration.bit_width().ok_or(Error::TypeMismatch)?,
         },
-        LogicalTypeId::NamedEnum => ScalarValueView::NamedEnum {
+        ValueKind::NamedEnum => ScalarValueView::NamedEnum {
             member: Oid(data!(UInt32Array).value(index)),
             declaration,
         },
-        LogicalTypeId::Enum => ScalarValueView::Enum {
+        ValueKind::Enum => ScalarValueView::Enum {
             index: data!(UInt16Array).value(index),
             declaration,
         },
-        LogicalTypeId::Set => ScalarValueView::Set {
+        ValueKind::Set => ScalarValueView::Set {
             mask: data!(UInt64Array).value(index),
             declaration,
         },
-        LogicalTypeId::F32 | LogicalTypeId::UnsignedF32 => ScalarValueView::Float32 {
+        ValueKind::F32 | ValueKind::UnsignedF32 => ScalarValueView::Float32 {
             value: data!(Float32Array).value(index),
             format: FloatFormat::from_type(declaration),
         },
-        LogicalTypeId::F64 | LogicalTypeId::UnsignedF64 => ScalarValueView::Float64 {
+        ValueKind::F64 | ValueKind::UnsignedF64 => ScalarValueView::Float64 {
             value: data!(Float64Array).value(index),
             format: FloatFormat::from_type(declaration),
         },
-        LogicalTypeId::Year
-        | LogicalTypeId::Date
-        | LogicalTypeId::Time
-        | LogicalTypeId::DateTime
-        | LogicalTypeId::Timestamp => {
+        ValueKind::Year
+        | ValueKind::Date
+        | ValueKind::Time
+        | ValueKind::DateTime
+        | ValueKind::Timestamp => {
             let encoded = match id {
-                LogicalTypeId::Year => i64::from(data!(UInt16Array).value(index)),
-                LogicalTypeId::Date => i64::from(data!(Int32Array).value(index)),
+                ValueKind::Year => i64::from(data!(UInt16Array).value(index)),
+                ValueKind::Date => i64::from(data!(Int32Array).value(index)),
                 _ => data!(Int64Array).value(index),
             };
             ScalarValueView::Temporal {
@@ -501,12 +501,12 @@ fn read_array_value<'a>(
                 precision: declaration.fractional_seconds_precision().unwrap_or(0),
             }
         }
-        LogicalTypeId::Decimal if declaration.is_dynamic_numeric() => {
+        ValueKind::Decimal if declaration.is_dynamic_numeric() => {
             let value = DecimalRef::decode_dynamic(data!(BinaryArray).value(index))
                 .ok_or(Error::TypeMismatch)?;
             ScalarValueView::Decimal { value, declaration }
         }
-        LogicalTypeId::Decimal => {
+        ValueKind::Decimal => {
             let scale = declaration.decimal_scale().ok_or(Error::TypeMismatch)?;
             let value = match declaration.physical_type().ok_or(Error::TypeMismatch)? {
                 PhysicalType::I32 => DecimalRef::I32(&data!(Decimal32Array).values()[index], scale),

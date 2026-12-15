@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
-use types::LogicalTypeId;
+use types::ValueKind;
 use values::Temporal;
 
 pub(super) struct NativeTemporalLiterals;
@@ -25,9 +25,9 @@ impl TemporalConverter for NativeTemporalLiterals {
         text: &[u8],
     ) -> Result<TemporalValue, TemporalConversionError> {
         let target = match kind {
-            TemporalKind::Date => LogicalTypeId::Date,
-            TemporalKind::Time => LogicalTypeId::Time,
-            TemporalKind::DateTime => LogicalTypeId::DateTime,
+            TemporalKind::Date => ValueKind::Date,
+            TemporalKind::Time => ValueKind::Time,
+            TemporalKind::DateTime => ValueKind::DateTime,
         };
         let scale = text.iter().position(|&c| c == b'.').map_or(0, |dot| {
             text[dot + 1..]

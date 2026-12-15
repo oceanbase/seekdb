@@ -489,7 +489,7 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let timestamp = 1_700_000_000_987_654;
     let value = |timestamp| {
-        ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::DateTime, timestamp).unwrap())
+        ScalarValue::temporal(Temporal::from_unix_micros(types::ValueKind::DateTime, timestamp).unwrap())
     };
     let context = EvalContext {
         time_zone: Some(&Zone),
@@ -534,7 +534,7 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
     let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let repeated = ScalarValue::temporal(
-            Temporal::from_unix_micros(types::LogicalTypeId::DateTime, 10_800_125_000).unwrap(),
+            Temporal::from_unix_micros(types::ValueKind::DateTime, 10_800_125_000).unwrap(),
         ).with_type(&plan.columns()[0].descriptor.logical_type).unwrap();
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             repeated.clone(), repeated, ScalarValue::null(plan.columns()[2].descriptor.logical_type.clone()), ScalarValue::null(plan.columns()[3].descriptor.logical_type.clone()),
@@ -1033,7 +1033,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         };
         executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
-                Some(vec![vec![ScalarValue::temporal(Temporal::from_unix_micros(types::LogicalTypeId::Timestamp, expected).unwrap())]]));
+                Some(vec![vec![ScalarValue::temporal(Temporal::from_unix_micros(types::ValueKind::Timestamp, expected).unwrap())]]));
             Ok(())
         }).unwrap();
     }

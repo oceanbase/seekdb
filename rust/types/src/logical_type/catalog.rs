@@ -14,7 +14,7 @@
 
 //! Use-site modifiers. Only this module knows how a catalog typmod is packed.
 
-use super::{Id, LogicalType, TypeInfo, TypeRepr};
+use super::{LogicalType, TypeInfo, TypeRepr, ValueKind};
 use crate::{Builtin, Oid};
 use charset::TextCollation;
 
@@ -65,20 +65,20 @@ impl Builtin {
     }
 
     /// Select a kernel family independently of the type's catalog identity.
-    pub(super) const fn kind(self) -> Id {
+    pub(super) const fn kind(self) -> ValueKind {
         use Builtin::*;
         match self {
-            Bool => Id::I8,
-            Int2 => Id::I16,
-            Int4 => Id::I32,
-            Int8 | Oid | Regproc | Regtype => Id::I64,
-            Float4 => Id::F32,
-            Float8 => Id::F64,
-            Numeric => Id::Decimal,
-            Bytea => Id::Varbinary,
-            Bpchar => Id::Char,
+            Bool => ValueKind::I8,
+            Int2 => ValueKind::I16,
+            Int4 => ValueKind::I32,
+            Int8 | Oid | Regproc | Regtype => ValueKind::I64,
+            Float4 => ValueKind::F32,
+            Float8 => ValueKind::F64,
+            Numeric => ValueKind::Decimal,
+            Bytea => ValueKind::Varbinary,
+            Bpchar => ValueKind::Char,
             Text | Name | Varchar | Char | Any | Unknown | PgNodeTree | Int2Vector | OidVector
-            | Int4Array => Id::Varchar,
+            | Int4Array => ValueKind::Varchar,
         }
     }
 }

@@ -21,7 +21,7 @@ use parser::{expression::WindowSpec as ParsedWindowSpec, query::SortDirection};
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use catalog_types::ColumnWidth;
-use ::types::{LogicalType, LogicalTypeId};
+use ::types::{LogicalType, ValueKind};
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,
@@ -354,7 +354,7 @@ fn offset_value_type(
     let left = input(value)?;
     let right = input(default)?;
     if left.iter().chain(&right).any(|(column_type, _)| {
-        !matches!(column_type.id(), LogicalTypeId::Decimal) && column_type.integer_id().is_none()
+        !matches!(column_type.value_kind(), ValueKind::Decimal) && column_type.integer_kind().is_none()
     }) {
         return None;
     }

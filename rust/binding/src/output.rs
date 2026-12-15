@@ -20,7 +20,7 @@ use parser::{
 
 use crate::{
     BindingContext,
-    types::{ColumnDesc, LogicalTypeId},
+    types::{ColumnDesc, ValueKind},
 };
 
 pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Option<error::Error> {
@@ -37,14 +37,14 @@ pub use query::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, Csv
 
 pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: charset::TextCollation) -> ColumnDesc {
     if !matches!(
-        column_type.id(),
-        LogicalTypeId::DateTime | LogicalTypeId::Timestamp | LogicalTypeId::Date | LogicalTypeId::Time
-            | LogicalTypeId::Year
+        column_type.value_kind(),
+        ValueKind::DateTime | ValueKind::Timestamp | ValueKind::Date | ValueKind::Time
+            | ValueKind::Year
     ) {
         return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
-    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, Some(collation))
+    column_type.logical_type = crate::types::string(ValueKind::Varchar, 64, Some(collation))
         .expect("validated connection collation");
     column_type
 }

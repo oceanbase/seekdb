@@ -21,7 +21,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     context: crate::BindingContext<'_>,
     catalog: &C,
 ) -> error::Result<Option<(crate::RangeTableEntry<'sql>, Vec<crate::Column>)>> {
-    use crate::{types::LogicalTypeId, ValuesColumn, Column, ColumnScope, ColumnVisibility, Expr, Namespace, OperandInput};
+    use crate::{types::ValueKind, ValuesColumn, Column, ColumnScope, ColumnVisibility, Expr, Namespace, OperandInput};
     use parser::query::row_elements;
 
     // Check the whole shape before binding any cell. Unsupported sources
@@ -53,14 +53,14 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 let Some(declaration) = value.operand_type() else {
                     return Ok(None);
                 };
-                if !matches!(declaration.integer_id(), Some(id) if id.is_signed_integer())
-                    && !(declaration.id() == LogicalTypeId::Varchar
+                if !matches!(declaration.integer_kind(), Some(id) if id.is_signed_integer())
+                    && !(declaration.value_kind() == ValueKind::Varchar
                         && matches!(value, Expr::Literal(_)))
                 {
                     return Ok(None);
                 }
                 if let Some(output) = &mut column_types[index] {
-                    if output.column_type.id() != declaration.id()
+                    if output.column_type.value_kind() != declaration.value_kind()
                         || output.column_type.nullable != value.nullable()
                         || output.column_type.logical_type.collation() != declaration.collation()
                     {

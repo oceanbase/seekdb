@@ -74,7 +74,7 @@ impl SortRow {
             .ok()
             .map(|c| c.logical_type())
             .filter(|first| {
-                first.id().is_signed_integer()
+                first.value_kind().is_signed_integer()
                     && (1..chunk.column_count())
                         .all(|i| chunk.column(i).is_ok_and(|c| c.logical_type() == *first))
             });
@@ -363,7 +363,7 @@ mod tests {
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
         let text = TextCollation::C;
         let t = LogicalType::varchar(512, text);
-        let b = LogicalType::blob(scalar::LogicalTypeId::LongBlob).unwrap();
+        let b = LogicalType::blob(scalar::ValueKind::LongBlob).unwrap();
         let values = vec![
             ScalarValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
             ScalarValue::null(t.clone()),

@@ -31,7 +31,7 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
+        || !matches!(output.column_type.logical_type.integer_kind(), Some(id) if id.is_signed_integer())
     {
         return Err(Unsupported);
     }

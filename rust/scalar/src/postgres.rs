@@ -81,7 +81,7 @@ fn convert(
     match target {
         Bool => boolean(&value),
         Int2 | Int4 | Int8 => {
-            let integer = result.id();
+            let integer = result.value_kind();
             let v = match value.view() {
                 ScalarValueView::Binary { bytes, .. } => {
                     if bytes.len() > target.len_bytes() as usize {

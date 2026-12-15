@@ -54,11 +54,11 @@ fn date32_round_trips_the_visible_range_and_preserves_bitmap_offsets() {
     let dates = temporal_column(
         &declaration,
         &[
-            Some(Temporal::infinity(LogicalTypeId::Date, true).unwrap()),
+            Some(Temporal::infinity(ValueKind::Date, true).unwrap()),
             None,
             Some(Temporal::date(-10957).unwrap()),
             Some(Temporal::date(0).unwrap()),
-            Some(Temporal::infinity(LogicalTypeId::Date, false).unwrap()),
+            Some(Temporal::infinity(ValueKind::Date, false).unwrap()),
         ],
     );
     assert!(dates.to_arrow(schema.clone()).is_err());
@@ -96,8 +96,8 @@ fn unix_conversion_checks_only_selected_non_null_timestamps() {
         LogicalType::timestamp(6).unwrap(),
     ] {
         let schema = one_column(&declaration);
-        let kind = declaration.id();
-        let zone = (kind == LogicalTypeId::Timestamp).then(|| "UTC".into());
+        let kind = declaration.value_kind();
+        let zone = (kind == ValueKind::Timestamp).then(|| "UTC".into());
         assert_eq!(
             schema.field(0).data_type(),
             &DataType::Timestamp(TimeUnit::Microsecond, zone)
@@ -278,7 +278,7 @@ fn catalog_type_and_collation_survive_empty_all_null_and_populated_batches() {
         LogicalType::numeric(9, 2).unwrap(),
     ] {
         let schema = one_column(&t);
-        let payload = if t.id().is_text() {
+        let payload = if t.value_kind().is_text() {
             ScalarValue::from_bytes(&t, "中🙂".as_bytes()).unwrap()
         } else if t.is_binary_string() {
             ScalarValue::from_bytes(&t, &[0, 255]).unwrap()
@@ -338,7 +338,7 @@ fn arrow_rejects_declarations_without_a_lossless_mapping() {
         Builtin::Numeric.logical_type(),
         LogicalType::numeric(5, -1).unwrap(),
         LogicalType::numeric(90, 2).unwrap(),
-        LogicalType::text(LogicalTypeId::TinyText, TextCollation::C)
+        LogicalType::text(ValueKind::TinyText, TextCollation::C)
             .unwrap()
             .with_collation_oid(Oid::DEFAULT_COLLATION)
             .unwrap(),

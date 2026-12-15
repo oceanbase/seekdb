@@ -75,7 +75,7 @@ impl Expr {
             } => return operands.first()?.logical_type(),
             Self::Round { .. } => Numeric,
             Self::UnixTimestamp { return_type, .. }
-                if return_type.id() == types::LogicalTypeId::Decimal =>
+                if return_type.value_kind() == types::ValueKind::Decimal =>
             {
                 Numeric
             }

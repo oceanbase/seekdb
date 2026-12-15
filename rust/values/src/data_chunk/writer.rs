@@ -533,7 +533,7 @@ impl VectorWriter {
         if row_index != self.written() || row_index >= self.row_count {
             return Err(Error::InvalidRow);
         }
-        if self.declaration.is_none() && value.type_id() != types::LogicalTypeId::Null {
+        if self.declaration.is_none() && value.value_kind() != types::ValueKind::Null {
             self.declaration = Some(value.to_logical_type());
         }
         if let ColumnBuffer::Nulls(n) = &mut self.values {
@@ -546,7 +546,7 @@ impl VectorWriter {
         let converted;
         let value = if value.is_null()
             || value.matches_declaration(declaration)
-            || (declaration.id() == types::LogicalTypeId::Decimal
+            || (declaration.value_kind() == types::ValueKind::Decimal
                 && matches!(value, ScalarValueView::Decimal { .. }))
         {
             value
@@ -581,7 +581,7 @@ impl VectorWriter {
             return self.set(row_index, ScalarValue::binary(value.into()));
         };
         if declaration.physical_type() != Some(PhysicalType::Bytes)
-            || declaration.id() == types::LogicalTypeId::Decimal
+            || declaration.value_kind() == types::ValueKind::Decimal
         {
             return Err(Error::TypeMismatch);
         }

@@ -15,7 +15,7 @@
 use crate::{Error, OverflowPolicy, ScalarValue, ScalarValueView, TextCollation};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use types::{LogicalType, LogicalTypeId};
+use types::{LogicalType, ValueKind};
 
 pub(crate) fn cast(
     declaration: &LogicalType,
@@ -31,7 +31,7 @@ pub(crate) fn cast(
             index,
             declaration: source,
             ..
-        } if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
+        } if source.value_kind() == ValueKind::Enum && declaration.value_kind() == ValueKind::Enum => {
             if index == 0 {
                 return Ok(ScalarValue::enumeration(declaration, 0)?);
             }
@@ -43,9 +43,9 @@ pub(crate) fn cast(
         }
         ScalarValueView::Text { bytes, collation, .. }
             if declaration.collation().is_some_and(|rule| rule.charset() == collation.charset()) =>
-        match declaration.id() {
-            LogicalTypeId::Enum => parse_enum(declaration, bytes, policy),
-            LogicalTypeId::Set => parse_set(declaration, bytes, policy),
+        match declaration.value_kind() {
+            ValueKind::Enum => parse_enum(declaration, bytes, policy),
+            ValueKind::Set => parse_set(declaration, bytes, policy),
             _ => Err(Error::TypeMismatch),
         },
         _ => Err(Error::TypeMismatch),
@@ -57,10 +57,10 @@ pub(crate) fn to_text(
     value: ScalarValueView<'_>,
     text_type: TextCollation,
 ) -> Result<ScalarValue, Error> {
-    let bytes = match (declaration.id(), value) {
+    let bytes = match (declaration.value_kind(), value) {
         (_, ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
         (
-            LogicalTypeId::Enum,
+            ValueKind::Enum,
             ScalarValueView::Enum {
                 index,
                 declaration: t,
@@ -68,7 +68,7 @@ pub(crate) fn to_text(
             },
         ) if t == declaration => enum_label(declaration, index)?,
         (
-            LogicalTypeId::Set,
+            ValueKind::Set,
             ScalarValueView::Set {
                 mask,
                 declaration: t,
@@ -124,17 +124,17 @@ fn cast_integer(
     value: u64,
     policy: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    match declaration.id() {
-        LogicalTypeId::Enum
+    match declaration.value_kind() {
+        ValueKind::Enum
             if value != 0 && value <= declaration.labels().expect("label domain").len() as u64 =>
         {
             Ok(ScalarValue::enumeration(declaration, value as u16)?)
         }
-        LogicalTypeId::Enum => truncated(ScalarValue::enumeration(declaration, 0)?, policy),
-        LogicalTypeId::Set if value <= mask_limit(declaration) => {
+        ValueKind::Enum => truncated(ScalarValue::enumeration(declaration, 0)?, policy),
+        ValueKind::Set if value <= mask_limit(declaration) => {
             Ok(ScalarValue::set(declaration, value)?)
         }
-        LogicalTypeId::Set => truncated(
+        ValueKind::Set => truncated(
             ScalarValue::set(declaration, value & mask_limit(declaration))?,
             policy,
         ),

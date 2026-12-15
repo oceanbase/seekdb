@@ -19,7 +19,7 @@ use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use catalog_types::ColumnWidth;
-use ::types::{LogicalType, LogicalTypeId};
+use ::types::{LogicalType, ValueKind};
 use crate::{SortKey, ColumnScope, Expr, Namespace, BindingContext};
 
 pub use query::AggregateFunction;
@@ -187,9 +187,9 @@ pub(crate) fn result_type(
 ) -> Option<(LogicalType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {
-        Count => Some(::types::LogicalTypeId::I64),
+        Count => Some(::types::ValueKind::I64),
         AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => {
-            Some(::types::LogicalTypeId::U64)
+            Some(::types::ValueKind::U64)
         }
         _ => None,
     };
@@ -221,10 +221,10 @@ pub(crate) fn result_type(
     if function.is_statistical() {
         let scalar = match argument
             .operand_type()
-            .map(|argument_type| argument_type.id())
+            .map(|argument_type| argument_type.value_kind())
         {
-            Some(LogicalTypeId::UnsignedF64) => LogicalTypeId::UnsignedF64,
-            _ => LogicalTypeId::F64,
+            Some(ValueKind::UnsignedF64) => ValueKind::UnsignedF64,
+            _ => ValueKind::F64,
         };
         return Some((crate::types::number(scalar, -1, -1)?, ColumnWidth::Default));
     }
@@ -233,7 +233,7 @@ pub(crate) fn result_type(
         None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
             return Some((
                 crate::types::number(
-                    LogicalTypeId::F64,
+                    ValueKind::F64,
                     -1,
                     if function == Avg {
                         context.div_precision_increment
@@ -267,7 +267,7 @@ fn numeric_result(
     average: bool,
     div_precision_increment: i16,
 ) -> Option<(LogicalType, ColumnWidth)> {
-    use LogicalTypeId::*;
+    use ValueKind::*;
     let increment = if average { div_precision_increment } else { 0 };
     if input.is_floating() {
         let scale = input.scale().saturating_add(increment);
@@ -284,14 +284,14 @@ fn numeric_result(
             ColumnWidth::declared(precision, precision.into()),
         ));
     }
-    if input.text_collation().is_some() || input.is_binary_string() || input.id() == Json {
+    if input.text_collation().is_some() || input.is_binary_string() || input.value_kind() == Json {
         return Some((LogicalType::F64, ColumnWidth::Default));
     }
     let precision = if average {
         input_precision.saturating_add(increment)
     } else {
         let width = input
-            .integer_id()
+            .integer_kind()
             .map_or(input_precision, crate::types::integer_display_precision);
         input_precision.max(width).saturating_add(22).min(65)
     };

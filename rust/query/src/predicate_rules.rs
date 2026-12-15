@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
-use ::types::{LogicalType, LogicalTypeId};
+use ::types::{LogicalType, ValueKind};
 
 impl Predicate {
     pub fn membership(
@@ -128,14 +128,14 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
 
 fn same_decimal_bound_type(left: &::types::LogicalType, right: &::types::LogicalType) -> bool {
     // Decimal comparisons do not depend on the scale of either constant.
-    left.id() == LogicalTypeId::Decimal && right.id() == LogicalTypeId::Decimal
+    left.value_kind() == ValueKind::Decimal && right.value_kind() == ValueKind::Decimal
 }
 
 pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
-    if left.type_info().is_some() || right.type_info().is_some() || left.id().is_enum_or_set() {
+    if left.type_info().is_some() || right.type_info().is_some() || left.value_kind().is_enum_or_set() {
         return left == right;
     }
-    left.id() == right.id()
+    left.value_kind() == right.value_kind()
         && left.oid() == right.oid()
         && left.collation_oid() == right.collation_oid()
         && left.scale() == right.scale()

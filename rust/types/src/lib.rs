@@ -23,18 +23,20 @@ mod physical_type;
 pub mod postgres;
 pub mod query;
 mod schema;
+mod value_kind;
 pub mod substring;
 
 pub use ddl_history::is_table_ddl_operation;
 pub use declaration::{FloatingDeclarationError, TemporalDeclaration};
 pub use expression::CollationCoercibility;
 pub use logical_type::{
-    DecimalDeclarationError, EnumMembers, FieldError, LogicalType, LogicalTypeId, NumericSpec,
+    DecimalDeclarationError, EnumMembers, FieldError, LogicalType, NumericSpec,
     RecordField, TypeInfo,
 };
 pub use postgres::{Builtin, Oid};
 pub use physical_type::PhysicalType;
 pub use schema::{ColumnDesc, RowLayout};
+pub use value_kind::ValueKind;
 
 #[cfg(test)]
 mod enum_set_tests {
@@ -71,7 +73,7 @@ mod lob_tests {
 
     #[test]
     fn width_thresholds_include_one_byte_above_the_assignment_limit() {
-        use LogicalTypeId::*;
+        use ValueKind::*;
         for (width, binary, id) in [
             (0, true, Blob),
             (256, true, TinyBlob),
@@ -88,18 +90,18 @@ mod lob_tests {
             (134_217_727, false, LongText),
         ] {
             let tier = if binary {
-                LogicalTypeId::blob_for_width(width)
+                ValueKind::blob_for_width(width)
             } else {
-                LogicalTypeId::text_for_width(width, charset::CharacterSet::Utf8mb4)
+                ValueKind::text_for_width(width, charset::CharacterSet::Utf8mb4)
             };
             assert_eq!(tier, Ok(id));
         }
         assert_eq!(
-            LogicalTypeId::text_for_width(134_217_728, charset::CharacterSet::Utf8mb4),
+            ValueKind::text_for_width(134_217_728, charset::CharacterSet::Utf8mb4),
             Err(134_217_727)
         );
         assert_eq!(
-            LogicalTypeId::blob_for_width(u32::MAX),
+            ValueKind::blob_for_width(u32::MAX),
             Err(536_870_911)
         );
     }

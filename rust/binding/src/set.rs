@@ -26,7 +26,7 @@ use crate::{
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
-    types::LogicalTypeId,
+    types::ValueKind,
 };
 
 pub use query::{SetOperation, SetInput, SetBranch};
@@ -282,7 +282,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 // A missing parameter constraint alone must never be treated as NULL.
 pub(crate) fn is_null_output(expression: &Expr) -> bool {
     expression.is_null_literal()
-        || matches!(expression, Expr::JsonDocument { .. } | Expr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null))
+        || matches!(expression, Expr::JsonDocument { .. } | Expr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.value_kind()==ValueKind::Null))
         || matches!(
             expression,
             Expr::IfNull {
@@ -338,7 +338,7 @@ fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)
 /// Widen a compatible string bound without changing the collation or the
 /// display attributes of an unrelated type.
 pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
-    if left.id() == right.id()
+    if left.value_kind() == right.value_kind()
         && left.collation() == right.collation()
         && (right.max_chars() > left.max_chars() || right.binary_width() > left.binary_width())
     {
@@ -353,7 +353,7 @@ pub(crate) fn merge_types(
     if left
         .iter()
         .chain(&right)
-        .any(|(declaration, _)| declaration.id().is_enum_or_set())
+        .any(|(declaration, _)| declaration.value_kind().is_enum_or_set())
     {
         // The caller decides whether to project ENUM and SET as label strings.
         return None;
@@ -370,7 +370,7 @@ pub(crate) fn merge_types(
         let width = left_width.widest(right_width, &left);
         return Some(Some((left, width)));
     }
-    if let (Some(a), Some(b)) = (left.integer_id(), right.integer_id()) {
+    if let (Some(a), Some(b)) = (left.integer_kind(), right.integer_kind()) {
         let precision = numeric_accuracy(&left, left_width)
             .0
             .max(numeric_accuracy(&right, right_width).0);
@@ -387,25 +387,25 @@ pub(crate) fn merge_types(
         let scale = left_scale.max(right_scale).min(30);
         let precision = (left_digits.max(right_digits) + scale).min(65);
         return Some(Some((
-            crate::types::number(LogicalTypeId::Decimal, precision, scale)?,
+            crate::types::number(ValueKind::Decimal, precision, scale)?,
             ColumnWidth::Length(precision.into()),
         )));
     }
-    let (mut string, other, width) = if left.id() == LogicalTypeId::Varchar {
+    let (mut string, other, width) = if left.value_kind() == ValueKind::Varchar {
         (left, right, right_width)
     } else {
         (right, left, left_width)
     };
-    if string.id() == LogicalTypeId::Varchar && other.is_integer() {
+    if string.value_kind() == ValueKind::Varchar && other.is_integer() {
         let length = u32::try_from(numeric_accuracy(&other, width).0).ok()?;
         if length > string.max_chars()? {
             string = LogicalType::varchar(length, string.collation()?);
         }
-    } else if string.id() == other.id()
+    } else if string.value_kind() == other.value_kind()
         && string.collation() == other.collation()
         && matches!(
-            string.id(),
-            LogicalTypeId::Varchar | LogicalTypeId::Varbinary
+            string.value_kind(),
+            ValueKind::Varchar | ValueKind::Varbinary
         )
     {
         widen_string(&mut string, &other);
@@ -417,7 +417,7 @@ pub(crate) fn merge_types(
 
 pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) -> (i16, i16) {
     let precision = width.precision(declaration);
-    match declaration.integer_id() {
+    match declaration.integer_kind() {
         Some(integer) => (
             precision.max(crate::types::integer_display_precision(integer)),
             0,
@@ -427,8 +427,8 @@ pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) ->
 }
 
 pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
-    use LogicalTypeId::*;
-    match declaration.id() {
+    use ValueKind::*;
+    match declaration.value_kind() {
         I8 | I16 | I24 => *declaration = LogicalType::I32,
         U8 | U16 | U24 => *declaration = LogicalType::U32,
         _ => {}
@@ -436,10 +436,10 @@ pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
 }
 
 fn merge_integers(
-    left: ::types::LogicalTypeId,
-    right: ::types::LogicalTypeId,
-) -> LogicalTypeId {
-    use LogicalTypeId::*;
+    left: ::types::ValueKind,
+    right: ::types::ValueKind,
+) -> ValueKind {
+    use ValueKind::*;
     if left == right {
         return left;
     }

@@ -17,7 +17,7 @@ use parser::{Node, NodeKind, expression::StringEditFunction};
 use crate::{
     Expr, BindingContext,
     scalar::encoding_input_width,
-    types::LogicalTypeId,
+    types::ValueKind,
 };
 
 // The weight transform consumes these flag bits in the character set runtime.
@@ -151,7 +151,7 @@ impl WeightString {
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
         crate::types::string(
-            LogicalTypeId::Varbinary,
+            ValueKind::Varbinary,
             i32::try_from(length).ok()?,
             None,
         )
@@ -159,10 +159,10 @@ impl WeightString {
 }
 
 fn temporal_width(column_type: &::types::LogicalType) -> Option<u64> {
-    let base = match column_type.id() {
-        LogicalTypeId::Date => return Some(10),
-        LogicalTypeId::DateTime | LogicalTypeId::Timestamp => 19,
-        LogicalTypeId::Time => 10,
+    let base = match column_type.value_kind() {
+        ValueKind::Date => return Some(10),
+        ValueKind::DateTime | ValueKind::Timestamp => 19,
+        ValueKind::Time => 10,
         _ => return None,
     };
     let scale = u64::try_from(column_type.scale().max(0)).ok()?;

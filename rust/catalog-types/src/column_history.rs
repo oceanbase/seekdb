@@ -16,15 +16,15 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Boolean,
-    Signed(types::LogicalTypeId),
+    Signed(types::ValueKind),
     Float4,
     Varbinary,
     Varchar(charset::TextCollation),
     Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(types::LogicalTypeId, charset::TextCollation),
-    Blob(types::LogicalTypeId),
+    Text(types::ValueKind, charset::TextCollation),
+    Blob(types::ValueKind),
     Other,
 }
 
@@ -70,18 +70,18 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<types::LogicalTypeId> {
+pub fn catalog_integer_type(physical_id: i64) -> Option<types::ValueKind> {
     Some(match physical_id {
-        1 => types::LogicalTypeId::I8,
-        2 => types::LogicalTypeId::I16,
-        3 => types::LogicalTypeId::I24,
-        4 => types::LogicalTypeId::I32,
-        5 => types::LogicalTypeId::I64,
-        6 => types::LogicalTypeId::U8,
-        7 => types::LogicalTypeId::U16,
-        8 => types::LogicalTypeId::U24,
-        9 => types::LogicalTypeId::U32,
-        10 => types::LogicalTypeId::U64,
+        1 => types::ValueKind::I8,
+        2 => types::ValueKind::I16,
+        3 => types::ValueKind::I24,
+        4 => types::ValueKind::I32,
+        5 => types::ValueKind::I64,
+        6 => types::ValueKind::U8,
+        7 => types::ValueKind::U16,
+        8 => types::ValueKind::U24,
+        9 => types::ValueKind::U32,
+        10 => types::ValueKind::U64,
         _ => return None,
     })
 }
@@ -176,6 +176,6 @@ mod tests {
         assert!(column_kind(22, 63) == ColumnKind::Varbinary);
         assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
         assert!(!ColumnKind::Varbinary.supports_native_index_key());
-        assert!(ColumnKind::Signed(types::LogicalTypeId::I64).supports_native_index_key());
+        assert!(ColumnKind::Signed(types::ValueKind::I64).supports_native_index_key());
     }
 }

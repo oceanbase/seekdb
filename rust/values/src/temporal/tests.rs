@@ -18,13 +18,13 @@ use super::*;
 fn finite_bounds_and_explicit_infinities_are_disjoint() {
     for (kind, bounds, low, high) in [
         (
-            Id::Date,
+            ValueKind::Date,
             DATE_DAYS,
             i64::from(i32::MIN),
             i64::from(i32::MAX),
         ),
-        (Id::DateTime, TIMESTAMP_MICROS, i64::MIN, i64::MAX),
-        (Id::Timestamp, TIMESTAMP_MICROS, i64::MIN, i64::MAX),
+        (ValueKind::DateTime, TIMESTAMP_MICROS, i64::MIN, i64::MAX),
+        (ValueKind::Timestamp, TIMESTAMP_MICROS, i64::MIN, i64::MAX),
     ] {
         let first = Temporal::finite(kind, bounds.start).unwrap();
         let last = Temporal::finite(kind, bounds.end - 1).unwrap();
@@ -45,15 +45,15 @@ fn finite_bounds_and_explicit_infinities_are_disjoint() {
         for value in [low, high] {
             let infinity = Temporal::from_pg_encoded(kind, value).unwrap();
             let instant = infinity
-                .assign(Id::Timestamp, 0, Default::default())
+                .assign(ValueKind::Timestamp, 0, Default::default())
                 .unwrap()
                 .unwrap();
             assert_eq!(
                 instant,
-                Temporal::infinity(Id::Timestamp, value < 0).unwrap()
+                Temporal::infinity(ValueKind::Timestamp, value < 0).unwrap()
             );
             assert_eq!(
-                instant.assign(Id::Time, 6, Default::default()).unwrap(),
+                instant.assign(ValueKind::Time, 6, Default::default()).unwrap(),
                 None
             );
             assert!(instant.unix_micros().is_err());
@@ -63,19 +63,19 @@ fn finite_bounds_and_explicit_infinities_are_disjoint() {
     assert!(Temporal::time(-1).is_err());
     assert!(Temporal::time(MICROS_PER_DAY + 1).is_err());
     assert!(Temporal::time(MICROS_PER_DAY).is_ok());
-    assert!(Temporal::infinity(Id::Year, true).is_err());
-    assert!(Temporal::infinity(Id::Time, false).is_err());
+    assert!(Temporal::infinity(ValueKind::Year, true).is_err());
+    assert!(Temporal::infinity(ValueKind::Time, false).is_err());
     assert!(
         Temporal::datetime(TIMESTAMP_MICROS.end - 1)
             .unwrap()
-            .assign(Id::DateTime, 0, Default::default())
+            .assign(ValueKind::DateTime, 0, Default::default())
             .is_err()
     );
 }
 
 #[test]
 fn gregorian_dates_and_fractional_seconds_match_pg() {
-    let date = |s| Temporal::parse_canonical_literal(s, Id::Date, 0).map(Temporal::encoded);
+    let date = |s| Temporal::parse_canonical_literal(s, ValueKind::Date, 0).map(Temporal::encoded);
     assert_eq!(date(b"1970-01-01"), Ok(-10957));
     assert_eq!(date(b"2000-01-01"), Ok(0));
     assert_eq!(date(b"4714-11-24 BC"), Ok(DATE_DAYS.start));
@@ -100,11 +100,11 @@ fn gregorian_dates_and_fractional_seconds_match_pg() {
     }
     assert_eq!(date(b"not-a-date"), Err(Error::InvalidTemporal));
     assert_eq!(
-        Temporal::parse_canonical_literal(b"24:00:00.000001", Id::Time, 6),
+        Temporal::parse_canonical_literal(b"24:00:00.000001", ValueKind::Time, 6),
         Err(Error::TemporalOutOfRange)
     );
     assert_eq!(
-        Temporal::parse_canonical_literal(b"24:00:00", Id::Time, 6),
+        Temporal::parse_canonical_literal(b"24:00:00", ValueKind::Time, 6),
         Temporal::time(MICROS_PER_DAY)
     );
     for (text, expected) in [
@@ -114,17 +114,17 @@ fn gregorian_dates_and_fractional_seconds_match_pg() {
         ("2000-01-01 23:59:59.999500", MICROS_PER_DAY),
     ] {
         assert_eq!(
-            Temporal::parse_canonical_literal(text.as_bytes(), Id::DateTime, 3),
+            Temporal::parse_canonical_literal(text.as_bytes(), ValueKind::DateTime, 3),
             Temporal::datetime(expected)
         );
     }
     let previous = Temporal::datetime(-1).unwrap();
     assert_eq!(
-        previous.assign(Id::Date, 0, Default::default()).unwrap(),
+        previous.assign(ValueKind::Date, 0, Default::default()).unwrap(),
         Some(Temporal::date(-1).unwrap())
     );
     assert_eq!(
-        previous.assign(Id::Time, 6, Default::default()).unwrap(),
+        previous.assign(ValueKind::Time, 6, Default::default()).unwrap(),
         Some(Temporal::time(MICROS_PER_DAY - 1).unwrap())
     );
 }
@@ -145,14 +145,14 @@ fn callbacks_get_floor_unix_seconds_and_infinity_skips_them() {
         time_zone: Some(&Zone),
         ..Default::default()
     };
-    let instant = Temporal::from_unix_micros(Id::Timestamp, -1).unwrap();
-    let local = instant.assign(Id::DateTime, 6, inputs).unwrap().unwrap();
+    let instant = Temporal::from_unix_micros(ValueKind::Timestamp, -1).unwrap();
+    let local = instant.assign(ValueKind::DateTime, 6, inputs).unwrap().unwrap();
     assert_eq!(local.unix_micros(), Ok(3_599_999_999));
-    assert_eq!(local.assign(Id::DateTime, 6, inputs).unwrap(), Some(local));
+    assert_eq!(local.assign(ValueKind::DateTime, 6, inputs).unwrap(), Some(local));
     assert!(
-        Temporal::infinity(Id::DateTime, false)
+        Temporal::infinity(ValueKind::DateTime, false)
             .unwrap()
-            .assign(Id::Timestamp, 0, inputs)
+            .assign(ValueKind::Timestamp, 0, inputs)
             .unwrap()
             .unwrap()
             .is_infinite()

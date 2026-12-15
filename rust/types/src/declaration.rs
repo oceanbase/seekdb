@@ -14,7 +14,7 @@
 
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
-use crate::{LogicalType, LogicalTypeId};
+use crate::{LogicalType, ValueKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingDeclarationError {
@@ -61,13 +61,13 @@ pub enum TemporalDeclarationError<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDeclaration {
-    pub integer_type: crate::LogicalTypeId,
+    pub integer_type: crate::ValueKind,
     pub declared_display_width: Option<i16>,
 }
 
 #[derive(Clone, Copy)]
 pub struct IntegerDeclarationInput {
-    pub integer_type: crate::LogicalTypeId,
+    pub integer_type: crate::ValueKind,
     pub length: u64,
     pub boolean: bool,
 }
@@ -88,14 +88,14 @@ impl IntegerDeclarationInput {
 
 #[derive(Clone, Copy)]
 pub struct FloatingDeclaration {
-    pub id: LogicalTypeId,
+    pub id: ValueKind,
     pub precision: u64,
     pub scale: Option<u64>,
 }
 
 impl FloatingDeclaration {
     pub fn new(
-        id: LogicalTypeId,
+        id: ValueKind,
         unsigned: bool,
         zerofill: bool,
         precision: u64,
@@ -103,8 +103,8 @@ impl FloatingDeclaration {
     ) -> Self {
         Self {
             id: match (id, unsigned || zerofill) {
-                (LogicalTypeId::F32, true) => LogicalTypeId::UnsignedF32,
-                (LogicalTypeId::F64, true) => LogicalTypeId::UnsignedF64,
+                (ValueKind::F32, true) => ValueKind::UnsignedF32,
+                (ValueKind::F64, true) => ValueKind::UnsignedF64,
                 _ => id,
             },
             precision,

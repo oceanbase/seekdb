@@ -47,11 +47,11 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
-                types::LogicalTypeId::I8 => 1,
-                types::LogicalTypeId::I16 => 2,
-                types::LogicalTypeId::I24 => 3,
-                types::LogicalTypeId::I32 => 4,
-                types::LogicalTypeId::I64 => 5,
+                types::ValueKind::I8 => 1,
+                types::ValueKind::I16 => 2,
+                types::ValueKind::I24 => 3,
+                types::ValueKind::I32 => 4,
+                types::ValueKind::I64 => 5,
                 _ => return Err(Error::InvalidArgument),
             };
             (kind, BINARY)
@@ -90,11 +90,11 @@ impl StagedRelation<'_> {
 pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
     let collation = super::legacy_collation_id(relation.definition.collation)?;
     let name = relation.catalog_name();
-    let table_id = integer_id(relation.table_id)?;
-    let database_id = integer_id(relation.definition.database_id)?;
-    let user_id = integer_id(relation.definition.user_id)?;
-    let data_table_id = integer_id(relation.definition.base.map_or(0, |id| id.0))?;
-    let tablet_id = integer_id(relation.tablet_id)?;
+    let table_id = integer_kind(relation.table_id)?;
+    let database_id = integer_kind(relation.definition.database_id)?;
+    let user_id = integer_kind(relation.definition.user_id)?;
+    let data_table_id = integer_kind(relation.definition.base.map_or(0, |id| id.0))?;
+    let tablet_id = integer_kind(relation.tablet_id)?;
     let revision = Integer(relation.revision);
     let is_index = relation.definition.base.is_some();
     let autoincrement = relation.definition.columns.iter()
@@ -125,7 +125,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         ("def_type", one),
         ("rowkey_column_num", Integer(if is_index { 2 } else { 1 })),
         ("index_column_num", Integer(i64::from(is_index))),
-        ("max_used_column_id", Integer(integer_id(max_column_id)?)),
+        ("max_used_column_id", Integer(integer_kind(max_column_id)?)),
         ("session_id", zero),
         ("tablet_size", Integer(128 * 1024 * 1024)),
         ("pctfree", Integer(10)),
@@ -196,7 +196,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
                 return Err(Error::InvalidArgument);
             }
         };
-        let id = Integer(integer_id(column.storage.id)?);
+        let id = Integer(integer_kind(column.storage.id)?);
         let rowkey_position = column.key_position;
         let now = TimestampMicros(timestamp_micros()?);
         let mut fields = vec![
@@ -275,7 +275,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
     )
 }
 
-fn integer_id(id: u64) -> Result<i64> {
+fn integer_kind(id: u64) -> Result<i64> {
     i64::try_from(id).map_err(|_| Error::InvalidData)
 }
 

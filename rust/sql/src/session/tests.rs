@@ -163,7 +163,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    let blob = types::LogicalType::blob(types::LogicalTypeId::LongBlob).unwrap();
+    let blob = types::LogicalType::blob(types::ValueKind::LongBlob).unwrap();
     assert!(rows == [vec![payload.with_type(&blob).unwrap()]]);
 }
 

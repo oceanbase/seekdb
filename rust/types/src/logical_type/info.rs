@@ -15,7 +15,7 @@
 //! Definitions shared by declarations within a catalog snapshot.
 //! The catalog owns database isolation and invalidation, not the type.
 
-use super::{Id, LogicalType, TypeRepr};
+use super::{LogicalType, TypeRepr, ValueKind};
 use crate::{Builtin, Oid};
 use std::sync::Arc;
 
@@ -157,11 +157,11 @@ impl TypeInfo {
         }
     }
 
-    pub(super) fn kind(&self) -> Id {
+    pub(super) fn kind(&self) -> ValueKind {
         match self {
-            Self::NamedEnum { .. } => Id::NamedEnum,
-            Self::Record { .. } => Id::Record,
-            Self::Opaque { .. } => Id::Opaque,
+            Self::NamedEnum { .. } => ValueKind::NamedEnum,
+            Self::Record { .. } => ValueKind::Record,
+            Self::Opaque { .. } => ValueKind::Opaque,
         }
     }
 }

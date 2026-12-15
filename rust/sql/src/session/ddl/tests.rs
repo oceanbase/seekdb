@@ -28,10 +28,10 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
     use catalog_types::column_history::{ColumnDefinition, ColumnKind};
     super::VersionedColumns::initial(vec![
         ColumnDefinition::for_create(
-            16, name.to_vec(), ColumnKind::Signed(types::LogicalTypeId::I64), 8, 1, false,
+            16, name.to_vec(), ColumnKind::Signed(types::ValueKind::I64), 8, 1, false,
         ),
         ColumnDefinition::for_create(
-            17, b"payload".to_vec(), ColumnKind::Blob(types::LogicalTypeId::LongBlob), 0, 0, false,
+            17, b"payload".to_vec(), ColumnKind::Blob(types::ValueKind::LongBlob), 0, 0, false,
         ),
     ])
 }

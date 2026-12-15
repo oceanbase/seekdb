@@ -23,7 +23,7 @@ const TEXT: TextCollation = TextCollation::C;
 fn declarations_are_compact_and_thread_safe() {
     fn assert_thread_safe<T: Send + Sync>() {}
     assert_thread_safe::<LogicalType>();
-    assert_eq!(size_of::<LogicalTypeId>(), 1);
+    assert_eq!(size_of::<ValueKind>(), 1);
     assert_eq!(size_of::<PhysicalType>(), 1);
     #[cfg(target_pointer_width = "64")]
     assert!(size_of::<LogicalType>() <= 16);
@@ -71,33 +71,33 @@ fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
 #[test]
 fn integer_identity_is_independent_of_execution_width() {
     for (width, signed, unsigned) in [
-        (8, Id::I8, Id::U8),
-        (16, Id::I16, Id::U16),
-        (24, Id::I24, Id::U24),
-        (32, Id::I32, Id::U32),
-        (64, Id::I64, Id::U64),
+        (8, ValueKind::I8, ValueKind::U8),
+        (16, ValueKind::I16, ValueKind::U16),
+        (24, ValueKind::I24, ValueKind::U24),
+        (32, ValueKind::I32, ValueKind::U32),
+        (64, ValueKind::I64, ValueKind::U64),
     ] {
         for (integer_type, id, layout) in [
             (
-                Id::from_integer_bits(width, false).unwrap(),
+                ValueKind::from_integer_bits(width, false).unwrap(),
                 signed,
                 PhysicalType::I64,
             ),
             (
-                Id::from_integer_bits(width, true).unwrap(),
+                ValueKind::from_integer_bits(width, true).unwrap(),
                 unsigned,
                 PhysicalType::U64,
             ),
         ] {
             let logical = LogicalType::integer(integer_type).unwrap();
-            assert_eq!(logical.id(), id);
-            assert_eq!(logical.integer_id(), Some(integer_type));
+            assert_eq!(logical.value_kind(), id);
+            assert_eq!(logical.integer_kind(), Some(integer_type));
             assert_eq!(logical.physical_type(), Some(layout));
         }
     }
     let width = LogicalType::declare_bit(64).unwrap().bit_width().unwrap();
     let bit = LogicalType::bit(width).unwrap();
-    assert_eq!(bit.id(), Id::Bit);
+    assert_eq!(bit.value_kind(), ValueKind::Bit);
     assert_eq!(bit.physical_type(), Some(PhysicalType::U64));
     assert_eq!(bit.bit_width(), Some(width));
     assert!(!bit.is_integer());
@@ -121,10 +121,10 @@ fn logical_type_preserves_length_and_text_metadata_for_the_same_kind() {
 fn char_and_varchar_preserve_kind_length_and_collation() {
     for max_chars in [0, 20, u32::MAX] {
         for (t, id) in [
-            (LogicalType::char(max_chars, TEXT), Id::Char),
-            (LogicalType::varchar(max_chars, TEXT), Id::Varchar),
+            (LogicalType::char(max_chars, TEXT), ValueKind::Char),
+            (LogicalType::varchar(max_chars, TEXT), ValueKind::Varchar),
         ] {
-            assert_eq!(t.id(), id);
+            assert_eq!(t.value_kind(), id);
             assert_eq!(t.max_chars(), Some(max_chars));
             assert_eq!(t.collation(), Some(TEXT));
         }
@@ -135,12 +135,12 @@ fn char_and_varchar_preserve_kind_length_and_collation() {
 fn precision_scale_and_sign_survive_round_trips() {
     let decimal = LogicalType::declare_decimal(38, 10).unwrap();
     let logical_type = decimal;
-    assert_eq!(logical_type.id(), Id::Decimal);
+    assert_eq!(logical_type.value_kind(), ValueKind::Decimal);
     assert_eq!(logical_type.decimal_parts(), Some((38, 10)));
     assert_ne!(logical_type, LogicalType::declare_decimal(38, 9).unwrap());
     for (signed, unsigned, physical) in [
-        (Id::F32, Id::UnsignedF32, PhysicalType::F32),
-        (Id::F64, Id::UnsignedF64, PhysicalType::F64),
+        (ValueKind::F32, ValueKind::UnsignedF32, PhysicalType::F32),
+        (ValueKind::F64, ValueKind::UnsignedF64, PhysicalType::F64),
     ] {
         for id in [signed, unsigned] {
             let computed = LogicalType::computed_floating(id, Some(2)).unwrap();
@@ -149,55 +149,59 @@ fn precision_scale_and_sign_survive_round_trips() {
             assert_eq!(computed.floating_fixed_digits(), None);
             assert_eq!(fixed.floating_fixed_digits(), Some(8));
             for t in [computed, fixed] {
-                assert_eq!(t.id(), id);
+                assert_eq!(t.value_kind(), id);
                 assert_eq!(t.physical_type(), Some(physical));
                 assert_eq!(t.floating_scale(), Some(2));
             }
         }
     }
-    for (n, id) in [(24, Id::F32), (25, Id::F64), (53, Id::F64)] {
+    for (n, id) in [
+        (24, ValueKind::F32),
+        (25, ValueKind::F64),
+        (53, ValueKind::F64),
+    ] {
         assert_eq!(
-            LogicalType::declare_floating(Id::F32, n, None)
+            LogicalType::declare_floating(ValueKind::F32, n, None)
                 .unwrap()
-                .id(),
+                .value_kind(),
             id
         );
         assert_eq!(
-            LogicalType::declare_floating(Id::UnsignedF32, n, None)
+            LogicalType::declare_floating(ValueKind::UnsignedF32, n, None)
                 .unwrap()
-                .id(),
-            Id::UnsignedF32
+                .value_kind(),
+            ValueKind::UnsignedF32
         );
     }
-    assert!(LogicalType::declare_floating(Id::F32, 54, None).is_err());
+    assert!(LogicalType::declare_floating(ValueKind::F32, 54, None).is_err());
     for (p, s) in [(0, 0), (256, 0), (32, 31), (5, 6)] {
-        assert!(LogicalType::declare_floating(Id::F64, p, Some(s)).is_err());
+        assert!(LogicalType::declare_floating(ValueKind::F64, p, Some(s)).is_err());
     }
     let fsp = crate::LogicalType::check_fractional_seconds(6).unwrap();
     for (temporal, id, layout) in [
         (
             crate::LogicalType::time(u64::from(fsp)).unwrap(),
-            Id::Time,
+            ValueKind::Time,
             PhysicalType::I64,
         ),
         (
             crate::LogicalType::timestamp(u64::from(fsp)).unwrap(),
-            Id::Timestamp,
+            ValueKind::Timestamp,
             PhysicalType::I64,
         ),
         (
             crate::LogicalType::datetime(u64::from(fsp)).unwrap(),
-            Id::DateTime,
+            ValueKind::DateTime,
             PhysicalType::I64,
         ),
-        (crate::LogicalType::DATE, Id::Date, PhysicalType::I32),
-        (crate::LogicalType::YEAR, Id::Year, PhysicalType::U16),
+        (crate::LogicalType::DATE, ValueKind::Date, PhysicalType::I32),
+        (crate::LogicalType::YEAR, ValueKind::Year, PhysicalType::U16),
     ] {
         let logical_type = temporal;
-        assert_eq!(logical_type.id(), id);
+        assert_eq!(logical_type.value_kind(), id);
         assert_eq!(
             logical_type.fractional_seconds_precision(),
-            (!matches!(id, Id::Date | Id::Year)).then_some(6)
+            (!matches!(id, ValueKind::Date | ValueKind::Year)).then_some(6)
         );
         assert_eq!(logical_type.physical_type(), Some(layout));
     }
@@ -214,15 +218,15 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
         assert!(t.is_binary_string());
     }
     for (text, blob) in [
-        (Id::TinyText, Id::TinyBlob),
-        (Id::Text, Id::Blob),
-        (Id::MediumText, Id::MediumBlob),
-        (Id::LongText, Id::LongBlob),
+        (ValueKind::TinyText, ValueKind::TinyBlob),
+        (ValueKind::Text, ValueKind::Blob),
+        (ValueKind::MediumText, ValueKind::MediumBlob),
+        (ValueKind::LongText, ValueKind::LongBlob),
     ] {
         let t = LogicalType::text(text, TEXT).unwrap();
         let b = LogicalType::blob(blob).unwrap();
-        assert_eq!(t.id(), text);
-        assert_eq!(b.id(), blob);
+        assert_eq!(t.value_kind(), text);
+        assert_eq!(b.value_kind(), blob);
         assert_eq!(t.max_bytes(), b.max_bytes());
         assert_eq!(t.collation(), Some(TEXT));
         assert_eq!(b.collation(), None);
@@ -238,22 +242,25 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 
 #[test]
 fn enum_set_types_preserve_labels_beyond_their_original_plan() {
-    for (kind, id) in [(Id::Enum, Id::Enum), (Id::Set, Id::Set)] {
+    for (kind, id) in [
+        (ValueKind::Enum, ValueKind::Enum),
+        (ValueKind::Set, ValueKind::Set),
+    ] {
         let retained = {
             let declaration = domain(kind, [b"z", b"a"], TEXT);
             declaration.clone()
         };
         let first_label = Arc::downgrade(&retained.labels().unwrap()[0]);
         std::thread::spawn(move || {
-            assert_eq!(retained.id(), id);
+            assert_eq!(retained.value_kind(), id);
             let definition = retained.labels().unwrap();
-            assert_eq!(retained.id(), kind);
+            assert_eq!(retained.value_kind(), kind);
             assert_eq!(retained.collation(), Some(TEXT));
             assert_eq!(definition[0].as_ref(), b"z");
             assert_eq!(definition[1].as_ref(), b"a");
             let layout = match kind {
-                Id::Enum => PhysicalType::U16,
-                Id::Set => PhysicalType::U64,
+                ValueKind::Enum => PhysicalType::U16,
+                ValueKind::Set => PhysicalType::U64,
                 _ => unreachable!(),
             };
             assert_eq!(retained.physical_type(), Some(layout));
@@ -264,9 +271,9 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
     }
 }
 
-fn domain(kind: Id, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType {
+fn domain(kind: ValueKind, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType {
     let labels = labels.into_iter().map(Arc::from).collect();
-    (if kind == Id::Enum {
+    (if kind == ValueKind::Enum {
         LogicalType::enumeration
     } else {
         LogicalType::set
@@ -277,8 +284,8 @@ fn domain(kind: Id, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType
 #[test]
 fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     let declared = domain;
-    let original = declared(Id::Enum, [b"a", b"b"], TEXT);
-    let equal = declared(Id::Enum, [b"a", b"b"], TEXT);
+    let original = declared(ValueKind::Enum, [b"a", b"b"], TEXT);
+    let equal = declared(ValueKind::Enum, [b"a", b"b"], TEXT);
     let shared = original.clone();
     assert!(std::ptr::eq(
         original.labels().unwrap(),
@@ -286,10 +293,10 @@ fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     ));
     assert_eq!(original, equal);
     for different in [
-        declared(Id::Set, [b"a", b"b"], TEXT),
-        declared(Id::Enum, [b"b", b"a"], TEXT),
-        declared(Id::Enum, [b"a", b"c"], TEXT),
-        declared(Id::Enum, [b"A", b"b"], TEXT),
+        declared(ValueKind::Set, [b"a", b"b"], TEXT),
+        declared(ValueKind::Enum, [b"b", b"a"], TEXT),
+        declared(ValueKind::Enum, [b"a", b"c"], TEXT),
+        declared(ValueKind::Enum, [b"A", b"b"], TEXT),
     ] {
         assert_ne!(original, different);
     }
@@ -323,7 +330,7 @@ fn validates_declarations_in_sql_diagnostic_order() {
 fn integer_and_bit_domains_include_the_full_unsigned_word() {
     for width in [8, 16, 24, 32, 64] {
         for unsigned in [false, true] {
-            let id = Id::from_integer_bits(width, unsigned).unwrap();
+            let id = ValueKind::from_integer_bits(width, unsigned).unwrap();
             let t = LogicalType::integer(id).unwrap();
             let limit = 1_i128 << width;
             assert_eq!(t.integer_bits(), Some(width));
@@ -371,50 +378,82 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
     use LogicalType as T;
     use PhysicalType as P;
 
-    fn declarations() -> [(LogicalType, Id, P); 38] {
+    fn declarations() -> [(LogicalType, ValueKind, P); 38] {
         [
-            (T::NULL, Id::Null, P::Null),
-            (T::I8, Id::I8, P::I64),
-            (T::I16, Id::I16, P::I64),
-            (T::I24, Id::I24, P::I64),
-            (T::I32, Id::I32, P::I64),
-            (T::I64, Id::I64, P::I64),
-            (T::U8, Id::U8, P::U64),
-            (T::U16, Id::U16, P::U64),
-            (T::U24, Id::U24, P::U64),
-            (T::U32, Id::U32, P::U64),
-            (T::U64, Id::U64, P::U64),
-            (T::bit(64).unwrap(), Id::Bit, P::U64),
-            (T::decimal(12, 2).unwrap(), Id::Decimal, P::I64),
-            (T::F32, Id::F32, P::F32),
-            (T::F64, Id::F64, P::F64),
-            (T::UNSIGNED_F32, Id::UnsignedF32, P::F32),
-            (T::UNSIGNED_F64, Id::UnsignedF64, P::F64),
-            (T::DATE, Id::Date, P::I32),
-            (T::datetime(6).unwrap(), Id::DateTime, P::I64),
-            (T::time(6).unwrap(), Id::Time, P::I64),
-            (T::timestamp(6).unwrap(), Id::Timestamp, P::I64),
-            (T::YEAR, Id::Year, P::U16),
-            (T::char(20, TEXT), Id::Char, P::Bytes),
-            (T::varchar(20, TEXT), Id::Varchar, P::Bytes),
-            (T::binary(20), Id::Binary, P::Bytes),
-            (T::varbinary(20), Id::Varbinary, P::Bytes),
-            (T::text(Id::TinyText, TEXT).unwrap(), Id::TinyText, P::Bytes),
-            (T::text(Id::Text, TEXT).unwrap(), Id::Text, P::Bytes),
+            (T::NULL, ValueKind::Null, P::Null),
+            (T::I8, ValueKind::I8, P::I64),
+            (T::I16, ValueKind::I16, P::I64),
+            (T::I24, ValueKind::I24, P::I64),
+            (T::I32, ValueKind::I32, P::I64),
+            (T::I64, ValueKind::I64, P::I64),
+            (T::U8, ValueKind::U8, P::U64),
+            (T::U16, ValueKind::U16, P::U64),
+            (T::U24, ValueKind::U24, P::U64),
+            (T::U32, ValueKind::U32, P::U64),
+            (T::U64, ValueKind::U64, P::U64),
+            (T::bit(64).unwrap(), ValueKind::Bit, P::U64),
+            (T::decimal(12, 2).unwrap(), ValueKind::Decimal, P::I64),
+            (T::F32, ValueKind::F32, P::F32),
+            (T::F64, ValueKind::F64, P::F64),
+            (T::UNSIGNED_F32, ValueKind::UnsignedF32, P::F32),
+            (T::UNSIGNED_F64, ValueKind::UnsignedF64, P::F64),
+            (T::DATE, ValueKind::Date, P::I32),
+            (T::datetime(6).unwrap(), ValueKind::DateTime, P::I64),
+            (T::time(6).unwrap(), ValueKind::Time, P::I64),
+            (T::timestamp(6).unwrap(), ValueKind::Timestamp, P::I64),
+            (T::YEAR, ValueKind::Year, P::U16),
+            (T::char(20, TEXT), ValueKind::Char, P::Bytes),
+            (T::varchar(20, TEXT), ValueKind::Varchar, P::Bytes),
+            (T::binary(20), ValueKind::Binary, P::Bytes),
+            (T::varbinary(20), ValueKind::Varbinary, P::Bytes),
             (
-                T::text(Id::MediumText, TEXT).unwrap(),
-                Id::MediumText,
+                T::text(ValueKind::TinyText, TEXT).unwrap(),
+                ValueKind::TinyText,
                 P::Bytes,
             ),
-            (T::text(Id::LongText, TEXT).unwrap(), Id::LongText, P::Bytes),
-            (T::blob(Id::TinyBlob).unwrap(), Id::TinyBlob, P::Bytes),
-            (T::blob(Id::Blob).unwrap(), Id::Blob, P::Bytes),
-            (T::blob(Id::MediumBlob).unwrap(), Id::MediumBlob, P::Bytes),
-            (T::blob(Id::LongBlob).unwrap(), Id::LongBlob, P::Bytes),
-            (T::JSON, Id::Json, P::Bytes),
-            (T::GEOMETRY, Id::Geometry, P::Bytes),
-            (domain(Id::Enum, [b"a", b"b"], TEXT), Id::Enum, P::U16),
-            (domain(Id::Set, [b"a", b"b"], TEXT), Id::Set, P::U64),
+            (
+                T::text(ValueKind::Text, TEXT).unwrap(),
+                ValueKind::Text,
+                P::Bytes,
+            ),
+            (
+                T::text(ValueKind::MediumText, TEXT).unwrap(),
+                ValueKind::MediumText,
+                P::Bytes,
+            ),
+            (
+                T::text(ValueKind::LongText, TEXT).unwrap(),
+                ValueKind::LongText,
+                P::Bytes,
+            ),
+            (
+                T::blob(ValueKind::TinyBlob).unwrap(),
+                ValueKind::TinyBlob,
+                P::Bytes,
+            ),
+            (T::blob(ValueKind::Blob).unwrap(), ValueKind::Blob, P::Bytes),
+            (
+                T::blob(ValueKind::MediumBlob).unwrap(),
+                ValueKind::MediumBlob,
+                P::Bytes,
+            ),
+            (
+                T::blob(ValueKind::LongBlob).unwrap(),
+                ValueKind::LongBlob,
+                P::Bytes,
+            ),
+            (T::JSON, ValueKind::Json, P::Bytes),
+            (T::GEOMETRY, ValueKind::Geometry, P::Bytes),
+            (
+                domain(ValueKind::Enum, [b"a", b"b"], TEXT),
+                ValueKind::Enum,
+                P::U16,
+            ),
+            (
+                domain(ValueKind::Set, [b"a", b"b"], TEXT),
+                ValueKind::Set,
+                P::U64,
+            ),
         ]
     }
 
@@ -424,8 +463,11 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
         .collect();
     assert_eq!(by_declaration.len(), 38);
     for (declaration, id, physical) in declarations() {
-        assert_eq!(declaration.id(), id);
-        assert_eq!(id.physical_type(), (id != Id::Decimal).then_some(physical));
+        assert_eq!(declaration.value_kind(), id);
+        assert_eq!(
+            id.physical_type(),
+            (id != ValueKind::Decimal).then_some(physical)
+        );
         assert_eq!(declaration.physical_type(), Some(physical));
         assert_eq!(by_declaration.get(&declaration), Some(&id));
         assert_eq!(declaration.text_collation(), id.is_text().then_some(TEXT));
@@ -437,8 +479,8 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
         T::varchar(21, TEXT),
         T::time(0).unwrap(),
         T::decimal(12, 3).unwrap(),
-        T::computed_floating(Id::F32, Some(0)).unwrap(),
-        domain(Id::Enum, [b"b", b"a"], TEXT),
+        T::computed_floating(ValueKind::F32, Some(0)).unwrap(),
+        domain(ValueKind::Enum, [b"b", b"a"], TEXT),
     ] {
         assert!(!by_declaration.contains_key(&other));
     }
@@ -460,10 +502,10 @@ fn invalid_declarations_preserve_diagnostic_priority() {
     );
     use FloatingDeclarationError::*;
     for (id, precision, scale, error) in [
-        (Id::I32, 256, Some(31), BinaryPrecision),
-        (Id::F64, 256, Some(31), ScaleTooLarge),
-        (Id::F32, 256, Some(2), DisplayWidth),
-        (Id::UnsignedF32, 2, Some(3), ScaleExceedsPrecision),
+        (ValueKind::I32, 256, Some(31), BinaryPrecision),
+        (ValueKind::F64, 256, Some(31), ScaleTooLarge),
+        (ValueKind::F32, 256, Some(2), DisplayWidth),
+        (ValueKind::UnsignedF32, 2, Some(3), ScaleExceedsPrecision),
     ] {
         assert_eq!(
             LogicalType::declare_floating(id, precision, scale),
@@ -506,6 +548,7 @@ fn builtin_identity_does_not_depend_on_the_execution_carrier() {
     let oid = Builtin::Oid.logical_type();
     let regtype = Builtin::Regtype.logical_type();
     assert_ne!(oid, regtype);
+    assert_eq!(oid.value_kind(), regtype.value_kind());
     assert_eq!(oid.physical_type(), regtype.physical_type());
     assert_eq!(LogicalType::I64.oid(), Oid(20));
     assert_ne!(Builtin::Bool.logical_type(), LogicalType::I8);
@@ -650,10 +693,15 @@ fn anonymous_records_require_shape_even_when_oids_are_equal() {
 
 #[test]
 fn a_catalog_collation_does_not_erase_native_length_limits() {
-    for tier in [Id::TinyText, Id::Text, Id::MediumText, Id::LongText] {
+    for tier in [
+        ValueKind::TinyText,
+        ValueKind::Text,
+        ValueKind::MediumText,
+        ValueKind::LongText,
+    ] {
         let native = LogicalType::text(tier, TEXT).unwrap();
         let declared = native.with_collation_oid(Oid::DEFAULT_COLLATION).unwrap();
-        assert_eq!(declared.id(), tier);
+        assert_eq!(declared.value_kind(), tier);
         assert_eq!(declared.builtin(), Some(Builtin::Text));
         assert_eq!(declared.max_bytes(), native.max_bytes());
         assert_eq!(declared.collation_oid(), Oid(100));

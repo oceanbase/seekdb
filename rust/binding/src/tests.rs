@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::catalog::{Column, Table};
-use crate::types::LogicalTypeId;
+use crate::types::ValueKind;
 use ::types::cast::CastSyntax;
 use parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 
@@ -83,7 +83,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         else {
             panic!("expected ROUND expression");
         };
-        assert!(column_type.id() == LogicalTypeId::F64);
+        assert!(column_type.value_kind() == ValueKind::F64);
         assert_eq!((*precision, column_type.floating_scale()), (25, Some(8)));
     }
 }
@@ -258,7 +258,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     let mut columns = vec![
         LogicalType::I64,
         decimal,
-        LogicalType::blob(::types::LogicalTypeId::Blob).unwrap(),
+        LogicalType::blob(::types::ValueKind::Blob).unwrap(),
     ];
     columns.extend([varchar, binary]);
     for logical_type in columns {
@@ -292,11 +292,11 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     };
     let labels = |first: &[u8], second: &[u8]| vec![first.into(), second.into()];
     for kind in [
-        ::types::LogicalTypeId::Enum,
-        ::types::LogicalTypeId::Set,
+        ::types::ValueKind::Enum,
+        ::types::ValueKind::Set,
     ] {
         let domain = |labels| {
-            (if kind == ::types::LogicalTypeId::Enum {
+            (if kind == ::types::ValueKind::Enum {
                 LogicalType::enumeration
             } else {
                 LogicalType::set
@@ -312,10 +312,10 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         assert!(!query::same_comparison_type(&first, &other));
         assert!(query::same_comparison_type(&first, &first.clone()));
         let strings = types::label_string(&first).unwrap();
-        assert_eq!(strings.id(), LogicalTypeId::Varchar);
+        assert_eq!(strings.value_kind(), ValueKind::Varchar);
         assert_eq!(
             strings.max_chars().unwrap(),
-            if kind == ::types::LogicalTypeId::Enum {
+            if kind == ::types::ValueKind::Enum {
                 2
             } else {
                 4
@@ -1090,8 +1090,8 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     assert_eq!(source.name, b"j");
     assert_eq!(source.columns.len(), 3);
     assert!(matches!(
-        query.projection[0].expression.return_type().id(),
-        LogicalTypeId::I64
+        query.projection[0].expression.return_type().value_kind(),
+        ValueKind::I64
     ));
     let Expr::Arithmetic(expression) = &query.projection[1].expression else {
         panic!("expected a bound expression over a JSON_TABLE column");
@@ -1135,8 +1135,8 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
     assert_eq!(&sql[columns[1].source.clone()], b"'$'");
     assert!(columns[1].column_type.is_none());
     assert!(matches!(
-        columns[2].column_type.as_ref().unwrap().id(),
-        LogicalTypeId::I32
+        columns[2].column_type.as_ref().unwrap().value_kind(),
+        ValueKind::I32
     ));
 }
 
@@ -1171,8 +1171,8 @@ fn values_string_columns_expose_the_longest_character_length() {
         .expect("string VALUES binds");
     let column_type = query.projection[1].expression.return_type();
     assert!(matches!(
-        column_type.id(),
-        crate::types::LogicalTypeId::Varchar
+        column_type.value_kind(),
+        crate::types::ValueKind::Varchar
     ));
     assert_eq!(
         (column_type.max_chars(), column_type.collation()),
@@ -1213,7 +1213,7 @@ fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width(
     assert_eq!(query.projection.len(), 5);
     for (projection, length) in query.projection.iter().zip([2, 8, 10, 0, 0]) {
         let column_type = projection.expression.return_type();
-        assert!(column_type.id() == LogicalTypeId::Varchar);
+        assert!(column_type.value_kind() == ValueKind::Varchar);
         assert_eq!(
             (
                 projection.expression.length(),
@@ -1260,11 +1260,11 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
         .expect("bind temporal values");
     assert!(
         matches!(query.projection[0].expression.try_return_type(), Some(column_type)
-        if column_type.id() == LogicalTypeId::Date && !query.projection[0].expression.nullable() && column_type.scale() == 0)
+        if column_type.value_kind() == ValueKind::Date && !query.projection[0].expression.nullable() && column_type.scale() == 0)
     );
     assert!(
         matches!(query.projection[1].expression.try_return_type(), Some(column_type)
-        if column_type.id() == LogicalTypeId::Varchar && column_type.max_chars() == Some(11))
+        if column_type.value_kind() == ValueKind::Varchar && column_type.max_chars() == Some(11))
     );
 
     let sql = b"SELECT DATE '2026-02-29'";
@@ -1317,10 +1317,10 @@ impl ParameterFacts for TestCatalog {
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.schema == b"db" && name.name == b"integer_types" {
         let types = [
-            ("tiny", ::types::LogicalTypeId::I8, 4, false),
-            ("medium_unsigned", ::types::LogicalTypeId::U24, 8, false),
-            ("big_signed", ::types::LogicalTypeId::I64, 20, true),
-            ("big_unsigned", ::types::LogicalTypeId::U64, 20, false),
+            ("tiny", ::types::ValueKind::I8, 4, false),
+            ("medium_unsigned", ::types::ValueKind::U24, 8, false),
+            ("big_signed", ::types::ValueKind::I64, 20, true),
+            ("big_unsigned", ::types::ValueKind::U64, 20, false),
         ];
         RelationLookup::Table(Table {
             schema: Vec::new(),
@@ -1441,16 +1441,16 @@ fn case_promotes_integer_results_without_changing_source_types() {
         .unwrap()
         .unwrap();
     let expected = [
-        (LogicalTypeId::I8, 4, false),
-        (LogicalTypeId::U24, 8, false),
-        (LogicalTypeId::I32, 4, true),
-        (LogicalTypeId::U32, 8, false),
-        (LogicalTypeId::Decimal, 20, true),
+        (ValueKind::I8, 4, false),
+        (ValueKind::U24, 8, false),
+        (ValueKind::I32, 4, true),
+        (ValueKind::U32, 8, false),
+        (ValueKind::Decimal, 20, true),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (scalar, precision, nullable)) in query.projection.iter().zip(expected) {
         let column_type = field.expression.return_type();
-        assert!(column_type.id() == scalar);
+        assert!(column_type.value_kind() == scalar);
         assert_eq!(
             (
                 field.expression.precision(),
@@ -1472,15 +1472,15 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
         .unwrap()
         .unwrap();
     let expected = [
-        (::types::LogicalTypeId::I64, 2, false),
-        (::types::LogicalTypeId::U64, 4, false),
-        (::types::LogicalTypeId::I64, 0, true),
-        (::types::LogicalTypeId::I64, 5, false),
+        (::types::ValueKind::I64, 2, false),
+        (::types::ValueKind::U64, 4, false),
+        (::types::ValueKind::I64, 0, true),
+        (::types::ValueKind::I64, 5, false),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
         let column_type = field.expression.return_type();
-        assert_eq!(column_type.integer_id(), Some(integer));
+        assert_eq!(column_type.integer_kind(), Some(integer));
         assert_eq!(
             (
                 field.expression.precision(),
@@ -1530,7 +1530,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     ));
     assert!(matches!(
         window.return_type.as_ref(),
-        Some(result) if result.id() == LogicalTypeId::U64 && !window.nullable
+        Some(result) if result.value_kind() == ValueKind::U64 && !window.nullable
     ));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
@@ -1550,7 +1550,7 @@ fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
         .unwrap();
     assert!(matches!(
         query.projection[0].expression.try_return_type(),
-        Some(result) if result.id() == LogicalTypeId::I64 && query.projection[0].expression.nullable()
+        Some(result) if result.value_kind() == ValueKind::I64 && query.projection[0].expression.nullable()
     ));
 }
 
@@ -1564,7 +1564,7 @@ fn nth_value_preserves_its_input_type_and_extends_nullability() {
         .unwrap();
     assert!(matches!(
         query.projection[0].expression.try_return_type(),
-        Some(result) if result.id() == LogicalTypeId::I64 && query.projection[0].expression.nullable()
+        Some(result) if result.value_kind() == ValueKind::I64 && query.projection[0].expression.nullable()
     ));
 }
 
@@ -1636,7 +1636,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             ref column_type,
             width: catalog_types::ColumnWidth::Numeric { precision: 11, .. },
             ..
-        })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable
+        })) if column_type.value_kind() == ValueKind::I32 && column_type.nullable
     ));
 }
 
@@ -2439,7 +2439,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
         .return_type
         .as_ref()
         .expect("query arithmetic has an inferred type");
-    assert!(matches!(column_type.id(), LogicalTypeId::I64));
+    assert!(matches!(column_type.value_kind(), ValueKind::I64));
     assert!(outer.nullable);
     assert_eq!(outer.precision, 13);
     assert!(matches!(
@@ -2455,7 +2455,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
 fn arithmetic_uses_unsigned_subtraction_mode() {
     let sql = b"SELECT 1 - 9223372036854775808";
     let parsed = parse_query(sql);
-    for (mode, expected) in [(false, LogicalTypeId::U64), (true, LogicalTypeId::I64)] {
+    for (mode, expected) in [(false, ValueKind::U64), (true, ValueKind::I64)] {
         let query = bind_query(
             parsed.root(),
             sql,
@@ -2467,7 +2467,7 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
         )
         .unwrap()
         .unwrap();
-        assert!(query.projection[0].expression.return_type().id() == expected);
+        assert!(query.projection[0].expression.return_type().value_kind() == expected);
     }
 }
 
@@ -2488,10 +2488,10 @@ fn integer_division_preserves_integer_results_and_decimal_division_uses_session_
         .map(|output| output.expression.return_type())
         .collect();
     for integer in &types[..4] {
-        assert_eq!(integer.id(), LogicalTypeId::I64);
+        assert_eq!(integer.value_kind(), ValueKind::I64);
         assert_eq!(integer.scale(), 0);
     }
-    assert_eq!(types[4].id(), LogicalTypeId::Decimal);
+    assert_eq!(types[4].value_kind(), ValueKind::Decimal);
     assert_eq!(types[4].scale(), 2);
     assert_eq!(query.projection[4].expression.precision(), 14);
     assert!(query
@@ -2652,7 +2652,7 @@ fn checks_group_positions_and_having_visibility() {
 
 #[test]
 fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
-    let unsigned = LogicalTypeId::U64;
+    let unsigned = ValueKind::U64;
     for sql in [
         &b"SELECT BIT_OR(Id), BIT_AND(Id), BIT_XOR(Id) FROM db.tab"[..],
         &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
@@ -2661,7 +2661,7 @@ fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
         for output in &query.projection {
             let column_type = output.expression.return_type();
-            assert!(column_type.id() == unsigned && output.expression.nullable());
+            assert!(column_type.value_kind() == unsigned && output.expression.nullable());
         }
     }
     let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
@@ -2683,7 +2683,7 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
             .unwrap();
         let column_type = query.projection[0].expression.return_type();
         assert!(
-            column_type.id() == LogicalTypeId::F64 && query.projection[0].expression.nullable()
+            column_type.value_kind() == ValueKind::F64 && query.projection[0].expression.nullable()
         );
     }
     for sql in [
@@ -2709,7 +2709,7 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
             left: Expr::OutputRef { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
             operator: Comparison::Gt,
             ..
-        } if column_type.id() == LogicalTypeId::Decimal && column_type.decimal_precision() == Some(42)
+        } if column_type.value_kind() == ValueKind::Decimal && column_type.decimal_precision() == Some(42)
     ));
 }
 
@@ -2907,7 +2907,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert!(matches!(
         &bound.order[0].expression,
         Expr::OutputRef { index: OutputOrdinal(0), return_type: Some(column_type), nullable: true, .. }
-            if column_type.id() == LogicalTypeId::I32
+            if column_type.value_kind() == ValueKind::I32
     ));
     assert!(bound.order[0].descending);
     assert!(bound.limit.is_some());
@@ -3035,7 +3035,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     assert!(matches!(
         &bound.projection[0].expression,
         Expr::Column(ColumnRef::Column(Var { column_type, .. }))
-            if column_type.id() == LogicalTypeId::I32 && column_type.nullable
+            if column_type.value_kind() == ValueKind::I32 && column_type.nullable
     ));
 }
 

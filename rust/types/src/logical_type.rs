@@ -15,10 +15,9 @@
 //! Owned SQL declarations. Catalog identity, use-site modifiers and collations
 //! travel together. Only variable-sized definitions require shared storage.
 
-use crate::{Builtin, FloatingDeclarationError, Oid, PhysicalType};
-use charset::{CharacterSet, TextCollation};
+use crate::{Builtin, FloatingDeclarationError, Oid, PhysicalType, ValueKind};
+use charset::TextCollation;
 use std::sync::Arc;
-use LogicalTypeId as Id;
 
 mod catalog;
 mod info;
@@ -28,54 +27,6 @@ pub use info::{EnumMembers, FieldError, RecordField, TypeInfo};
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "TypeRepr")]
 pub struct LogicalType(TypeRepr);
-
-/// Dispatch categories used by the native scalar kernels. Several catalog
-/// types can share a category. Never use it to compare SQL declarations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-#[repr(u8)]
-pub enum LogicalTypeId {
-    Null,
-    I8,
-    I16,
-    I24,
-    I32,
-    I64,
-    U8,
-    U16,
-    U24,
-    U32,
-    U64,
-    Bit,
-    Decimal,
-    F32,
-    F64,
-    UnsignedF32,
-    UnsignedF64,
-    Date,
-    DateTime,
-    Time,
-    Timestamp,
-    Year,
-    Char,
-    Varchar,
-    Binary,
-    Varbinary,
-    TinyText,
-    Text,
-    MediumText,
-    LongText,
-    TinyBlob,
-    Blob,
-    MediumBlob,
-    LongBlob,
-    Json,
-    Geometry,
-    Enum,
-    Set,
-    NamedEnum,
-    Record,
-    Opaque,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 enum TypeRepr {
@@ -129,7 +80,7 @@ enum TypeRepr {
         max_bytes: u32,
     },
     Text {
-        tier: Id,
+        tier: ValueKind,
         collation: Oid,
     },
     TinyBlob,
@@ -140,163 +91,6 @@ enum TypeRepr {
     Geometry,
     Enum(Arc<LabelDomain>),
     Set(Arc<LabelDomain>),
-}
-
-impl LogicalTypeId {
-    /// The physical layout, if the SQL kind alone determines it.
-    /// DECIMAL returns None because its coefficient width depends on precision.
-    #[inline]
-    pub const fn physical_type(self) -> Option<PhysicalType> {
-        use LogicalTypeId::*;
-        Some(match self {
-            Null => PhysicalType::Null,
-            I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
-            U8 | U16 | U24 | U32 | U64 | Bit | Set => PhysicalType::U64,
-            F32 | UnsignedF32 => PhysicalType::F32,
-            F64 | UnsignedF64 => PhysicalType::F64,
-            Decimal | Record | Opaque => return None,
-            NamedEnum => PhysicalType::U32,
-            // Native date offsets count days, times and timestamps use microseconds.
-            Date => PhysicalType::I32,
-            DateTime | Time | Timestamp => PhysicalType::I64,
-            Year | Enum => PhysicalType::U16,
-            Char | Varchar | TinyText | Text | MediumText | LongText | Binary | Varbinary
-            | TinyBlob | Blob | MediumBlob | LongBlob | Json | Geometry => PhysicalType::Bytes,
-        })
-    }
-
-    pub const fn is_text(self) -> bool {
-        matches!(self, Id::Char | Id::Varchar) || self.is_text_lob()
-    }
-
-    pub const fn is_text_lob(self) -> bool {
-        matches!(
-            self,
-            Id::TinyText | Id::Text | Id::MediumText | Id::LongText
-        )
-    }
-
-    pub const fn is_blob(self) -> bool {
-        matches!(
-            self,
-            Id::TinyBlob | Id::Blob | Id::MediumBlob | Id::LongBlob
-        )
-    }
-
-    pub const fn lob_max_bytes(self) -> Option<u32> {
-        Some(match self {
-            Id::TinyText | Id::TinyBlob => (1 << 8) - 1,
-            Id::Text | Id::Blob => (1 << 16) - 1,
-            Id::MediumText | Id::MediumBlob => (1 << 24) - 1,
-            Id::LongText | Id::LongBlob => (1 << 29) - 2,
-            _ => return None,
-        })
-    }
-
-    pub fn text_for_width(chars: u32, charset: CharacterSet) -> Result<Self, u32> {
-        Self::lob_tier(
-            chars,
-            charset.max_bytes_per_char().into(),
-            [Id::TinyText, Id::Text, Id::MediumText, Id::LongText],
-        )
-    }
-
-    pub fn blob_for_width(bytes: u32) -> Result<Self, u32> {
-        Self::lob_tier(
-            bytes,
-            1,
-            [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob],
-        )
-    }
-
-    // Each declaration threshold includes one byte above the assignment limit.
-    fn lob_tier(width: u32, unit: u32, tiers: [Id; 4]) -> Result<Self, u32> {
-        if width == 0 {
-            return Ok(tiers[1]);
-        }
-        let limit = (tiers[3].lob_max_bytes().unwrap() + 1) / unit;
-        tiers
-            .into_iter()
-            .find(|id| width <= (id.lob_max_bytes().unwrap() + 1) / unit)
-            .ok_or(limit)
-    }
-
-    pub const fn blob_id(self) -> Option<Self> {
-        Some(match self {
-            Id::TinyText | Id::TinyBlob => Id::TinyBlob,
-            Id::Text | Id::Blob => Id::Blob,
-            Id::MediumText | Id::MediumBlob => Id::MediumBlob,
-            Id::LongText | Id::LongBlob => Id::LongBlob,
-            _ => return None,
-        })
-    }
-
-    pub const fn is_enum_or_set(self) -> bool {
-        matches!(self, Id::Enum | Id::Set)
-    }
-
-    pub const fn is_numeric(self) -> bool {
-        self.integer_id().is_some()
-            || matches!(
-                self,
-                Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64 | Id::Decimal
-            )
-    }
-
-    pub const fn is_signed_integer(self) -> bool {
-        matches!(self, Id::I8 | Id::I16 | Id::I24 | Id::I32 | Id::I64)
-    }
-
-    pub const fn is_unsigned_integer(self) -> bool {
-        matches!(self, Id::U8 | Id::U16 | Id::U24 | Id::U32 | Id::U64)
-    }
-
-    pub const fn integer_bits(self) -> Option<u8> {
-        Some(match self {
-            Self::I8 | Self::U8 => 8,
-            Self::I16 | Self::U16 => 16,
-            Self::I24 | Self::U24 => 24,
-            Self::I32 | Self::U32 => 32,
-            Self::I64 | Self::U64 => 64,
-            _ => return None,
-        })
-    }
-
-    pub const fn from_integer_bits(bits: u8, unsigned: bool) -> Option<Self> {
-        Some(match (bits, unsigned) {
-            (8, false) => Self::I8,
-            (16, false) => Self::I16,
-            (24, false) => Self::I24,
-            (32, false) => Self::I32,
-            (64, false) => Self::I64,
-            (8, true) => Self::U8,
-            (16, true) => Self::U16,
-            (24, true) => Self::U24,
-            (32, true) => Self::U32,
-            (64, true) => Self::U64,
-            _ => return None,
-        })
-    }
-
-    pub const fn integer_bounds(self) -> Option<(i128, i128)> {
-        let Some(bits) = self.integer_bits() else {
-            return None;
-        };
-        let limit = 1_i128 << bits;
-        Some(if self.is_signed_integer() {
-            (-limit / 2, limit / 2 - 1)
-        } else {
-            (0, limit - 1)
-        })
-    }
-
-    pub const fn integer_id(self) -> Option<Self> {
-        if self.integer_bits().is_some() {
-            Some(self)
-        } else {
-            None
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
@@ -340,42 +134,44 @@ pub enum DecimalDeclarationError {
 }
 
 impl LogicalType {
+    /// Native operations can share a value family even when SQL identities
+    /// differ. Check the full declaration before forwarding a typed value.
     #[inline]
-    pub fn id(&self) -> Id {
+    pub fn value_kind(&self) -> ValueKind {
         match &self.0 {
             TypeRepr::Builtin { builtin, .. } => builtin.kind(),
             TypeRepr::Shared(info) => info.kind(),
-            TypeRepr::Null => Id::Null,
-            TypeRepr::I8 => Id::I8,
-            TypeRepr::I24 => Id::I24,
-            TypeRepr::U8 => Id::U8,
-            TypeRepr::U16 => Id::U16,
-            TypeRepr::U24 => Id::U24,
-            TypeRepr::U32 => Id::U32,
-            TypeRepr::U64 => Id::U64,
-            TypeRepr::Bit { .. } => Id::Bit,
-            TypeRepr::F32 { .. } => Id::F32,
-            TypeRepr::F64 { .. } => Id::F64,
-            TypeRepr::UnsignedF32 { .. } => Id::UnsignedF32,
-            TypeRepr::UnsignedF64 { .. } => Id::UnsignedF64,
-            TypeRepr::Date => Id::Date,
-            TypeRepr::DateTime { .. } => Id::DateTime,
-            TypeRepr::Time { .. } => Id::Time,
-            TypeRepr::Timestamp { .. } => Id::Timestamp,
-            TypeRepr::Year => Id::Year,
-            TypeRepr::Char { .. } => Id::Char,
-            TypeRepr::Varchar { .. } => Id::Varchar,
-            TypeRepr::Binary { .. } => Id::Binary,
-            TypeRepr::Varbinary { .. } => Id::Varbinary,
+            TypeRepr::Null => ValueKind::Null,
+            TypeRepr::I8 => ValueKind::I8,
+            TypeRepr::I24 => ValueKind::I24,
+            TypeRepr::U8 => ValueKind::U8,
+            TypeRepr::U16 => ValueKind::U16,
+            TypeRepr::U24 => ValueKind::U24,
+            TypeRepr::U32 => ValueKind::U32,
+            TypeRepr::U64 => ValueKind::U64,
+            TypeRepr::Bit { .. } => ValueKind::Bit,
+            TypeRepr::F32 { .. } => ValueKind::F32,
+            TypeRepr::F64 { .. } => ValueKind::F64,
+            TypeRepr::UnsignedF32 { .. } => ValueKind::UnsignedF32,
+            TypeRepr::UnsignedF64 { .. } => ValueKind::UnsignedF64,
+            TypeRepr::Date => ValueKind::Date,
+            TypeRepr::DateTime { .. } => ValueKind::DateTime,
+            TypeRepr::Time { .. } => ValueKind::Time,
+            TypeRepr::Timestamp { .. } => ValueKind::Timestamp,
+            TypeRepr::Year => ValueKind::Year,
+            TypeRepr::Char { .. } => ValueKind::Char,
+            TypeRepr::Varchar { .. } => ValueKind::Varchar,
+            TypeRepr::Binary { .. } => ValueKind::Binary,
+            TypeRepr::Varbinary { .. } => ValueKind::Varbinary,
             TypeRepr::Text { tier, .. } => *tier,
-            TypeRepr::TinyBlob => Id::TinyBlob,
-            TypeRepr::Blob => Id::Blob,
-            TypeRepr::MediumBlob => Id::MediumBlob,
-            TypeRepr::LongBlob => Id::LongBlob,
-            TypeRepr::Json => Id::Json,
-            TypeRepr::Geometry => Id::Geometry,
-            TypeRepr::Enum { .. } => Id::Enum,
-            TypeRepr::Set { .. } => Id::Set,
+            TypeRepr::TinyBlob => ValueKind::TinyBlob,
+            TypeRepr::Blob => ValueKind::Blob,
+            TypeRepr::MediumBlob => ValueKind::MediumBlob,
+            TypeRepr::LongBlob => ValueKind::LongBlob,
+            TypeRepr::Json => ValueKind::Json,
+            TypeRepr::Geometry => ValueKind::Geometry,
+            TypeRepr::Enum { .. } => ValueKind::Enum,
+            TypeRepr::Set { .. } => ValueKind::Set,
         }
     }
 
@@ -404,15 +200,15 @@ impl LogicalType {
     /// no representation for its values. Check once when building a plan.
     #[inline]
     pub fn physical_type(&self) -> Option<PhysicalType> {
-        match self.id() {
-            Id::Decimal => Some(match self.numeric_spec().map(|spec| spec.precision) {
+        match self.value_kind() {
+            ValueKind::Decimal => Some(match self.numeric_spec().map(|spec| spec.precision) {
                 Some(1..=9) => PhysicalType::I32,
                 Some(10..=18) => PhysicalType::I64,
                 Some(19..=38) => PhysicalType::I128,
                 Some(39..=76) => PhysicalType::I256,
                 _ => PhysicalType::Bytes,
             }),
-            Id::Record => {
+            ValueKind::Record => {
                 self.fields()?
                     .iter()
                     .try_for_each(|field| field.logical_type.physical_type().map(|_| ()))?;
@@ -423,28 +219,33 @@ impl LogicalType {
     }
 
     pub fn is_integer(&self) -> bool {
-        self.integer_id().is_some()
+        self.integer_kind().is_some()
     }
 
     pub fn is_floating(&self) -> bool {
         matches!(
-            self.id(),
-            Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64
+            self.value_kind(),
+            ValueKind::F32 | ValueKind::F64 | ValueKind::UnsignedF32 | ValueKind::UnsignedF64
         )
     }
 
     pub fn is_temporal(&self) -> bool {
         matches!(
-            self.id(),
-            Id::Date | Id::DateTime | Id::Time | Id::Timestamp | Id::Year
+            self.value_kind(),
+            ValueKind::Date
+                | ValueKind::DateTime
+                | ValueKind::Time
+                | ValueKind::Timestamp
+                | ValueKind::Year
         )
     }
 
     pub fn is_lob(&self) -> bool {
-        self.id().lob_max_bytes().is_some()
+        self.value_kind().lob_max_bytes().is_some()
     }
     pub fn is_binary_string(&self) -> bool {
-        matches!(self.id(), Id::Binary | Id::Varbinary) || self.id().is_blob()
+        matches!(self.value_kind(), ValueKind::Binary | ValueKind::Varbinary)
+            || self.value_kind().is_blob()
     }
 
     #[inline]
@@ -459,30 +260,30 @@ impl LogicalType {
     }
 
     pub fn integer_bits(&self) -> Option<u8> {
-        self.id().integer_bits()
+        self.value_kind().integer_bits()
     }
     pub fn integer_bounds(&self) -> Option<(i128, i128)> {
-        self.id().integer_bounds()
+        self.value_kind().integer_bounds()
     }
 
-    pub const fn integer(id: LogicalTypeId) -> Option<Self> {
+    pub const fn integer(id: ValueKind) -> Option<Self> {
         Some(match id {
-            Id::I8 => Self::I8,
-            Id::I16 => Self::I16,
-            Id::I24 => Self::I24,
-            Id::I32 => Self::I32,
-            Id::I64 => Self::I64,
-            Id::U8 => Self::U8,
-            Id::U16 => Self::U16,
-            Id::U24 => Self::U24,
-            Id::U32 => Self::U32,
-            Id::U64 => Self::U64,
+            ValueKind::I8 => Self::I8,
+            ValueKind::I16 => Self::I16,
+            ValueKind::I24 => Self::I24,
+            ValueKind::I32 => Self::I32,
+            ValueKind::I64 => Self::I64,
+            ValueKind::U8 => Self::U8,
+            ValueKind::U16 => Self::U16,
+            ValueKind::U24 => Self::U24,
+            ValueKind::U32 => Self::U32,
+            ValueKind::U64 => Self::U64,
             _ => return None,
         })
     }
 
-    pub fn integer_id(&self) -> Option<LogicalTypeId> {
-        self.id().integer_id()
+    pub fn integer_kind(&self) -> Option<ValueKind> {
+        self.value_kind().integer_kind()
     }
 
     pub fn bit(width: u8) -> Option<Self> {
@@ -563,20 +364,20 @@ impl LogicalType {
     pub const MAX_FLOATING_SCALE: u8 = 30;
     pub const MAX_FRACTIONAL_SECONDS: u8 = 6;
 
-    fn floating(id: Id, spec: FloatSpec) -> Option<Self> {
+    fn floating(id: ValueKind, spec: FloatSpec) -> Option<Self> {
         Some(Self(match id {
-            Id::F32 if spec == FloatSpec::Unscaled => return Some(Self::F32),
-            Id::F64 if spec == FloatSpec::Unscaled => return Some(Self::F64),
-            Id::F32 => TypeRepr::F32(spec),
-            Id::F64 => TypeRepr::F64(spec),
-            Id::UnsignedF32 => TypeRepr::UnsignedF32(spec),
-            Id::UnsignedF64 => TypeRepr::UnsignedF64(spec),
+            ValueKind::F32 if spec == FloatSpec::Unscaled => return Some(Self::F32),
+            ValueKind::F64 if spec == FloatSpec::Unscaled => return Some(Self::F64),
+            ValueKind::F32 => TypeRepr::F32(spec),
+            ValueKind::F64 => TypeRepr::F64(spec),
+            ValueKind::UnsignedF32 => TypeRepr::UnsignedF32(spec),
+            ValueKind::UnsignedF64 => TypeRepr::UnsignedF64(spec),
             _ => return None,
         }))
     }
 
     pub fn declare_floating(
-        id: Id,
+        id: ValueKind,
         precision: u64,
         scale: Option<u64>,
     ) -> Result<Self, FloatingDeclarationError> {
@@ -604,14 +405,14 @@ impl LogicalType {
         if precision > 53 {
             return Err(BinaryPrecision);
         }
-        Ok(if id == Id::F32 && precision > 24 {
+        Ok(if id == ValueKind::F32 && precision > 24 {
             Self::F64
         } else {
             unscaled
         })
     }
 
-    pub fn computed_floating(id: Id, scale: Option<u8>) -> Option<Self> {
+    pub fn computed_floating(id: ValueKind, scale: Option<u8>) -> Option<Self> {
         let spec = match scale {
             Some(scale) if scale <= Self::MAX_FLOATING_SCALE => FloatSpec::Computed { scale },
             _ => FloatSpec::Unscaled,
@@ -671,12 +472,12 @@ impl LogicalType {
     }
 
     pub fn common_temporal_type(&self, other: &Self) -> Option<Self> {
-        use LogicalTypeId::*;
+        use ValueKind::*;
         let precision = self
             .fractional_seconds_precision()
             .max(other.fractional_seconds_precision())
             .unwrap_or(0);
-        match (self.id(), other.id()) {
+        match (self.value_kind(), other.value_kind()) {
             (Date, Date) | (Year, Year) => Some(self.clone()),
             (Time, Time) => Self::time(precision.into()),
             (Timestamp, Timestamp) => Self::timestamp(precision.into()),
@@ -736,17 +537,18 @@ impl LogicalType {
         if let Some(length) = self.max_chars() {
             return length.checked_mul(self.max_bytes_per_unit()?.into());
         }
-        self.binary_width().or_else(|| self.id().lob_max_bytes())
+        self.binary_width()
+            .or_else(|| self.value_kind().lob_max_bytes())
     }
 
-    pub fn text(id: Id, collation: TextCollation) -> Option<Self> {
+    pub fn text(id: ValueKind, collation: TextCollation) -> Option<Self> {
         let oid = match collation {
             TextCollation::C => Oid::C_COLLATION,
         };
         Self::text_with_collation(id, oid)
     }
 
-    fn text_with_collation(tier: Id, collation: Oid) -> Option<Self> {
+    fn text_with_collation(tier: ValueKind, collation: Oid) -> Option<Self> {
         if !tier.is_text_lob()
             || !matches!(
                 collation,
@@ -758,12 +560,12 @@ impl LogicalType {
         Some(Self(TypeRepr::Text { tier, collation }))
     }
 
-    pub const fn blob(id: Id) -> Option<Self> {
+    pub const fn blob(id: ValueKind) -> Option<Self> {
         Some(match id {
-            Id::TinyBlob => Self(TypeRepr::TinyBlob),
-            Id::Blob => Self(TypeRepr::Blob),
-            Id::MediumBlob => Self(TypeRepr::MediumBlob),
-            Id::LongBlob => Self(TypeRepr::LongBlob),
+            ValueKind::TinyBlob => Self(TypeRepr::TinyBlob),
+            ValueKind::Blob => Self(TypeRepr::Blob),
+            ValueKind::MediumBlob => Self(TypeRepr::MediumBlob),
+            ValueKind::LongBlob => Self(TypeRepr::LongBlob),
             _ => return None,
         })
     }
@@ -844,7 +646,7 @@ impl TryFrom<TypeRepr> for LogicalType {
                 FloatSpec::Unscaled => true,
                 FloatSpec::Computed { scale } => *scale <= Self::MAX_FLOATING_SCALE,
                 FloatSpec::Fixed { digits, scale } => Self::declare_floating(
-                    declaration.id(),
+                    declaration.value_kind(),
                     (*digits).into(),
                     Some((*scale).into()),
                 )

@@ -35,7 +35,7 @@ impl RecordData {
             return Err(Error::TypeMismatch);
         }
         for (v, field) in values.iter_mut().zip(fields) {
-            if v.is_null() && v.type_id() == types::LogicalTypeId::Null {
+            if v.is_null() && v.value_kind() == types::ValueKind::Null {
                 *v = ScalarValue::null(field.logical_type.clone());
             } else if !v.view().matches_declaration(&field.logical_type) {
                 return Err(Error::TypeMismatch);

@@ -14,7 +14,7 @@
 
 use parser::BinaryOperator;
 
-use crate::types::LogicalTypeId;
+use crate::types::ValueKind;
 use crate::{BoundParameter, Expr, BindingContext};
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
@@ -83,7 +83,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (LogicalTypeId::F64, -1, -1)
+                (ValueKind::F64, -1, -1)
             }
             _ if matches!(
                 operator,
@@ -94,7 +94,7 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (LogicalTypeId::F64, -1, -1),
+            _ => (ValueKind::F64, -1, -1),
         };
         let return_type = crate::types::number(scalar, precision, scale)?;
         Some(Expr::Arithmetic(Box::new(Self {
@@ -121,7 +121,7 @@ fn exact_result(
     left: ExactNumber,
     right: ExactNumber,
     context: BindingContext<'_>,
-) -> Option<(LogicalTypeId, i16, i16)> {
+) -> Option<(ValueKind, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
     // PostgreSQL integer division truncates towards zero. Keep the original
     // operator in the bound expression so codegen can apply its zero policy.
@@ -139,9 +139,9 @@ fn exact_result(
         _ => left.signed || right.signed,
     };
     let scalar = match (integer, signed) {
-        (true, true) => LogicalTypeId::I64,
-        (true, false) => LogicalTypeId::U64,
-        (false, _) => LogicalTypeId::Decimal,
+        (true, true) => ValueKind::I64,
+        (true, false) => ValueKind::U64,
+        (false, _) => ValueKind::Decimal,
     };
     let scale = match operator {
         IntegerDivide => 0,
@@ -191,11 +191,11 @@ impl ArithmeticOperand {
             });
         };
         let integer = operand_type
-            .integer_id()
+            .integer_kind()
             .map(|integer_type| integer_type.is_signed_integer());
         let exact = integer
-            .or(match operand_type.id() {
-                LogicalTypeId::Decimal => Some(true),
+            .or(match operand_type.value_kind() {
+                ValueKind::Decimal => Some(true),
                 _ => None,
             })
             .map(|signed| ExactNumber {
@@ -205,19 +205,19 @@ impl ArithmeticOperand {
                 scale: operand_type.scale(),
             });
         let floating = matches!(
-            operand_type.id(),
-            LogicalTypeId::F32
-                | LogicalTypeId::F64
-                | LogicalTypeId::UnsignedF32
-                | LogicalTypeId::UnsignedF64
+            operand_type.value_kind(),
+            ValueKind::F32
+                | ValueKind::F64
+                | ValueKind::UnsignedF32
+                | ValueKind::UnsignedF64
         );
         if exact.is_some()
             || floating
-            || operand_type.id() == LogicalTypeId::Varbinary
+            || operand_type.value_kind() == ValueKind::Varbinary
             || (matches!(
                 expression,
                 Expr::Parameter(BoundParameter::Value { .. })
-            ) && matches!(operand_type.id(), LogicalTypeId::Char | LogicalTypeId::Varchar))
+            ) && matches!(operand_type.value_kind(), ValueKind::Char | ValueKind::Varchar))
         {
             Some(Self {
                 exact,

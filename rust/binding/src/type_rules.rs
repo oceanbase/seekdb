@@ -18,7 +18,7 @@ use query::{
     Assignment, AssignmentValue, BoundParameter, ComparisonType, Expr, ColumnRef,
     same_comparison_type,
 };
-use ::types::{LogicalType, LogicalTypeId};
+use ::types::{LogicalType, ValueKind};
 use charset::TextCollation;
 use ::types::{CollationCoercibility, postgres::Oid};
 
@@ -138,7 +138,7 @@ pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
 }
 
 pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<LogicalType> {
-    crate::types::string(LogicalTypeId::Varchar, i32::from(u16::MAX), collation)
+    crate::types::string(ValueKind::Varchar, i32::from(u16::MAX), collation)
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: Option<TextCollation>) {
@@ -226,15 +226,15 @@ pub(crate) fn comparable_columns(left: &ColumnRef, right: &ColumnRef) -> bool {
         &left.descriptor().logical_type,
         &right.descriptor().logical_type,
     );
-    same_comparison_type(left, right) || enum_set_comparison(left.id(), right.id())
+    same_comparison_type(left, right) || enum_set_comparison(left.value_kind(), right.value_kind())
 }
 
-fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
+fn enum_set_comparison(left: ValueKind, right: ValueKind) -> bool {
     // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: LogicalTypeId| {
+    let comparable = |other: ValueKind| {
         other.is_enum_or_set()
             || other.is_numeric()
-            || matches!(other, LogicalTypeId::Char | LogicalTypeId::Varchar)
+            || matches!(other, ValueKind::Char | ValueKind::Varchar)
     };
     (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
 }
@@ -248,18 +248,18 @@ fn comparable_expressions(left: &Expr, right: &Expr) -> bool {
         return compatible_text;
     }
     same_comparison_type(left, right)
-        || enum_set_comparison(left.id(), right.id())
+        || enum_set_comparison(left.value_kind(), right.value_kind())
         || compatible_text
-        || (left.id().is_numeric() && right.id().is_numeric())
-        || (left.id() == right.id()
+        || (left.value_kind().is_numeric() && right.value_kind().is_numeric())
+        || (left.value_kind() == right.value_kind()
             && left.collation() == right.collation()
-            && matches!(left.id(), LogicalTypeId::Varchar | LogicalTypeId::Char))
-        || (left.id() == right.id()
+            && matches!(left.value_kind(), ValueKind::Varchar | ValueKind::Char))
+        || (left.value_kind() == right.value_kind()
             && matches!(
-                left.id(),
-                LogicalTypeId::Time
-                    | LogicalTypeId::DateTime
-                    | LogicalTypeId::Timestamp
+                left.value_kind(),
+                ValueKind::Time
+                    | ValueKind::DateTime
+                    | ValueKind::Timestamp
             ))
         || (left.binary_width().is_some() && right.binary_width().is_some())
 }

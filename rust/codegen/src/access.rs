@@ -131,7 +131,7 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
 pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
-            if column.column_type.id().is_signed_integer() =>
+            if column.column_type.value_kind().is_signed_integer() =>
             ScalarValue::bigint(*value).with_type(&column.column_type.logical_type).ok(),
         Expr::Literal(literal)
             if column.column_type.logical_type.builtin() == Some(types::postgres::Builtin::Name)

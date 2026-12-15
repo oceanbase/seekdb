@@ -407,14 +407,14 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: boo
         return None;
     }
     let (tier, binary) = match syntax.name {
-        TypeName::TinyText => (::types::LogicalTypeId::TinyText, false),
-        TypeName::Text => (::types::LogicalTypeId::Text, false),
-        TypeName::MediumText => (::types::LogicalTypeId::MediumText, false),
-        TypeName::LongText => (::types::LogicalTypeId::LongText, false),
-        TypeName::TinyBlob => (::types::LogicalTypeId::TinyBlob, true),
-        TypeName::Blob => (::types::LogicalTypeId::Blob, true),
-        TypeName::MediumBlob => (::types::LogicalTypeId::MediumBlob, true),
-        TypeName::LongBlob => (::types::LogicalTypeId::LongBlob, true),
+        TypeName::TinyText => (::types::ValueKind::TinyText, false),
+        TypeName::Text => (::types::ValueKind::Text, false),
+        TypeName::MediumText => (::types::ValueKind::MediumText, false),
+        TypeName::LongText => (::types::ValueKind::LongText, false),
+        TypeName::TinyBlob => (::types::ValueKind::TinyBlob, true),
+        TypeName::Blob => (::types::ValueKind::Blob, true),
+        TypeName::MediumBlob => (::types::ValueKind::MediumBlob, true),
+        TypeName::LongBlob => (::types::ValueKind::LongBlob, true),
         _ => return None,
     };
     if binary {
@@ -487,7 +487,7 @@ pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<O
     let input_width = if literal.kind == LiteralKind::String {
         width
     } else {
-        ::types::LogicalTypeId::I64
+        ::types::ValueKind::I64
     };
     let IntegerDefault::Signed(value) = decode_integer(input_width, text.as_bytes())
         .map_err(ColumnError::IntegerDefault)? else {

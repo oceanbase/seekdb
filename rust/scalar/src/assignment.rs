@@ -17,7 +17,7 @@ use crate::{
     cast_integer,
 };
 use values::{OverflowPolicy, Temporal};
-use types::{LogicalType, LogicalTypeId};
+use types::{LogicalType, ValueKind};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -63,7 +63,7 @@ pub(super) fn apply(
 ) -> Result<ScalarValue, Error> {
     match value.view() {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-        _ if let Some(target) = target_type.integer_id() => apply_policy(
+        _ if let Some(target) = target_type.integer_kind() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
             |error| {
@@ -80,7 +80,7 @@ pub(super) fn apply(
         ScalarValueView::Text { collation, .. }
             if target_type.text_collation().is_none_or(|rule| rule.charset() != collation.charset()) =>
                 Err(Error::TypeMismatch),
-        ScalarValueView::Text { bytes, .. } if target_type.id().is_text_lob() => apply_policy(
+        ScalarValueView::Text { bytes, .. } if target_type.value_kind().is_text_lob() => apply_policy(
             context,
             AssignmentIssue::TooLong,
             |error| error == Error::ValueTooLong,
@@ -88,7 +88,7 @@ pub(super) fn apply(
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
-            let assignment = if target_type.id() == LogicalTypeId::Char {
+            let assignment = if target_type.value_kind() == ValueKind::Char {
                 CharacterAssignment::Fixed { pad: false }
             } else {
                 CharacterAssignment::Varying
@@ -102,7 +102,7 @@ pub(super) fn apply(
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
         ScalarValueView::Binary { .. } if target_type == &types::postgres::Builtin::Bytea.logical_type() => Ok(value),
-        ScalarValueView::Binary { bytes, .. } if target_type.id() == LogicalTypeId::Varbinary => {
+        ScalarValueView::Binary { bytes, .. } if target_type.value_kind() == ValueKind::Varbinary => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {
                 return Ok(ScalarValue::from_bytes(target_type, bytes)?);
@@ -185,8 +185,8 @@ pub(super) fn assign_temporal(
         ScalarValueView::Null(_) => return Ok(ScalarValue::null(target.clone())),
         ScalarValueView::Temporal { value, .. } => value,
         ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
-            let kind = match target.id() {
-                LogicalTypeId::Timestamp => LogicalTypeId::DateTime,
+            let kind = match target.value_kind() {
+                ValueKind::Timestamp => ValueKind::DateTime,
                 kind => kind,
             };
             Temporal::parse_canonical_literal(bytes, kind, 6)?
@@ -194,7 +194,7 @@ pub(super) fn assign_temporal(
         _ => return Err(Error::TypeMismatch),
     };
     let precision = target.fractional_seconds_precision().unwrap_or(0);
-    match temporal.assign(target.id(), precision, context.temporal())? {
+    match temporal.assign(target.value_kind(), precision, context.temporal())? {
         Some(value) => Ok(ScalarValue::temporal_at(value, precision)?),
         None => Ok(ScalarValue::null(target.clone())),
     }

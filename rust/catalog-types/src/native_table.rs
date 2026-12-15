@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::LogicalTypeId;
+use types::ValueKind;
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -48,7 +48,7 @@ pub fn row_id() -> ColumnDefinition {
     let mut id = ColumnDefinition::for_create(
         1,
         b"__rowid".to_vec(),
-        ColumnKind::Signed(LogicalTypeId::I64),
+        ColumnKind::Signed(ValueKind::I64),
         8,
         1,
         false,
@@ -131,35 +131,35 @@ pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
         40..=43 => ColumnKind::Text(lob_kind(code)?, charset::TextCollation::C),
         44..=47 => ColumnKind::Blob(lob_kind(code)?),
         _ => ColumnKind::Signed(
-            types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
+            types::ValueKind::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
         ),
     })
 }
 
-fn lob_code(id: LogicalTypeId) -> Option<u8> {
+fn lob_code(id: ValueKind) -> Option<u8> {
     Some(match id {
-        LogicalTypeId::TinyText => 40,
-        LogicalTypeId::Text => 41,
-        LogicalTypeId::MediumText => 42,
-        LogicalTypeId::LongText => 43,
-        LogicalTypeId::TinyBlob => 44,
-        LogicalTypeId::Blob => 45,
-        LogicalTypeId::MediumBlob => 46,
-        LogicalTypeId::LongBlob => 47,
+        ValueKind::TinyText => 40,
+        ValueKind::Text => 41,
+        ValueKind::MediumText => 42,
+        ValueKind::LongText => 43,
+        ValueKind::TinyBlob => 44,
+        ValueKind::Blob => 45,
+        ValueKind::MediumBlob => 46,
+        ValueKind::LongBlob => 47,
         _ => return None,
     })
 }
 
-fn lob_kind(code: u8) -> Result<LogicalTypeId, InvalidDefinition> {
+fn lob_kind(code: u8) -> Result<ValueKind, InvalidDefinition> {
     match code {
-        40 => Ok(LogicalTypeId::TinyText),
-        41 => Ok(LogicalTypeId::Text),
-        42 => Ok(LogicalTypeId::MediumText),
-        43 => Ok(LogicalTypeId::LongText),
-        44 => Ok(LogicalTypeId::TinyBlob),
-        45 => Ok(LogicalTypeId::Blob),
-        46 => Ok(LogicalTypeId::MediumBlob),
-        47 => Ok(LogicalTypeId::LongBlob),
+        40 => Ok(ValueKind::TinyText),
+        41 => Ok(ValueKind::Text),
+        42 => Ok(ValueKind::MediumText),
+        43 => Ok(ValueKind::LongText),
+        44 => Ok(ValueKind::TinyBlob),
+        45 => Ok(ValueKind::Blob),
+        46 => Ok(ValueKind::MediumBlob),
+        47 => Ok(ValueKind::LongBlob),
         _ => Err(InvalidDefinition),
     }
 }

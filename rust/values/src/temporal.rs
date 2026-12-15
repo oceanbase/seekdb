@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use types::{LogicalType, LogicalTypeId as Id};
+use types::{LogicalType, ValueKind};
 
 use crate::Error;
 
@@ -30,7 +30,7 @@ const TIMESTAMP_MICROS: std::ops::Range<i64> = -211_813_488_000_000_000..9_223_3
 /// TIME counts microseconds from midnight, including the 24:00 endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Temporal {
-    id: Id,
+    id: ValueKind,
     encoded: i64,
 }
 
@@ -49,7 +49,7 @@ pub struct TemporalInputs<'a> {
 }
 
 impl Temporal {
-    pub const fn id(self) -> Id {
+    pub const fn value_kind(self) -> ValueKind {
         self.id
     }
     pub const fn encoded(self) -> i64 {
@@ -57,16 +57,16 @@ impl Temporal {
     }
 
     /// Already checked by the scalar constructor or the immutable vector.
-    pub(crate) const fn validated(id: Id, encoded: i64) -> Self {
+    pub(crate) const fn validated(id: ValueKind, encoded: i64) -> Self {
         Self { id, encoded }
     }
 
-    pub fn finite(id: Id, encoded: i64) -> Result<Self, Error> {
+    pub fn finite(id: ValueKind, encoded: i64) -> Result<Self, Error> {
         let in_range = match id {
-            Id::Date => DATE_DAYS.contains(&encoded),
-            Id::DateTime | Id::Timestamp => TIMESTAMP_MICROS.contains(&encoded),
-            Id::Time => (0..=MICROS_PER_DAY).contains(&encoded),
-            Id::Year => u16::try_from(encoded).is_ok(),
+            ValueKind::Date => DATE_DAYS.contains(&encoded),
+            ValueKind::DateTime | ValueKind::Timestamp => TIMESTAMP_MICROS.contains(&encoded),
+            ValueKind::Time => (0..=MICROS_PER_DAY).contains(&encoded),
+            ValueKind::Year => u16::try_from(encoded).is_ok(),
             _ => return Err(Error::TypeMismatch),
         };
         in_range
@@ -75,30 +75,30 @@ impl Temporal {
     }
 
     pub fn date(days: i32) -> Result<Self, Error> {
-        Self::finite(Id::Date, days.into())
+        Self::finite(ValueKind::Date, days.into())
     }
     pub fn datetime(micros: i64) -> Result<Self, Error> {
-        Self::finite(Id::DateTime, micros)
+        Self::finite(ValueKind::DateTime, micros)
     }
     pub fn timestamp(micros: i64) -> Result<Self, Error> {
-        Self::finite(Id::Timestamp, micros)
+        Self::finite(ValueKind::Timestamp, micros)
     }
     pub fn time(micros: i64) -> Result<Self, Error> {
-        Self::finite(Id::Time, micros)
+        Self::finite(ValueKind::Time, micros)
     }
     pub fn year(year: u16) -> Self {
-        Self::validated(Id::Year, year.into())
+        Self::validated(ValueKind::Year, year.into())
     }
 
-    fn infinity_codes(id: Id) -> Option<(i64, i64)> {
+    fn infinity_codes(id: ValueKind) -> Option<(i64, i64)> {
         match id {
-            Id::Date => Some((i32::MIN.into(), i32::MAX.into())),
-            Id::DateTime | Id::Timestamp => Some((i64::MIN, i64::MAX)),
+            ValueKind::Date => Some((i32::MIN.into(), i32::MAX.into())),
+            ValueKind::DateTime | ValueKind::Timestamp => Some((i64::MIN, i64::MAX)),
             _ => None,
         }
     }
 
-    pub fn infinity(id: Id, negative: bool) -> Result<Self, Error> {
+    pub fn infinity(id: ValueKind, negative: bool) -> Result<Self, Error> {
         let (low, high) = Self::infinity_codes(id).ok_or(Error::TemporalOutOfRange)?;
         Ok(Self::validated(id, if negative { low } else { high }))
     }
@@ -110,7 +110,7 @@ impl Temporal {
 
     /// Decode a known PG-epoch payload. Legacy Unix-epoch data must be
     /// converted at its source and must never pass through this entry point.
-    pub fn from_pg_encoded(id: Id, encoded: i64) -> Result<Self, Error> {
+    pub fn from_pg_encoded(id: ValueKind, encoded: i64) -> Result<Self, Error> {
         let candidate = Self::validated(id, encoded);
         if candidate.is_infinite() {
             Ok(candidate)
@@ -119,8 +119,8 @@ impl Temporal {
         }
     }
 
-    pub fn from_unix_micros(id: Id, micros: i64) -> Result<Self, Error> {
-        if !matches!(id, Id::DateTime | Id::Timestamp) {
+    pub fn from_unix_micros(id: ValueKind, micros: i64) -> Result<Self, Error> {
+        if !matches!(id, ValueKind::DateTime | ValueKind::Timestamp) {
             return Err(Error::TypeMismatch);
         }
         Self::finite(
@@ -132,7 +132,7 @@ impl Temporal {
     }
 
     pub fn unix_micros(self) -> Result<i64, Error> {
-        if !matches!(self.id, Id::DateTime | Id::Timestamp) {
+        if !matches!(self.id, ValueKind::DateTime | ValueKind::Timestamp) {
             return Err(Error::TypeMismatch);
         }
         if self.is_infinite() {
@@ -146,7 +146,7 @@ impl Temporal {
     pub(crate) fn check_precision(self, precision: u8) -> Result<(), Error> {
         let unit = precision_unit(precision)?;
         if !self.is_infinite()
-            && matches!(self.id, Id::Time | Id::DateTime | Id::Timestamp)
+            && matches!(self.id, ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp)
             && self.encoded % unit != 0
         {
             return Err(Error::TemporalOutOfRange);
@@ -154,13 +154,13 @@ impl Temporal {
         Ok(())
     }
 
-    pub fn parse_canonical_literal(text: &[u8], target: Id, precision: u8) -> Result<Self, Error> {
+    pub fn parse_canonical_literal(text: &[u8], target: ValueKind, precision: u8) -> Result<Self, Error> {
         precision_unit(precision)?;
         if text.eq_ignore_ascii_case(b"infinity") || text.eq_ignore_ascii_case(b"-infinity") {
             return Self::infinity(target, text.starts_with(b"-"));
         }
         let value = match target {
-            Id::Date | Id::DateTime => {
+            ValueKind::Date | ValueKind::DateTime => {
                 let (text, bc) =
                     if text.len() >= 3 && text[text.len() - 3..].eq_ignore_ascii_case(b" BC") {
                         (&text[..text.len() - 3], true)
@@ -172,7 +172,7 @@ impl Temporal {
                     None => (text, None),
                 };
                 let days = parse_days(date, bc)?;
-                if target == Id::Date {
+                if target == ValueKind::Date {
                     if clock.is_some() {
                         return Err(Error::InvalidTemporal);
                     }
@@ -183,7 +183,7 @@ impl Temporal {
                     .and_then(|day| day.checked_add(time))
                     .ok_or(Error::TemporalOutOfRange)?
             }
-            Id::Time => parse_clock(text)?,
+            ValueKind::Time => parse_clock(text)?,
             _ => return Err(Error::TypeMismatch),
         };
         Self::finite(target, value)?.rounded(precision)
@@ -211,43 +211,43 @@ impl Temporal {
 
     pub fn assign(
         self,
-        target: Id,
+        target: ValueKind,
         precision: u8,
         context: TemporalInputs<'_>,
     ) -> Result<Option<Self>, Error> {
         precision_unit(precision)?;
         if self.id == target {
             return match target {
-                Id::Date | Id::Year => Ok(Some(self)),
+                ValueKind::Date | ValueKind::Year => Ok(Some(self)),
                 _ => self.rounded(precision).map(Some),
             };
         }
-        if self.id == Id::Year
-            || target == Id::Year
-            || !matches!(target, Id::Date | Id::Time | Id::DateTime | Id::Timestamp)
+        if self.id == ValueKind::Year
+            || target == ValueKind::Year
+            || !matches!(target, ValueKind::Date | ValueKind::Time | ValueKind::DateTime | ValueKind::Timestamp)
         {
             return Err(Error::TypeMismatch);
         }
         if self.is_infinite() {
-            if target == Id::Time && matches!(self.id, Id::Timestamp | Id::DateTime) {
+            if target == ValueKind::Time && matches!(self.id, ValueKind::Timestamp | ValueKind::DateTime) {
                 return Ok(None);
             }
             return Self::infinity(target, self.encoded < 0).map(Some);
         }
         let zone = context.time_zone;
         let local = match self.id {
-            Id::Date if target == Id::Time => return Err(Error::TypeMismatch),
-            Id::Date => self
+            ValueKind::Date if target == ValueKind::Time => return Err(Error::TypeMismatch),
+            ValueKind::Date => self
                 .encoded
                 .checked_mul(MICROS_PER_DAY)
                 .ok_or(Error::TemporalOutOfRange)?,
-            Id::DateTime => self.encoded,
-            Id::Timestamp => shift_by_zone(self.encoded, zone, true)?,
-            Id::Time => {
+            ValueKind::DateTime => self.encoded,
+            ValueKind::Timestamp => shift_by_zone(self.encoded, zone, true)?,
+            ValueKind::Time => {
                 let now = context
                     .statement_unix_micros
                     .ok_or(Error::MissingStatementTimestamp)?;
-                let now = Self::from_unix_micros(Id::Timestamp, now)?;
+                let now = Self::from_unix_micros(ValueKind::Timestamp, now)?;
                 let today = shift_by_zone(now.encoded, zone, true)?.div_euclid(MICROS_PER_DAY);
                 today
                     .checked_mul(MICROS_PER_DAY)
@@ -257,10 +257,10 @@ impl Temporal {
             _ => return Err(Error::TypeMismatch),
         };
         let result = match target {
-            Id::Date => Self::finite(target, local.div_euclid(MICROS_PER_DAY))?,
-            Id::Time => Self::time(local.rem_euclid(MICROS_PER_DAY))?.rounded(precision)?,
-            Id::DateTime => Self::datetime(local)?.rounded(precision)?,
-            Id::Timestamp => {
+            ValueKind::Date => Self::finite(target, local.div_euclid(MICROS_PER_DAY))?,
+            ValueKind::Time => Self::time(local.rem_euclid(MICROS_PER_DAY))?.rounded(precision)?,
+            ValueKind::DateTime => Self::datetime(local)?.rounded(precision)?,
+            ValueKind::Timestamp => {
                 Self::timestamp(shift_by_zone(local, zone, false)?)?.rounded(precision)?
             }
             _ => return Err(Error::TypeMismatch),

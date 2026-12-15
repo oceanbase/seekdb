@@ -15,7 +15,7 @@
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
 use ::types::LogicalType;
-pub use ::types::{ColumnDesc, LogicalTypeId};
+pub use ::types::{ColumnDesc, ValueKind};
 pub use catalog_types::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 
@@ -23,15 +23,15 @@ pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet
 
 /// String conversion of JSON yields UTF-8. Raw byte strings have no collation.
 pub(crate) fn string_collation(declaration: &LogicalType) -> Option<TextCollation> {
-    if declaration.id() == LogicalTypeId::Json {
+    if declaration.value_kind() == ValueKind::Json {
         Some(TextCollation::DEFAULT)
     } else {
         declaration.collation()
     }
 }
 
-pub(crate) fn number(id: LogicalTypeId, precision: i16, scale: i16) -> Option<LogicalType> {
-    use LogicalTypeId::*;
+pub(crate) fn number(id: ValueKind, precision: i16, scale: i16) -> Option<LogicalType> {
+    use ValueKind::*;
     match id {
         Decimal => LogicalType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok(),
         F32 | UnsignedF32 | F64 | UnsignedF64 => {
@@ -41,8 +41,8 @@ pub(crate) fn number(id: LogicalTypeId, precision: i16, scale: i16) -> Option<Lo
     }
 }
 
-pub(crate) fn temporal(id: LogicalTypeId, scale: i16) -> Option<LogicalType> {
-    use LogicalTypeId::*;
+pub(crate) fn temporal(id: ValueKind, scale: i16) -> Option<LogicalType> {
+    use ValueKind::*;
     let temporal = match id {
         Date => LogicalType::DATE,
         DateTime => LogicalType::datetime(scale.try_into().ok()?)?,
@@ -55,11 +55,11 @@ pub(crate) fn temporal(id: LogicalTypeId, scale: i16) -> Option<LogicalType> {
 }
 
 pub(crate) fn string(
-    id: LogicalTypeId,
+    id: ValueKind,
     length: i32,
     collation: Option<TextCollation>,
 ) -> Option<LogicalType> {
-    use LogicalTypeId::*;
+    use ValueKind::*;
     let binary = collation.is_none();
     let logical_type = match id {
         Char | Binary if binary => LogicalType::binary(length.try_into().ok()?),
@@ -68,7 +68,7 @@ pub(crate) fn string(
         Varchar => LogicalType::varchar(length.try_into().ok()?, collation?),
         _ => {
             if binary {
-                LogicalType::blob(id.blob_id()?)?
+                LogicalType::blob(id.blob_kind()?)?
             } else {
                 LogicalType::text(id, collation?)?
             }
@@ -83,9 +83,9 @@ pub(crate) fn label_string(declaration: &LogicalType) -> Option<LogicalType> {
     let mut width = 0usize;
     for (index, label) in labels.iter().enumerate() {
         let count = rule.charset().char_count(label).ok()?;
-        width = match declaration.id() {
-            LogicalTypeId::Enum => width.max(count),
-            LogicalTypeId::Set => width.checked_add(usize::from(index > 0))?.checked_add(count)?,
+        width = match declaration.value_kind() {
+            ValueKind::Enum => width.max(count),
+            ValueKind::Set => width.checked_add(usize::from(index > 0))?.checked_add(count)?,
             _ => return None,
         };
     }
