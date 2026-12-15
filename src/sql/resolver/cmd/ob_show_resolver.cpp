@@ -354,6 +354,13 @@ int ObShowResolver::resolve(const peg::Node &statement)
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "SHOW AI COLUMNS from a view is");
         } else if (OB_SUCC(ret)) {
+          bool allowed = false;
+          OZ(schema_checker_->check_table_show(session_priv, roles, database, table, allowed));
+          if (OB_SUCC(ret) && !allowed) {
+            ret = OB_ERR_NO_TABLE_PRIVILEGE;
+            LOG_USER_ERROR(OB_ERR_NO_TABLE_PRIVILEGE, int(strlen("SHOW")), "SHOW", session_priv.user_name_.length(),
+                session_priv.user_name_.ptr(), session_priv.host_name_.length(), session_priv.host_name_.ptr(), table.length(), table.ptr());
+          }
           GEN_SQL_STEP_1(ObShowSqlSet::SHOW_AI_COLUMNS);
           GEN_SQL_STEP_2(ObShowSqlSet::SHOW_AI_COLUMNS, OB_SYS_DATABASE_NAME,
                          OB_ALL_AI_COLUMN_TNAME, ObSchemaUtils::get_extract_schema_id(table_id));
