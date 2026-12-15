@@ -139,8 +139,8 @@ impl Error {
     }
 }
 
-impl From<crate::kv::Error> for Error {
-    fn from(error: crate::kv::Error) -> Self {
+impl From<tablet_metadata::Error> for Error {
+    fn from(error: tablet_metadata::Error) -> Self {
         Self::Tablet(error.into())
     }
 }
@@ -151,7 +151,7 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
     use error::transaction::Failure;
 
     for cause in error.chain() {
-        if cause.is::<kv::Error>() {
+        if cause.is::<tablet_metadata::Error>() || cause.is::<kv::Error>() {
             return None;
         }
         if matches!(cause.downcast_ref(), Some(Error::CommitUnknown(_)))

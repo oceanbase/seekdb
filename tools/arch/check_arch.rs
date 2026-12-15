@@ -29,100 +29,168 @@ const MAX_API_WORKERS: usize = 8;
 
 type Name = &'static str;
 
-// Entries grant access to other entries. Their private layers run from
-// callers to callees. An empty caller list keeps an entry private.
-const APPLICATION: Layer = Layer {
-    name: "application",
-    entries: &[
-        entry("server"),
-        entry("sql").used_by(&["server"]).layers(&[
+// Each caller occurs once. used_and_exposed_by grants both dependency and public API use.
+// Downstream audience checks still apply to all public API uses.
+#[rustfmt::skip]
+const CRATES: &[Crate] = &[
+    member("server"),
+    member("sql").used_by(&["server"])
+        .layers(&[
             &["codegen", "executor", "pl_runtime", "scalar"],
             &["optimizer"],
             &["rewrite", "binding", "parser"],
         ]),
-        entry("ddl").used_by(&["sql"]),
-        entry("catalog").used_by(&["sql", "ddl"]),
-        entry("row_store").used_by(&["sql", "ddl", "catalog"]),
-    ],
-    libraries: &[
-        library("sql_error").allow_in_public_apis(),
-        library("catalog_types").allow_in_public_apis(),
-        library("row_format").allow_in_public_apis(),
-        library("row_data").allow_in_public_apis(),
-        library("query").allow_in_public_apis(),
-        library("sql_types").allow_in_public_apis(),
-        library("sql_decimal").allow_in_public_apis(),
-        library("variable_types").allow_in_public_apis(),
-        library("variables"),
-        library("fulltext"),
-        library("fulltext_analysis"),
-        library("spatial_covering"),
-    ],
-};
+    member("ddl").used_by(&["sql"]),
+    member("catalog").used_by(&["sql", "ddl"]),
+    member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
-const STORAGE: Layer = Layer {
-    name: "storage",
-    entries: &[
-        entry("engine")
-            .used_by(&["sql", "catalog", "row_store", "kv"])
-            .layers(&[&["storage", "transaction"], &["wal"]]),
-        entry("kv").used_by(&["server"]),
-        entry("local"),
-    ],
-    libraries: &[
-        library("catalog_storage").allow_in_public_apis(),
-        library("storage_row").allow_in_public_apis(),
-        library("kv_api").allow_in_public_apis(),
-    ],
-};
+    member("engine").used_by(&["sql", "catalog", "row_store", "kv"])
+        .layers(&[
+            &["storage", "transaction"],
+            &["wal"],
+        ]),
+    member("kv").used_by(&["server"]),
+    member("local"),
 
-const FOUNDATION: Layer = Layer {
-    name: "foundation",
-    entries: &[],
-    libraries: &[
-        library("error").allow_in_public_apis(),
-        library("io_types").allow_in_public_apis(),
-        library("checksum"),
-        library("compression"),
-        library("file_io"),
-        library("json"),
-        library("logger"),
-        library("math"),
-        library("number_parser"),
-        library("path_utils"),
-        library("uuid_generator"),
-        library("vector_kernels"),
-        library("xml_parser"),
-    ],
-};
+    member("storage_row")
+        .used_by(&["sql", "ddl", "storage", "transaction", "kv"])
+        .used_and_exposed_by(&["catalog", "catalog_storage", "engine", "row_format", "row_store"]),
+    member("tablet_metadata")
+        .used_by(&["server", "sql", "kv", "local", "catalog", "row_store"])
+        .used_and_exposed_by(&["engine", "kv_api"]),
+    member("kv_api")
+        .used_by(&["server", "engine"])
+        .used_and_exposed_by(&["sql", "kv", "local"]),
+    member("sql_error")
+        .used_by(&["server", "binding", "codegen", "executor", "optimizer", "scalar"])
+        .used_and_exposed_by(&["sql"]),
+    member("catalog_storage")
+        .used_by(&["kv", "row_store", "sql"])
+        .used_and_exposed_by(&["catalog", "ddl", "engine"]),
+    member("catalog_types")
+        .used_by(&["binding", "codegen", "executor", "optimizer", "rewrite", "row_store", "sql"])
+        .used_and_exposed_by(&["catalog", "ddl", "query", "row_format"]),
+    member("row_format")
+        .used_by(&["sql"])
+        .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
+    member("row_data")
+        .used_by(&["catalog", "codegen", "ddl", "executor", "pl_runtime", "scalar", "server"])
+        .used_and_exposed_by(&["row_format", "row_store", "sql"]),
+    member("query")
+        .used_by(&["binding", "codegen", "optimizer", "rewrite", "sql"])
+        .used_and_exposed_by(&["catalog", "ddl"]),
+    member("sql_types")
+        .used_by(&[
+            "binding", "codegen", "executor", "optimizer", "parser", "pl_runtime", "rewrite",
+            "row_store", "scalar", "server",
+        ])
+        .used_and_exposed_by(&[
+            "catalog", "catalog_types", "ddl", "query", "row_data", "row_format", "sql",
+        ]),
+    member("sql_decimal")
+        .used_by(&[
+            "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
+            "parser", "pl_runtime", "rewrite", "row_format", "row_store", "scalar", "server",
+            "sql",
+        ])
+        .used_and_exposed_by(&["query", "row_data", "sql_types"]),
+    member("variable_types")
+        .used_by(&["server"])
+        .used_and_exposed_by(&["sql", "variables"]),
 
-const LAYERS: &[Layer] = &[APPLICATION, STORAGE, FOUNDATION];
+    member("variables").used_by(&["server", "sql"]),
+    member("fulltext").used_by(&["executor", "sql"]),
+    member("fulltext_analysis"),
+    member("spatial_covering"),
 
-// Catalog uses storage operations and returns domain errors.
-const CATALOG: &[Name] = &["ddl", "catalog", "row_store", "catalog_types", "row_format"];
-const FORBIDDEN_IN_CATALOG: &[Name] = &["sql_error", "kv_api"];
+    member("error").used_by_all().allow_in_public_apis(),
+    member("io_types").used_by_all().allow_in_public_apis(),
+    member("checksum").used_by_all(),
+    member("compression").used_by_all(),
+    member("file_io").used_by_all(),
+    member("json").used_by_all(),
+    member("logger").used_by_all(),
+    member("math").used_by_all(),
+    member("number_parser").used_by_all(),
+    member("path_utils").used_by_all(),
+    member("uuid_generator").used_by_all(),
+    member("vector_kernels").used_by_all(),
+    member("xml_parser").used_by_all(),
+];
 
-struct Entry {
+#[derive(Clone, Copy)]
+enum Scope {
+    Unset,
+    All,
+    Only(&'static [Name]),
+}
+
+impl Scope {
+    #[track_caller]
+    const fn set(&mut self, scope: Self) {
+        assert!(
+            matches!(self, Self::Unset),
+            "duplicate permission declaration"
+        );
+        *self = scope;
+    }
+
+    fn names(self) -> &'static [Name] {
+        match self {
+            Self::Only(names) => names,
+            Self::Unset | Self::All => &[],
+        }
+    }
+
+    fn contains(self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unset => false,
+            Self::Only(names) => names.contains(&name),
+        }
+    }
+}
+
+struct Crate {
     name: Name,
-    used_by: &'static [Name],
+    callers: Scope,
+    exporters: Scope,
     layers: &'static [&'static [Name]],
 }
 
-const fn entry(name: Name) -> Entry {
-    Entry {
+const fn member(name: Name) -> Crate {
+    Crate {
         name,
-        used_by: &[],
+        callers: Scope::Unset,
+        exporters: Scope::Unset,
         layers: &[],
     }
 }
 
-impl Entry {
-    const fn used_by(mut self, callers: &'static [Name]) -> Self {
-        self.used_by = callers;
+impl Crate {
+    const fn used_by(mut self, names: &'static [Name]) -> Self {
+        self.callers.set(Scope::Only(names));
+        self
+    }
+
+    const fn used_by_all(mut self) -> Self {
+        self.callers.set(Scope::All);
+        self
+    }
+
+    const fn used_and_exposed_by(mut self, names: &'static [Name]) -> Self {
+        self.exporters.set(Scope::Only(names));
+        self
+    }
+
+    const fn allow_in_public_apis(mut self) -> Self {
+        self.exporters.set(Scope::All);
         self
     }
 
     const fn layers(mut self, layers: &'static [&'static [Name]]) -> Self {
+        assert!(self.layers.is_empty(), "duplicate layers declaration");
+        assert!(!layers.is_empty(), "empty layers declaration");
         self.layers = layers;
         self
     }
@@ -130,57 +198,26 @@ impl Entry {
     fn internals(&self) -> impl Iterator<Item = Name> + '_ {
         self.layers.iter().flat_map(|layer| layer.iter().copied())
     }
-}
 
-struct Library {
-    name: Name,
-    allowed_in_public_apis: bool,
-}
-
-const fn library(name: Name) -> Library {
-    Library {
-        name,
-        allowed_in_public_apis: false,
+    fn can_be_used_by(&self, name: &str) -> bool {
+        self.callers.contains(name) || self.exporters.names().contains(&name)
     }
-}
 
-impl Library {
-    /// Allow other crates to use this library's public types in their public APIs.
-    const fn allow_in_public_apis(mut self) -> Self {
-        self.allowed_in_public_apis = true;
-        self
-    }
-}
-
-struct Layer {
-    name: Name,
-    entries: &'static [Entry],
-    libraries: &'static [Library],
-}
-
-impl Layer {
-    fn members(&self) -> impl Iterator<Item = Name> + '_ {
-        self.entries
-            .iter()
-            .flat_map(|e| std::iter::once(e.name).chain(e.internals()))
-            .chain(self.libraries.iter().map(|lib| lib.name))
+    fn allows_export_by(&self, api: &Crate) -> bool {
+        // Check the declared audience rather than just the current Cargo edges.
+        self.name != api.name
+            && self.exporters.contains(api.name)
+            && self.can_be_used_by(api.name)
+            && members()
+                .filter(|name| api.can_be_used_by(name))
+                .all(|name| name == self.name || self.can_be_used_by(name))
     }
 }
 
 fn members() -> impl Iterator<Item = Name> {
-    LAYERS.iter().flat_map(Layer::members)
-}
-
-fn entries() -> impl Iterator<Item = &'static Entry> {
-    LAYERS.iter().flat_map(|layer| layer.entries)
-}
-
-fn libraries_allowed_in_public_apis() -> impl Iterator<Item = Name> {
-    LAYERS
+    CRATES
         .iter()
-        .flat_map(|layer| layer.libraries)
-        .filter(|lib| lib.allowed_in_public_apis)
-        .map(|lib| lib.name)
+        .flat_map(|c| std::iter::once(c.name).chain(c.internals()))
 }
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
@@ -213,7 +250,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .reading_dependencies()
         .load()?;
     check_dependencies(&workspace)?;
-    let internal: BTreeSet<_> = entries().flat_map(Entry::internals).collect();
+    let internal: BTreeSet<_> = CRATES.iter().flat_map(Crate::internals).collect();
     let libraries: Vec<_> = metadata
         .workspace_packages()
         .into_iter()
@@ -236,43 +273,41 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         .collect();
     for name in members() {
         if !remaining.remove(name) {
-            return Err(format!(
-                "unknown or duplicate crate {name} in tools/arch/{}",
-                file!()
-            )
-            .into());
+            return Err(
+                format!("unknown or duplicate crate {name} in tools/arch/check_arch.rs").into(),
+            );
         }
     }
     if !remaining.is_empty() {
-        return Err(format!("register {remaining:?} in tools/arch/{}", file!()).into());
+        return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
 
-    for entry in entries() {
-        // RefPact requires a nonempty set. The entry can always use itself.
-        let mut callers = BTreeSet::from([entry.name]);
-        for &caller in entry.used_by {
-            if !entries().any(|e| e.name == caller) || !callers.insert(caller) {
-                return Err(format!(
-                    "invalid or duplicate caller {caller} for entry {}",
-                    entry.name
-                )
-                .into());
+    for c in CRATES {
+        let name = c.name;
+        let mut callers = BTreeSet::from([name]);
+        for &caller in c.callers.names() {
+            if !members().any(|n| n == caller) || !callers.insert(caller) {
+                return Err(format!("invalid or duplicate caller {caller} for {name}").into());
             }
         }
-        let name = entry.name;
-        rule(format!("only declared callers may use entry {name}"))
-            .modules(any_of([entry.name]))
-            .must_only_be_used_by(any_of(callers))
-            .only_kinds(PRODUCTION)
-            .except_in_test_code()
-            .verify(workspace)?;
+        for &api in c.exporters.names() {
+            if !CRATES.iter().any(|a| a.name == api) || !callers.insert(api) {
+                return Err(format!("invalid or duplicate exporter {api} for {name}").into());
+            }
+        }
+        if !matches!(c.callers, Scope::All) {
+            rule(format!("only declared callers may use {name}"))
+                .modules(any_of([name]))
+                .must_only_be_used_by(any_of(callers))
+                .only_kinds(PRODUCTION)
+                .except_in_test_code()
+                .verify(workspace)?;
+        }
 
-        // Each internal layer is visible to its owner, its peers and the
-        // preceding layers of this entry. External callers never inherit access.
-        let mut users = vec![entry.name];
-        for &layer in entry.layers {
+        let mut users = vec![name];
+        for &layer in c.layers {
             users.extend_from_slice(layer);
-            rule(format!("private layers of {}", entry.name))
+            rule(format!("private layers of {name}"))
                 .modules(any_of(layer))
                 .must_only_be_used_by(any_of(&users))
                 .only_kinds(PRODUCTION)
@@ -280,29 +315,25 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
                 .verify(workspace)?;
         }
     }
-
-    let mut hierarchy = refpact::layers("workspace");
-    for layer in LAYERS {
-        hierarchy = hierarchy.layer(layer.name, any_of(layer.members()));
-    }
-    hierarchy
-        .only_kinds(PRODUCTION)
-        .except_in_test_code()
-        .verify(workspace)?;
-
-    let allowed: BTreeSet<_> = libraries_allowed_in_public_apis()
-        .chain(FOUNDATION.libraries.iter().map(|lib| lib.name))
+    let common: BTreeSet<_> = CRATES
+        .iter()
+        .filter(|c| matches!(c.callers, Scope::All))
+        .map(|c| c.name)
         .collect();
-    rule("libraries marked allow_in_public_apis may depend only on each other and foundation libraries")
-        .modules(any_of(libraries_allowed_in_public_apis()))
-        .must_not_use(any_of(members().filter(|name| !allowed.contains(name))))
+    let shared_types: BTreeSet<_> = CRATES
+        .iter()
+        .filter(|c| !matches!(c.exporters, Scope::Unset | Scope::Only([])))
+        .map(|c| c.name)
+        .collect();
+    rule("universally available crates may only depend on other universally available crates")
+        .modules(any_of(&common))
+        .must_not_use(any_of(members().filter(|n| !common.contains(n))))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
-
-    rule("catalog operations use the engine and return domain errors")
-        .modules(any_of(CATALOG))
-        .must_not_use(any_of(FORBIDDEN_IN_CATALOG))
+    rule("libraries exposing types may depend on libraries exposing types or universally available libraries")
+        .modules(any_of(&shared_types))
+        .must_not_use(any_of(members().filter(|n| !common.contains(n) && !shared_types.contains(n))))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
@@ -348,7 +379,16 @@ fn allowed_crates<'a>(
     graph: &'a Resolve,
     node: &'a Node,
 ) -> BTreeSet<&'a str> {
-    let mut allowed: BTreeSet<_> = libraries_allowed_in_public_apis().collect();
+    let target = library_target(&metadata[&node.id]).expect("API checks apply only to libraries");
+    let api = CRATES
+        .iter()
+        .find(|c| c.name == target.name)
+        .expect("API owner has a declaration");
+    let mut allowed: BTreeSet<_> = CRATES
+        .iter()
+        .filter(|c| c.allows_export_by(api))
+        .map(|c| c.name)
+        .collect();
     let mut pending = vec![node];
     let mut visited = BTreeSet::new();
     while let Some(current) = pending.pop() {

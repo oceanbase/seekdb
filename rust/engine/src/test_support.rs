@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Instant;
 use transaction::{SnapshotId, SnapshotPoint};
 
-use crate::{kv, Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
+use crate::{Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
 
 pub fn flush(db: &StorageEngine, id: TabletId, eviction: Option<NonZeroUsize>) -> usize {
     let installed = db
@@ -109,7 +109,7 @@ pub fn wal_position(db: &StorageEngine) -> (u64, u64) {
 pub fn copy_roots(
     db: &StorageEngine,
     destination: &Path,
-    metadata: kv::Store,
+    metadata: tablet_metadata::Store,
     position: impl Fn(TabletId) -> (u64, u64),
 ) {
     let store = TabletStore::open_with_store(destination, metadata).unwrap();

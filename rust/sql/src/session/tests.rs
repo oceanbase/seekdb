@@ -45,7 +45,8 @@ impl Instance {
         } else {
             KVStore::open_existing(path.join("kv"))
         }
-        .map_err(kv_api::Error::from)?;
+        .map_err(kv_api::Error::from)
+        .map_err(tablet_metadata::Error::from)?;
         let main = RowStore::from_directory(directory, Store::new(kv.clone()))?;
         catalog::ClusterCatalog.initialize(main.engine().as_ref()).map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })

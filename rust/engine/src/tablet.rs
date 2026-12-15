@@ -61,7 +61,7 @@ use transaction::{
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("tablet metadata failure: {0}")]
-    Store(#[from] crate::kv::Error),
+    Store(#[from] tablet_metadata::Error),
     #[error("tablet SSTable failure: {0}")]
     Sstable(#[source] SstableError),
     #[error("tablet manifest failure: {0}")]
@@ -111,8 +111,8 @@ impl Error {
     /// error's origin and never retry an uncertain commit.
     pub(crate) fn is_publication_conflict(&self) -> bool {
         matches!(self, Self::StaleRoot
-            | Self::Store(crate::kv::Error::Conflict)
-            | Self::Manifest(ManifestError(sstable_manifest::Error::Metadata(crate::kv::Error::Conflict))))
+            | Self::Store(tablet_metadata::Error::Conflict)
+            | Self::Manifest(ManifestError(sstable_manifest::Error::Metadata(tablet_metadata::Error::Conflict))))
     }
 }
 
@@ -179,7 +179,7 @@ impl TabletStore {
 }
 
 pub(crate) struct TabletStore {
-    store: crate::kv::Store,
+    store: tablet_metadata::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
     layout: TableLayout,
@@ -213,7 +213,7 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub(crate) struct PhysicalTablet {
-    snapshot: Arc<crate::kv::Snapshot>,
+    snapshot: Arc<tablet_metadata::Snapshot>,
     view: Arc<TabletView>,
 }
 
@@ -828,13 +828,13 @@ pub struct VisibleRow {
 impl TabletStore {
     #[cfg(feature = "test-support")]
     /// Open the tablet files using the instance's already-open metadata store.
-    pub fn open_with_store(directory: &Path, store: crate::kv::Store) -> Result<Self, Error> {
+    pub fn open_with_store(directory: &Path, store: tablet_metadata::Store) -> Result<Self, Error> {
         Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
     pub(crate) fn open_with_layout(
         directory: &Path,
-        store: crate::kv::Store,
+        store: tablet_metadata::Store,
         layout: TableLayout,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
@@ -959,7 +959,7 @@ impl TabletStore {
     }
 
     fn root_coverage(
-        snapshot: &crate::kv::Snapshot,
+        snapshot: &tablet_metadata::Snapshot,
         tablet: TabletId,
     ) -> Result<Option<TabletPublication>, Error> {
         Ok(snapshot
@@ -1107,7 +1107,7 @@ impl TabletView {
     fn load(
         tablet: TabletId,
         tables: Vec<PinnedTable>,
-        mut get: impl FnMut(Key) -> crate::kv::Result<Option<Vec<u8>>>,
+        mut get: impl FnMut(Key) -> tablet_metadata::Result<Option<Vec<u8>>>,
     ) -> Result<Option<Self>, Error> {
         let Some(root) = get(Key::Root)? else {
             return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };

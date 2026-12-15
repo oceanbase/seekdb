@@ -15,6 +15,8 @@
 //! Ordered byte keys, consistent snapshots and atomic write transactions.
 //! The caller supplies the backend and controls its lifetime.
 
+mod metadata;
+
 use std::{fmt, io, ops::Bound, sync::Arc};
 
 pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
@@ -153,11 +155,6 @@ pub trait Backend: Send + Sync {
 #[derive(Clone)]
 pub struct Store(Arc<dyn Backend>);
 impl Store {
-    /// Keep a weak reference without extending the lifetime of the backend.
-    pub fn downgrade(&self) -> std::sync::Weak<dyn Backend> {
-        Arc::downgrade(&self.0)
-    }
-
     pub fn new(backend: impl Backend + 'static) -> Self {
         Self(Arc::new(backend))
     }

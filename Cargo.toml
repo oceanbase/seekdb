@@ -17,6 +17,7 @@ members = [
     "rust/json",
     "rust/kv",
     "rust/kv-api",
+    "rust/tablet-metadata",
     "rust/local",
     "rust/logger",
     "rust/math",
@@ -71,6 +72,7 @@ fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
+tablet-metadata = { path = "rust/tablet-metadata" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
 catalog = { path = "rust/catalog" }

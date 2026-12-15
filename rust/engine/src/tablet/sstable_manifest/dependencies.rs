@@ -17,7 +17,8 @@
 //! decision and its undo ranges before releasing that pin. An old reader
 //! retains its own pin even after removal of the last persistent edge.
 use super::*;
-use crate::kv::{Range, Snapshot, Transaction};
+use crate::kv::Range;
+use tablet_metadata::{Snapshot, Transaction};
 use transaction::{PhysicalTxPin, TxId};
 
 type Decision = Arc<PhysicalTxPin>;
@@ -108,7 +109,7 @@ impl Store {
     pub(crate) fn commit_checkpoint(
         &self,
         records: &transaction::CheckpointRecords,
-        write: impl FnOnce(&mut Transaction<'_>) -> crate::kv::Result<()>,
+        write: impl FnOnce(&mut Transaction<'_>) -> tablet_metadata::Result<()>,
     ) -> Result<()> {
         // Only decisions with pending rows need to serialize with manifest
         // replacement. The usual checkpoint needs no publication lock.
@@ -177,7 +178,7 @@ pub(super) struct Changes {
 
 impl Changes {
     pub fn stage(
-        store: &crate::kv::Store,
+        store: &tablet_metadata::Store,
         txn: &mut Transaction<'_>,
         delta: &Delta,
     ) -> Result<Self> {

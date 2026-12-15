@@ -497,7 +497,7 @@ impl TabletStore {
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         // A second flush must observe the published root before capturing rows.
-        self.publisher(tablet)?.lock().map_err(|_| crate::kv::Error::Poisoned.into())
+        self.publisher(tablet)?.lock().map_err(|_| tablet_metadata::Error::Poisoned.into())
     }
 
     pub(crate) fn publisher(&self, tablet: TabletId) -> Result<&std::sync::Mutex<()>, Error> {
@@ -517,7 +517,7 @@ impl TabletStore {
             .iter()
             .zip(selected)
             .filter(|(_, selected)| *selected)
-            .map(|(publisher, _)| publisher.lock().map_err(|_| crate::kv::Error::Poisoned.into()))
+            .map(|(publisher, _)| publisher.lock().map_err(|_| tablet_metadata::Error::Poisoned.into()))
             .collect()
     }
 

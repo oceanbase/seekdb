@@ -141,7 +141,7 @@ impl TabletStore {
         let guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(0),
-            Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(tablet_metadata::Error::Poisoned.into()),
         };
         let work = || {
             let HistoryPlan { view: mut physical, inputs } = plan;

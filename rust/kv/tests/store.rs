@@ -309,6 +309,59 @@ fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
 }
 
 #[test]
+fn tablet_metadata_is_scoped_to_its_key_families() {
+    fn exercise(raw: kv_api::Store) {
+        use tablet_metadata::Error::{Conflict, OutsideMetadata};
+
+        let other = b"another-component/state";
+        let mut seed = raw.begin().unwrap();
+        seed.put(other, b"original").unwrap();
+        seed.commit().unwrap();
+
+        let metadata = tablet_metadata::Store::from(raw.clone());
+        let last = [tablet_metadata::LAST_FAMILY, 0xff];
+        let mut tx = metadata.begin().unwrap();
+        tx.put(&last, b"decision").unwrap();
+        tx.commit().unwrap();
+        let before = metadata.snapshot().unwrap();
+        let keys = before.scan_keys(Range::prefix(&last[..1])).unwrap()
+            .collect::<tablet_metadata::Result<Vec<_>>>().unwrap();
+        assert_eq!(keys, [last]);
+        assert!(matches!(before.get(&[]), Err(OutsideMetadata)));
+        assert!(matches!(before.scan(Range::all()), Err(OutsideMetadata)));
+        let cross_family = Range {
+            start: Bound::Included(last.to_vec()),
+            end: Bound::Included(other.to_vec()),
+        };
+        assert!(matches!(before.scan_keys(cross_family), Err(OutsideMetadata)));
+        assert!(matches!(before.get(other), Err(OutsideMetadata)));
+
+        let mut tx = metadata.begin().unwrap();
+        assert!(matches!(tx.get(other), Err(OutsideMetadata)));
+        assert!(matches!(tx.put(other, b"wrong"), Err(OutsideMetadata)));
+        assert!(matches!(tx.erase(other), Err(OutsideMetadata)));
+        assert!(matches!(tx.delete(other), Err(OutsideMetadata)));
+        drop(tx);
+        assert_eq!(raw.get(other).unwrap().as_deref(), Some(b"original".as_slice()));
+
+        let mut stale = metadata.begin().unwrap();
+        assert_eq!(stale.get(&last).unwrap().unwrap(), b"decision");
+        let mut update = metadata.begin().unwrap();
+        update.put(&last, b"changed").unwrap();
+        update.commit().unwrap();
+        let result = stale.erase(&last).and_then(|()| stale.commit());
+        assert!(matches!(result, Err(Conflict)));
+        assert_eq!(before.get(&last).unwrap().unwrap(), b"decision");
+        assert_eq!(raw.get(&last).unwrap().unwrap(), b"changed");
+    }
+
+    let files = tempdir().unwrap();
+    exercise(kv_api::Store::new(kv::FileKV::open(files.path(), true).unwrap()));
+    let directory = tempdir().unwrap();
+    exercise(kv_api::Store::new(KVStore::open(directory.path()).unwrap()));
+}
+
+#[test]
 fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
     fn exercise(open: impl Fn(bool) -> kv_api::Store) {
         let store = open(true);

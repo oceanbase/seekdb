@@ -5,8 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
-catalog-storage = { workspace = true }
 kv-api = { workspace = true }
+catalog-storage = { workspace = true }
+tablet-metadata = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }
