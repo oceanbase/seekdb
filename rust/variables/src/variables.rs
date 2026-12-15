@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::instance::Snapshot;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -129,6 +130,24 @@ impl Key {
         self.definition().mode == Mode::SessionDefault
     }
 
+    pub fn context(self) -> &'static str {
+        match self.definition().mode {
+            Mode::ReadOnly => "internal",
+            Mode::Bootstrap | Mode::Restart => "postmaster",
+            Mode::Dynamic => "sighup",
+            Mode::SessionDefault => "user",
+        }
+    }
+
+    pub fn vartype(self) -> &'static str {
+        match self.definition().kind {
+            Kind::Bool => "bool",
+            Kind::Signed | Kind::Integer { .. } => "integer",
+            Kind::Isolation => "enum",
+            Kind::Text => "string",
+        }
+    }
+
     pub(crate) fn restart(self) -> bool {
         matches!(self.definition().mode, Mode::Restart | Mode::Bootstrap)
     }
@@ -151,7 +170,10 @@ impl Key {
 
     pub fn parse(self, text: &str) -> io::Result<Value> {
         if self == Self::DataDirectory && text.trim().is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty data_directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty data_directory",
+            ));
         }
         if self == Self::SyslogLevel {
             text.parse::<logger::Filter>()?;
@@ -337,15 +359,25 @@ impl Settings {
 }
 
 pub struct SessionSettings {
-    inherited: Arc<Settings>,
+    inherited: Arc<Snapshot>,
     overrides: Settings,
 }
 
 impl SessionSettings {
-    pub fn inherit(global: Arc<Settings>) -> Self {
+    pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             inherited: global,
             overrides: Settings::default(),
+        }
+    }
+
+    pub fn source(&self, key: Key, global: &Snapshot) -> &'static str {
+        if self.overrides.find(key).is_some() {
+            "session"
+        } else if key.session() {
+            self.inherited.source(key)
+        } else {
+            global.source(key)
         }
     }
 
@@ -353,7 +385,7 @@ impl SessionSettings {
         key.session().then(|| {
             self.overrides
                 .find(key)
-                .unwrap_or_else(|| self.inherited.get(key))
+                .unwrap_or_else(|| self.inherited.effective.get(key))
         })
     }
 
@@ -384,9 +416,11 @@ mod tests {
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {
         let key = Key::TransactionReadOnly;
-        let mut global = Arc::new(Settings::default());
+        let mut global = Arc::new(Snapshot::default());
         let mut first = SessionSettings::inherit(Arc::clone(&global));
-        Arc::make_mut(&mut global).set(key, key.parse("on").unwrap());
+        Arc::make_mut(&mut global)
+            .effective
+            .set(key, key.parse("on").unwrap());
         let second = SessionSettings::inherit(global);
 
         assert!(!first.boolean(key));

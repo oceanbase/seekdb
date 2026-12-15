@@ -63,11 +63,12 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
         .collect()
 }
 
+#[derive(Clone, Default)]
 pub struct Snapshot {
-    pub effective: Arc<Settings>,
+    pub effective: Settings,
     file: FileValues,
     overrides: FileValues,
-    startup_file: BTreeSet<Key>,
+    startup_file: FileValues,
 }
 
 impl Snapshot {
@@ -77,26 +78,37 @@ impl Snapshot {
 
     pub fn source(&self, key: Key) -> &'static str {
         if self.overrides.contains_key(&key) {
-            return "COMMAND_LINE";
+            return "command line";
         }
         let from_file = if key.restart() {
-            self.startup_file.contains(&key)
+            self.startup_file.contains_key(&key)
         } else {
             self.file.contains_key(&key)
         };
         if from_file {
-            "FILE"
+            "configuration file"
         } else {
-            "DEFAULT"
+            "default"
         }
     }
 
     pub fn pending_restart(&self, key: Key) -> bool {
-        self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
+        // A command-line override alone is not a pending file change.
+        key.restart()
+            && self.startup_file.get(&key) != self.file.get(&key)
+            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
     }
 }
 
 type ChangeHandler = Box<dyn Fn(&Settings, &Settings) + Send + Sync>;
+
+pub struct FileSetting {
+    pub line: usize,
+    pub name: String,
+    pub setting: Option<String>,
+    pub applied: bool,
+    pub error: Option<String>,
+}
 
 pub struct Config {
     on_change: Option<ChangeHandler>,
@@ -130,7 +142,10 @@ impl Config {
             }
         }
         let file = parse(&fs::read_to_string(path)?)?;
-        if let (Some(saved), Some(requested)) = (file.get(&Key::DataDirectory), overrides.get(&Key::DataDirectory)) {
+        if let (Some(saved), Some(requested)) = (
+            file.get(&Key::DataDirectory),
+            overrides.get(&Key::DataDirectory),
+        ) {
             if saved != requested {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -142,13 +157,17 @@ impl Config {
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
         }
-        let startup_file = file.keys().copied().filter(|key| key.restart()).collect();
+        let startup_file = file
+            .iter()
+            .filter(|(key, _)| key.restart())
+            .map(|(&key, value)| (key, value.clone()))
+            .collect();
         Ok(Self {
             on_change: None,
             path: path.to_owned(),
             writer: Mutex::new(()),
             snapshot: RwLock::new(Arc::new(Snapshot {
-                effective: Arc::new(effective),
+                effective,
                 file,
                 overrides,
                 startup_file,
@@ -163,6 +182,40 @@ impl Config {
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
+    }
+
+    /// Inspect the file on disk without publishing it as the active configuration.
+    pub fn file_settings(&self) -> io::Result<(PathBuf, Vec<FileSetting>)> {
+        let snapshot = self.snapshot();
+        let path = self.path.canonicalize()?;
+        let contents = fs::read_to_string(&path)?;
+        let mut rows = Vec::new();
+        let mut invalid = false;
+        for entry in entries(&contents) {
+            let error = match entry.parsed {
+                Ok((key, value)) if key.restart() && snapshot.effective.get(key) != &value => {
+                    Some(format!("{} requires a server restart", key.name()))
+                }
+                Ok(_) => None,
+                Err(message) => {
+                    invalid = true;
+                    Some(message)
+                }
+            };
+            rows.push(FileSetting {
+                line: entry.line,
+                name: entry.name.to_owned(),
+                setting: entry.setting,
+                applied: error.is_none(),
+                error,
+            });
+        }
+        if invalid {
+            for row in &mut rows {
+                row.applied = false;
+            }
+        }
+        Ok((path, rows))
     }
 
     /// Save the initial --data-directory only after storage has opened successfully.
@@ -203,7 +256,7 @@ impl Config {
         }
         let durability = persist(&self.path, &file)?;
         *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(Snapshot {
-            effective: Arc::new(effective),
+            effective,
             file,
             overrides: current.overrides.clone(),
             startup_file: current.startup_file.clone(),
@@ -219,41 +272,60 @@ impl Config {
     }
 }
 
-fn parse(text: &str) -> io::Result<FileValues> {
-    let mut values = BTreeMap::new();
-    for (line, source) in text.lines().enumerate() {
+struct Entry<'a> {
+    line: usize,
+    name: &'a str,
+    setting: Option<String>,
+    parsed: Result<(Key, Value), String>,
+}
+
+fn entries(text: &str) -> impl Iterator<Item = Entry<'_>> {
+    let mut seen = BTreeSet::new();
+    text.lines().enumerate().filter_map(move |(line, source)| {
         let source = source.trim();
         if source.is_empty() || source.starts_with('#') {
-            continue;
+            return None;
         }
-        let invalid = |message: &str| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("line {}: {message}", line + 1),
-            )
-        };
-        let (name, value) = source
+        let (name, raw) = source
             .split_once('=')
-            .ok_or_else(|| invalid("expected key = value"))?;
-        let key = Key::named(name.trim().as_bytes())
-            .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_writable(true)
-            .map_err(|error| invalid(&error.to_string()))?;
-        let value = value.trim();
-        let decoded = read_value(value).map_err(invalid)?;
-        let input = if !value.starts_with('"') && decoded.eq_ignore_ascii_case("NULL") {
-            Input::Null
-        } else {
-            Input::Text(decoded)
-        };
-        let value = input
-            .parse(key)
-            .map_err(|error| invalid(&error.to_string()))?;
-        if values.insert(key, value).is_some() {
-            return Err(invalid("duplicate configuration key"));
-        }
-    }
-    Ok(values)
+            .map_or((source, None), |(name, value)| {
+                (name.trim(), Some(value.trim()))
+            });
+        let mut setting = None;
+        let parsed = (|| {
+            let raw = raw.ok_or("expected key = value")?;
+            let decoded = setting.insert(read_value(raw)?);
+            let key = Key::named(name.as_bytes()).ok_or("unknown configuration key")?;
+            key.require_writable(true).map_err(|err| err.to_string())?;
+            if !raw.starts_with('"') && decoded.eq_ignore_ascii_case("NULL") {
+                return Err(format!("{} does not accept NULL", key.name()));
+            }
+            let value = key.parse(decoded).map_err(|err| err.to_string())?;
+            if !seen.insert(key) {
+                return Err("duplicate configuration key".to_owned());
+            }
+            Ok((key, value))
+        })();
+        Some(Entry {
+            line: line + 1,
+            name,
+            setting,
+            parsed,
+        })
+    })
+}
+
+fn parse(text: &str) -> io::Result<FileValues> {
+    entries(text)
+        .map(|entry| {
+            entry.parsed.map_err(|message| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("line {}: {message}", entry.line),
+                )
+            })
+        })
+        .collect()
 }
 
 fn read_value(source: &str) -> Result<String, &'static str> {
@@ -373,10 +445,11 @@ mod tests {
         let path = directory.0.join(PATH);
         let config = Config::open(&path, Values::from([(Key::Port, "2882".into())])).unwrap();
         assert_eq!(config.snapshot().effective.port(), 2882);
+        assert!(!config.snapshot().pending_restart(Key::Port));
         assert!(fs::read(&path).unwrap().is_empty());
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 5432);
-        assert_eq!(restarted.source(Key::Port), "DEFAULT");
+        assert_eq!(restarted.source(Key::Port), "default");
     }
 
     #[test]
@@ -427,7 +500,7 @@ mod tests {
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
         assert_eq!(current.file_value(Key::Port), Some(&Value::Integer(2883)));
-        assert_eq!(current.source(Key::Port), "COMMAND_LINE");
+        assert_eq!(current.source(Key::Port), "command line");
         assert!(current.pending_restart(Key::Port));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();

@@ -15,6 +15,7 @@ cd seekdb
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.
 To change it, pass `--data-directory PATH` on the first start.
+Check `data_directory` in `pg_settings` for the active value and `pg_file_settings` for the file entry.
 
 ```bash
 target/release/seekdb --base-dir ./instance

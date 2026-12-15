@@ -27,7 +27,7 @@ use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
-use variables::{instance::Snapshot, Key};
+use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
 use crate::session::QueryRows;
@@ -36,32 +36,20 @@ const INFORMATION_SCHEMA: &[u8] = b"information_schema";
 const PG_CATALOG: &[u8] = b"pg_catalog";
 const PUBLIC_NAMESPACE_OID: i64 = 2200;
 const PG_CATALOG_NAMESPACE_OID: i64 = 11;
-const SETTINGS_FIELDS: [&[u8]; 5] = [
-    b"name",
-    b"current_value",
-    b"file_value",
-    b"source",
-    b"pending_restart",
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Relation {
-    InstanceSettings,
+    Settings,
+    FileSettings,
     Class,
     Namespace,
 }
 
 impl Relation {
-    fn schema(self) -> &'static [u8] {
-        match self {
-            Self::InstanceSettings => INFORMATION_SCHEMA,
-            Self::Class | Self::Namespace => PG_CATALOG,
-        }
-    }
-
     fn name(self) -> &'static [u8] {
         match self {
-            Self::InstanceSettings => b"instance_settings",
+            Self::Settings => b"pg_settings",
+            Self::FileSettings => b"pg_file_settings",
             Self::Class => b"pg_class",
             Self::Namespace => b"pg_namespace",
         }
@@ -69,32 +57,51 @@ impl Relation {
 
     fn fields(self) -> &'static [&'static [u8]] {
         match self {
-            Self::InstanceSettings => &SETTINGS_FIELDS,
+            Self::Settings => &[
+                b"name",
+                b"setting",
+                b"context",
+                b"vartype",
+                b"source",
+                b"pending_restart",
+            ],
+            Self::FileSettings => &[
+                b"sourcefile",
+                b"sourceline",
+                b"seqno",
+                b"name",
+                b"setting",
+                b"applied",
+                b"error",
+            ],
             Self::Class => &[b"oid", b"relname", b"relnamespace", b"relkind"],
             Self::Namespace => &[b"oid", b"nspname"],
         }
     }
 
     fn field_type(self, slot: usize) -> ColumnType {
-        match (self, slot) {
-            (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
-                ColumnType {
-                    scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
-                    ..text_type(false)
-                }
-            }
-            (Self::InstanceSettings, 2) => text_type(true),
-            _ => text_type(false),
+        let width = match self.fields()[slot] {
+            b"pending_restart" | b"applied" => IntegerWidth::Bits8,
+            b"sourceline" | b"seqno" => IntegerWidth::Bits32,
+            b"oid" | b"relnamespace" => IntegerWidth::Bits64,
+            b"setting" | b"error" if self == Self::FileSettings => return text_type(true),
+            _ => return text_type(false),
+        };
+        ColumnType {
+            scalar: ScalarType::Integer(IntegerType::Signed(width)),
+            ..text_type(false)
         }
     }
 
     fn layout(self) -> &'static RowLayout {
-        static SETTINGS: LazyLock<RowLayout> =
-            LazyLock::new(|| row_layout(Relation::InstanceSettings));
+        static SETTINGS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Settings));
+        static FILE_SETTINGS: LazyLock<RowLayout> =
+            LazyLock::new(|| row_layout(Relation::FileSettings));
         static CLASS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Class));
         static NAMESPACE: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Namespace));
         match self {
-            Self::InstanceSettings => &SETTINGS,
+            Self::Settings => &SETTINGS,
+            Self::FileSettings => &FILE_SETTINGS,
             Self::Class => &CLASS,
             Self::Namespace => &NAMESPACE,
         }
@@ -106,19 +113,32 @@ pub(crate) fn reserved_schema(schema: &[u8]) -> bool {
 }
 
 pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
+    if source
+        .database
+        .is_some_and(|schema| !schema.eq_ignore_ascii_case(PG_CATALOG))
+    {
+        return None;
+    }
     [
-        Relation::InstanceSettings,
+        Relation::Settings,
+        Relation::FileSettings,
         Relation::Class,
         Relation::Namespace,
     ]
     .into_iter()
-    .find(|relation| {
-        source.name.eq_ignore_ascii_case(relation.name())
-            && match source.database {
-                Some(schema) => schema.eq_ignore_ascii_case(relation.schema()),
-                None => relation.schema() == PG_CATALOG,
-            }
-    })
+    .find(|relation| source.name.eq_ignore_ascii_case(relation.name()))
+}
+
+impl SelectColumn {
+    // The executor represents catalog booleans as signed bytes.
+    pub fn is_catalog_boolean(&self) -> bool {
+        self.database == PG_CATALOG
+            && !self.computed
+            && matches!(
+                self.original_name.as_slice(),
+                b"pending_restart" | b"applied"
+            )
+    }
 }
 
 fn text_type(nullable: bool) -> ColumnType {
@@ -177,7 +197,7 @@ pub(crate) fn select_plan(
     relation: Relation,
     parameters: bool,
 ) -> error::Result<crate::CompiledQuery<Relation, ()>> {
-    crate::prepare_select(relation.schema(), query, parameters, || {
+    crate::prepare_select(PG_CATALOG, query, parameters, || {
         Ok(View {
             relation,
             rows: Vec::new(),
@@ -185,52 +205,84 @@ pub(crate) fn select_plan(
     })
 }
 
+pub(crate) fn settings(config: &Config, session: &SessionSettings) -> Vec<Vec<Value>> {
+    let snapshot = config.snapshot();
+    Key::all()
+        .map(|key| {
+            let value = session
+                .get(key)
+                .unwrap_or_else(|| snapshot.effective.get(key));
+            let setting = match value {
+                Setting::Bool(true) => text("on"),
+                Setting::Bool(false) => text("off"),
+                Setting::Isolation(level) => {
+                    text(level.name().replace('-', " ").to_ascii_lowercase())
+                }
+                _ => text(value.to_string()),
+            };
+            vec![
+                text(key.name()),
+                setting,
+                text(key.context()),
+                text(key.vartype()),
+                text(session.source(key, &snapshot)),
+                Value::Signed(i64::from(snapshot.pending_restart(key))),
+            ]
+        })
+        .collect()
+}
+
+pub(crate) fn file_settings(config: &Config) -> error::Result<Vec<Vec<Value>>> {
+    let (path, entries) = config.file_settings()?;
+    let path = path.to_string_lossy();
+    Ok(entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            vec![
+                text(path.as_bytes()),
+                Value::Signed(entry.line as i64),
+                Value::Signed(index as i64 + 1),
+                text(entry.name),
+                entry.setting.map_or(Value::Null, text),
+                Value::Signed(i64::from(entry.applied)),
+                entry.error.map_or(Value::Null, text),
+            ]
+        })
+        .collect())
+}
+
+pub(crate) fn classes(access: &Access<'_>) -> error::Result<Vec<Vec<Value>>> {
+    let database = std::str::from_utf8(access.database).map_err(|_| sql_error::syntax())?;
+    Ok(Catalog::new(access.instance.engine())
+        .list_tables(&access.snapshot, database)?
+        .into_iter()
+        .map(|(name, oid)| {
+            vec![
+                Value::Signed(i64::from(oid)),
+                text(name),
+                Value::Signed(PUBLIC_NAMESPACE_OID),
+                text("r"),
+            ]
+        })
+        .collect())
+}
+
+pub(crate) fn namespaces() -> Vec<Vec<Value>> {
+    vec![
+        vec![Value::Signed(PUBLIC_NAMESPACE_OID), text("public")],
+        vec![Value::Signed(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
+    ]
+}
+
 pub(crate) fn select(
-    access: &Access<'_>,
     query: QuerySource<'_>,
     relation: Relation,
-    config: &Snapshot,
     parameters: Option<&[Value]>,
+    rows: Vec<Vec<Value>>,
 ) -> error::Result<QueryRows> {
     let plan = select_plan(query, relation, parameters.is_some())?;
-    let view = View {
-        relation,
-        rows: match relation {
-            Relation::InstanceSettings => Key::all()
-                .map(|key| {
-                    vec![
-                        text(key.name()),
-                        text(config.effective.get(key).to_string()),
-                        config
-                            .file_value(key)
-                            .map_or(Value::Null, |value| text(value.to_string())),
-                        text(config.source(key)),
-                        Value::Signed(i64::from(config.pending_restart(key))),
-                    ]
-                })
-                .collect(),
-            Relation::Class => {
-                let database =
-                    std::str::from_utf8(access.database).map_err(|_| sql_error::syntax())?;
-                Catalog::new(access.instance.engine())
-                    .list_tables(&access.snapshot, database)?
-                    .into_iter()
-                    .map(|(name, oid)| {
-                        vec![
-                            Value::Signed(i64::from(oid)),
-                            text(name),
-                            Value::Signed(PUBLIC_NAMESPACE_OID),
-                            text("r"),
-                        ]
-                    })
-                    .collect()
-            }
-            Relation::Namespace => vec![
-                vec![Value::Signed(PUBLIC_NAMESPACE_OID), text("public")],
-                vec![Value::Signed(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
-            ],
-        },
-    };
+    let view = View { relation, rows };
     let mut rows = Vec::new();
     plan.execute(
         parameters.unwrap_or_default(),
@@ -283,7 +335,7 @@ impl ReadCatalog for View {
             .collect();
         Ok(ReadTable {
             handle: self.relation,
-            database: self.relation.schema().to_vec(),
+            database: PG_CATALOG.to_vec(),
             name: self.relation.name().to_vec(),
             columns: Table {
                 id: 0,
