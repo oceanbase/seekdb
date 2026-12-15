@@ -27,85 +27,160 @@ use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 const NIGHTLY: &str = "nightly-2026-03-20";
 const MAX_API_WORKERS: usize = 8;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Domain {
-    Server,
-    Sql,
-    Catalog,
-    Storage,
-    Local,
-    Data,
-    Settings,
-    Retrieval,
-    Foundation,
+type Name = &'static str;
+
+// Entries grant access to other entries. Their private layers run from
+// callers to callees. An empty caller list keeps an entry private.
+const APPLICATION: Layer = Layer {
+    name: "application",
+    entries: &[
+        entry("server"),
+        entry("sql").used_by(&["server"]).layers(&[
+            &["codegen", "executor", "pl_runtime", "scalar"],
+            &["optimizer"],
+            &["rewrite", "binding", "parser"],
+        ]),
+        entry("ddl").used_by(&["sql"]),
+        entry("catalog").used_by(&["sql", "ddl"]),
+        entry("row_store").used_by(&["sql", "ddl", "catalog"]),
+    ],
+    libraries: &[
+        library("sql_error").contract(),
+        library("catalog_types").contract(),
+        library("row_format").contract(),
+        library("row_data").contract(),
+        library("query").contract(),
+        library("sql_types").contract(),
+        library("sql_decimal").contract(),
+        library("variable_types").contract(),
+        library("variables"),
+        library("fulltext"),
+        library("fulltext_analysis"),
+        library("spatial_covering"),
+    ],
+};
+
+const STORAGE: Layer = Layer {
+    name: "storage",
+    entries: &[
+        entry("engine")
+            .used_by(&["sql", "catalog", "row_store", "kv"])
+            .layers(&[&["storage", "transaction"], &["wal"]]),
+        entry("kv").used_by(&["server"]),
+        entry("local"),
+    ],
+    libraries: &[
+        library("catalog_storage").contract(),
+        library("storage_row").contract(),
+        library("kv_api").contract(),
+    ],
+};
+
+const FOUNDATION: Layer = Layer {
+    name: "foundation",
+    entries: &[],
+    libraries: &[
+        library("error").contract(),
+        library("io_types").contract(),
+        library("checksum"),
+        library("compression"),
+        library("file_io"),
+        library("json"),
+        library("logger"),
+        library("math"),
+        library("number_parser"),
+        library("path_utils"),
+        library("uuid_generator"),
+        library("vector_kernels"),
+        library("xml_parser"),
+    ],
+};
+
+const LAYERS: &[Layer] = &[APPLICATION, STORAGE, FOUNDATION];
+
+// Catalog uses storage operations and returns domain errors.
+const CATALOG: &[Name] = &["ddl", "catalog", "row_store", "catalog_types", "row_format"];
+const FORBIDDEN_IN_CATALOG: &[Name] = &["sql_error", "kv_api"];
+
+struct Entry {
+    name: Name,
+    used_by: &'static [Name],
+    layers: &'static [&'static [Name]],
 }
 
-#[derive(Clone, Copy)]
-enum Role {
-    /// A service that can call other services.
-    Entry,
-    /// An implementation used only within its domain.
-    Internal,
-    /// A reusable library whose types stay out of downstream public interfaces.
-    Library,
-    /// A library whose types may also be used in downstream public interfaces.
-    Contract,
+const fn entry(name: Name) -> Entry {
+    Entry {
+        name,
+        used_by: &[],
+        layers: &[],
+    }
 }
 
-use Domain::*;
-use Role::*;
+impl Entry {
+    const fn used_by(mut self, callers: &'static [Name]) -> Self {
+        self.used_by = callers;
+        self
+    }
 
-// Register each Rust crate name once. A dependency may stay at the same
-// level or go down. Domain membership does not imply a level.
-const CRATES: &[(&str, u8, Domain, Role)] = &[
-    ("server", 40, Server, Entry),
-    ("sql", 40, Sql, Entry),
-    ("codegen", 35, Sql, Internal),
-    ("executor", 35, Sql, Internal),
-    ("pl_runtime", 35, Sql, Internal),
-    ("scalar", 35, Sql, Internal),
-    ("optimizer", 30, Sql, Internal),
-    ("rewrite", 25, Sql, Internal),
-    ("binding", 25, Sql, Internal),
-    ("parser", 25, Sql, Internal),
-    ("sql_error", 20, Sql, Contract),
-    ("ddl", 40, Catalog, Entry),
-    ("catalog", 30, Catalog, Entry),
-    ("row_format", 20, Catalog, Contract),
-    ("row_store", 20, Catalog, Entry),
-    ("catalog_types", 20, Catalog, Contract),
-    ("engine", 10, Storage, Entry),
-    ("storage", 10, Storage, Internal),
-    ("transaction", 10, Storage, Internal),
-    ("wal", 5, Storage, Internal),
-    ("catalog_storage", 5, Storage, Contract),
-    ("storage_row", 5, Storage, Contract),
-    ("local", 10, Local, Entry),
-    ("kv_api", 5, Local, Contract),
-    ("kv", 10, Local, Entry),
-    ("row_data", 20, Data, Contract),
-    ("query", 20, Data, Contract),
-    ("sql_types", 20, Data, Contract),
-    ("sql_decimal", 20, Data, Contract),
-    ("variable_types", 20, Settings, Contract),
-    ("variables", 20, Settings, Library),
-    ("fulltext", 20, Retrieval, Library),
-    ("fulltext_analysis", 20, Retrieval, Library),
-    ("spatial_covering", 20, Retrieval, Library),
-    ("vector_kernels", 0, Retrieval, Library),
-    ("checksum", 0, Foundation, Library),
-    ("compression", 0, Foundation, Library),
-    ("error", 0, Foundation, Contract),
-    ("io_types", 0, Foundation, Contract),
-    ("file_io", 0, Foundation, Library),
-    ("json", 0, Foundation, Library),
-    ("logger", 0, Foundation, Library),
-    ("math", 0, Foundation, Library),
-    ("number_parser", 0, Foundation, Library),
-    ("path_utils", 0, Foundation, Library),
-    ("uuid_generator", 0, Foundation, Library),
-    ("xml_parser", 0, Foundation, Library),
-];
+    const fn layers(mut self, layers: &'static [&'static [Name]]) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    fn internals(&self) -> impl Iterator<Item = Name> + '_ {
+        self.layers.iter().flat_map(|layer| layer.iter().copied())
+    }
+}
+
+struct Library {
+    name: Name,
+    contract: bool,
+}
+
+const fn library(name: Name) -> Library {
+    Library {
+        name,
+        contract: false,
+    }
+}
+
+impl Library {
+    const fn contract(mut self) -> Self {
+        self.contract = true;
+        self
+    }
+}
+
+struct Layer {
+    name: Name,
+    entries: &'static [Entry],
+    libraries: &'static [Library],
+}
+
+impl Layer {
+    fn members(&self) -> impl Iterator<Item = Name> + '_ {
+        self.entries
+            .iter()
+            .flat_map(|e| std::iter::once(e.name).chain(e.internals()))
+            .chain(self.libraries.iter().map(|lib| lib.name))
+    }
+}
+
+fn members() -> impl Iterator<Item = Name> {
+    LAYERS.iter().flat_map(Layer::members)
+}
+
+fn entries() -> impl Iterator<Item = &'static Entry> {
+    LAYERS.iter().flat_map(|layer| layer.entries)
+}
+
+fn contracts() -> impl Iterator<Item = Name> {
+    LAYERS
+        .iter()
+        .flat_map(|layer| layer.libraries)
+        .filter(|lib| lib.contract)
+        .map(|lib| lib.name)
+}
 
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
 
@@ -137,11 +212,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         .reading_dependencies()
         .load()?;
     check_dependencies(&workspace)?;
+    let internal: BTreeSet<_> = entries().flat_map(Entry::internals).collect();
     let libraries: Vec<_> = metadata
         .workspace_packages()
         .into_iter()
-        .filter_map(|package| Some((package, library(package)?)))
-        .filter(|(_, target)| !is_internal(&target.name))
+        .filter_map(|package| Some((package, library_target(package)?)))
+        .filter(|(_, target)| !internal.contains(target.name.as_str()))
         .collect();
     check_exports(
         &workspace,
@@ -157,12 +233,7 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|m| m.name.as_str())
         .collect();
-    let mut layers = BTreeMap::<u8, Vec<_>>::new();
-    let mut internal = BTreeMap::<Domain, Vec<_>>::new();
-    let mut entries = Vec::new();
-    let mut non_entries = Vec::new();
-
-    for &(name, layer, domain, role) in CRATES {
+    for name in members() {
         if !remaining.remove(name) {
             return Err(format!(
                 "unknown or duplicate crate {name} in tools/arch/{}",
@@ -170,67 +241,70 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
-        layers.entry(layer).or_default().push(name);
-        if let Internal = role {
-            internal.entry(domain).or_default().push(name);
-        }
-        match role {
-            Entry => entries.push(name),
-            Contract | Library | Internal => non_entries.push(name),
-        }
     }
     if !remaining.is_empty() {
         return Err(format!("register {remaining:?} in tools/arch/{}", file!()).into());
     }
 
+    for entry in entries() {
+        // RefPact requires a nonempty set. The entry can always use itself.
+        let mut callers = BTreeSet::from([entry.name]);
+        for &caller in entry.used_by {
+            if !entries().any(|e| e.name == caller) || !callers.insert(caller) {
+                return Err(format!(
+                    "invalid or duplicate caller {caller} for entry {}",
+                    entry.name
+                )
+                .into());
+            }
+        }
+        let name = entry.name;
+        rule(format!("only declared callers may use entry {name}"))
+            .modules(any_of([entry.name]))
+            .must_only_be_used_by(any_of(callers))
+            .only_kinds(PRODUCTION)
+            .except_in_test_code()
+            .verify(workspace)?;
+
+        // Each internal layer is visible to its owner, its peers and the
+        // preceding layers of this entry. External callers never inherit access.
+        let mut users = vec![entry.name];
+        for &layer in entry.layers {
+            users.extend_from_slice(layer);
+            rule(format!("private layers of {}", entry.name))
+                .modules(any_of(layer))
+                .must_only_be_used_by(any_of(&users))
+                .only_kinds(PRODUCTION)
+                .except_in_test_code()
+                .verify(workspace)?;
+        }
+    }
+
     let mut hierarchy = refpact::layers("workspace");
-    for (layer, names) in layers.into_iter().rev() {
-        hierarchy = hierarchy.layer(layer.to_string(), any_of(names));
+    for layer in LAYERS {
+        hierarchy = hierarchy.layer(layer.name, any_of(layer.members()));
     }
     hierarchy
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
 
-    rule("only entry points may depend on other services")
-        .modules(any_of(non_entries))
-        .must_not_use(any_of(entries))
+    let allowed: BTreeSet<_> = contracts()
+        .chain(FOUNDATION.libraries.iter().map(|lib| lib.name))
+        .collect();
+    rule("contracts may depend only on contracts and foundation libraries")
+        .modules(any_of(contracts()))
+        .must_not_use(any_of(members().filter(|name| !allowed.contains(name))))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
 
-    // Layering alone would allow Catalog entries to depend on SQL diagnostics
-    // or write KV directly. Keep both policies at their owning boundaries.
-    let catalog = CRATES.iter().filter(|c| c.2 == Catalog).map(|c| c.0);
-    let sql_and_local = CRATES
-        .iter()
-        .filter(|c| matches!(c.2, Sql | Local))
-        .map(|c| c.0);
     rule("catalog operations use the engine and return domain errors")
-        .modules(any_of(catalog))
-        .must_not_use(any_of(sql_and_local))
+        .modules(any_of(CATALOG))
+        .must_not_use(any_of(FORBIDDEN_IN_CATALOG))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .verify(workspace)?;
-
-    rule("only the SQL session service invokes DDL")
-        .modules(any_of(["ddl"]))
-        .must_only_be_used_by(any_of(["sql"]))
-        .only_kinds(PRODUCTION)
-        .except_in_test_code()
-        .verify(workspace)?;
-
-    for (domain, implementation) in internal {
-        let members = CRATES.iter().filter(|c| c.2 == domain).map(|c| c.0);
-        rule(format!(
-            "{domain:?} implementation is private to its domain"
-        ))
-        .modules(any_of(implementation))
-        .must_only_be_used_by(any_of(members))
-        .only_kinds(PRODUCTION)
-        .except_in_test_code()
-        .verify(workspace)?;
-    }
     Ok(())
 }
 
@@ -261,19 +335,7 @@ fn check_exports<'a>(
     Ok(())
 }
 
-fn contracts() -> impl Iterator<Item = &'static str> {
-    CRATES
-        .iter()
-        .filter_map(|&(name, _, _, role)| matches!(role, Contract).then_some(name))
-}
-
-fn is_internal(name: &str) -> bool {
-    CRATES
-        .iter()
-        .any(|&(member, _, _, role)| member == name && matches!(role, Internal))
-}
-
-fn library(package: &Package) -> Option<&Target> {
+fn library_target(package: &Package) -> Option<&Target> {
     package
         .targets
         .iter()
@@ -304,9 +366,9 @@ fn allowed_crates<'a>(
                 continue;
             }
             pending.push(&graph[&dep.pkg]);
-            if let Some(lib) = library(&metadata[&dep.pkg]) {
+            if let Some(lib) = library_target(&metadata[&dep.pkg]) {
                 // The external checker matches names, not Cargo package IDs.
-                if !CRATES.iter().any(|entry| entry.0 == lib.name.as_str()) {
+                if !members().any(|name| name == lib.name) {
                     allowed.insert(lib.name.as_str());
                 }
             }

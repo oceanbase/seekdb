@@ -14,28 +14,45 @@ From the repository root you can run the same checks separately.
 
 Use `./build.py check-arch --offline` with a populated Cargo cache.
 
-Register each workspace crate once in [`CRATES`](../tools/arch/check_arch.rs)
-using its Rust name with underscores, numeric layer, domain and role.
-Domains group related crates without adding directory levels.
+## Who may depend on a crate?
 
-RefPact checks direct production and build dependencies. They may point
-to the same layer or a lower one. The target's role further limits access.
+Register each crate once in [check_arch.rs](../tools/arch/check_arch.rs)
+using its Rust name with underscores. RefPact checks direct production and
+build dependencies. Choose the declaration according to who may call the crate.
 
-| Target role | Allowed callers |
+| Declaration | Allowed callers |
 | --- | --- |
-| `Entry` | Other service entry points |
-| `Internal` | Crates in the same domain |
-| `Library` | Any crate subject to the dependency rules |
-| `Contract` | Same as Library. Callers may also expose its types |
+| Entry | Only entries named in its `used_by` list. The default list is empty. |
+| Internal | Its owning entry and that entry's internal crates in the same or an earlier layer. |
+| Library | Callers allowed by the workspace layers and library restrictions below. |
 
-For example, `sql` can open an `engine` and call `optimizer`. The optimizer
-can use `sql-types`, but cannot open an engine. The server uses `sql::Session`
-and cannot depend directly on the executor. Only `sql` can call `ddl`.
-Catalog crates use the engine for storage and return domain errors.
-They cannot depend on the SQL or Local domains, including the `sql_error`
-and `kv_api` contracts.
+For example, Engine declares its callers and owns two private layers.
 
-In Entry, Library and Contract crates, RefPact requires every `pub` struct, enum,
+```rust
+entry("engine")
+    .used_by(&["sql", "catalog", "row_store", "kv"])
+    .layers(&[&["storage", "transaction"], &["wal"]])
+```
+
+SQL may open an engine. Its optimizer cannot. SQL cannot depend directly on
+`transaction`. Transaction can use WAL, and WAL cannot call back into Transaction.
+Review changes to `used_by` at the entry that grants access. Adding a Cargo
+dependency alone never grants access.
+
+Workspace dependencies stay in the same layer or go down from application
+to storage to foundation. An entry's private layers inherit its workspace
+layer. Catalog operations use storage interfaces and return domain errors.
+The crates listed in `CATALOG` cannot depend on `sql_error` or `kv_api`.
+
+## Which types may appear in a public API?
+
+Mark a library with `.contract()` to allow other crates to expose its types.
+For example, `library("sql_types").contract()` allows SQL to return a type
+defined in `sql_types`. Contract libraries may depend on other contracts and
+foundation libraries, subject to the same layer restrictions. Keep database
+instance management and workflow orchestration in their owning entries.
+
+In entry and library crates, RefPact requires every `pub` struct, enum,
 union, trait and type alias to have a public path from the crate root.
 Use `pub(crate)` or narrower visibility for internal types. For a public
 type in a private module, add a `pub use` so callers can name the type and
@@ -50,7 +67,7 @@ crate's re-export. Up to eight checks run in parallel, each with its own
 Cargo output directory under `target/arch/api/`. Set `CARGO_BUILD_JOBS=1`
 to run them serially.
 
-A public API may use its own types and workspace types defined in a Contract.
+A public API may use its own types and workspace types defined in a contract library.
 Permission to depend on a crate does not grant permission to expose its types.
 For example, SQL can call DDL but cannot return `ddl::Ddl`. Catalog can expose
 `engine::TabletId` because its definition belongs to the `storage_row` contract.
@@ -60,8 +77,8 @@ operations that consumers need.
 
 When adding a dependency, start with a private field or operation. If a caller
 needs a value or a capability across a boundary, use a contract describing that
-value or operation. Review new Contract registrations carefully. Every public
-type in a Contract becomes eligible for use in downstream signatures.
+value or operation. Review each new `.contract()` carefully. Every public
+type in that library becomes eligible for use in downstream signatures.
 
 For example, Server builds a `kv_api::Store` over its chosen KV backend and
 hands it to SQL. Both depend on `kv-api`. Engine keeps its own KV import private.
