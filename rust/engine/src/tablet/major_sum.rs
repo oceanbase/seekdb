@@ -117,7 +117,7 @@ impl TabletStore {
         let mut slot = match self.major_sum_build.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => return Err(tablet_metadata::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
         };
         if slot.is_none() {
             *slot = self.start_major_sum(tablet, version, column)?;

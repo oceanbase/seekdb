@@ -37,8 +37,8 @@ member("engine").used_by(&["sql", "kv"])
         &["wal"],
     ]),
 member("kv_api")
-    .used_by(&["server", "engine"])
-    .used_and_exposed_by(&["sql", "kv", "local"]),
+    .used_by(&["server"])
+    .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
 ```
 
 SQL can open an engine. Neither SQL nor its optimizer can depend directly on
@@ -57,6 +57,12 @@ Catalog uses `catalog_storage::View` and `catalog_storage::Edit` to read and
 write system tables in a transaction supplied by SQL. Engine implements
 these interfaces. RowStore works through the interfaces in `storage_row`.
 Neither needs Engine or KV as a production dependency.
+
+Engine can accept a `kv_api::Store` because both of its callers, SQL and KV,
+can use that type. Granting Catalog access to Engine alone would fail the
+caller check. Server supplies a shared KVStore for row storage. KVStore
+itself uses FileKV for its own tablet metadata. Engine restricts each
+handle to its metadata key families before opening the tablet store.
 
 Two further rules apply to workspace dependencies. Universally available
 crates can depend only on other universally available crates. A crate that

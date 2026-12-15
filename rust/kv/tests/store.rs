@@ -309,38 +309,58 @@ fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
 }
 
 #[test]
-fn tablet_metadata_is_scoped_to_its_key_families() {
+fn restricted_handles_preserve_key_families_on_both_backends() {
     fn exercise(raw: kv_api::Store) {
-        use tablet_metadata::Error::{Conflict, OutsideMetadata};
+        use kv_api::Error::{Conflict, OutOfRange};
 
         let other = b"another-component/state";
         let mut seed = raw.begin().unwrap();
         seed.put(other, b"original").unwrap();
+        seed.put(&[u8::MAX], b"high").unwrap();
         seed.commit().unwrap();
 
-        let metadata = tablet_metadata::Store::from(raw.clone());
-        let last = [tablet_metadata::LAST_FAMILY, 0xff];
+        // The final byte prefix has no finite upper bound.
+        {
+            let high = raw.clone().restrict_families(u8::MAX);
+            let view = high.snapshot().unwrap();
+            let mut keys = view.scan_keys(Range::prefix(&[u8::MAX])).unwrap();
+            assert_eq!(keys.next().unwrap().unwrap(), [u8::MAX]);
+            assert!(keys.next().is_none());
+        }
+
+        const LAST: u8 = 21;
+        let metadata = raw.clone().restrict_families(LAST);
+        let upgraded = metadata.downgrade().upgrade().unwrap();
+        assert!(matches!(upgraded.restrict_families(255).get(other), Err(OutOfRange)));
+        let last = [LAST, 0xff];
         let mut tx = metadata.begin().unwrap();
         tx.put(&last, b"decision").unwrap();
         tx.commit().unwrap();
         let before = metadata.snapshot().unwrap();
         let keys = before.scan_keys(Range::prefix(&last[..1])).unwrap()
-            .collect::<tablet_metadata::Result<Vec<_>>>().unwrap();
+            .collect::<kv_api::Result<Vec<_>>>().unwrap();
         assert_eq!(keys, [last]);
-        assert!(matches!(before.get(&[]), Err(OutsideMetadata)));
-        assert!(matches!(before.scan(Range::all()), Err(OutsideMetadata)));
-        let cross_family = Range {
-            start: Bound::Included(last.to_vec()),
-            end: Bound::Included(other.to_vec()),
-        };
-        assert!(matches!(before.scan_keys(cross_family), Err(OutsideMetadata)));
-        assert!(matches!(before.get(other), Err(OutsideMetadata)));
+        assert!(matches!(before.get(&[]), Err(OutOfRange)));
+        assert!(matches!(before.scan(Range::all()), Err(OutOfRange)));
+        // Only the exclusive upper bound immediately after the last prefix is valid.
+        for end in [
+            Bound::Included(vec![LAST + 1]),
+            Bound::Excluded(vec![LAST + 1, 0]),
+            Bound::Included(other.to_vec()),
+            Bound::Unbounded,
+        ] {
+            let range = Range { start: Bound::Included(last.to_vec()), end };
+            assert!(matches!(before.scan_keys(range), Err(OutOfRange)));
+        }
+        let narrower = metadata.clone().restrict_families(LAST - 1);
+        assert!(matches!(narrower.get(&last), Err(OutOfRange)));
+        assert!(matches!(before.get(other), Err(OutOfRange)));
 
         let mut tx = metadata.begin().unwrap();
-        assert!(matches!(tx.get(other), Err(OutsideMetadata)));
-        assert!(matches!(tx.put(other, b"wrong"), Err(OutsideMetadata)));
-        assert!(matches!(tx.erase(other), Err(OutsideMetadata)));
-        assert!(matches!(tx.delete(other), Err(OutsideMetadata)));
+        assert!(matches!(tx.get(other), Err(OutOfRange)));
+        assert!(matches!(tx.put(other, b"wrong"), Err(OutOfRange)));
+        assert!(matches!(tx.erase(other), Err(OutOfRange)));
+        assert!(matches!(tx.delete(other), Err(OutOfRange)));
         drop(tx);
         assert_eq!(raw.get(other).unwrap().as_deref(), Some(b"original".as_slice()));
 
@@ -353,6 +373,10 @@ fn tablet_metadata_is_scoped_to_its_key_families() {
         assert!(matches!(result, Err(Conflict)));
         assert_eq!(before.get(&last).unwrap().unwrap(), b"decision");
         assert_eq!(raw.get(&last).unwrap().unwrap(), b"changed");
+
+        let weak = metadata.downgrade();
+        drop((before, narrower, metadata, raw));
+        assert!(weak.upgrade().is_none());
     }
 
     let files = tempdir().unwrap();

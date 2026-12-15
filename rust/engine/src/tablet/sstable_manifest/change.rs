@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::tablet::{Backfill, TabletRoot};
-use tablet_metadata::Transaction;
+use crate::kv::Transaction;
 
 pub(crate) enum Change {
     /// WAL replay may encounter a root that is already further ahead.

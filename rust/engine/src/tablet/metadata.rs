@@ -34,8 +34,6 @@ pub(super) enum Key {
     Decision = 21,
 }
 
-const _: () = assert!(Key::Decision as u8 == tablet_metadata::LAST_FAMILY);
-
 impl Key {
     /// Includes all tablet metadata families, even before the first root exists.
     pub(super) fn storage_range() -> crate::kv::Range {

@@ -7,7 +7,6 @@ description = "Concurrent local transactions over WAL and immutable SSTables"
 
 [dependencies]
 kv-api = { workspace = true }
-tablet-metadata = { workspace = true }
 error = { workspace = true }
 file-io = { workspace = true }
 engine = { workspace = true }

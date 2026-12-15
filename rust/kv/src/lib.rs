@@ -122,7 +122,7 @@ impl Error {
     fn tablet(error: engine::TabletError) -> Self {
         match error {
             engine::TabletError::Transaction(e) => Self::transaction(e),
-            engine::TabletError::Store(tablet_metadata::Error::Busy) => Self::Busy,
+            engine::TabletError::Store(kv_api::Error::Busy) => Self::Busy,
             other => Self::Tablet(Box::new(other)),
         }
     }
@@ -180,7 +180,7 @@ impl KVStore {
             durability,
             summary,
         )
-        .map_err(|e| Error::tablet(engine::TabletError::Store(e.into())))?;
+        .map_err(|e| Error::tablet(engine::TabletError::Store(e)))?;
         Self::start(directory, kv_api::Store::new(metadata), durability, summary)
     }
 
@@ -196,7 +196,7 @@ impl KVStore {
             directory_durability: durability,
         };
         let engine = Arc::new(StorageEngine::open_directory(
-            directory, options, metadata.into(), summary,
+            directory, options, metadata, summary,
         ).map_err(Error::storage)?);
         let maintenance = engine.start_maintenance("kv-maintenance", || (engine::DEFAULT_MAINTENANCE_INTERVAL, 2))?;
         Ok(Self {

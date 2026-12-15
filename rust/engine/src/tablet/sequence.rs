@@ -22,7 +22,7 @@ use transaction::{Engine, StorageEffect, TabletId};
 use super::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
 
-pub(crate) fn next_sequence(snapshot: &tablet_metadata::Snapshot, tablet: TabletId) -> Result<u64, Error> {
+pub(crate) fn next_sequence(snapshot: &crate::kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
     snapshot.get(&Key::Sequence.for_tablet(tablet))?
         .map_or(Ok(1), |bytes| decode_sequence(&bytes))
 }
@@ -86,7 +86,7 @@ impl TabletStore {
 
     fn lock_sequence(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         let shard = tablet.0 as usize % self.sequence_reservations.len();
-        self.sequence_reservations[shard].lock().map_err(|_| tablet_metadata::Error::Poisoned.into())
+        self.sequence_reservations[shard].lock().map_err(|_| crate::kv::Error::Poisoned.into())
     }
 
     fn commit_sequence_upper_bound(

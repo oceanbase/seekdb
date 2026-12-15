@@ -55,12 +55,9 @@ const CRATES: &[Crate] = &[
     member("storage_row")
         .used_by(&["sql", "ddl", "storage", "transaction", "kv"])
         .used_and_exposed_by(&["catalog", "catalog_storage", "engine", "row_format", "row_store"]),
-    member("tablet_metadata")
-        .used_by(&["server", "sql", "kv", "local"])
-        .used_and_exposed_by(&["engine", "kv_api"]),
     member("kv_api")
-        .used_by(&["server", "engine"])
-        .used_and_exposed_by(&["sql", "kv", "local"]),
+        .used_by(&["server"])
+        .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
         .used_by(&["server", "binding", "codegen", "executor", "optimizer", "scalar"])
         .used_and_exposed_by(&["sql"]),

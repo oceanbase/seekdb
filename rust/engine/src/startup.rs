@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use file_io::{DirectoryDurability, DirectorySyncSummary};
-use tablet_metadata::Store;
+use crate::kv::Store;
 use crate::tablet::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
 use wal::{BaseInfo, Env, RecoveryLog, Stream};
@@ -66,7 +66,7 @@ impl StorageDirectory {
 impl StorageEngine {
     pub fn open_rows(
         directory: StorageDirectory,
-        metadata: Store,
+        metadata: crate::kv::Store,
     ) -> Result<Self, Error> {
         let options = StorageOptions {
             wal_segment_size: SegmentSize::Standard,

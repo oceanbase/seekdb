@@ -29,7 +29,6 @@ storage-row = { workspace = true }
 variables = { workspace = true }
 
 [dev-dependencies]
-tablet-metadata = { workspace = true }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"

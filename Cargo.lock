@@ -395,7 +395,6 @@ dependencies = [
  "logger",
  "storage",
  "storage-row",
- "tablet-metadata",
  "tempfile",
  "thiserror",
  "tracing",
@@ -705,16 +704,12 @@ dependencies = [
  "kv-api",
  "libc",
  "storage-row",
- "tablet-metadata",
  "tempfile",
 ]
 
 [[package]]
 name = "kv-api"
 version = "0.1.0"
-dependencies = [
- "tablet-metadata",
-]
 
 [[package]]
 name = "lazy-regex"
@@ -1484,7 +1479,6 @@ dependencies = [
  "sql-error",
  "sql-types",
  "storage-row",
- "tablet-metadata",
  "tempfile",
  "thiserror",
  "variables",
@@ -1578,10 +1572,6 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
-
-[[package]]
-name = "tablet-metadata"
-version = "0.1.0"
 
 [[package]]
 name = "tempfile"
