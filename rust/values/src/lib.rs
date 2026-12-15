@@ -49,9 +49,6 @@ pub use scalar_value::{BinaryKind, TextKind, ScalarValue};
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
 
 #[cfg(feature = "runtime")]
-use types::LogicalType;
-
-#[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidRow,

@@ -14,23 +14,19 @@
 
 use std::sync::Arc;
 
-use arrow_array::{
-    types::ArrowPrimitiveType, Array, ArrayRef, Float32Array, Float64Array, Int64Array,
-    PrimitiveArray, UInt64Array,
-};
-use arrow_buffer::NullBuffer;
+use crate::{Error, RowView, ScalarValue, ScalarValueView};
 
-use crate::{Error, LogicalType, RowView, ScalarValue, ScalarValueView};
-use types::{LogicalTypeId, PhysicalType};
-
-mod array;
-mod decimal_view;
-pub use decimal_view::{DecimalRef, DecimalView};
-mod writer;
-pub use writer::{DataChunkWriter, I64Output, NumericOutput, VectorWriter};
 pub mod arrow;
+mod decimal_view;
 #[cfg(test)]
 mod tests;
+mod vector;
+mod writer;
+
+pub use decimal_view::{DecimalRef, DecimalView};
+use vector::VectorRepr;
+pub use vector::{I64View, NumericView, Vector};
+pub use writer::{DataChunkWriter, I64Output, NumericOutput, VectorWriter};
 
 /// Immutable data in logical row order. Columns may reference different backing
 /// allocations and selections. A zero-column chunk still has a cardinality.
@@ -38,237 +34,6 @@ mod tests;
 pub struct DataChunk {
     row_count: usize,
     columns: Vec<Vector>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Vector {
-    logical_type: LogicalType,
-    row_count: usize,
-    repr: VectorRepr,
-}
-
-/// Row layout is independent of SQL semantics. Selections point directly into
-/// the backing array, never into a chain of other vectors.
-#[derive(Clone, Debug)]
-enum VectorRepr {
-    Flat(ArrayRef),
-    Constant(ScalarValue),
-    Selected {
-        array: ArrayRef,
-        indices: Arc<[usize]>,
-        index_offset: usize,
-    },
-}
-
-pub type I64View<'a> = NumericView<'a, i64>;
-
-pub enum NumericView<'a, T> {
-    Dense {
-        values: &'a [T],
-        validity: Option<NullBuffer>,
-    },
-    Indexed {
-        values: &'a [T],
-        validity: Option<&'a NullBuffer>,
-        indices: &'a [usize],
-    },
-    Constant(Option<T>),
-}
-
-macro_rules! numeric_reader {
-    ($method:ident, $native:ty, $kind:ident, $array:ty, $allowed:expr) => {
-        /// Borrow the existing buffers or a broadcast constant without gathering.
-        pub fn $method(&self) -> Option<NumericView<'_, $native>> {
-            if !($allowed)(self.type_id()) {
-                return None;
-            }
-            if let VectorRepr::Constant(value) = &self.repr {
-                return Some(NumericView::Constant(match value.view() {
-                    ScalarValueView::$kind { value, .. } => Some(value),
-                    ScalarValueView::Null(_) => None,
-                    _ => return None,
-                }));
-            }
-            Some(self.numeric_view(self.typed_array::<$array>()?))
-        }
-    };
-}
-
-impl Vector {
-    pub fn constant(value: ScalarValue, row_count: usize) -> Self {
-        Self {
-            logical_type: value.to_logical_type(),
-            row_count,
-            repr: VectorRepr::Constant(value),
-        }
-    }
-
-    fn array(&self) -> Option<&ArrayRef> {
-        match &self.repr {
-            VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => Some(array),
-            VectorRepr::Constant(_) => None,
-        }
-    }
-
-    fn typed_array<A: Array + 'static>(&self) -> Option<&A> {
-        self.array()?.as_any().downcast_ref()
-    }
-
-    fn selection(&self) -> Option<&[usize]> {
-        match &self.repr {
-            VectorRepr::Selected {
-                indices,
-                index_offset,
-                ..
-            } => Some(&indices[*index_offset..*index_offset + self.row_count]),
-            _ => None,
-        }
-    }
-
-    pub fn logical_type(&self) -> &LogicalType {
-        &self.logical_type
-    }
-    pub fn type_id(&self) -> LogicalTypeId {
-        self.logical_type.id()
-    }
-    pub fn physical_type(&self) -> PhysicalType {
-        self.logical_type.physical_type()
-    }
-    pub fn row_count(&self) -> usize {
-        self.row_count
-    }
-    pub fn is_empty(&self) -> bool {
-        self.row_count == 0
-    }
-
-    fn index(&self, row_index: usize) -> Result<usize, Error> {
-        if row_index >= self.row_count {
-            return Err(Error::InvalidRow);
-        }
-        Ok(self
-            .selection()
-            .map_or(row_index, |indices| indices[row_index]))
-    }
-
-    pub fn get(&self, row_index: usize) -> Result<ScalarValueView<'_>, Error> {
-        let index = self.index(row_index)?;
-        match &self.repr {
-            VectorRepr::Constant(value) => Ok(value.view()),
-            VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => {
-                array::read(array, &self.logical_type, index)
-            }
-        }
-    }
-
-    pub fn read_i64(&self, row_index: usize) -> Result<Option<i64>, Error> {
-        let index = self.index(row_index)?;
-        if !self.type_id().is_signed_integer() {
-            return Err(Error::TypeMismatch);
-        }
-        if let VectorRepr::Constant(value) = &self.repr {
-            return value.as_i64();
-        }
-        let array = self
-            .typed_array::<Int64Array>()
-            .ok_or(Error::TypeMismatch)?;
-        Ok(array.is_valid(index).then(|| array.value(index)))
-    }
-    pub fn read_bytes(&self, row_index: usize) -> Result<Option<&[u8]>, Error> {
-        self.get(row_index)?.as_bytes()
-    }
-    pub fn is_null(&self, row_index: usize) -> Result<bool, Error> {
-        let index = self.index(row_index)?;
-        Ok(match &self.repr {
-            VectorRepr::Constant(value) => value.view().is_null(),
-            VectorRepr::Flat(array) | VectorRepr::Selected { array, .. } => array.is_null(index),
-        })
-    }
-
-    fn numeric_view<'a, T: ArrowPrimitiveType>(
-        &'a self,
-        array: &'a PrimitiveArray<T>,
-    ) -> NumericView<'a, T::Native> {
-        match self.selection() {
-            None => NumericView::Dense {
-                values: array.values(),
-                validity: array.nulls().cloned(),
-            },
-            Some(indices) => NumericView::Indexed {
-                values: array.values(),
-                validity: array.nulls(),
-                indices,
-            },
-        }
-    }
-
-    numeric_reader!(
-        i64_view,
-        i64,
-        Signed,
-        Int64Array,
-        LogicalTypeId::is_signed_integer
-    );
-    numeric_reader!(
-        u64_view,
-        u64,
-        Unsigned,
-        UInt64Array,
-        LogicalTypeId::is_unsigned_integer
-    );
-    numeric_reader!(f32_view, f32, Float32, Float32Array, |id| matches!(
-        id,
-        LogicalTypeId::F32 | LogicalTypeId::UnsignedF32
-    ));
-    numeric_reader!(f64_view, f64, Float64, Float64Array, |id| matches!(
-        id,
-        LogicalTypeId::F64 | LogicalTypeId::UnsignedF64
-    ));
-
-    pub fn get_value(&self, row_index: usize) -> Result<ScalarValue, Error> {
-        if let VectorRepr::Constant(value) = &self.repr {
-            self.index(row_index)?;
-            return Ok(value.clone());
-        }
-        let view = self.get(row_index)?;
-        Ok(match view {
-            ScalarValueView::Text { bytes, .. }
-            | ScalarValueView::Binary { bytes, .. }
-            | ScalarValueView::Json(bytes)
-            | ScalarValueView::Geometry(bytes) => {
-                ScalarValue::retain_bytes(&self.logical_type, bytes)
-            }
-            _ => view.into_owned(),
-        })
-    }
-
-    fn slice(&mut self, offset: usize, row_count: usize) -> Result<(), Error> {
-        if offset
-            .checked_add(row_count)
-            .is_none_or(|end| end > self.row_count)
-        {
-            return Err(Error::InvalidRow);
-        }
-        match &mut self.repr {
-            VectorRepr::Constant(_) => {}
-            VectorRepr::Flat(array) => *array = array.slice(offset, row_count),
-            VectorRepr::Selected {
-                index_offset,
-                indices,
-                ..
-            } => {
-                let start = index_offset.checked_add(offset).ok_or(Error::InvalidRow)?;
-                if start
-                    .checked_add(row_count)
-                    .is_none_or(|end| end > indices.len())
-                {
-                    return Err(Error::InvalidRow);
-                }
-                *index_offset = start;
-            }
-        }
-        self.row_count = row_count;
-        Ok(())
-    }
 }
 
 impl DataChunk {
@@ -349,22 +114,9 @@ impl DataChunk {
             }
             return Ok(self);
         }
-        // All flat columns share the checked indices. For a selection of a
-        // selection, both source ranges are already bounded by construction.
         let indices: Arc<[usize]> = indices.into();
         for column in &mut self.columns {
-            if let Some(array) = column.array() {
-                let physical = match column.selection() {
-                    None => indices.clone(),
-                    Some(previous) => indices.iter().map(|&i| previous[i]).collect(),
-                };
-                column.repr = VectorRepr::Selected {
-                    array: array.clone(),
-                    indices: physical,
-                    index_offset: 0,
-                };
-            }
-            column.row_count = self.row_count;
+            column.select(&indices);
         }
         Ok(self)
     }
@@ -399,10 +151,12 @@ impl DataChunk {
             first.columns.iter().map(|v| Some(v.logical_type())),
         );
         for (slot, column) in first.columns.iter().enumerate() {
-            if let VectorRepr::Constant(value) = &column.repr {
+            if let VectorRepr::Constant(value) = column.repr() {
                 if chunks[1..].iter().all(|chunk| {
-                    matches!(&chunk.columns[slot].repr,
-                    VectorRepr::Constant(other) if identical_constant(value,other))
+                    matches!(
+                        chunk.columns[slot].repr(),
+                        VectorRepr::Constant(other) if identical_constant(value, other)
+                    )
                 }) {
                     out.attach(slot, Vector::constant(value.clone(), row_count))?;
                     continue;

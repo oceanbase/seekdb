@@ -414,7 +414,7 @@ impl Vector {
     /// A non-contiguous selection or broadcast must become a physical array
     /// for RecordBatch. Gather visible rows before any fallible conversion.
     fn visible_array(&self) -> Result<ArrayRef, ArrowError> {
-        let value = match &self.repr {
+        let value = match self.repr() {
             VectorRepr::Flat(array) => return Ok(array.clone()),
             VectorRepr::Selected { array, .. } => {
                 let indices = self.selection().expect("selected indices");
@@ -423,13 +423,13 @@ impl Vector {
             VectorRepr::Constant(value) => value.view(),
         };
         let mut output = DataChunkWriter::with_types(
-            self.row_count,
-            std::iter::once(Some(&self.logical_type)),
+            self.row_count(),
+            std::iter::once(Some(self.logical_type())),
         );
         let writer = output
             .column(0)
             .map_err(|_| invalid("missing output column"))?;
-        for row_index in 0..self.row_count {
+        for row_index in 0..self.row_count() {
             writer
                 .set_view(row_index, value)
                 .map_err(|_| invalid("cannot materialize SQL constant"))?;
@@ -492,14 +492,14 @@ impl Vector {
 
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let expected = declaration(field)?;
-        if expected != self.logical_type
+        if &expected != self.logical_type()
             && !(expected.id().is_signed_integer() && self.type_id().is_signed_integer())
             && !(expected.id().is_unsigned_integer() && self.type_id().is_unsigned_integer())
         {
             return Err(invalid("Arrow field does not match SQL declaration"));
         }
-        if self.is_empty() || matches!(&self.repr, VectorRepr::Constant(v) if v.view().is_null()) {
-            return Ok(new_null_array(field.data_type(), self.row_count));
+        if self.is_empty() || matches!(self.repr(), VectorRepr::Constant(v) if v.view().is_null()) {
+            return Ok(new_null_array(field.data_type(), self.row_count()));
         }
         let array = self.visible_array()?;
         macro_rules! narrow {

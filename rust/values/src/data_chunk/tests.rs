@@ -16,7 +16,7 @@ use super::*;
 use crate::{ScalarValue, ScalarValueView};
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use types::LogicalType;
+use types::{LogicalType, LogicalTypeId};
 
 fn schema(names: &[&str]) -> Arc<Schema> {
     Arc::new(Schema::new(
@@ -415,7 +415,7 @@ fn typed_temporal_columns_keep_infinity_epoch_and_null_distinct_after_selection(
     for slot in 0..types.len() {
         let column = batch.column(slot).unwrap();
         assert!(column.i64_view().is_none());
-        assert!(matches!(column.repr, VectorRepr::Flat(_)));
+        assert!(matches!(column.repr(), VectorRepr::Flat(_)));
         assert_eq!(
             column.array().unwrap().data_type(),
             &match column.type_id() {
@@ -1284,7 +1284,7 @@ fn forward_and_finish_rows_slice_without_expanding_constants() {
         .select(vec![1, 2])
         .unwrap();
     assert!(matches!(
-        selected.column(1).unwrap().repr,
+        selected.column(1).unwrap().repr(),
         VectorRepr::Constant(_)
     ));
     assert_eq!(
@@ -1295,7 +1295,7 @@ fn forward_and_finish_rows_slice_without_expanding_constants() {
     assert_eq!(selected.column(1).unwrap().get(2), Err(Error::InvalidRow));
     let huge = Vector::constant(ScalarValue::bigint(42), usize::MAX);
     assert_eq!(huge.read_i64(usize::MAX - 1), Ok(Some(42)));
-    assert!(matches!(huge.repr, VectorRepr::Constant(_)));
+    assert!(matches!(huge.repr(), VectorRepr::Constant(_)));
 }
 
 #[test]
