@@ -573,6 +573,28 @@ fn instantiate<R: StatementReader>(
                     })
                 });
             }
+            PhysicalNode::NestedLoop { outer, inner, condition, .. } if condition.lateral => {
+                return instantiate(outer, parameters, reader, control, eval, memory, &mut |child| {
+                    let lookup = |left: Vec<Value>| {
+                        let context = EvalContext { outer: Some(&left), ..eval };
+                        let inner::Prepared::Rows { layout, values, _memory } =
+                            inner::prepare(inner, parameters, reader, control, context, memory)?
+                        else { return Err(R::invalid_row()) };
+                        let mut rows = values.into_iter();
+                        let mut join = join_matcher(left, condition, &pipeline, memory)?;
+                        Ok(Some(Scan(move || {
+                            let _hold = &_memory;
+                            for row in rows.by_ref() {
+                                control.check()?;
+                                let row = row_data::OwnedRow::new(layout, row).map_err(|_| R::invalid_row())?;
+                                if let Some(output) = join(Some(&row))? { return Ok(Some(output)); }
+                            }
+                            join(None).map_err(R::Error::from)
+                        })))
+                    };
+                    run(&mut IndexNestedLoop::new(child, lookup))
+                });
+            }
             PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
                 return instantiate(outer, parameters, reader, control, eval, memory, &mut |child| {
                     let storage = inner::prepare(inner, parameters, reader, control, eval, memory)?;

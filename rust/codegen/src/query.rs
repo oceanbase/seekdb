@@ -137,8 +137,13 @@ fn input<C: PlanCatalog>(
                 origin: ColumnOrigin::default(),
             })
         }
-        LogicalPlan::Inline { input, schema, alias, name } => {
-            let (child, _) = generate(*input, catalog, false)?;
+        LogicalPlan::Inline { input, schema, alias, name, lateral } => {
+            let child = if lateral && !previous.is_empty() {
+                if !outer_slots.is_empty() { return Err(Unsupported.into()); }
+                generate_block(*input, catalog, false, previous)?.0
+            } else {
+                generate(*input, catalog, false)?.0
+            };
             parameters.extend(child.parameter_types);
             Ok(Input {
                 slots: (1..=child.plan.output.len() as u64).collect(),
@@ -183,6 +188,7 @@ fn join_inputs<C: PlanCatalog>(
             root = PhysicalNode::Filter { input: Box::new(root), predicates };
         }
         let relation = RelationIndex(slots.len());
+        let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. });
         let inner = input(right, &slots, outer_slots, catalog, parameters)?;
         let mut probe = None;
         let mut index_probe = None;
@@ -225,7 +231,7 @@ fn join_inputs<C: PlanCatalog>(
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
         let condition = executor::plan::JoinCondition {
-            predicates, null_width, lookup,
+            predicates, null_width, lookup, lateral,
             parent_width: outer_slots.iter().map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -298,9 +304,18 @@ fn lower_probes<C: PlanCatalog>(
 }
 
 pub fn generate<'sql, C: PlanCatalog>(
+    node: LogicalPlan<'sql>,
+    catalog: &mut C,
+    parallel: bool,
+) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
+    generate_block(node, catalog, parallel, &[])
+}
+
+fn generate_block<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
+    parent: &[Vec<u64>],
 ) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
     let mut spec = ProjectionSpec::default();
     let mut count = u64::MAX;
@@ -347,6 +362,24 @@ pub fn generate<'sql, C: PlanCatalog>(
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
         node = *input;
+    }
+    if !parent.is_empty() {
+        // The child receives the completed FROM prefix, just like a scalar
+        // subquery. Bind it before evaluating local filters and aggregates.
+        if ann.is_some() { return Err(Unsupported.into()); }
+        let mut parameters = Default::default();
+        let (source, slots, origins) = if matches!(node, LogicalPlan::OneRow) {
+            (PhysicalNode::OneRow, Vec::new(), Vec::new())
+        } else {
+            join_inputs(node, parent, &mut Vec::new(), catalog, &mut parameters)?
+        };
+        let lowering = Lowering::correlated(
+            parent.iter().chain(&slots).map(Vec::as_slice).collect(), parent.len(),
+        );
+        let root = PhysicalNode::BindOuter { input: Box::new(source) };
+        let mut plan = lower::project_query(spec, lowering, root, count)?;
+        plan.parameter_types.extend(parameters);
+        return Ok((plan, ColumnOrigins::Relations(origins)));
     }
     if (parallel || ann.is_some()) && !matches!(node, LogicalPlan::Scan { .. }) {
         return Err(Unsupported.into());

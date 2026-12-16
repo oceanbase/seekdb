@@ -283,6 +283,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     if let Some(set) = set {
         child.set = Some(set);
         inner = Some(LogicalPlan::Inline {
+            lateral: false,
             input: Box::new(optimize(child)?),
             schema: Vec::new(),
             name: Vec::new(),
@@ -315,6 +316,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                 } if reference.levels == 0 && reference.index < query.common_tables.len() => {
                     let child = query.common_tables.swap_remove(reference.index).query;
                     Ok(LogicalPlan::Inline {
+                        lateral: false,
                         input: Box::new(optimize(child)?),
                         schema: Vec::new(),
                         name: name.to_vec(),
@@ -371,8 +373,9 @@ fn scan(id: RelationIndex, relation: RangeTableEntry<'_>) -> Result<LogicalPlan<
         RangeTableEntry::Generator { argument, ordinality, function_source: true, .. } =>
             return Ok(LogicalPlan::FunctionScan {argument, ordinality}),
         RangeTableEntry::Table(table) => table,
-        RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral: false, alias, .. } => {
+        RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, .. } => {
             return Ok(LogicalPlan::Inline {
+                lateral,
                 input: Box::new(optimize(*query)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
@@ -382,6 +385,7 @@ fn scan(id: RelationIndex, relation: RangeTableEntry<'_>) -> Result<LogicalPlan<
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalPlan::Inline {
+                lateral: false,
                 input: Box::new(optimize(*query)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
