@@ -255,6 +255,7 @@ impl<'a> Lowering<'a> {
                             function: sql_types::postgres::routines::SessionFunction::Block {
                                 oid: def.oid,
                                 strict: def.strict,
+                                returns_set: def.returns_set,
                             },
                             arguments,
                         },

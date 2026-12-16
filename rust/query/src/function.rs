@@ -60,14 +60,14 @@ pub struct SqlFunction {
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
-    Block(sql_types::SqlType),
+    Block { result: Oid, outputs: Vec<(String, Oid)> },
 }
 
 impl FunctionBody {
-    pub fn sql_type(&self) -> Option<&sql_types::SqlType> {
+    pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
-            Self::Expression(expr) => expr.try_return_type(),
-            Self::Block(result) => Some(result),
+            Self::Expression(expr) => expr.try_return_type().cloned(),
+            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
         }
     }
 }
@@ -132,13 +132,16 @@ impl From<Routine> for Function {
 }
 
 impl crate::Expr {
-    pub fn output_fields(&self) -> &'static [(&'static str, Oid)] {
-        if let Self::Call { function, .. } = self {
+    pub fn output_fields(&self) -> Vec<(&str, Oid)> {
+        if let Self::Call { function, sql, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
-                return f.output_fields();
+                return f.output_fields().to_vec();
+            }
+            if let Some(FunctionBody::Block { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
+                return outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
             }
         }
-        &[]
+        Vec::new()
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

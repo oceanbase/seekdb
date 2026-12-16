@@ -51,8 +51,8 @@ impl CatalogEdit<'_> {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
         }
-        if (matches!(def.body, query::FunctionBody::Block(_)) &&
-                (!def.plpgsql || def.returns_set || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
+        if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
+                !def.plpgsql || def.returns_set == outputs.is_empty() || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
             || def.args.len() != def.names.len()
             || def
                 .body

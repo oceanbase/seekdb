@@ -202,7 +202,7 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    Block { oid: Oid, strict: bool },
+    Block { oid: Oid, strict: bool, returns_set: bool },
     ToJson(Option<Oid>),
     TrimBoth,
     TrimLeft,
@@ -298,7 +298,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {

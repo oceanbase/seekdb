@@ -503,7 +503,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
             _ => ty.array_element().map_or(Oid::INVALID, std::convert::identity),
         },
         typarray: ty.array_type().map_or(Oid::INVALID, std::convert::identity),
-    }).chain([(2278, "void", 4), (2281, "internal", 8), (269, "table_am_handler", 4), (325, "index_am_handler", 4), (2280, "language_handler", 4)].into_iter()
+    }).chain([(2281, "internal", 8), (269, "table_am_handler", 4), (325, "index_am_handler", 4), (2280, "language_handler", 4)].into_iter()
         .map(|(oid, name, len)| TypeDefinition {
             oid: Oid(oid), typname: name.into(), typnamespace: Oid(11), typtype: "p".into(),
             typrelid: Oid::INVALID, typlen: len, typcollation: Oid::INVALID,

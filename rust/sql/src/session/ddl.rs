@@ -450,10 +450,14 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 trigger::execute(&ddl, resolver, syntax, notices)?
             }
-            Function(syntax, behavior) => {
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.function_ddl(&ddl, resolver, syntax, behavior, notices)?
+            Function(functions, behavior) => {
+                let mut tag = None;
+                for syntax in functions {
+                    let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                    let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                    tag = Some(self.function_ddl(&ddl, resolver, syntax, behavior, notices)?);
+                }
+                tag.ok_or_else(sql_error::syntax)?
             }
             CreateEnum(target, labels) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;

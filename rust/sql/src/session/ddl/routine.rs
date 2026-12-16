@@ -109,13 +109,33 @@ impl Session {
             return Ok("DROP FUNCTION");
         };
         let name = resolver.creation_target(name)?;
-        let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
-            .map_err(crate::ddl::column_error)?;
-        crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
-        let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
-        if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
-            return Err(sql_error::unsupported());
+        use catalog::Oid;
+        let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
+        let mut outputs = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for &(name, node) in &body.outputs {
+            if !used.insert(name) || syntax.args.iter().any(|(arg, _)| *arg == Some(name)) {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    format!("parameter name \"{}\" used more than once", std::str::from_utf8(name)?)).into());
+            }
+            let ty = signature_type(resolver, node)?.builtin().ok_or_else(sql_error::unsupported)?;
+            outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
+        let result = match declared {
+            Some(Oid::VOID) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
+            Some(Oid::RECORD) if body.plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
+            _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
+            _ => {
+                let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
+                    .map_err(crate::ddl::column_error)?;
+                crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
+                let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
+                if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
+                    return Err(sql_error::unsupported());
+                }
+                result
+            }
+        };
         let mut columns = Vec::new();
         let mut names = Vec::new();
         let mut aliases = Vec::new();
@@ -162,12 +182,21 @@ impl Session {
         let block = body.plpgsql
             && result.builtin().is_some()
             && parser::anonymous_block(body.source, stack).is_some_and(|program| {
+                if result.oid() == Oid::VOID {
+                    return !program.iter().any(|s| matches!(s,
+                        parser::BlockStatement::Return(_) | parser::BlockStatement::ReturnQuery(_)));
+                }
+                if result.oid() == Oid::RECORD {
+                    return matches!(program.as_slice(), [parser::BlockStatement::ReturnQuery(_)]);
+                }
                 matches!(program.last(), Some(parser::BlockStatement::Return(_)))
                     && program.iter().any(|s| {
                         matches!(
                             s,
                             parser::BlockStatement::Execute(_)
                                 | parser::BlockStatement::Read { .. }
+                                | parser::BlockStatement::ExecuteInto { .. }
+                                | parser::BlockStatement::Write(_)
                                 | parser::BlockStatement::Utility(_)
                         )
                     })
@@ -201,7 +230,7 @@ impl Session {
             None
         };
         let value = if block {
-            query::FunctionBody::Block(result.clone())
+            query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
             let expr = if body.plpgsql && scalar.is_none() {
                 let program = parser::record_body(

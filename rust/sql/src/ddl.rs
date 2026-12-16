@@ -82,7 +82,7 @@ pub(crate) enum DdlStatement<'sql> {
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
     Block(&'sql [u8]),
     Trigger(parser::StatementTrigger<'sql>),
-    Function(parser::FunctionSyntax<'sql>, DropBehavior),
+    Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
     CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
     DropDomain(TableReference<'sql>, DropBehavior, bool),
@@ -344,7 +344,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
-            DdlStatement::Function(node.sql_function().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            DdlStatement::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateTypedTable => {
             let (table, ty) = node.create_typed_table().ok_or_else(sql_error::syntax)?;

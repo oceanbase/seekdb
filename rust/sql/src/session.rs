@@ -682,8 +682,9 @@ impl Session {
         let control = self.timeout(Key::QueryTimeout)
             .and_then(|duration| Instant::now().checked_add(duration))
             .map(|deadline| executor::ExecContext::new(deadline, None)).unwrap_or_default();
+        let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
-            let functions = functions::Calls::new(session, access);
+            let functions = functions::Calls::new(session, access).with_checks(&checks);
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
@@ -695,6 +696,11 @@ impl Session {
                     Ok(())
                 })
             })?;
+            if implicit {
+                if let Some(tx) = access.owner {
+                    checks.borrow().validate(&session.instance, tx)?;
+                }
+            }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
         if implicit {
@@ -722,6 +728,9 @@ impl Session {
         // Rebind under a normal owner when a lock needs to wait. No rows
         // have been sent. The entire query uses one post-wait data view.
         let (columns, changes) = self.with_read_access(compile, run)?;
+        if !implicit {
+            self.deferred.append(checks.into_inner());
+        }
         emit(&columns, Vec::new(), ObjectNames(None))?;
         self.publish_settings(changes);
         Ok(Reply::Rows)

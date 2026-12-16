@@ -117,6 +117,7 @@ pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
     pending: RefCell<Option<Box<SessionSettings>>>,
+    checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -127,9 +128,15 @@ impl<'a> Calls<'a> {
             session,
             access,
             pending: RefCell::default(),
+            checks: None,
             schema: RefCell::default(),
             config: OnceCell::new(),
         }
+    }
+
+    pub(super) fn with_checks(mut self, checks: &'a RefCell<crate::rows::DeferredChecks>) -> Self {
+        self.checks = Some(checks);
+        self
     }
 
     pub(super) fn evaluate<T>(
@@ -227,7 +234,8 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
-            (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args),
+            (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
+                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
@@ -554,6 +562,10 @@ impl scalar::SessionFunctions for Calls<'_> {
         arguments: &[ScalarValue],
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
+            (SessionFunction::Block { oid, returns_set: true, .. }, args) => {
+                let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
+                Ok(Box::new(rows.into_iter()))
+            }
             // This installation has no extension control files or loader.
             (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
             (SessionFunction::OptionsToTable, [raw]) => {

@@ -145,6 +145,28 @@ impl Variable {
     }
 }
 
+fn block_parameters(
+    resolver: Resolver<'_, '_>, names: &[String], types: &[SqlType], args: &[ScalarValue],
+) -> error::Result<BTreeMap<String, Variable>> {
+    if types.len() != args.len() {
+        return Err(sql_error::invalid_row());
+    }
+    let mut variables = BTreeMap::new();
+    for (i, (ty, value)) in types.iter().zip(args).enumerate() {
+        let Some(name) = names.get(i).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        variables.insert(
+            name.clone(),
+            Variable {
+                ty: ty.oid(),
+                value: Datum::read(resolver, ty.clone(), value.clone())?,
+            },
+        );
+    }
+    Ok(variables)
+}
+
 impl Session {
     fn bind_block_sql<'a>(
         &self, source: &'a [u8], variables: &BTreeMap<String, Variable>,
@@ -229,6 +251,7 @@ impl Session {
         access: &Access<'_>,
         oid: Oid,
         args: &[ScalarValue],
+        pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let owner = access.owner.ok_or_else(sql_error::unsupported)?;
         if owner.is_read_only() {
@@ -244,36 +267,73 @@ impl Session {
         }
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
-        if def.args.len() != args.len() {
-            return Err(sql_error::invalid_row());
-        }
-        let mut variables = BTreeMap::new();
-        for (i, (ty, value)) in def.args.iter().zip(args).enumerate() {
-            let Some(name) = names.get(i).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            variables.insert(
-                name.clone(),
-                Variable {
-                    ty: ty.oid(),
-                    value: Datum::read(resolver, ty.clone(), value.clone())?,
-                },
-            );
-        }
+        let variables = block_parameters(resolver, &names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, None);
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending);
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
+        if def.result.oid() == Oid::VOID {
+            if result?.is_some() {
+                return Err(sql_error::unsupported());
+            }
+            return Ok(ScalarValue::binary(Default::default()));
+        }
         let mut output = Variable {
             ty: def.result.oid(),
             value: Datum::Null,
         };
         output.assign(result?.ok_or_else(sql_error::unsupported)?)?;
         Ok(output.bind()?.1)
+    }
+
+    pub(in crate::session) fn block_rows(
+        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let depth = self.block_depth.get();
+        if depth >= 16 {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "stack depth limit exceeded",
+            ).into());
+        }
+        let resolver = access.resolver()?;
+        let (source, names, def) = resolver.block_function(oid)?;
+        let query::FunctionBody::Block { outputs, .. } = &def.body else {
+            return Err(sql_error::invalid_row());
+        };
+        let variables = block_parameters(resolver, &names, &def.args, args)?;
+        let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds {
+            low: 0, high: usize::MAX,
+        }).ok_or_else(sql_error::unsupported)?;
+        let [BlockStatement::ReturnQuery(sql)] = program.as_slice() else {
+            return Err(sql_error::unsupported());
+        };
+        let (parsed, types, parameters) = self.bind_block_sql(sql, &variables)?;
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
+        let plan = compile_read(access, query, mode)?;
+        if plan.columns().iter().map(|c| c.descriptor.sql_type.oid()).ne(outputs.iter().map(|(_, t)| *t)) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                "structure of query does not match function result type").into());
+        }
+        let mut rows = Vec::new();
+        self.block_depth.set(depth + 1);
+        let result = functions::Calls::new(self, access).evaluate(|eval| {
+            plan.execute(&parameters, access, executor::ExecContext::default(), eval, |mut batches| {
+                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                    rows.extend(batch);
+                }
+                Ok(())
+            })
+        });
+        self.block_depth.set(depth);
+        result?;
+        Ok(rows)
     }
 
     pub(super) fn run_block(
@@ -442,6 +502,7 @@ impl Session {
                     }
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
                 }
+                BlockStatement::ReturnQuery(_) => return Err(sql_error::unsupported()),
                 BlockStatement::Return(sql) => {
                     return self.block_query(&access, &sql, false, &variables).map(Some);
                 }

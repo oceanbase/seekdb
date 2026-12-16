@@ -201,7 +201,8 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
-        let functions = super::functions::Calls::new(self, access);
+        let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
+        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         let plan = WritePlan::compile(access, write, types)?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
@@ -242,7 +243,9 @@ impl Session {
             self.finish_writes(access, writer, pending)?;
         }
         self.fire_triggers(writer, &table, event, false)?;
-        Ok((Reply::Command(tag, Some(changed)), functions.changes()))
+        let settings = functions.changes();
+        pending.append(checks.into_inner());
+        Ok((Reply::Command(tag, Some(changed)), settings))
     }
 
     /// Drain referential actions breadth first. All effects belong to the

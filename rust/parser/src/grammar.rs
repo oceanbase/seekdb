@@ -34,6 +34,7 @@ pub enum BlockStatement {
     Execute(String),
     ExecuteInto { query: Vec<u8>, name: String },
     Write(Vec<u8>),
+    ReturnQuery(Vec<u8>),
     Return(Vec<u8>),
 }
 
@@ -2576,6 +2577,7 @@ peg::parser! {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }
             / value:$(insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
+            / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") kw("notice") message:string() arguments:("," _ name:ident() { name.text })* {
                 BlockStatement::Notice { format:message.as_text().to_vec(), arguments }
@@ -2816,7 +2818,9 @@ peg::parser! {
                 Ok(Node::new(kind,args).value(behavior))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
-                "(" _ args:(sql_argument() ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                "(" _ args:((kw("out") name:ident() ty:data_type() {
+                    Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
+                } / sql_argument()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
                 options:sql_function_option()+ {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
@@ -2847,12 +2851,13 @@ peg::parser! {
                 name:relation_name() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("drop") kw("function") exists:if_exists()? name:relation_name()
-                args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })?
-                behavior:drop_behavior() {?
-                let mut nodes = vec![Node::relation(name)?, Node::optional(args)];
-                nodes.extend(exists);
-                Ok(Node::new(Kind::DropSqlFunction, nodes).value(behavior))
+            / enabled(mode.postgres) kw("drop") kw("function") exists:if_exists()? targets:((name:relation_name()
+                    args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })? {?
+                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::optional(args)]))
+                }) ++ ("," _)) behavior:drop_behavior() {
+                let mut targets = targets;
+                for target in &mut targets { target.value = u64::from(exists.is_some()); }
+                Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
             / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")? base:data_type()
                 checks:(kw("check") "(" _ value:expr(0) ")" _ { value })* {?

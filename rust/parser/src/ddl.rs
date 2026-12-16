@@ -2319,6 +2319,7 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub outputs: Vec<(&'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
@@ -2335,7 +2336,15 @@ pub enum FunctionVolatility {
 }
 
 impl Node {
-    pub fn sql_function(&self) -> Option<FunctionSyntax<'_>> {
+    pub fn sql_functions(&self) -> Option<Vec<FunctionSyntax<'_>>> {
+        if self.kind == Kind::DropSqlFunction {
+            self.children.iter().map(Self::sql_function).collect()
+        } else {
+            Some(vec![self.sql_function()?])
+        }
+    }
+
+    fn sql_function(&self) -> Option<FunctionSyntax<'_>> {
         if !matches!(self.kind, Kind::CreateSqlFunction | Kind::AlterSqlFunction | Kind::DropSqlFunction) {
             return None;
         }
@@ -2344,10 +2353,12 @@ impl Node {
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
                 (arg.children.get(1).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
+                    .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
                 result: &self.children[2],
@@ -2360,7 +2371,7 @@ impl Node {
                     _ => FunctionVolatility::Volatile,
                 },
             }),
-            if_exists: self.kind == Kind::DropSqlFunction && self.children.len() > 2,
+            if_exists: self.kind == Kind::DropSqlFunction && self.value != 0,
         })
     }
 }

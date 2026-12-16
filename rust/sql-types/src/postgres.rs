@@ -117,6 +117,7 @@ types! {
     ACLITEM = 1033, "aclitem", 16;
     ACLITEM_ARRAY = 1034, "_aclitem", -1;
     RECORD = 2249, "record", -1;
+    VOID = 2278, "void", 4;
     TRIGGER = 2279, "trigger", 4;
     ANYELEMENT = 2283, "anyelement", 4;
     ANYNONARRAY = 2776, "anynonarray", 4;
@@ -220,6 +221,7 @@ impl Oid {
                 | Self::ANY
                 | Self::ANYARRAY
                 | Self::RECORD
+                | Self::VOID
                 | Self::TRIGGER
                 | Self::ANYELEMENT
                 | Self::ANYNONARRAY
@@ -258,7 +260,7 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLEARRAY => "P",
+            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLEARRAY => "P",
             Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
