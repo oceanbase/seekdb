@@ -46,7 +46,7 @@ impl CatalogEdit<'_> {
 
 fn key_columns(parts: &[crate::IndexPart]) -> Result<Vec<u64>, Error> {
     parts.iter().take_while(|p| !matches!(p, crate::IndexPart::Included(_))).map(|part| match part {
-        crate::IndexPart::Column(id) => Ok(*id),
+        crate::IndexPart::Column(id, _) => Ok(*id),
         _ => Err(Error::InvalidCatalog),
     }).collect()
 }

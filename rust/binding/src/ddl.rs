@@ -60,7 +60,8 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
         || index.partition.is_some()
         || !index.hints.is_empty() || !index.options().is_empty() || index.name.as_ref().is_some_and(|name| name.schema.is_some())
-        || keys.iter().any(|k|k.prefix.is_some() || k.explicit_direction)
+        || keys.iter().any(|k| k.prefix.is_some()
+            || (k.explicit_direction && index.method != parser::IndexMethod::Default))
     {
         return None;
     }

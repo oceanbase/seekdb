@@ -75,9 +75,8 @@ impl StoredIndex {
             .ok_or(Error::InvalidCatalog)?;
         let mut values = expressions.iter();
         for part in &mut index.parts {
-            if matches!(part, IndexPart::Expression(_)) {
-                let value = values.next().ok_or(Error::InvalidCatalog)?.clone();
-                *part = IndexPart::expression(catalog.writer().read, value)?;
+            if let IndexPart::Expression(e, _) = part {
+                **e = values.next().ok_or(Error::InvalidCatalog)?.clone();
             }
         }
         if let Some(predicate) = &mut index.predicate {
@@ -134,8 +133,8 @@ impl CatalogEdit<'_> {
                 .parts
                 .iter()
                 .filter_map(|part| match part {
-                    IndexPart::Expression(e) => Some(e.value.clone()),
-                    IndexPart::Column(_) | IndexPart::Included(_) => None,
+                    IndexPart::Expression(e, _) => Some(e.as_ref().clone()),
+                    IndexPart::Column(_, _) | IndexPart::Included(_) => None,
                 })
                 .chain(index.predicate.as_deref().cloned())
                 .collect();

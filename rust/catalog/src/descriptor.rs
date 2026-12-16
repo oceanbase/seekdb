@@ -451,8 +451,8 @@ impl Reader<'_> {
                 let crate::index_keys::StoredKeys { parts, predicate, .. } = self.index_parts(&entry)?;
                 let column = match parts.first() {
                     Some(crate::IndexPart::Included(_)) => return Err(Error::InvalidCatalog),
-                    Some(IndexPart::Column(id)) => *id,
-                    Some(IndexPart::Expression(_)) => 0,
+                    Some(IndexPart::Column(id, _)) => *id,
+                    Some(IndexPart::Expression(_, _)) => 0,
                     None => entry._column.try_into()?,
                 };
                 indexes.push(Index {

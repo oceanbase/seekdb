@@ -1705,6 +1705,8 @@ pub struct IndexColumnSyntax<'a> {
     pub plain_name: Option<&'a [u8]>,
     pub prefix: Option<u64>,
     pub explicit_direction: bool,
+    pub descending: bool,
+    pub nulls_first: bool,
 }
 
 fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
@@ -1715,7 +1717,13 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
             expression,
             plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
             prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
-            explicit_direction: index_column_has_direction(column),
+            explicit_direction: index_column_has_direction(column) || column.value != 0,
+            descending: column.children[2].kind == Kind::Desc,
+            nulls_first: match column.value {
+                1 => true,
+                2 => false,
+                _ => column.children[2].kind == Kind::Desc,
+            },
         }
     })
 }

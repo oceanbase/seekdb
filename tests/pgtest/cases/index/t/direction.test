@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE sort_data(id int PRIMARY KEY, bucket text NOT NULL, rank_value int);
+INSERT INTO sort_data VALUES (1,'a',3),(2,'b',5),(3,'a',NULL),(4,'a',-4);
+CREATE INDEX sort_opts ON sort_data (bucket ASC, rank_value DESC, id ASC NULLS FIRST);
+CREATE UNIQUE INDEX sort_unique ON sort_data (rank_value DESC NULLS LAST);
+CREATE INDEX sort_partial ON sort_data (rank_value DESC, id ASC) WHERE rank_value IN (3,5);
+SELECT indoption, pg_get_indexdef(indexrelid) AS definition, pg_get_indexdef(indexrelid,2,false) AS column_name FROM pg_index WHERE indexrelid='sort_opts'::regclass;
+SELECT indoption, pg_get_indexdef(indexrelid) AS definition FROM pg_index WHERE indexrelid='sort_unique'::regclass;
+--error 23505
+INSERT INTO sort_data VALUES (5,'c',5);
+CREATE TABLE sort_child(k int REFERENCES sort_data(rank_value));
+INSERT INTO sort_child VALUES (3);
+--error 23503
+INSERT INTO sort_child VALUES (12);
+--kill
+--start
+SELECT indoption, pg_get_indexdef(indexrelid) AS definition FROM pg_index WHERE indexrelid='sort_opts'::regclass;
+INSERT INTO sort_data VALUES (5,'b',0);
+--error 23505
+UPDATE sort_data SET rank_value=5 WHERE id=5;
+SELECT bucket,rank_value,id FROM sort_data ORDER BY bucket, rank_value DESC, id;
+DROP TABLE sort_child;
+DROP TABLE sort_data;

@@ -942,7 +942,7 @@ impl Reader<'_> {
                 let attrs = attributes;
                 let mut expected = self.index_attributes(id, rel, &parts)?;
                 for ((attr, key), part) in attrs.iter().zip(&mut expected).zip(&parts) {
-                    if matches!(part, crate::IndexPart::Expression(_)) {
+                    if matches!(part, crate::IndexPart::Expression(_, _)) {
                         key.attstattarget = attr.attstattarget;
                     }
                 }

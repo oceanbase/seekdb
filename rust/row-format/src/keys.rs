@@ -17,14 +17,31 @@
 use super::{Error, IndexTarget, RowCodec};
 use values::ScalarValue;
 
-mod record;
-pub use record::RecordKey;
+/// Ordering of one B-tree key, independent of the row locator and payload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyOrder {
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+impl KeyOrder {
+    // Every encoded field starts with a NULL marker. Reverse only the
+    // prefix-free value bytes, so the NULL position is independent of DESC.
+    fn apply(self, encoded: &mut [u8]) {
+        let (marker, value) = encoded.split_first_mut().expect("key component has a marker");
+        *marker ^= u8::from(self.nulls_first);
+        if self.descending {
+            for byte in value {
+                *byte = !*byte;
+            }
+        }
+    }
+}
 
 pub enum KeyPart {
-    Column(usize),
+    Column(usize, KeyOrder),
     Included(u64),
-    Expression(super::RowExpression),
-    Record(super::RowExpression, RecordKey),
+    Expression(super::RowExpression, KeyOrder),
 }
 
 impl RowCodec {
@@ -39,7 +56,7 @@ impl RowCodec {
         if self.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type.base_type().is_signed_integer() {
             Ok((super::IndexEncoding::Signed, Vec::new()))
         } else {
-            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot)]))
+            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, KeyOrder::default())]))
         }
     }
 }
@@ -52,9 +69,8 @@ impl IndexTarget {
                 .parts
                 .iter()
                 .map(|part| match part {
-                    KeyPart::Column(_) | KeyPart::Included(_) => 0,
-                    KeyPart::Expression(expr) => expr.heap_bytes(),
-                    KeyPart::Record(expr, layout) => expr.heap_bytes() + layout.heap_bytes(),
+                    KeyPart::Column(..) | KeyPart::Included(_) => 0,
+                    KeyPart::Expression(expr, _) => expr.heap_bytes(),
                 })
                 .sum::<usize>()
     }
@@ -91,30 +107,21 @@ impl IndexTarget {
         let mut has_null = false;
         for part in &self.parts {
             let value;
-            let field = match part {
+            let (field, order) = match part {
                 KeyPart::Included(id) => {
                     included.push(*id);
                     continue;
                 }
-                KeyPart::Column(slot) => row.get(*slot).ok_or(Error::InvalidRow)?,
-                KeyPart::Record(eval, layout) => {
-                    let record = eval.evaluate(row).map_err(Error::Engine)?;
-                    if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
-                        key.push(0);
-                        layout.append(&mut key, text)?;
-                    } else {
-                        key.push(1);
-                        has_null = true;
-                    }
-                    continue;
-                }
-                KeyPart::Expression(eval) => {
+                KeyPart::Column(slot, order) => (row.get(*slot).ok_or(Error::InvalidRow)?, order),
+                KeyPart::Expression(eval, order) => {
                     value = eval.evaluate(row).map_err(Error::Engine)?;
-                    &value
+                    (&value, order)
                 }
             };
             has_null |= field.is_null();
+            let start = key.len();
             append(&mut key, field)?;
+            order.apply(&mut key[start..]);
         }
         if !self.unique || (has_null && !self.nulls_not_distinct) {
             key.extend_from_slice(primary);
@@ -231,7 +238,7 @@ pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
 /// can store the same columns in a different order.
 pub struct UniqueProbe {
     pub tablet: storage_row::TabletId,
-    order: Vec<(usize, bool)>,
+    order: Vec<(usize, bool, KeyOrder)>,
     signed: bool,
 }
 
@@ -247,7 +254,7 @@ impl super::LeafStorage {
             let primary = self.codec.columns()[self.codec.primary_slot()].id;
             return Ok(UniqueProbe {
                 tablet: self.base.tablet,
-                order: vec![(position(primary)?, false)],
+                order: vec![(position(primary)?, false, KeyOrder::default())],
                 signed: true,
             });
         };
@@ -259,15 +266,15 @@ impl super::LeafStorage {
             if matches!(part, KeyPart::Included(_)) {
                 continue;
             }
-            let KeyPart::Column(slot) = part else {
+            let KeyPart::Column(slot, direction) = part else {
                 return Err(Error::InvalidRow);
             };
             let col = &self.codec.columns()[*slot];
             let numeric = col.column_type.sql_type.base_type().is_decimal();
-            order.push((position(col.id)?, numeric));
+            order.push((position(col.id)?, numeric, *direction));
         }
         if order.is_empty() {
-            order.push((position(index.column)?, false));
+            order.push((position(index.column)?, false, KeyOrder::default()));
         }
         Ok(UniqueProbe {
             tablet: index.tablet,
@@ -289,7 +296,8 @@ impl UniqueProbe {
             super::key(value.as_i64().ok().flatten().ok_or(Error::InvalidRow)?).to_vec()
         } else {
             let mut key = Vec::new();
-            for &(slot, numeric) in &self.order {
+            for &(slot, numeric, direction) in &self.order {
+                let start = key.len();
                 match values[slot].as_i64() {
                     Ok(Some(n)) if numeric => {
                         key.push(0);
@@ -297,6 +305,7 @@ impl UniqueProbe {
                     }
                     _ => append(&mut key, &values[slot])?,
                 }
+                direction.apply(&mut key[start..]);
             }
             key
         };
@@ -320,7 +329,11 @@ impl IndexTarget {
         let mut included = Vec::new();
         for part in &self.parts {
             match part {
-                KeyPart::Column(slot) => {
+                KeyPart::Column(slot, order) => {
+                    // The covering decoder consumes ascending marker/value pairs.
+                    if *order != KeyOrder::default() {
+                        return None;
+                    }
                     let ty = &codec.layout().column(*slot)?.sql_type;
                     if !ty.is_signed_integer() && ty.builtin() != Some(sql_types::Oid::NAME) {
                         return None;
@@ -328,7 +341,7 @@ impl IndexTarget {
                     keys.push(*slot);
                 }
                 KeyPart::Included(id) => included.push(u32::try_from(*id).ok()?),
-                KeyPart::Expression(_) | KeyPart::Record(..) => return None,
+                KeyPart::Expression(..) => return None,
             }
         }
         included.sort_unstable();
@@ -376,5 +389,90 @@ impl CoveringKey {
             };
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IndexEncoding;
+    use catalog_types::column_history::{ColumnDefinition, ColumnKind};
+    use catalog_types::native_table::VersionedColumns;
+    use sql_types::IntegerWidth;
+
+    #[test]
+    fn mixed_order_entries_match_postgres_order_before_and_after_backfill() {
+        let columns = VersionedColumns::initial(vec![
+            ColumnDefinition::for_create(
+                16,
+                b"id".to_vec(),
+                ColumnKind::Signed(IntegerWidth::I32),
+                4,
+                1,
+                false,
+            ),
+            ColumnDefinition::for_create(
+                17,
+                b"grp".to_vec(),
+                ColumnKind::Signed(IntegerWidth::I32),
+                4,
+                0,
+                false,
+            ),
+            ColumnDefinition::for_create(18, b"val".to_vec(), ColumnKind::Varbinary, 20, 0, true),
+        ]);
+        let codec = RowCodec::new(columns).unwrap();
+        let rows: &[(i32, i32, Option<&[u8]>)] = &[
+            (1, 0, Some(b"a")),
+            (2, 1, Some(b"a")),
+            (3, 0, Some(b"a\0")),
+            (4, 0, None),
+            (5, 0, Some(b"b")),
+            (6, 0, Some(b"a")),
+        ];
+        for (descending, nulls_first, expected) in [
+            (false, false, [1, 6, 3, 5, 4, 2]),
+            (false, true, [4, 1, 6, 3, 5, 2]),
+            (true, false, [5, 3, 1, 6, 4, 2]),
+            (true, true, [4, 5, 3, 1, 6, 2]),
+        ] {
+            let index = IndexTarget {
+                tablet: storage_row::TabletId(1),
+                column: 17,
+                encoding: IndexEncoding::Tuple,
+                predicate: None,
+                unique: false,
+                nulls_not_distinct: false,
+                parts: vec![
+                    KeyPart::Column(1, KeyOrder::default()),
+                    KeyPart::Column(
+                        2,
+                        KeyOrder {
+                            descending,
+                            nulls_first,
+                        },
+                    ),
+                ],
+            };
+            let mut entries = Vec::new();
+            for &(id, group, value) in rows {
+                let row = [
+                    ScalarValue::integer(id),
+                    ScalarValue::integer(group),
+                    value.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into())),
+                ];
+                let primary = crate::key(i64::from(id));
+                let encoded = index.entry(&codec, &primary, &row).unwrap().unwrap();
+                let image = codec.encode(&row, None).unwrap();
+                let rebuilt = index.backfill(&codec, &primary, &image).unwrap().unwrap();
+                assert_eq!(encoded.key, rebuilt.key);
+                entries.push((encoded.key, id));
+            }
+            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                entries.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 }

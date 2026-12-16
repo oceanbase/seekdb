@@ -37,7 +37,7 @@ impl CatalogEdit<'_> {
             access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
-            parts: vec![IndexPart::Column(column)], primary: true, unique: true, nulls_not_distinct: false,
+            parts: vec![IndexPart::Column(column, Default::default())], primary: true, unique: true, nulls_not_distinct: false,
             predicate: None, catalog_encoding: None,
         })
     }
@@ -178,13 +178,13 @@ impl Writer<'_> {
             if !column.definition.data_type.supports_index_key() {
                 return Err(Error::UnsupportedConstraint);
             }
-            let part = IndexPart::Column(column.definition.storage.id);
+            let part = IndexPart::Column(column.definition.storage.id, Default::default());
             if parts.contains(&part) {
                 return Err(Error::DuplicateColumn);
             }
             parts.push(part);
         }
-        let Some(IndexPart::Column(column)) = parts.first().cloned() else {
+        let Some(IndexPart::Column(column, _)) = parts.first().cloned() else {
             return Err(Error::InvalidCatalog);
         };
         if parts.len() == 1 && !declaration.primary && !declaration.nulls_not_distinct {
@@ -238,7 +238,7 @@ impl Writer<'_> {
                 continue;
             }
             key_count += 1;
-            let IndexPart::Column(id) = part else {
+            let IndexPart::Column(id, _) = part else {
                 return Err(Error::InvalidCatalog);
             };
             keys.push(column(*id)?);

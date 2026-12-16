@@ -62,13 +62,13 @@ impl Definition {
             .iter()
             .map(|part| {
                 Ok(match part {
-                    IndexPart::Column(id) => {
-                        IndexPart::Column(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
+                    IndexPart::Column(id, order) => {
+                        IndexPart::Column(*mapping.get(id).ok_or(Error::InvalidCatalog)?, *order)
                     }
                     IndexPart::Included(id) => {
                         IndexPart::Included(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
                     }
-                    IndexPart::Expression(expr) => IndexPart::expression(reader, *project(&expr.value)?)?,
+                    IndexPart::Expression(expr, order) => IndexPart::Expression(project(expr)?, *order),
                 })
             })
             .collect::<Result<_, Error>>()?;
@@ -95,7 +95,7 @@ impl Definition {
         }
         if !index.is_tuple() {
             return Ok(self.predicate.is_none()
-                && self.parts == [IndexPart::Column(index._column.try_into()?)]);
+                && self.parts == [IndexPart::Column(index._column.try_into()?, Default::default())]);
         }
         let stored = reader.index_parts(index)?;
         Ok(self.parts == stored.parts && self.predicate == stored.predicate)
@@ -110,13 +110,13 @@ impl Definition {
         let mut fields = Vec::new();
         for part in &self.parts {
             fields.push(match part {
-                IndexPart::Column(id) | IndexPart::Included(id) => attributes
+                IndexPart::Column(id, _) | IndexPart::Included(id) => attributes
                     .iter()
                     .find(|a| a._id as u64 == *id && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
                     .attname
                     .as_str(),
-                IndexPart::Expression(_) => "expr",
+                IndexPart::Expression(_, _) => "expr",
             });
         }
         if self.primary() {
@@ -143,7 +143,7 @@ impl Definition {
                 if !self
                     .parts
                     .iter()
-                    .any(|part| matches!(part, IndexPart::Column(id) if *id == attr._id as u64))
+                    .any(|part| matches!(part, IndexPart::Column(id, _) if *id == attr._id as u64))
                 {
                     return Err(Error::UnsupportedConstraint);
                 }
@@ -237,7 +237,7 @@ impl CatalogEdit<'_> {
         let index = r.require::<IndexEntry>(source)?;
         let mut keys = r.index_parts(&index)?;
         if !index.is_tuple() {
-            keys.parts.push(IndexPart::Column(index._column.try_into()?));
+            keys.parts.push(IndexPart::Column(index._column.try_into()?, Default::default()));
         }
         let constraint = r.children::<Constraint>(Oid(2665),index.indrelid)?.iter()
             .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u"))
@@ -299,7 +299,7 @@ impl CatalogEdit<'_> {
                 .iter()
                 .find(|a| a.attisdropped == 0 && a.attname.as_bytes() == column)
                 .ok_or(Error::MissingColumn)?;
-            let part = IndexPart::Column(attr._id.try_into()?);
+            let part = IndexPart::Column(attr._id.try_into()?, Default::default());
             if parts.contains(&part) {
                 return Err(Error::DuplicateColumn);
             }
@@ -444,7 +444,7 @@ impl CatalogEdit<'_> {
                 let tablet = if let Some(edit) = &mut leaf {
                     let tablet = w.read.db.root(id);
                     let column = match definition.parts.first() {
-                        Some(IndexPart::Column(id)) => *id,
+                        Some(IndexPart::Column(id, _)) => *id,
                         _ => 0,
                     };
                     edit.add_index(Index {

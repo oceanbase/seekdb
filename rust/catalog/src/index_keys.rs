@@ -16,47 +16,36 @@
 //! from indexprs in order. Physical slots are assigned only when opening.
 use super::*;
 use query::{codec, Expr};
-use crate::expression::{load_expressions, store_expressions};
-use row_store::{KeyPart, RowCodec};
+use row_store::{KeyOrder, KeyPart, RowCodec};
 
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
-    Column(u64),
+    Column(u64, KeyOrder),
     Included(u64),
-    Expression(Box<IndexExpression>),
-}
-
-/// Runtime properties are resolved when the expression is bound or loaded.
-/// Only the query tree is serialized into pg_index.
-#[derive(Clone, PartialEq)]
-pub struct IndexExpression {
-    pub(crate) value: Expr,
-    record: Option<row_store::RecordKey>,
-    name: std::borrow::Cow<'static, str>,
+    Expression(Box<Expr>, KeyOrder),
 }
 
 impl IndexPart {
-    pub(crate) fn expression(reader: Reader<'_>, value: Expr) -> Result<Self> {
-        let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
-        let key = if let Some(element) = ty.record_element() {
-            Some(reader.resolver().record_key(element)?.into_array())
-        } else if ty.is_composite() {
-            Some(reader.resolver().record_key(ty.oid())?)
-        } else {
-            None
+    fn option(&self) -> Option<String> {
+        let order = match self {
+            Self::Column(_, order) | Self::Expression(_, order) => order,
+            Self::Included(_) => return None,
         };
-        let name = if key.is_some() {
-            match &value {
-                Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
-                    reader.require::<Proc>(*oid)?.proname.into(),
-                Expr::Call { function: query::Function::Record, .. } => "row".into(),
-                Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
-                _ => "expr".into(),
-            }
-        } else {
-            "expr".into()
-        };
-        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name })))
+        Some((u8::from(order.descending) | (u8::from(order.nulls_first) << 1)).to_string())
+    }
+}
+
+impl IndexEntry {
+    pub(crate) fn key_orders(&self) -> Result<Vec<KeyOrder>> {
+        let orders = self.indoption.split_whitespace().map(|bits| {
+            let flags = bits.parse::<u8>().map_err(|_| Error::InvalidCatalog)?;
+            if flags > 3 { return Err(Error::InvalidCatalog); }
+            Ok(KeyOrder { descending: flags & 1 != 0, nulls_first: flags & 2 != 0 })
+        }).collect::<Result<Vec<_>>>()?;
+        if orders.len() != usize::try_from(self.indnkeyatts)? {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(orders)
     }
 }
 
@@ -85,18 +74,16 @@ pub fn compile_parts(
         .map(|part| match part {
             IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
             IndexPart::Included(_) => Err(Error::InvalidCatalog),
-            IndexPart::Column(id) => Ok(KeyPart::Column(
+            IndexPart::Column(id, order) => Ok(KeyPart::Column(
                 ids.iter()
                     .position(|v| v == id)
                     .ok_or(Error::InvalidCatalog)?,
+                *order,
             )),
-            IndexPart::Expression(expr) => {
-                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
-                Ok(match &expr.record {
-                    Some(key) => KeyPart::Record(eval, key.clone()),
-                    None => KeyPart::Expression(eval),
-                })
-            }
+            IndexPart::Expression(expr, order) => Ok(KeyPart::Expression(compiler
+                .ok_or(Error::UnsupportedConstraint)?(
+                expr, &ids
+            )?, *order)),
         })
         .collect()
 }
@@ -196,10 +183,13 @@ impl Reader<'_> {
         if key_count == 0 || entry.indnkeyatts > entry.indnatts {
             return Err(Error::InvalidCatalog);
         }
+        let orders = entry.key_orders()?;
         for (slot, key) in entry.indkey.split(' ').enumerate() {
             let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
             if num == 0 {
-                parts.push(IndexPart::expression(self, exprs.next().ok_or(Error::InvalidCatalog)?)?);
+                parts.push(IndexPart::Expression(Box::new(
+                    exprs.next().ok_or(Error::InvalidCatalog)?,
+                ), *orders.get(slot).ok_or(Error::InvalidCatalog)?));
             } else {
                 let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
                 if attr.attisdropped != 0 || num < 1 {
@@ -207,7 +197,7 @@ impl Reader<'_> {
                 }
                 refs.relations.entry(rel).or_default().insert(num);
                 let id = attr._id.try_into()?;
-                parts.push(if slot < key_count { IndexPart::Column(id) } else { IndexPart::Included(id) });
+                parts.push(if slot < key_count { IndexPart::Column(id, orders[slot]) } else { IndexPart::Included(id) });
             }
         }
         if exprs.next().is_some() || parts.len() != usize::try_from(entry.indnatts)? {
@@ -280,21 +270,17 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
         .enumerate()
         .map(|(slot, part)| {
             let mut attr = match part {
-                IndexPart::Column(column) | IndexPart::Included(column) => columns
+                IndexPart::Column(column, _) | IndexPart::Included(column) => columns
                     .iter()
                     .find(|a| a._id as u64 == *column && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
                     .clone(),
-                IndexPart::Expression(e) => {
-                    let ty = e.value.sql_type().ok_or(Error::UnsupportedConstraint)?;
-                    if e.record.is_some() {
-                        let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
-                        attr.attstorage = Oid::RECORD.storage().into();
-                        attr
-                    } else {
-                        Attribute::computed(id, slot, &e.name, ty)?
-                    }
-                }
+                IndexPart::Expression(e, _) => Attribute::computed(
+                    id,
+                    slot,
+                    "expr",
+                    e.sql_type().ok_or(Error::UnsupportedConstraint)?,
+                )?,
             };
             attr.attname = distinct_index_field(&mut names, &attr.attname);
             attr.into_index(id, slot + 1)
@@ -465,15 +451,15 @@ impl Writer<'_> {
         let mut keys = Vec::new();
         for part in index.parts {
             match part {
-                IndexPart::Column(column) | IndexPart::Included(column) => {
+                IndexPart::Column(column, _) | IndexPart::Included(column) => {
                     let a = columns
                         .iter()
                         .find(|a| a._id as u64 == *column && a.attisdropped == 0)
                         .ok_or(Error::InvalidCatalog)?;
                     keys.push(i16::try_from(a.attnum)?);
                 }
-                IndexPart::Expression(e) => {
-                    exprs.push(e.value.clone());
+                IndexPart::Expression(e, _) => {
+                    exprs.push(e.as_ref().clone());
                     keys.push(0);
                 }
             }
@@ -525,8 +511,8 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: self.read.index_classes(class.relam, &attrs[..key_count])?,
-            indoption: vec!["0"; key_count].join(" "),
+            indclass: IndexEntry::classes(class.relam, attrs.iter().take(key_count).map(|a| a.atttypid)),
+            indoption: index.parts.iter().filter_map(IndexPart::option).collect::<Vec<_>>().join(" "),
             indkey: keys
                 .iter()
                 .map(i16::to_string)

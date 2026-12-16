@@ -256,6 +256,7 @@ impl Session {
         };
         let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
+                && !index.keys[0].descending && !index.keys[0].nulls_first
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
         {
@@ -264,14 +265,18 @@ impl Session {
             let mut parts = Vec::new();
             let resolver = access.resolver()?;
             for key in &index.keys {
+                let order = row_store::KeyOrder {
+                    descending: key.descending,
+                    nulls_first: key.nulls_first,
+                };
                 if let Some(name) = key.plain_name {
                     let def = column(name, key.expression)?;
-                    parts.push(catalog::IndexPart::Column(def.id));
+                    parts.push(catalog::IndexPart::Column(def.id, order));
                 } else {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    parts.push(resolver.index_expression(expr)?);
+                    parts.push(catalog::IndexPart::Expression(Box::new(expr), order));
                 }
             }
             for node in index.include {
@@ -279,7 +284,7 @@ impl Session {
                 parts.push(catalog::IndexPart::Included(def.id));
             }
             let column = match parts.first() {
-                Some(catalog::IndexPart::Column(id)) => *id,
+                Some(catalog::IndexPart::Column(id, _)) => *id,
                 _ => 0,
             };
             let predicate = index.predicate.map(|node| {

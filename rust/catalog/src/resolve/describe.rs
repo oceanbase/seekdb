@@ -525,13 +525,21 @@ impl Resolver<'_, '_> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {
             return Ok(None);
         };
-        let keys = self.index_keys(&index, pretty)?;
+        let mut keys = self.index_keys(&index, pretty)?;
         if column != 0 {
             let key = usize::try_from(column)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|n| keys.get(n));
             return Ok(Some(key.cloned().unwrap_or_default()));
+        }
+        for (key, order) in keys.iter_mut().zip(index.key_orders()?) {
+            if order.descending {
+                key.push_str(" DESC");
+            }
+            if order.nulls_first != order.descending {
+                key.push_str(if order.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
+            }
         }
         let class = self.reader.require::<Class>(oid)?;
         let base = self.reader.require::<Class>(index.indrelid)?;
