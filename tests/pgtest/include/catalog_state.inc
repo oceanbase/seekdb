@@ -11,4 +11,5 @@
 --let $inheritance = query_digest("SELECT * FROM pg_inherits")
 --let $partitioning = query_digest("SELECT * FROM pg_partitioned_table")
 --let $dependencies = query_digest("SELECT * FROM pg_depend")
---let $catalog_state = $namespaces$classes$types$attributes$indexes$constraints$defaults$sequences$rules$dependencies$inheritance$partitioning
+--let $default_acls = query_digest("SELECT * FROM pg_default_acl")
+--let $catalog_state = $default_acls$namespaces$classes$types$attributes$indexes$constraints$defaults$sequences$rules$dependencies$inheritance$partitioning

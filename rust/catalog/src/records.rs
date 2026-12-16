@@ -386,6 +386,12 @@ macro_rules! relations {
     }
 }
 
+pub(crate) fn default_acl_key(owner: Oid, namespace: Oid, kind: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(17);
+    key_parts!(bytes, owner, namespace, kind);
+    bytes
+}
+
 pub(crate) fn relation_name_key(relation: Oid, name: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(8 + name.len());
     key_parts!(bytes, relation, name);
@@ -557,6 +563,7 @@ relations! {
         oid: OID, defaclrole: OID, defaclnamespace: OID, defaclobjtype: CHAR, defaclacl: Acl,
     }
     primary 828 pg_default_acl_oid_index (oid);
+    index 827 pg_default_acl_role_nsp_obj_index (defaclrole, defaclnamespace, defaclobjtype) true;
 
     table ForeignServer pg_foreign_server 1417 false {
         oid: OID, srvname: NAME, srvowner: OID, srvfdw: OID, srvtype: OptionalText,
