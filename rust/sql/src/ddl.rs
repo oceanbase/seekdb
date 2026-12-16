@@ -910,7 +910,9 @@ pub(crate) fn resolve_column_type(
             )
             .into());
         }
-        if def.data_type == ColumnKind::Composite {
+        if ty == sql_types::Oid::TIMESTAMPTZ && def.data_type == ColumnKind::PgTimestamp {
+            def.change_type(ColumnKind::PgTimestampTz, def.size);
+        } else if def.data_type == ColumnKind::Composite {
             if ty == sql_types::postgres::Oid::BYTEA {
                 let kind = sql_types::LobSize::Normal;
                 def.change_type(ColumnKind::Blob(kind), kind.max_bytes());

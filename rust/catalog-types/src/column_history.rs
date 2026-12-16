@@ -22,6 +22,7 @@ pub enum ColumnKind {
     NamedEnum,
     CatalogScalar(sql_types::postgres::Oid),
     PgTimestamp,
+    PgTimestampTz,
     Signed(sql_types::IntegerWidth),
     Float4,
     Varbinary,
@@ -51,6 +52,7 @@ impl ColumnKind {
             Oid::FLOAT4 => (ColumnKind::Float4, 4),
             Oid::FLOAT8 => (ColumnKind::Float8, 8),
             Oid::DATE => (ColumnKind::Date, 10),
+            Oid::TIMESTAMPTZ => (ColumnKind::PgTimestampTz, ty.typmod().try_into().unwrap_or(7)),
             Oid::TIMESTAMP => (ColumnKind::PgTimestamp, ty.typmod().try_into().unwrap_or(7)),
             Oid::INT2 => (ColumnKind::Signed(IntegerWidth::I16), 6),
             Oid::INT4 => (ColumnKind::Signed(IntegerWidth::I32), 11),
@@ -90,6 +92,7 @@ impl ColumnKind {
             Self::CatalogScalar(ty) => Some(ty.sql_type()),
             Self::Date => Some(Oid::DATE.sql_type()),
             Self::PgTimestamp => Oid::TIMESTAMP.declared(size),
+            Self::PgTimestampTz => Oid::TIMESTAMPTZ.declared(size),
             Self::Float8 => Some(Oid::FLOAT8.sql_type()),
             Self::Boolean => Some(Oid::BOOL.sql_type()),
             Self::Signed(width) => SqlType::integer(width),
@@ -118,6 +121,7 @@ impl ColumnKind {
                     | Self::Float8
                     | Self::Date
                     | Self::PgTimestamp
+                    | Self::PgTimestampTz
                     | Self::CatalogScalar(_)
             )
     }

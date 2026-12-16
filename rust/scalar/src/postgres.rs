@@ -46,10 +46,586 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     Ok(result)
 }
 
-pub(super) fn like_pattern(
-    pattern: &ScalarValue,
-    escape: &ScalarValue,
-) -> Result<String, Error> {
+pub fn input(value: String, target: Oid, modifier: i32) -> Result<ScalarValue, Error> {
+    let result =
+        SqlType::from_catalog(target, modifier, target.default_collation()).ok_or(Error::InvalidText)?;
+    convert(text(value), &Oid::TEXT.sql_type(), Oid::UNKNOWN, &result, None)
+}
+fn render_view(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
+    Ok(match value {
+        ScalarValueView::Signed { value: n, .. } if source == Oid::MONEY => {
+            sql_types::postgres::Money(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
+            sql_types::postgres::TupleId::unpack(n).ok_or(Error::InvalidText)?.to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::DATE => {
+            Temporal::Date(n.try_into().ok()).iso_text().ok_or(Error::InvalidTemporal)?
+        }
+        ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
+            Temporal::DateTime(Some(n)).iso_text().ok_or(Error::InvalidTemporal)?
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
+            sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
+        }
+        ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => {
+            Oid(n as u32).as_builtin().map_or_else(|| n.to_string(), |ty| ty.display_name().into())
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => (n != 0).to_string(),
+        ScalarValueView::Signed { value: n, .. } => n.to_string(),
+        ScalarValueView::Float32 { value: n, .. } => n.to_string(),
+        ScalarValueView::Float64 { value: n, .. } => n.to_string(),
+        ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
+        ScalarValueView::Text { bytes, .. } => {
+            std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?.into()
+        }
+        value @ ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
+        ScalarValueView::Binary { bytes, .. } => {
+            use std::fmt::Write;
+            let mut s = String::from("\\x");
+            for b in bytes.iter() {
+                write!(s, "{b:02x}").unwrap();
+            }
+            s
+        }
+        _ => return Err(Error::TypeMismatch),
+    })
+}
+
+fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
+    let flag = match value {
+        ScalarValueView::Signed { value: n, .. } => n != 0,
+        ScalarValueView::Text { bytes, .. } => {
+            let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+            sql_types::postgres::parse_boolean(s).ok_or(Error::InvalidText)?
+        }
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(ScalarValue::boolean(flag))
+}
+
+fn convert(
+    value: ScalarValue,
+    source_type: &SqlType,
+    source: Oid,
+    result: &SqlType,
+    zone: Option<&dyn values::TimestampTimeZone>,
+) -> Result<ScalarValue, Error> {
+    let target = result.builtin().ok_or(Error::InvalidProgram)?;
+    let view = value.view(source_type)?;
+    match target {
+        Oid::INET | Oid::CIDR => {
+            let network =
+                sql_types::postgres::Network::parse(&render_view(view, source)?, target == Oid::CIDR)
+                    .ok_or(Error::InvalidText)?;
+            Ok(text(network.to_string()))
+        }
+        Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => {
+            let geometry = sql_types::postgres::Geometry::parse(&render_view(view, source)?, target)
+                .map_err(|err| match err {
+                    sql_types::postgres::PointError::Syntax => Error::InvalidText,
+                    sql_types::postgres::PointError::Range => Error::FloatOutOfRange,
+                })?;
+            Ok(text(geometry.to_string()))
+        }
+        Oid::INTERVAL => {
+            let input = render_view(view, source)?;
+            let input = input.trim();
+            if input.is_empty() {
+                return Err(Error::InvalidTemporal);
+            }
+            let interval = if input.starts_with('P') {
+                pg_interval::Interval::from_iso(input)
+            } else if input.starts_with('@') {
+                pg_interval::Interval::from_postgres_verbose(input)
+            } else {
+                pg_interval::Interval::from_postgres(input)
+            }
+            .map_err(|_| Error::InvalidTemporal)?;
+            Ok(text(interval.to_postgres()))
+        }
+        Oid::POINT => {
+            let point =
+                sql_types::postgres::Point::parse(&render_view(view, source)?).map_err(|e| match e {
+                    sql_types::postgres::PointError::Syntax => Error::InvalidText,
+                    sql_types::postgres::PointError::Range => Error::FloatOutOfRange,
+                })?;
+            Ok(text(point.to_string()))
+        }
+        Oid::MONEY => {
+            if let ScalarValueView::Signed { value: n, .. } = view {
+                return if source == Oid::MONEY {
+                    Ok(value)
+                } else {
+                    n.checked_mul(100).map(ScalarValue::bigint).ok_or(Error::IntegerDomainOutOfRange)
+                };
+            }
+            let input = render_view(view, source)?;
+            sql_types::postgres::Money::parse(&input)
+                .map(|n| ScalarValue::bigint(n.0))
+                .ok_or(Error::InvalidText)
+        }
+        Oid::TID => {
+            let id =
+                sql_types::postgres::TupleId::parse(&render_view(view, source)?).ok_or(Error::InvalidText)?;
+            Ok(ScalarValue::bigint(id.packed()))
+        }
+        Oid::XID if source == Oid::XID8 => match view {
+            ScalarValueView::Signed { value: n, .. } => Ok(ScalarValue::bigint(i64::from(n as u32))),
+            _ => Err(Error::TypeMismatch),
+        },
+        Oid::INT2_VECTOR
+        | Oid::OID_VECTOR
+        | Oid::FLOAT4_ARRAY
+        | Oid::FLOAT8_ARRAY
+        | Oid::INT4_ARRAY
+        | Oid::CHAR_ARRAY
+        | Oid::INT2_ARRAY
+        | Oid::OID_ARRAY
+        | Oid::TEXT_ARRAY => {
+            let input = render_view(view, source)?;
+            let ty = if source == Oid::INT2_VECTOR && target == Oid::INT2_ARRAY { source } else { target };
+            let array = Array::parse(&input, ty).ok_or(Error::InvalidText)?;
+            if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                Ok(text(array.elements.into_iter().flatten().collect::<Vec<_>>().join(" ")))
+            } else {
+                Ok(text(array.to_string()))
+            }
+        }
+        Oid::ACLITEM => render_view(view, source)?.parse::<sql_types::postgres::acl::AclItem>()
+            .map(|item| text(item.to_string()))
+            .map_err(|message| Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message)))),
+        Oid::JSON => {
+            let raw = render_view(view, source)?;
+            json::validate(raw.as_bytes(), Default::default()).map_err(|_| Error::InvalidText)?;
+            // PostgreSQL json retains the original whitespace and duplicate keys.
+            Ok(text(raw))
+        }
+        Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
+            if target == source && result.typmod() == source_type.typmod() {
+                return Ok(value);
+            }
+            let mut literal = if source == Oid::TIMESTAMPTZ && target != source {
+                let micros = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
+                let offset = zone
+                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
+                    .transpose()?
+                    .unwrap_or(0);
+                let local = micros
+                    .checked_add(i64::from(offset) * 1_000_000)
+                    .ok_or(Error::TemporalFieldOverflow)?;
+                Temporal::DateTime(Some(local))
+                    .iso_text()
+                    .ok_or(Error::InvalidTemporal)?
+            } else {
+                render_view(view, source)?
+            };
+            if literal.trim().eq_ignore_ascii_case("epoch") {
+                return Ok(ScalarValue::bigint(0));
+            }
+            // PG accepts single-digit month/day fields. Normalize at the
+            // SQL boundary so storage still consumes canonical literals.
+            if (8..10).contains(&literal.len()) {
+                let mut fields = literal.split('-');
+                if let (Some(y), Some(m), Some(d), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                {
+                    if y.len() == 4 && (1..=2).contains(&m.len()) && (1..=2).contains(&d.len())
+                        && [y, m, d].iter().all(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        literal = format!("{y}-{m:0>2}-{d:0>2}");
+                    }
+                }
+            }
+            let ty = if target == Oid::DATE {
+                if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+                    literal.truncate(10);
+                }
+                sql_types::TemporalType::Date
+            } else {
+                if literal.len() == 10 {
+                    literal.push_str(" 00:00:00");
+                }
+                let precision =
+                    sql_types::FractionalSecondsPrecision::new(result.typmod().try_into().unwrap_or(6))
+                        .ok_or(Error::InvalidTemporal)?;
+                if target == Oid::TIMESTAMPTZ {
+                    let zone = if source == Oid::TIMESTAMPTZ { None } else { zone };
+                    return Temporal::parse_timestamptz(literal.as_bytes(), precision, zone)
+                        .map(ScalarValue::bigint).ok_or(Error::InvalidTemporal);
+                }
+                sql_types::TemporalType::DateTime(precision)
+            };
+            match Temporal::parse_canonical_literal(
+                literal.as_bytes(),
+                ty,
+                DateRepresentation::Epoch,
+                FractionalSecondsMode::Truncate,
+            ) {
+                Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
+                Some(Temporal::DateTime(Some(n))) => Ok(ScalarValue::bigint(n)),
+                _ if literal.as_bytes().get(4) == Some(&b'-') && literal.as_bytes().get(7) == Some(&b'-') => {
+                    Err(Error::TemporalFieldOverflow)
+                }
+                _ => Err(Error::InvalidTemporal),
+            }
+        }
+        Oid::BOOL => boolean(view),
+        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::XID8 => {
+            let integer = result.integer_width().ok_or(Error::InvalidProgram)?;
+            let bigint = Oid::INT8.sql_type();
+            let v = match view {
+                ScalarValueView::Binary { bytes, .. } => {
+                    if bytes.len() > target.len_bytes() as usize {
+                        return Err(Error::IntegerDomainOutOfRange);
+                    }
+                    let mut data = [0; 8];
+                    data[8 - bytes.len()..].copy_from_slice(bytes);
+                    let signed = match target {
+                        Oid::INT2 => i64::from(i64::from_be_bytes(data) as i16),
+                        Oid::INT4 => i64::from(i64::from_be_bytes(data) as i32),
+                        _ => i64::from_be_bytes(data),
+                    };
+                    ScalarValueView::signed_with_type(&bigint, signed)?
+                }
+                ScalarValueView::Signed { value: n, .. }
+                    if matches!(
+                        source,
+                        Oid::OID
+                            | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
+                            | Oid::REGTYPE
+                            | Oid::REGCLASS
+                            | Oid::REGNAMESPACE
+                            | Oid::XID
+                            | Oid::CID
+                    ) && target == Oid::INT4 =>
+                {
+                    ScalarValueView::signed_with_type(&bigint, n as i32 as i64)?
+                }
+                ScalarValueView::Text { bytes: s, .. } if source == Oid::CHAR => {
+                    let signed = i64::from(s.first().copied().unwrap_or(0) as i8);
+                    ScalarValueView::signed_with_type(&bigint, signed)?
+                }
+                ScalarValueView::Float32 { value: n, .. } => ScalarValueView::float32(n.round_ties_even()),
+                ScalarValueView::Float64 { value: n, .. } => ScalarValueView::float64(n.round_ties_even()),
+                _ => view,
+            };
+            cast_integer(integer, v, OverflowPolicy::Error)
+        }
+        Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGNAMESPACE | Oid::XID | Oid::CID => {
+            if let ScalarValueView::Signed { value: n, .. } = view {
+                if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
+                    return Err(Error::IntegerDomainOutOfRange);
+                }
+                return Ok(ScalarValue::bigint(i64::from(n as u32)));
+            }
+            if target == Oid::REGTYPE {
+                let name = render_view(view, source)?;
+                if let Some(ty) =
+                    Oid::BUILTINS.iter().find(|ty| ty.name() == name || ty.display_name() == name)
+                {
+                    return Ok(ScalarValue::bigint((*ty).into()));
+                }
+            }
+            let n = render_view(view, source)?.trim().parse::<i64>().map_err(|_| Error::InvalidText)?;
+            if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
+                return Err(Error::IntegerDomainOutOfRange);
+            }
+            Ok(ScalarValue::bigint(i64::from(n as u32)))
+        }
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::CHAR => {
+            let mut s = if source == Oid::TIMESTAMPTZ {
+                let micros = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
+                let offset = zone
+                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
+                    .transpose()?
+                    .unwrap_or(0);
+                Temporal::timestamptz_text(micros, offset).ok_or(Error::InvalidTemporal)?
+            } else {
+                render_view(view, source)?
+            };
+            if source == Oid::BPCHAR && target != Oid::BPCHAR {
+                s.truncate(s.trim_end_matches(' ').len());
+            }
+            if target == Oid::NAME {
+                let mut end = s.len().min(63);
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
+            } else if target == Oid::CHAR {
+                if let ScalarValueView::Signed { value: n, .. } = view {
+                    s = char::from(i8::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)? as u8)
+                        .to_string();
+                } else {
+                    s = s.chars().take(1).collect();
+                }
+            } else if let Some(width) = result.max_chars() {
+                let width = width as usize;
+                if let Some((i, _)) = s.char_indices().nth(width) {
+                    s.truncate(i);
+                }
+                if target == Oid::BPCHAR {
+                    s.extend(std::iter::repeat_n(' ', width - s.chars().count()));
+                }
+            }
+            Ok(text(s))
+        }
+        Oid::BYTEA => match view {
+            ScalarValueView::Signed { value: n, .. }
+                if matches!(source, Oid::INT2 | Oid::INT4 | Oid::INT8) =>
+            {
+                Ok(ScalarValue::binary(n.to_be_bytes()[8 - source.len_bytes() as usize..].into()))
+            }
+            ScalarValueView::Text { bytes: b, .. } if b.starts_with(b"\\x") => {
+                let mut bytes = vec![];
+                for pair in b[2..].chunks(2) {
+                    if pair.len() != 2 {
+                        return Err(Error::InvalidText);
+                    }
+                    bytes.push(
+                        u8::from_str_radix(std::str::from_utf8(pair).map_err(|_| Error::InvalidText)?, 16)
+                            .map_err(|_| Error::InvalidText)?,
+                    );
+                }
+                Ok(ScalarValue::binary(bytes.into()))
+            }
+            ScalarValueView::Binary { .. } | ScalarValueView::Text { .. } => {
+                Ok(ScalarValue::binary(value.into_bytes()?))
+            }
+            _ => Err(Error::TypeMismatch),
+        },
+        Oid::NUMERIC => {
+            // Same-OID casts may still round and check precision. A dynamic
+            // result retains the input's scale, including trailing zeroes.
+            let number = match view {
+                ScalarValueView::Signed { .. } | ScalarValueView::Decimal { .. } => {
+                    super::decimal_operand(view)?.cast(result)
+                }
+                _ => Decimal::parse_literal(render_view(view, source)?.trim().as_bytes(), result),
+            }
+            .map_err(|e| match e {
+                DecimalError::InvalidLiteral => Error::InvalidText,
+                _ => Error::Decimal(e),
+            })?;
+            Ok(ScalarValue::decimal_with_type(result, number)?)
+        }
+        Oid::FLOAT4 | Oid::FLOAT8 => {
+            if let (ScalarValueView::Float32 { value: n, .. }, Oid::FLOAT8) = (view, target) {
+                return Ok(ScalarValue::double(f64::from(n)));
+            }
+            let s = render_view(view, source)?;
+            let n = s.trim().parse::<f64>().map_err(|_| Error::InvalidText)?;
+            if target == Oid::FLOAT4 {
+                if n.is_finite() && !(n as f32).is_finite() {
+                    return Err(Error::FloatOutOfRange);
+                }
+                Ok(ScalarValue::float(n as f32))
+            } else {
+                Ok(ScalarValue::double(n))
+            }
+        }
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+pub(super) fn quantize(op: Implementation, n: &Decimal, places: i64) -> Result<ScalarValue, Error> {
+    let scale = u8::try_from(places.max(0)).map_err(|_| Error::IntegerDomainOutOfRange)?;
+    let ty = &decimal_type(MAX_PRECISION, scale)?;
+    let value = match op {
+        Implementation::Round => n.round(places, ty),
+        Implementation::Trunc => n.truncate(places, ty),
+        Implementation::Sign => Ok(Decimal::from_integer(if n.is_zero() {
+            0
+        } else if n.is_negative() {
+            -1
+        } else {
+            1
+        })),
+        Implementation::Ceil | Implementation::Floor => {
+            let whole = n.truncate(0, ty).map_err(Error::Decimal)?;
+            if n.compare(&whole).is_eq() || n.is_negative() != (op == Implementation::Floor) {
+                Ok(whole)
+            } else {
+                whole.add(&Decimal::from_integer(if n.is_negative() { -1 } else { 1 }), ty)
+            }
+        }
+        _ => return Err(Error::TypeMismatch),
+    }
+    .map_err(Error::Decimal)?;
+    Ok(ScalarValue::decimal(value)?)
+}
+
+pub(super) fn unary(
+    function: Implementation,
+    source: Oid,
+    result: &SqlType,
+    value: ScalarValue,
+    source_type: &SqlType,
+    context: super::EvalContext<'_>,
+) -> Result<ScalarValue, Error> {
+    if let Implementation::TypeOfValue(ty) = function {
+        let value = ScalarValue::bigint(ty.into());
+        value.validate_type(result)?;
+        return Ok(value);
+    }
+    if value.is_null() {
+        return Ok(ScalarValue::NULL);
+    }
+    let view = value.view(source_type)?;
+    let value = match function {
+        Implementation::QuoteIdent => {
+            Ok(text(sql_types::postgres::identifier::quote(render_view(view, source)?)))
+        }
+        Implementation::NextValue => {
+            let id =
+                Oid::try_from(value.as_i64()?.ok_or(Error::TypeMismatch)?).map_err(|_| Error::InvalidText)?;
+            context.next_value.ok_or(Error::MissingInput)?(id).map(ScalarValue::bigint)
+        }
+        Implementation::Convert | Implementation::RelationOid
+            if result.oid() == Oid::REGCLASS && value.as_bytes().is_ok() =>
+        {
+            context.relation_reference.ok_or(Error::MissingInput)?(&value)
+        }
+        Implementation::Convert
+            if source == Oid::REGCLASS && matches!(result.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) =>
+        {
+            let label = context.relation_reference.ok_or(Error::MissingInput)?(&value)?;
+            convert(label, &Oid::TEXT.sql_type(), Oid::TEXT, result, context.time_zone)
+        }
+        Implementation::Convert | Implementation::IntegerToMoney => {
+            convert(value, source_type, source, result, context.time_zone)
+        }
+        Implementation::Identity => Ok(value),
+        Implementation::Negate => match view {
+            ScalarValueView::Signed { value: n, .. } => convert(
+                ScalarValue::bigint(n.checked_neg().ok_or(Error::NegationOverflow)?),
+                &Oid::INT8.sql_type(),
+                source,
+                result,
+                context.time_zone,
+            ),
+            ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(-n)),
+            ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(-n)),
+            ScalarValueView::Decimal { value, .. } => {
+                let n = value;
+                let number =
+                    Decimal::from_coefficient(-n.coefficient(), &decimal_type(MAX_PRECISION, n.scale())?)
+                        .map_err(Error::Decimal)?;
+                Ok(ScalarValue::decimal_with_type(result, number)?)
+            }
+            _ => Err(Error::TypeMismatch),
+        },
+        Implementation::Round
+        | Implementation::Trunc
+        | Implementation::Sign
+        | Implementation::Ceil
+        | Implementation::Floor => match view {
+            ScalarValueView::Decimal { value: n, .. } => quantize(function, n, 0),
+            ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(match function {
+                Implementation::Round => n.round_ties_even(),
+                Implementation::Trunc => n.trunc(),
+                Implementation::Ceil => n.ceil(),
+                Implementation::Floor => n.floor(),
+                Implementation::Sign if n == 0.0 => 0.0,
+                Implementation::Sign => n.signum(),
+                _ => return Err(Error::TypeMismatch),
+            })),
+            _ => Err(Error::TypeMismatch),
+        },
+        Implementation::Abs => match view {
+            ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(n.abs())),
+            ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(n.abs())),
+            ScalarValueView::Decimal { value, .. } => {
+                let number = value.absolute(result).map_err(Error::Decimal)?;
+                Ok(ScalarValue::decimal_with_type(result, number)?)
+            }
+            _ => {
+                let abs = super::numeric_function(view, result, None)?;
+                convert(abs, result, source, result, context.time_zone)
+            }
+        },
+        Implementation::Length | Implementation::Octets => {
+            let len = match view {
+                ScalarValueView::Binary { bytes: b, .. } => b.len(),
+                ScalarValueView::Text { bytes: b, .. } if function == Implementation::Octets => b.len(),
+                ScalarValueView::Text { bytes: b, .. } => {
+                    let s = std::str::from_utf8(b).map_err(|_| Error::InvalidText)?;
+                    if source == Oid::BPCHAR { s.trim_end_matches(' ') } else { s }.chars().count()
+                }
+                _ => return Err(Error::TypeMismatch),
+            };
+            Ok(ScalarValue::bigint(len as i64))
+        }
+        Implementation::Lower | Implementation::Upper => {
+            let s = render_view(view, source)?;
+            Ok(text(if function == Implementation::Lower { s.to_lowercase() } else { s.to_uppercase() }))
+        }
+        _ => Err(Error::InvalidProgram),
+    }?;
+    value.validate_type(result)?;
+    Ok(value)
+}
+
+pub(super) fn numeric(
+    op: Arithmetic,
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+) -> Result<ScalarValue, Error> {
+    use Arithmetic::*;
+    let (ScalarValueView::Decimal { value: l, .. }, ScalarValueView::Decimal { value: r, .. }) =
+        (left, right)
+    else {
+        return Err(Error::TypeMismatch);
+    };
+    if matches!(op, Divide | Modulo) && r.is_zero() {
+        return Err(Error::DivisionByZero);
+    }
+    let target = match op {
+        Add | Subtract | Multiply => Oid::NUMERIC.sql_type(),
+        Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
+        Divide => {
+            // PG estimates the quotient using the first nonzero group of
+            // four digits. Equal leading groups need one more output group.
+            let leading = |v: &Decimal| {
+                if v.is_zero() {
+                    return (0, 0);
+                }
+                let digits = v.coefficient().magnitude().to_str_radix(10);
+                let power = digits.len() as i32 - i32::from(v.scale()) - 1;
+                let width = power.rem_euclid(4) as usize + 1;
+                let group = digits
+                    .bytes()
+                    .chain(std::iter::repeat(b'0'))
+                    .take(width)
+                    .fold(0, |group, digit| group * 10 + i32::from(digit - b'0'));
+                (power.div_euclid(4), group)
+            };
+            let (lw, ld) = leading(l);
+            let (rw, rd) = leading(r);
+            let weight = lw - rw - i32::from(ld <= rd);
+            let digits = (16 - 4 * weight).clamp(0, MAX_SCALE.into()) as u8;
+            decimal_type(MAX_PRECISION, digits.max(l.scale()).max(r.scale()))?
+        }
+    };
+    let ty = &target;
+    let n = match op {
+        Add => l.add(r, ty),
+        Subtract => l.sub(r, ty),
+        Multiply => l.mul(r, ty),
+        Divide => l.div(r, ty),
+        Modulo => {
+            let lhs = l.cast(ty).map_err(Error::Decimal)?;
+            let rhs = r.cast(ty).map_err(Error::Decimal)?;
+            Decimal::from_coefficient(lhs.coefficient() % rhs.coefficient(), ty)
+        }
+    };
+    Ok(ScalarValue::decimal(n.map_err(Error::Decimal)?)?)
+}
+
+pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<ScalarValue, Error> {
     let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
         return Err(Error::TypeMismatch);
     };

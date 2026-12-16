@@ -187,62 +187,10 @@ impl<'a> Calls<'a> {
         &self,
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let notice = |message| self.session.function_notice(message);
-        run(EvalContext { notice: Some(&notice), ..self.context() })
-            .map_err(|error| self.execution_error(error))
-    }
-
-    fn context(&self) -> EvalContext<'_> {
-        let functions = FunctionContext {
-            session: &self.statement,
-            services: self,
-            control: &self.control,
-        };
-        EvalContext {
-            statement_timestamp: Some(self.session.transaction_timestamp),
-            ..EvalContext::new(functions, &self.expressions, self.control)
-        }
-    }
-
-    // sql-function cannot depend on catalog or error. Recover the original
-    // diagnostic at the boundary of the execution attempt.
-    fn service_failure(&self, error: error::Error) -> FunctionError {
-        self.service_error.borrow_mut().get_or_insert(error);
-        FunctionError::Service
-    }
-
-    pub(super) fn execution_error(&self, error: error::Error) -> error::Error {
-        self.service_error.take().unwrap_or(error)
-    }
-
-    fn procedure_labels(&self) -> error::Result<&Arc<ProcedureLabels>> {
-        if let Some(labels) = self.labels.get() {
-            return Ok(labels);
-        }
-        #[cfg(test)]
-        self.label_loads.set(self.label_loads.get() + 1);
-        let labels = ProcedureLabels::load(self.access.resolver()?)?;
-        Ok(self.labels.get_or_init(|| Arc::new(labels)))
-    }
-
-    /// Only a non-null regproc value sent in this batch needs display names.
-    /// The prepared metadata and reusable plan columns never retain the map.
-    pub(crate) fn output_columns<'columns>(
-        &self,
-        columns: &'columns [SelectColumn],
-        batch: &[Vec<ScalarValue>],
-    ) -> error::Result<Cow<'columns, [SelectColumn]>> {
-        let mut output = Cow::Borrowed(columns);
-        for (index, column) in columns.iter().enumerate() {
-            if column.descriptor.sql_type.oid() == Oid::REGPROC
-                && batch
-                    .iter()
-                    .any(|row| row.get(index).is_some_and(|value| !value.is_null()))
-            {
-                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.clone());
-            }
-        }
-        Ok(output)
+        let zone = self.session.statement_clock();
+        self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
+            run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
+        })
     }
 
     pub(super) fn changes(self) -> Option<Box<SessionSettings>> {

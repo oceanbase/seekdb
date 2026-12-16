@@ -1,0 +1,13 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+CREATE TABLE moments (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), seen timestamp(3) with time zone, wall timestamp without time zone);
+INSERT INTO moments(name, seen) VALUES ('a','2025-01-01 12:00:00+08:00'), ('b','2025-01-01T04:00:00.1234Z');
+CREATE INDEX moments_seen ON moments(seen);
+SELECT name, applied_at IS NOT NULL AS valid, seen FROM moments ORDER BY name;
+SET TIME ZONE 'Asia/Shanghai';
+INSERT INTO moments (name, seen) VALUES ('c','2025-01-01 12:00:00');
+SELECT name, seen, seen::timestamp AS wall_time, seen::text AS label FROM moments ORDER BY name;
+SET TIME ZONE 'UTC';
+SELECT name FROM moments WHERE seen = '2025-01-01 04:00:00+00' ORDER BY name;
+DROP TABLE moments;
+RESET TimeZone;

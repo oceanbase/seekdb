@@ -61,7 +61,7 @@ impl NumericSpec {
 
 impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
-        if self == Self::TIMESTAMP && size <= 6 {
+        if matches!(self, Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
         } else if matches!(self, Self::VARCHAR | Self::BPCHAR) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;

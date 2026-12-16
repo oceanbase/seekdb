@@ -174,18 +174,13 @@ fn encode_value(
             encoder.encode_field(&date)
         }
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
-                use chrono::TimeZone;
                 if oid==Oid::TIMESTAMPTZ {
-                    let local = chrono::DateTime::from_timestamp_micros(micros)
-                        .ok_or_else(sql_error::invalid_row)?
-                        .naive_utc();
-                    let instant = zone
-                        .from_local_datetime(&local)
-                        .latest()
+                    let instant = chrono::DateTime::from_timestamp_micros(micros)
                         .ok_or_else(sql_error::invalid_row)?;
-                    encoder.encode_field(&instant.fixed_offset())
+                    let offset = instant.with_timezone(&zone).fixed_offset().offset().local_minus_utc();
+                    encoder.encode_field(&Timestamp(micros, Some(offset)))
                 } else {
-                    encoder.encode_field(&Timestamp(micros))
+                    encoder.encode_field(&Timestamp(micros, None))
                 }
             }
         ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
@@ -276,7 +271,7 @@ fn encode_integer(encoder: &mut DataRowEncoder, ty: Oid, value: i64) -> error::R
     })
 }
 
-pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarValue>> {
+pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::TimestampTimeZone>) -> PgWireResult<Vec<ScalarValue>> {
     let statement = &portal.statement.statement;
     let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
@@ -427,7 +422,14 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                         })
                         .transpose()?
                 }
-                Type::DATE | Type::TIMESTAMP => {
+                Type::TIMESTAMPTZ if portal.parameter_format.format_for(i) == FieldFormat::Text => {
+                    let precision = sql_types::FractionalSecondsPrecision::new(6).unwrap();
+                    let raw = portal.parameters[i].as_deref().unwrap();
+                    let micros = values::Temporal::parse_timestamptz(raw, precision, zone)
+                        .ok_or_else(|| error(SqlState::INVALID_DATETIME_FORMAT, "invalid timestamptz parameter"))?;
+                    Some(ScalarValue::bigint(micros))
+                }
+                Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ => {
                     let raw = portal.parameters[i].as_deref().unwrap();
                     let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
                     Some(ScalarValue::bigint(match temporal_parameter(raw,&pg_type,binary)?{
@@ -597,7 +599,7 @@ mod tests {
             vec![],
         );
         let portal = Portal::try_new(&bind, statement.into()).unwrap();
-        let values = parameters(&portal).unwrap();
+        let values = parameters(&portal, None).unwrap();
         assert_eq!(values.len(), types.len());
         assert!(matches!(values[3].view(&types[3]).unwrap(), ScalarValueView::Null(_)));
         assert_eq!(values[0].as_i64().unwrap(), Some(u32::MAX.into()));
@@ -608,7 +610,7 @@ mod tests {
 }
 
 #[derive(Debug)]
-struct Timestamp(i64);
+struct Timestamp(i64, Option<i32>);
 
 impl postgres_types::ToSql for Timestamp {
     fn to_sql(
@@ -626,7 +628,7 @@ impl postgres_types::ToSql for Timestamp {
     }
 
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::TIMESTAMP
+        matches!(*ty, Type::TIMESTAMP | Type::TIMESTAMPTZ)
     }
 
     postgres_types::to_sql_checked!();
@@ -639,6 +641,12 @@ impl pgwire::types::ToSqlText for Timestamp {
         output: &mut bytes::BytesMut,
         options: &pgwire::types::format::FormatOptions,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        if let Some(offset) = self.1 {
+            let text = values::Temporal::timestamptz_text(self.0, offset)
+                .ok_or("timestamp out of range")?;
+            output.extend_from_slice(text.as_bytes());
+            return Ok(postgres_types::IsNull::No);
+        }
         if !options.date_style.starts_with("ISO") {
             let local = chrono::DateTime::from_timestamp_micros(self.0).ok_or("timestamp out of range")?.naive_utc();
             if options.date_style.starts_with("Postgres") {

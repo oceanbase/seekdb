@@ -1831,12 +1831,18 @@ peg::parser! {
             }
         rule string_length() -> Node = fractional_type_size() / type_size()
         rule charset_keyword() = kw("charset") / (kw("character") / kw("char")) kw("set")
+        rule pg_time_zone() -> bool
+            = enabled(mode.postgres) zone:(kw("with") { true } / kw("without") { false })
+              kw("time") kw("zone") { zone }
         rule pg_cast_type() -> Node
             = start:position!() target:(
                 enabled(mode.postgres) schema:qualified_ident() "." _ name:qualified_ident() { (Some(Node::name(schema)), name.text) }
                 / name:pg_type_alias() { (None, name) })
-              parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })? array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
+              parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })?
+              zone:(enabled(target.0.is_none() && target.1=="timestamp") z:pg_time_zone() { z })?
+              array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
                 let (schema, name) = target;
+                let name = if zone==Some(true) { "timestamptz".into() } else { name };
                 let name = if array.is_some() { format!("_{name}") } else {name};
                 let mut children = parameters.unwrap_or_default();
                 if let Some(schema) = schema { children.insert(0, schema); }
@@ -1935,7 +1941,7 @@ peg::parser! {
             ) {
                 let (schema, name) = target;
                 let physical = match name.text.as_str() {
-                    "float4" => "float", "float8" => "double", "date" => "date", "timestamp" => "timestamp",
+                    "float4" => "float", "float8" => "double", "date" => "date", "timestamp" | "timestamptz" => "timestamp",
                     "int2" => "smallint", "int4" => "int", "int8" => "bigint",
                     "bool" => "bool", "varchar" => "varchar", "bpchar" => "char", "text" => "text",
                     _ => "named",
@@ -1956,6 +1962,7 @@ peg::parser! {
             parameters:("(" _ values:(enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
                 / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
+            zone:(enabled(name=="timestamp" && declaration.1.is_none()) z:pg_time_zone() { z })?
             unsigned:(kw("unsigned") { true } / kw("signed") { false })? zerofill:kw("zerofill")? binary:kw("binary")?
             charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {?
                 let span=crate::Span { start,end };
@@ -1967,7 +1974,11 @@ peg::parser! {
                 }
                 if binary.is_some() { value.children.push(Node::new(Kind::BinaryAttribute,vec![]).value(1)); }
                 value.children.extend(charset);
-                value.children.extend(declaration.1);
+                if zone==Some(true) {
+                    value.children.push(Node::new(Kind::TypeReference,vec![]).text("timestamptz".into()));
+                } else {
+                    value.children.extend(declaration.1);
+                }
                 Ok(value)
             }
         rule pg_not_null() -> Node

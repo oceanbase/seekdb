@@ -257,7 +257,7 @@ pub fn bind_column_type(
         .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
         .map_err(|_| ColumnError::Unsupported)?;
     let temporal = if case_sensitive && syntax.name == TypeName::Timestamp && syntax.argument_count <= 1 {
-        let precision = if syntax.argument_count == 0 { 6 } else { syntax.precision };
+        let precision = if syntax.argument_count == 0 { 6 } else { syntax.scale };
         Some((
             ColumnKind::PgTimestamp,
             sql_types::FractionalSecondsPrecision::new(precision).ok_or(ColumnError::Unsupported)?,

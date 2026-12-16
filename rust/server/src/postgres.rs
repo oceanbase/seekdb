@@ -679,7 +679,8 @@ input: self.input.clone(),
             ));
         }
         let statement = &portal.statement.statement;
-        let parameters = types::parameters(portal)?;
+        let clock = self.session.lock().unwrap().statement_clock();
+        let parameters = types::parameters(portal, Some(&clock))?;
         client.flush().await?;
         let response = self.execute(
             &statement.sql,

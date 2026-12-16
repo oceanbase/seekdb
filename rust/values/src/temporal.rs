@@ -80,7 +80,111 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 const DAYS_BEFORE_EPOCH: i64 = 719_527;
 const MAX_TIME_MICROSECONDS: i64 = (838 * 3600 + 59 * 60 + 59) * MICROS_PER_SECOND;
 
+/// PostgreSQL numeric offsets are east of UTC and bounded by 15:59:59.
+/// Parse only the suffix, leaving validation of the civil time to Temporal.
+fn numeric_offset(text: &[u8]) -> Option<i32> {
+    fn digits(bytes: &[u8]) -> Option<i32> {
+        if !(1..=2).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(bytes.iter().fold(0, |n, b| n * 10 + i32::from(*b - b'0')))
+    }
+    let (sign, rest) = text.split_first()?;
+    let (hours, minutes, seconds) = match rest {
+        [h1, h2, m1, m2] if *h2 != b':' => (digits(&[*h1, *h2])?, digits(&[*m1, *m2])?, 0),
+        _ => {
+            let mut parts = rest.split(|b| *b == b':');
+            let hours = digits(parts.next()?)?;
+            let minutes = digits(parts.next().unwrap_or(b"00"))?;
+            let seconds = digits(parts.next().unwrap_or(b"00"))?;
+            if parts.next().is_some() {
+                return None;
+            }
+            (hours, minutes, seconds)
+        }
+    };
+    if hours > 15 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let offset = hours * 3600 + minutes * 60 + seconds;
+    match sign {
+        b'+' => Some(offset),
+        b'-' => Some(-offset),
+        _ => None,
+    }
+}
+
 impl Temporal {
+    /// ISO PostgreSQL wire and cast representation of a UTC instant.
+    pub fn timestamptz_text(micros: i64, offset: i32) -> Option<String> {
+        use std::fmt::Write;
+        let local = micros.checked_add(i64::from(offset) * MICROS_PER_SECOND)?;
+        let mut text = Self::DateTime(Some(local)).iso_text()?;
+        let seconds = offset.unsigned_abs();
+        text.push(if offset < 0 { '-' } else { '+' });
+        write!(text, "{:02}", seconds / 3600).ok()?;
+        if seconds % 3600 != 0 {
+            write!(text, ":{:02}", seconds / 60 % 60).ok()?;
+        }
+        if seconds % 60 != 0 {
+            write!(text, ":{:02}", seconds % 60).ok()?;
+        }
+        Some(text)
+    }
+
+    /// Resolve a local timestamp to absolute microseconds exactly once, at
+    /// input. Both SQL literals and text-format Bind parameters use this path.
+    pub fn parse_timestamptz(
+        input: &[u8],
+        precision: FractionalSecondsPrecision,
+        zone: Option<&dyn TimestampTimeZone>,
+    ) -> Option<i64> {
+        let text = input.trim_ascii();
+        let (civil, offset) = match text
+            .get(10..)?
+            .iter()
+            .position(|b| matches!(b, b'+' | b'-' | b'z' | b'Z'))
+        {
+            Some(i) => {
+                let (civil, suffix) = text.split_at(10 + i);
+                let offset = if suffix.eq_ignore_ascii_case(b"Z") {
+                    0
+                } else {
+                    numeric_offset(suffix)?
+                };
+                (civil.trim_ascii_end(), Some(offset))
+            }
+            None => (text, None),
+        };
+        let mut normalized;
+        let civil = if civil.len() == 10 {
+            normalized = civil.to_vec();
+            normalized.extend_from_slice(b" 00:00:00");
+            normalized.as_slice()
+        } else if civil.get(10) == Some(&b'T') {
+            normalized = civil.to_vec();
+            normalized[10] = b' ';
+            normalized.as_slice()
+        } else {
+            civil
+        };
+        let Self::DateTime(Some(micros)) = Self::parse_canonical_literal(
+            civil,
+            TemporalType::DateTime(precision),
+            DateRepresentation::Epoch,
+            FractionalSecondsMode::Round,
+        )?
+        else {
+            return None;
+        };
+        let seconds = match (offset, zone) {
+            (Some(seconds), _) => seconds,
+            (None, Some(zone)) => zone.offset_at_local(micros.div_euclid(1_000_000)).ok()?,
+            (None, None) => 0,
+        };
+        micros.checked_sub(i64::from(seconds) * 1_000_000)
+    }
+
     /// After canonical parsing fails, distinguish a valid field layout
     /// with impossible values from a malformed date or timestamp.
     pub fn field_overflow(text: &[u8]) -> bool {

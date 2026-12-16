@@ -494,12 +494,17 @@ pub(crate) fn explicit(
             std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok()).ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let target = match (builtin, sizes.as_slice()) {
-        (Oid::TIMESTAMP, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
-        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
-        (_, []) => Some(builtin.sql_type()),
-        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
-            builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
+    let typmod = match (builtin, sizes.as_slice()) {
+        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => *n,
+        (Oid::BPCHAR, []) if name == "char" => 5,
+        (_, []) => -1,
+        (Oid::VARCHAR | Oid::BPCHAR, [n]) if (1..=10_485_760).contains(n) => n + 4,
+        (Oid::NUMERIC, [p] | [p, _]) if (1..=65).contains(p) => {
+            let scale = sizes.get(1).copied().unwrap_or(0);
+            if scale > 30 || scale > *p {
+                return Err(invalid().into());
+            }
+            (p << 16) + scale + 4
         }
         (Oid::NUMERIC, [p] | [p, _]) => {
             let precision = u16::try_from(*p).map_err(|_| invalid())?;

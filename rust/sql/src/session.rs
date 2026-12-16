@@ -282,6 +282,10 @@ impl Session {
         Ok(())
     }
 
+    pub fn statement_clock(&self) -> impl values::TimestampTimeZone {
+        crate::temporal::StatementClock::new(self.time_zone())
+    }
+
     pub fn time_zone(&self) -> chrono_tz::Tz {
         let Some(Setting::Text(zone)) = self.settings.get(Key::TimeZone) else { unreachable!() };
         zone.parse().expect("validated time zone")
