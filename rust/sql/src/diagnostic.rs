@@ -406,7 +406,7 @@ fn transaction(failure: Failure) -> Diagnostic {
 
 /// A partition can have a different physical column order. Describe the
 /// tuple in the statement target's order, keeping the leaf in the error.
-fn failing_row(table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
+fn failing_row(style: sql_types::postgres::DateStyle, table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
     let columns = table.codec().columns();
     let slots: Vec<_> = (0..columns.len()).collect();
     let order = table.leaf_slots(&slots).ok()?;
@@ -425,7 +425,8 @@ fn failing_row(table: &catalog::Relation, row: &[values::ScalarValue]) -> Option
                 table.record_fields().iter().any(|(i, _)| *i == slot)
                     .then_some(sql_types::postgres::Oid::TEXT)
             })?;
-            scalar::diagnostic_value(value, ty).ok()?
+            let text = scalar::diagnostic_value(value, ty).ok()?;
+            if ty == sql_types::Oid::DATE { style.format(text) } else { text }
         };
         values.push(text);
     }
@@ -433,6 +434,7 @@ fn failing_row(table: &catalog::Relation, row: &[values::ScalarValue]) -> Option
 }
 
 pub(crate) fn check_failure(
+    style: sql_types::postgres::DateStyle,
     error: error::Error,
     table: &catalog::Relation,
     row: &[values::ScalarValue],
@@ -448,7 +450,7 @@ pub(crate) fn check_failure(
             format!(r#"new row for relation "{}" violates partition constraint"#, table.name)),
         _ => return error,
     };
-    report.detail = failing_row(table, row);
+    report.detail = failing_row(style, table, row);
     report.schema = Some(table.schema_name.to_string());
     report.table = Some(table.name.clone());
     report.into()
@@ -475,6 +477,7 @@ pub(crate) fn key_description<'a>(
 }
 
 pub(crate) fn write_failure(
+    style: sql_types::postgres::DateStyle,
     error: crate::RowStoreError,
     table: &catalog::Relation,
     row: &[values::ScalarValue],
@@ -491,7 +494,7 @@ pub(crate) fn write_failure(
                     ),
                 );
             report.column = Some(column.into_owned());
-            report.detail = failing_row(table, row);
+            report.detail = failing_row(style, table, row);
             report
         }
         RowStoreError::DuplicateKey { tablet } => {

@@ -25,12 +25,7 @@ pub struct Resolver<'s, 'p> {
     date_style: DateStyle,
 }
 
-#[derive(Clone, Copy)]
-enum DateStyle {
-    Iso,
-    German,
-    Numeric { separator: char, day_first: bool },
-}
+use sql_types::postgres::DateStyle;
 
 mod definition;
 mod routine;

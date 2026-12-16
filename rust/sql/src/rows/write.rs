@@ -19,6 +19,7 @@ use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
+    pub date_style: sql_types::postgres::DateStyle,
     pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
@@ -55,6 +56,7 @@ impl Writer<'_> {
     pub(crate) fn nested(&self) -> Self {
         Self {
             notice: self.notice,
+            date_style: self.date_style,
             sequences: self.sequences,
             rows: self.rows,
             engine: self.engine,
@@ -154,6 +156,7 @@ impl Writer<'_> {
             row.to_mut()[*slot] = value;
             if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
                 return Err(crate::diagnostic::write_failure(
+                    self.date_style,
                     row_store::Error::NotNull { slot: *slot }, storage, &row,
                 ));
             }
@@ -199,16 +202,16 @@ impl StatementWriter for Writer<'_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let storage = storage.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(e, storage, row))?;
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
         let values = storage.leaf_values(row)?;
         let normalized = self.normalize(&values, storage, None)?;
         let row = normalized.as_ref();
         storage.check_row(row, self.notice)
-            .map_err(|e| crate::diagnostic::check_failure(e, storage, row))?;
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
         self.references.record(None, Some(&storage.parent_values(row)?))?;
         self.rows
             .insert(storage.leaf()?, row)
-            .map_err(|error| crate::diagnostic::write_failure(error, storage, row))
+            .map_err(|error| crate::diagnostic::write_failure(self.date_style, error, storage, row))
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
@@ -224,7 +227,7 @@ impl StatementWriter for Writer<'_> {
         self.rows
             .delete(storage.leaf()?, &values)
             .map(|_| true)
-            .map_err(|e| crate::diagnostic::write_failure(e, storage, &values))
+            .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))
     }
 
     fn update(
@@ -238,7 +241,7 @@ impl StatementWriter for Writer<'_> {
         let old = before;
         let source = storage.route(before)?;
         let dest = storage.route(after)
-            .map_err(|e| crate::diagnostic::check_failure(e, storage, after))?;
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, after))?;
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
         let values = dest.leaf_values(after)?;
@@ -253,7 +256,7 @@ impl StatementWriter for Writer<'_> {
         let normalized = self.normalize(&values, dest, Some(assigned))?;
         let after = normalized.as_ref();
         dest.check_row(after, self.notice)
-            .map_err(|e| crate::diagnostic::check_failure(e, dest, after))?;
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, dest, after))?;
         self.references.record(Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
@@ -267,10 +270,10 @@ impl StatementWriter for Writer<'_> {
         {
             self.rows.delete(source.leaf()?, before)?;
             self.rows.insert(dest.leaf()?, after)
-                .map_err(|e| crate::diagnostic::write_failure(e, dest, after))?;
+                .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, dest, after))?;
         } else {
             self.rows.update(source.leaf()?, before, after, assigned)
-                .map_err(|error| crate::diagnostic::write_failure(error, source, after))?;
+                .map_err(|error| crate::diagnostic::write_failure(self.date_style, error, source, after))?;
         }
         self.capture_old(old)?;
         if self.row_actions.iter().any(|action| !action.before) {

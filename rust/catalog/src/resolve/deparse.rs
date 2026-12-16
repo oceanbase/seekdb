@@ -27,14 +27,7 @@ use std::collections::BTreeMap;
 
 impl<'s> Resolver<'s, '_> {
     pub fn with_date_style(mut self, style: &str) -> Self {
-        self.date_style = match style.split_once(", ") {
-            Some(("German", _)) => super::DateStyle::German,
-            Some((format @ ("Postgres" | "SQL"), order)) => super::DateStyle::Numeric {
-                separator: if format == "SQL" { '/' } else { '-' },
-                day_first: order == "DMY",
-            },
-            _ => super::DateStyle::Iso,
-        };
+        self.date_style = super::DateStyle::parse(style);
         self
     }
 
@@ -694,7 +687,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::EnumCast(_) | Function::Cast => {
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
-                            if let Some(text) = self.resolver.date_style.literal(&literal.bytes) {
+                            if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {
                                 return Ok(format!("'{text}'::date"));
                             }
                         }
@@ -856,20 +849,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 }
 
-impl super::DateStyle {
-    fn literal(self, bytes: &[u8]) -> Option<String> {
-        use values::{DateRepresentation, FractionalSecondsMode, Temporal};
-        let day = Temporal::parse_canonical_literal(bytes, sql_types::TemporalType::Date,
-            DateRepresentation::Epoch, FractionalSecondsMode::Truncate)?.iso_text()?;
-        let (year, rest) = day.split_once('-')?;
-        let (month, date) = rest.split_once('-')?;
-        Some(match self {
-            Self::Iso => day,
-            Self::German => format!("{date}.{month}.{year}"),
-            Self::Numeric { separator: sep, day_first: true } => format!("{date}{sep}{month}{sep}{year}"),
-            Self::Numeric { separator: sep, day_first: false } => format!("{month}{sep}{date}{sep}{year}"),
-        })
-    }
+fn date_literal(style: super::DateStyle, bytes: &[u8]) -> Option<String> {
+    use values::{DateRepresentation, FractionalSecondsMode, Temporal};
+    let day = Temporal::parse_canonical_literal(bytes, sql_types::TemporalType::Date,
+        DateRepresentation::Epoch, FractionalSecondsMode::Truncate)?.iso_text()?;
+    Some(style.format(day))
 }
 
 fn temporal(literal: &query::Literal) -> Result<String> {

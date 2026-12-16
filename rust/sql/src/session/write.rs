@@ -183,6 +183,7 @@ impl Session {
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
+            date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
             sequences: &self.sequences,
             notice: &notice,
             references: Default::default(),
@@ -337,6 +338,7 @@ impl Session {
                 };
                 let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
+                    date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
                     sequences: &self.sequences,
                     notice: &notice,
                     references: Default::default(),

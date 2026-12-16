@@ -18,6 +18,39 @@ use crate::SqlType;
 use std::cmp::Ordering;
 
 pub mod acl;
+
+/// PostgreSQL date output style shared by stored definitions and diagnostics.
+#[derive(Clone, Copy)]
+pub enum DateStyle {
+    Iso,
+    German,
+    Numeric { separator: char, day_first: bool },
+}
+
+impl DateStyle {
+    pub fn parse(style: &str) -> Self {
+        match style.split_once(", ") {
+            Some(("German", _)) => Self::German,
+            Some((format @ ("Postgres" | "SQL"), order)) => Self::Numeric {
+                separator: if format == "SQL" { '/' } else { '-' },
+                day_first: order == "DMY",
+            },
+            _ => Self::Iso,
+        }
+    }
+
+    pub fn format(self, iso: String) -> String {
+        let Some((year, rest)) = iso.split_once('-') else { return iso };
+        let Some((month, day)) = rest.split_once('-') else { return iso };
+        match self {
+            Self::Iso => iso,
+            Self::German => format!("{day}.{month}.{year}"),
+            Self::Numeric { separator: sep, day_first: true } => format!("{day}{sep}{month}{sep}{year}"),
+            Self::Numeric { separator: sep, day_first: false } => format!("{month}{sep}{day}{sep}{year}"),
+        }
+    }
+}
+
 pub mod identifier;
 pub mod record;
 mod money;
