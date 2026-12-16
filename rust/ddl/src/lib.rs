@@ -22,6 +22,7 @@ use storage_row::TabletId;
 
 mod columns;
 mod composite;
+pub use composite::CompositeChanges;
 mod constraint;
 mod foreign_key;
 mod statistics;

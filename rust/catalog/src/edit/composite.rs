@@ -146,12 +146,12 @@ impl CatalogEdit<'_> {
     }
 
     pub fn revise_composite(
-        &self, oid: Oid, schema: VersionedColumns,
+        &self, oid: Oid, schema: VersionedColumns, retyped: &BTreeSet<u64>,
     ) -> Result<Option<RecordChange>, Error> {
         let w = self.writer();
         let old = w.read.require::<Class>(oid)?;
         self.validate_and_lock_columns(Some(&old), &schema)?;
-        let plan = self.record_change(&old, &schema, |_| false)?;
+        let plan = self.record_change(&old, &schema, |_| false, retyped)?;
         let mut class = old.clone();
         class._generation = schema.generation.into();
         class._revision = class._revision.checked_add(1).ok_or(Error::IdExhausted)?;
@@ -171,7 +171,7 @@ impl CatalogEdit<'_> {
         schema: &VersionedColumns,
         generated: impl Fn(&[u8]) -> bool,
     ) -> Result<Option<RecordChange>, Error> {
-        self.record_change(edit.class, schema, generated)
+        self.record_change(edit.class, schema, generated, &BTreeSet::new())
     }
 
     fn record_change(
@@ -179,6 +179,7 @@ impl CatalogEdit<'_> {
         class: &Class,
         schema: &VersionedColumns,
         generated: impl Fn(&[u8]) -> bool,
+        requested: &BTreeSet<u64>,
     ) -> Result<Option<RecordChange>, Error> {
         let r = self.writer().read;
         let deps = r.record_dependents(class.reltype)?;
@@ -199,9 +200,11 @@ impl CatalogEdit<'_> {
             let old = attrs.get(i).filter(|a| a.attisdropped == 0);
             if c.lifetime.contains(schema.generation) {
                 if let Some(a) = old {
-                    if !c.definition.sql_type.as_ref().is_some_and(|ty| {
-                        ty.oid() == a.atttypid && i64::from(ty.typmod()) == a.atttypmod
-                    }) {
+                    if requested.contains(&c.definition.storage.id)
+                        || !c.definition.sql_type.as_ref().is_some_and(|ty| {
+                            ty.oid() == a.atttypid && i64::from(ty.typmod()) == a.atttypmod
+                        })
+                    {
                         retyped.insert(a.attnum);
                     }
                     // Existing composite values retain stored fields. Replacing their

@@ -16,6 +16,14 @@ use super::{Ddl, DropBehavior};
 use catalog::{CatalogEdit, TableName};
 use catalog_types::native_table::VersionedColumns;
 
+/// A type command still checks dependent objects when the new declaration
+/// equals the old one. The final descriptor alone loses that information.
+#[derive(Default)]
+pub struct CompositeChanges {
+    pub dropped: Vec<(usize, DropBehavior)>,
+    pub retyped: std::collections::BTreeSet<u64>,
+}
+
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_composite(
         &self,
@@ -51,7 +59,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         cascade: bool,
         path: catalog::SearchPath<'_>,
-        modify: impl FnOnce(&mut VersionedColumns) -> error::Result<Vec<(usize, DropBehavior)>>,
+        modify: impl FnOnce(&mut VersionedColumns) -> error::Result<CompositeChanges>,
         mut propagate: impl FnMut(TableName<'_>) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
@@ -60,9 +68,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 return Err(catalog::Error::TypedDependents(name.table.to_owned()).into());
             }
             let (oid, mut schema) = catalog.lock_composite_schema(name)?;
-            let drops = modify(&mut schema)?;
-            let mut targets = Vec::with_capacity(drops.len());
-            for (slot, behavior) in drops {
+            let CompositeChanges { dropped, retyped } = modify(&mut schema)?;
+            let mut targets = Vec::with_capacity(dropped.len());
+            for (slot, behavior) in dropped {
                 targets.push((catalog::ObjectAddress::column(oid, i64::try_from(slot + 1)?)?, behavior));
             }
             let mut notices = Vec::new();
@@ -75,7 +83,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             // Dropped constraints must no longer be compiled when the
             // descriptors for old row projection are opened.
             let indexes = self.with_catalog(|catalog| {
-                let change = catalog.revise_composite(oid, schema)?;
+                let change = catalog.revise_composite(oid, schema, &retyped)?;
                 self.project_records(&catalog, change)
             })?;
             for (schema, table) in &tables {

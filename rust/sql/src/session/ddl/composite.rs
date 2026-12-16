@@ -82,7 +82,7 @@ impl Session {
             cascade,
             self.search_path(),
             |schema| {
-                let mut drops = Vec::new();
+                let mut changes = ddl::CompositeChanges::default();
                 for action in &actions {
                     let live = |field: &[u8]| {
                         schema.columns.iter().position(|c| {
@@ -135,16 +135,17 @@ impl Session {
                             schema.columns[index].definition.name = to.to_vec();
                         }
                         ColumnChange::Drop { .. } => {
-                            drops.push((index, action.behavior));
+                            changes.dropped.push((index, action.behavior));
                             schema.columns[index].lifetime.dropped = Some(schema.generation);
                         }
                         ColumnChange::Type { data_type, collation, .. } => {
+                            changes.retyped.insert(schema.columns[index].definition.storage.id);
                             change_type(resolver, &mut schema.columns[index], data_type, collation)?;
                         }
                         _ => return Err(sql_error::syntax()),
                     }
                 }
-                Ok(drops)
+                Ok(changes)
             },
             |table| {
                 use crate::ddl::alter::{AlterTable, AlterTableCmd};
