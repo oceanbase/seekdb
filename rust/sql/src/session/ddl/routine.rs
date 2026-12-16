@@ -89,10 +89,11 @@ impl Session {
     /// SQL string bodies are checked at definition time and resolved again
     /// under the caller's snapshot and privileges. Coerce before lowering,
     /// preserving the declared result type even for an empty input.
-    pub(super) fn compile_function_query(
+    pub(super) fn function_query(
         &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
         args: &[SqlType], result: &SqlType,
-    ) -> error::Result<(crate::session::ReadPlan, Vec<usize>)> {
+        call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
+    ) -> error::Result<Option<values::ScalarValue>> {
         use crate::catalog::{Parameters, Snapshot};
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
@@ -108,6 +109,22 @@ impl Session {
             return Err(sql_error::unsupported());
         };
         let params = slots.iter().map(|&slot| Some(args[slot].clone())).collect::<Vec<_>>();
+        let invocation = call.map(|(values, control)| {
+            (slots.iter().map(|&slot| values[slot].clone()).collect::<Vec<_>>(), control)
+        });
+        let execution = invocation.as_ref().map(|(values, control)| (values.as_slice(), *control));
+        let common;
+        let scope;
+        let body;
+        let (access, query) = if query.node.requires_cte_materialization() {
+            common = self.function_definitions(access, query, Parameters::Prepared(&params),
+                execution)?;
+            scope = access.with_common(&common);
+            body = query.node.without_with_clause();
+            (&scope, crate::QuerySource { node: &body, ..query })
+        } else {
+            (access, query)
+        };
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(Some(resolver), b"", query,
             crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
@@ -122,7 +139,19 @@ impl Session {
         );
         column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
         column.sql_type = Some(result.clone());
-        Ok((crate::select::plan_select(analyzed)?, slots))
+        let plan = crate::select::plan_select(analyzed)?;
+        let Some((parameters, control)) = execution else { return Ok(None) };
+        let functions = crate::session::functions::Calls::new(self, access);
+        let mut value = values::ScalarValue::NULL;
+        functions.evaluate(|eval| {
+            plan.execute(parameters, access, control, eval, |mut batches| {
+                if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
+                    value = rows.into_iter().next().and_then(|mut row| row.pop()).ok_or_else(sql_error::invalid_row)?;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(Some(value))
     }
 
     pub(super) fn function_ddl(
@@ -343,7 +372,7 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().catalog_snapshot(tx)?,
             };
-            self.compile_function_query(&access, body.source, &names, &args, &result)?;
+            self.function_query(&access, body.source, &names, &args, &result, None)?;
             query::FunctionBody::SqlQuery { result: result.oid() }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }

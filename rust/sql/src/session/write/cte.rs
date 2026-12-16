@@ -53,7 +53,7 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<Vec<CommonRows>> {
-        walk_definitions(access, query, |scope, part| {
+        walk_definitions(access, query, params.0, control, |scope, part| {
             if part.node.as_query().is_some() {
                 return self.collect_common_rows(scope, control, pending, part, params);
             }
@@ -78,7 +78,7 @@ impl Session {
         count: usize,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
-        let (columns, _) = walk_query(&self.read_access()?, query, |scope, part| {
+        let (columns, _) = walk_query(&self.read_access()?, query, hints, |scope, part| {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
@@ -108,6 +108,21 @@ impl Session {
         Ok((types, columns))
     }
 
+    pub(in crate::session) fn function_definitions(
+        &self, access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
+        execution: Option<(&[ScalarValue], ExecContext<'_>)>,
+    ) -> error::Result<Vec<CommonRows>> {
+        let control = execution.map(|(_, control)| control).unwrap_or_default();
+        walk_definitions(access, query, types, control, |scope, part| {
+            if part.node.as_query().is_none() { return Err(sql_error::unsupported()); }
+            if let Some((values, control)) = execution {
+                self.collect_common_rows(scope, control, &mut DeferredChecks::default(), part, (types, values))
+            } else {
+                Ok((compile_read(scope, part, types)?.columns().to_vec(), Vec::new()))
+            }
+        })
+    }
+
     fn collect_common_rows(
         &self,
         access: &Access<'_>,
@@ -120,9 +135,11 @@ impl Session {
         let checks = Default::default();
         let functions = functions::Calls::new(self, access).with_checks(&checks);
         let mut rows = Vec::new();
+        let mut retained = 0;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                    control.account_rows(&mut retained, &batch)?;
                     rows.extend(batch);
                 }
                 Ok(())
@@ -138,9 +155,10 @@ impl Session {
 fn walk_query(
     access: &Access<'_>,
     query: QuerySource<'_>,
+    types: Parameters<'_>,
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
 ) -> error::Result<QueryRows> {
-    let common = walk_definitions(access, query, &mut visit)?;
+    let common = walk_definitions(access, query, types, ExecContext::default(), &mut visit)?;
     let body = query.node.without_with_clause();
     visit(&access.with_common(&common), QuerySource { node: &body, ..query })
 }
@@ -148,8 +166,11 @@ fn walk_query(
 fn walk_definitions(
     access: &Access<'_>,
     query: QuerySource<'_>,
+    types: Parameters<'_>,
+    control: ExecContext<'_>,
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
 ) -> error::Result<Vec<CommonRows>> {
+    let mut retained = 0;
     let mut common: Vec<CommonRows> = Vec::new();
     for definition in query.node.with_clause().definitions() {
         let name = definition.name.as_text();
@@ -163,14 +184,11 @@ fn walk_definitions(
             )
             .into());
         }
-        let scope = access.with_common(&common);
-        let (mut columns, rows) = visit(
-            &scope,
-            QuerySource {
-                node: definition.query,
-                ..query
-            },
-        )?;
+        let terms = if query.node.with_clause().is_recursive() {
+            binding::recursive_terms(&definition, query.settings.binding(b"", false))?
+        } else { None };
+        let node = terms.map_or(definition.query, |(seed, _)| seed);
+        let (mut columns, rows) = visit(&access.with_common(&common), QuerySource { node, ..query })?;
         if definition.columns.len() > columns.len() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
@@ -181,11 +199,52 @@ fn walk_definitions(
         for (column, alias) in columns.iter_mut().zip(definition.columns) {
             column.name = alias.as_text().to_vec();
         }
+        control.account_rows(&mut retained, &rows)?;
         common.push(CommonRows {
             name: name.to_vec(),
             columns,
             rows,
         });
+        if let Some((_, step)) = terms {
+            // The recursive term reads only the previous iteration. Keep
+            // the complete result separate until the working table is empty.
+            // Describe and empty seeds still bind the recursive term once.
+            let part = QuerySource { node: step, ..query };
+            validate_step(&access.with_common(&common), part, types)?;
+            let mut result = Vec::new();
+            loop {
+                control.check()?;
+                let (columns, next) = visit(&access.with_common(&common), part)?;
+                let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
+                if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
+                    .any(|(a, b)| a.descriptor.sql_type.oid() != b.descriptor.sql_type.oid()) {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        "recursive query column types do not match the non-recursive term").into());
+                }
+                control.account_rows(&mut retained, &next)?;
+                result.append(&mut work.rows);
+                if next.is_empty() {
+                    work.rows = result;
+                    break;
+                }
+                work.rows = next;
+            }
+        }
     }
     Ok(common)
+}
+
+// A global aggregate can produce a row even for an empty working table.
+// Check the bound expressions once, before any recursive iteration runs.
+fn validate_step(access: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>) -> error::Result<()> {
+    use crate::select::{SelectPurpose, analyze_select};
+    let term = analyze_select(Some(access.resolver()?), b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
+    if term.projection.iter().any(|column| column.expression.contains_aggregate()) {
+        return Err(Diagnostic::error(SqlState::INVALID_RECURSION,
+            "aggregate functions are not allowed in a recursive query's recursive term").into());
+    }
+    if term.grouping.is_some() || !term.having.is_empty() || !term.order.is_empty() || term.limit.is_some() {
+        return Err(sql_error::unsupported());
+    }
+    Ok(())
 }

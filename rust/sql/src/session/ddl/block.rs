@@ -417,23 +417,11 @@ impl Session {
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
-            let (plan, slots) = self.compile_function_query(access, source.as_bytes(), &names, &def.args, &def.result)?;
-            let parameters = slots.into_iter().map(|slot| args[slot].clone()).collect::<Vec<_>>();
             let control = self.block_control(owner, std::time::Instant::now())?;
-            let functions = functions::Calls::new(self, access);
             self.block_depth.set(depth + 1);
-            let mut value = ScalarValue::NULL;
-            let result = functions.evaluate(|eval| {
-                plan.execute(&parameters, access, control, eval, |mut batches| {
-                    if let Some(rows) = batches.next_batch(NonZeroUsize::MIN)? {
-                        value = rows.into_iter().next().and_then(|mut row| row.pop()).ok_or_else(sql_error::invalid_row)?;
-                    }
-                    Ok(())
-                })
-            });
+            let result = self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)));
             self.block_depth.set(depth);
-            result?;
-            return Ok(value);
+            return result?.ok_or_else(sql_error::invalid_row);
         }
         if owner.is_read_only() {
             return Err(super::TxFailure::ReadOnly.into());

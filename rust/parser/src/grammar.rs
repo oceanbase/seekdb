@@ -1596,7 +1596,7 @@ peg::parser! {
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
             materialized:(enabled(mode.postgres && !recursive && level == 0) kw("materialized"))? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
-                / enabled(mode.postgres && !recursive && level == 0)
+                / enabled(mode.postgres && level == 0)
                   &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
                 let columns = columns.unwrap_or_default();
                 match body {

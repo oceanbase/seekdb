@@ -230,7 +230,7 @@ impl Node {
     }
 
     pub fn requires_cte_materialization(&self) -> bool {
-        self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
+        self.with_clause().is_recursive() || self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
             cte.value != 0 || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update)))
     }
 

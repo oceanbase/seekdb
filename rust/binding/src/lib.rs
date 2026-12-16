@@ -67,7 +67,7 @@ use std::{
 
 use catalog::{CatalogSnapshot, Column, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
-pub use cte::{CommonTableExpr, CommonTableRef};
+pub use cte::{CommonTableExpr, CommonTableRef, recursive_terms};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
 

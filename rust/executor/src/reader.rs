@@ -71,6 +71,16 @@ impl<'a> ExecContext<'a> {
         self.memory_budget_bytes.unwrap_or(DEFAULT_MEMORY_BUDGET_BYTES)
     }
 
+    /// Charge materialized rows that outlive an individual execution plan.
+    pub fn account_rows(self, used: &mut usize, rows: &[Vec<ScalarValue>]) -> Result<(), MemoryLimit> {
+        for row in rows {
+            *used = used.checked_add(size_of::<Vec<ScalarValue>>())
+                .and_then(|n| n.checked_add(crate::memory::row_bytes(row)))
+                .filter(|n| *n <= self.memory_budget_bytes()).ok_or(MemoryLimit)?;
+        }
+        Ok(())
+    }
+
     pub fn deadline(self) -> Option<Instant> {
         self.execution.deadline()
     }

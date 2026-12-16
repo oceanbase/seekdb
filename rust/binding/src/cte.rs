@@ -277,6 +277,35 @@ fn working_table_sources(
     (count, illegal_join)
 }
 
+/// Split the supported recursive UNION ALL form into a seed and a
+/// single reference to the work table. Non-recursive siblings do not iterate.
+pub fn recursive_terms<'sql>(
+    table: &CommonTable<'sql>,
+    context: BindingContext<'_>,
+) -> error::Result<Option<(&'sql Node, &'sql Node)>> {
+    let Some(syntax) = table.query.as_query() else { return Ok(None) };
+    let name = table.name.as_text();
+    if self_references(syntax, name, context) == 0 { return Ok(None); }
+    let Some(set) = syntax.set_query() else {
+        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
+    };
+    let [anchor, step] = set.operands else { return Err(sql_error::unsupported()) };
+    if set.operator != SetOperator::UnionAll || syntax.contains_with_clause()
+        || !syntax.has_only_binding_clauses(false) || syntax.limit().is_some() || syntax.order().len() != 0 {
+        return Err(sql_error::unsupported());
+    }
+    let seed = anchor.as_query().ok_or_else(sql_error::unsupported)?;
+    if self_references(seed, name, context) > 0 {
+        return Err(crate::diagnostic::invalid_recursion("recursive reference in the non-recursive term"));
+    }
+    let term = step.as_query().ok_or_else(sql_error::unsupported)?;
+    let (direct, illegal) = working_table_sources(term, name, context);
+    if direct != 1 || illegal || self_references(term, name, context) != 1 {
+        return Err(crate::diagnostic::invalid_recursion("invalid recursive reference"));
+    }
+    Ok(Some((anchor, step)))
+}
+
 fn bind_recursive_table<'sql, C: BindingCatalog>(
     table: CommonTable<'sql>,
     aliases: &[&[u8]],

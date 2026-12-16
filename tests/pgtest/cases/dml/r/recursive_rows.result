@@ -1,0 +1,14 @@
+k	path
+1	{1}
+2	{1,2}
+3	{1,2,3}
+4	{1,2,4}
+changed
+2
+id	depth
+5	1
+6	2
+n
+0
+root_id	missing
+1	NULL
