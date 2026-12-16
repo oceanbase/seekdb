@@ -279,10 +279,11 @@ indnatts	0	0	21	2	0	-1	0
 indnkeyatts	0	0	21	2	0	-1	0
 indimmediate	0	0	16	1	0	-1	0
 indnullsnotdistinct	0	0	16	1	0	-1	0
+indclass	0	0	30	-1	0	-1	0
 indoption	0	0	22	-1	0	-1	0
 indpred	0	0	194	-1	0	-1	0
 indexprs	0	0	194	-1	0	-1	0
-indexrelid	indrelid	indisunique	indisprimary	indisexclusion	indisvalid	indisclustered	indisreplident	indisready	indislive	indkey	indnatts	indnkeyatts	indimmediate	indnullsnotdistinct	indoption	indpred	indexprs
+indexrelid	indrelid	indisunique	indisprimary	indisexclusion	indisvalid	indisclustered	indisreplident	indisready	indislive	indkey	indnatts	indnkeyatts	indimmediate	indnullsnotdistinct	indclass	indoption	indpred	indexprs
 pg_inherits
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 inhrelid	0	0	26	4	0	-1	0

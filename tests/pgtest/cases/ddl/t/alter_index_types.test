@@ -6,8 +6,10 @@ CREATE UNIQUE INDEX total ON t((x+y));
 CREATE UNIQUE INDEX scaled ON t(z,(x*2));
 ALTER TABLE t ADD CONSTRAINT valid_x CHECK(x>0);
 ALTER TABLE t ALTER COLUMN x TYPE bigint;
+SELECT c.relname,i.indclass FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname IN ('pair','total','scaled') ORDER BY c.relname;
 --kill
 --start
+SELECT c.relname,i.indclass FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname IN ('pair','total','scaled') ORDER BY c.relname;
 SELECT c.relname, a.attnum, a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('pair','total','scaled') AND a.attnum>0 ORDER BY c.relname,a.attnum;
 --error 23505
 INSERT INTO t VALUES(3,2,1,4);

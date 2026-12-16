@@ -37,7 +37,7 @@ impl StoredCheck {
 /// An index is a single dependency owner, including when more than
 /// one key expression references a changed column.
 pub struct StoredIndex {
-    entry: IndexEntry,
+    oid: Oid,
     refs: codec::References,
     pub sql: Vec<String>,
     expressions: Vec<Expr>,
@@ -64,7 +64,7 @@ impl StoredIndex {
             .table
             .indexes
             .iter_mut()
-            .find(|i| i.oid == self.entry.indexrelid)
+            .find(|i| i.oid == self.oid)
             .ok_or(Error::InvalidCatalog)?;
         let mut values = expressions.iter();
         for part in &mut index.parts {
@@ -131,7 +131,7 @@ impl CatalogEdit<'_> {
             let refs = codec::expression_references(entry.indrelid, expressions, &read.resolver())
                 .map_err(|_| Error::InvalidCatalog)?;
             result.indexes.push(StoredIndex {
-                entry,
+                oid: index.oid,
                 refs,
                 sql,
                 expressions: Vec::new(),
@@ -142,7 +142,9 @@ impl CatalogEdit<'_> {
 
     pub fn replace_index_expressions(&self, stored: StoredIndex) -> Result<(), Error> {
         let w = self.writer();
-        let mut next = stored.entry.clone();
+        // Staging the new layout may already have changed the key operator classes.
+        let current = w.read.require::<IndexEntry>(stored.oid)?;
+        let mut next = current.clone();
         let mut expressions = stored.expressions;
         let mut refs = codec::References::default();
         let resolver = w.read.resolver();
@@ -158,6 +160,6 @@ impl CatalogEdit<'_> {
         if refs != stored.refs {
             return Err(Error::InvalidCatalog);
         }
-        w.change(Some(&stored.entry), Some(&next))
+        w.change(Some(&current), Some(&next))
     }
 }
