@@ -476,7 +476,7 @@ def main() -> int:
     user = args.user or os.environ.get("PGUSER") or ("root" if has_seekdb else getpass.getuser())
     maintenance_db = args.maintenance_db or ("test" if has_seekdb else "postgres")
     default_db = "isolation_regression" if args.suite == "isolation" else "regression"
-    if has_seekdb and (args.schedule == "ci" or local_psql):
+    if has_seekdb and local_psql:
         default_db = "test"
     dbname = args.dbname or default_db
     if not schedule_path.is_file():
