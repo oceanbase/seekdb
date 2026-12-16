@@ -17,7 +17,7 @@
 
 use super::Oid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Coercion {
     Implicit,
     Assignment,
@@ -34,6 +34,8 @@ impl Coercion {
     }
 }
 
+/// A selected pg_cast edge. Zero castfunc denotes a binary coercion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
     pub oid: Oid,
     pub source: Oid,
@@ -160,6 +162,9 @@ impl Arithmetic {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Implementation {
+    Count,
+    Sum,
+    RowNumber,
     NullIf(super::Comparison),
     Concat,
     CurrentSchema,
@@ -193,6 +198,17 @@ pub struct Routine {
     pub implementation: Implementation,
 }
 
+impl Implementation {
+    /// pg_proc.prokind for registered procedures.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Count | Self::Sum => "a",
+            Self::RowNumber => "w",
+            _ => "f",
+        }
+    }
+}
+
 macro_rules! routines {
     ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident, $kind:ident;)+) => {
         pub const FUNCTIONS: &[Routine] = &[$(Routine {
@@ -203,6 +219,15 @@ macro_rules! routines {
 }
 
 routines! {
+    2803: count() -> INT8, Count;
+    2147: count(ANY) -> INT8, Count;
+    2109: sum(INT2) -> INT8, Sum;
+    2108: sum(INT4) -> INT8, Sum;
+    2107: sum(INT8) -> NUMERIC, Sum;
+    2110: sum(FLOAT4) -> FLOAT4, Sum;
+    2111: sum(FLOAT8) -> FLOAT8, Sum;
+    2114: sum(NUMERIC) -> NUMERIC, Sum;
+    3100: row_number() -> INT8, RowNumber;
     1402: current_schema() -> NAME, CurrentSchema;
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
     714: int2(INT8) -> INT2, Convert;

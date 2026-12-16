@@ -23,7 +23,7 @@ use ::sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode}
 use ::sql_types::{Oid, SqlType};
 use charset::TextCollation;
 
-use super::{Literal, Var, ColumnRef};
+use super::{ComparisonOperator, Literal, Var, ColumnRef};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
@@ -310,7 +310,7 @@ pub enum AggregateFunction {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
-    pub function: AggregateFunction,
+    pub function: super::BoundFunction<AggregateFunction>,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
@@ -409,7 +409,7 @@ pub enum Predicate {
         match_last_insert_id: bool,
     },
     Compare {
-        operator: Comparison,
+        operator: ComparisonOperator,
         comparison_type: ComparisonType,
         left: Expr,
         right: Expr,
@@ -425,14 +425,14 @@ pub enum Predicate {
         lower: Expr,
         upper: Expr,
         comparison_types: [ComparisonType; 2],
-        operators: [Comparison; 2],
+        operators: [ComparisonOperator; 2],
         negated: bool,
     },
     Membership {
         subject: Expr,
         values: Vec<Expr>,
         comparison_type: ComparisonType,
-        operator: Comparison,
+        operator: ComparisonOperator,
         negated: bool,
     },
     Exists {
@@ -500,7 +500,7 @@ pub enum WindowFunction {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
-    pub function: WindowFunction,
+    pub function: super::BoundFunction<WindowFunction>,
     pub arguments: Vec<Expr>,
     pub distinct: bool,
     pub return_type: Option<SqlType>,
@@ -969,7 +969,7 @@ impl Predicate {
                 }
                 | Self::Exists { .. }
                 | Self::Compare {
-                    operator: Comparison::NullSafeEq,
+                    operator: ComparisonOperator::Native(Comparison::NullSafeEq),
                     ..
                 }
         ) && self.any_operand(Expr::nullable)

@@ -350,6 +350,39 @@ fn only_the_selected_index_must_be_readable() {
 }
 
 #[test]
+fn point_access_requires_the_operator_family_even_if_the_function_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES (1),(2)").unwrap();
+    let sql = "SELECT id FROM t WHERE id=2";
+    let check = |session: &mut Session, point: bool| {
+        let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
+        let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
+            else { panic!("expected SELECT") };
+        let access = session.read_access().unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
+        assert_eq!(plan.primary_point_table().is_some(), point);
+        drop(access);
+        assert_eq!(query(session, sql).unwrap(), [vec![ScalarValue::bigint(2)]]);
+    };
+    check(&mut session, true);
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    // Only remove int84eq's B-tree membership, leaving pg_operator and pg_proc intact.
+    database(engine).edit(&transaction, &snapshot)
+        .remove_index_strategy_for_test(Oid(10042)).unwrap();
+    check(&mut session, false);
+    query(&mut session, "ROLLBACK").unwrap();
+    check(&mut session, true);
+}
+
+#[test]
 fn comparison_procedure_controls_index_selection_and_execution() {
     use catalog::Oid;
     let dir = tempfile::tempdir().unwrap();

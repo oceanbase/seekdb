@@ -22,7 +22,7 @@ pub enum SubqueryTest {
     Exists { negated: bool },
     Quantified {
         left: Expr,
-        operator: query::Comparison,
+        operator: query::ComparisonOperator,
         right: Expr,
         any: bool,
     },

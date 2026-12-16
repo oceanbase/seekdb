@@ -127,6 +127,143 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
 }
 
 #[test]
+fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
+    use ::query::{BoundFunction, Predicate, ProcedureRef};
+    use catalog::Oid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
+    let bytes = store(&instance, b"SELECT id FROM t WHERE id=2").unwrap();
+    let mut query_tree = load(&instance, &bytes).unwrap();
+    rewrite::query(&mut query_tree);
+    let [Predicate::Compare { operator: BoundFunction::Catalog(procedure), .. }] =
+        query_tree.filter.as_slice() else { panic!("missing comparison") };
+    assert_eq!(*procedure, ProcedureRef { oid: Oid(474), operator: Some(Oid(416)) });
+
+    // A valid texteq pair is still invalid for a bigint and an integer.
+    let encoded = std::str::from_utf8(&bytes).unwrap();
+    let wrong_signature = encoded.replace("[474,416]", "[67,98]");
+    assert_ne!(encoded, wrong_signature);
+    assert!(matches!(load(&instance, wrong_signature.as_bytes()), Err(codec::Error::InvalidDefinition)));
+
+    // Each syntax below used to store just an enum. Replacing int4eq must
+    // invalidate all of them, even when the operator row itself keeps its OID.
+    let definitions = [
+        "SELECT 1=2", "SELECT NULLIF(1,2)", "SELECT 1 IN (2,3)",
+        "SELECT id FROM t WHERE 1=2", "SELECT id FROM t WHERE 1 IN (2)",
+    ].map(|source| store(&instance, source.as_bytes()).unwrap());
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    let db = database(engine);
+    db.edit(&transaction, &snapshot)
+        .replace_operator_procedure_for_test(Oid(96), Oid(66)).unwrap();
+    let changed = engine.catalog_snapshot(tx).unwrap();
+    let resolver = db.resolver(&changed);
+    assert!(codec::decode(&bytes, &resolver).is_ok());
+    for definition in &definitions {
+        assert!(matches!(codec::decode(definition, &resolver),
+            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))));
+    }
+    query(&mut session, "ROLLBACK").unwrap();
+    for definition in &definitions {
+        load(&instance, definition).unwrap();
+    }
+}
+
+#[test]
+fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
+    use ::query::BoundFunction;
+    use catalog::Oid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(&instance, b"SELECT count(*), count(1), sum(1), sum(1::bigint)").unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    for (item, expected) in tree.projection.iter().zip([2803, 2147, 2108, 2107]) {
+        let Expr::Aggregate(call) = &item.expression else { panic!("expected aggregate") };
+        let BoundFunction::Catalog(procedure) = call.function else { panic!("missing identity") };
+        assert_eq!(procedure.oid, Oid(expected));
+    }
+    let window = store(&instance, b"SELECT row_number() OVER ()").unwrap();
+    let tree = load(&instance, &window).unwrap();
+    let Expr::Window(call) = &tree.projection[0].expression else { panic!("expected window") };
+    let BoundFunction::Catalog(procedure) = call.function else { panic!("missing identity") };
+    assert_eq!(procedure.oid, Oid(3100));
+    // count(*) also returns int8 without arguments, but is not a window procedure.
+    let invalid = String::from_utf8(window).unwrap().replace("3100", "2803");
+    assert!(matches!(load(&instance, invalid.as_bytes()), Err(codec::Error::InvalidDefinition)));
+}
+
+#[test]
+fn cast_function_is_resolved_in_the_current_transaction() {
+    use catalog::Oid;
+    use values::ScalarValue;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    let sql = "SELECT '42'::text::int4";
+    assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(42)]]);
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    // A function-backed cast takes precedence over generic string input.
+    // length(text) has the right signature and an observably different result.
+    database(engine).edit(&transaction, &snapshot)
+        .insert_cast_for_test(Oid::TEXT, Oid::INT4, Oid(1317)).unwrap();
+    assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(2)]]);
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(42)]]);
+}
+
+#[test]
+fn stored_casts_check_identity_signatures_and_typmod_functions() {
+    use catalog::Oid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(&instance, b"SELECT 1::bigint, 1::oid, 1::numeric(6,2)").unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    let cast = |expression: &Expr| match expression {
+        Expr::Call { function: Function::CatalogCast(cast), .. } => *cast,
+        _ => panic!("missing catalog cast"),
+    };
+    let integer = cast(&tree.projection[0].expression);
+    assert_eq!((integer.oid, integer.function), (Oid(10010), Oid(481)));
+    let binary = cast(&tree.projection[1].expression);
+    assert_eq!((binary.oid, binary.function), (Oid(10039), Oid::INVALID));
+    let numeric = &tree.projection[2].expression;
+    assert_eq!(cast(numeric).function, Oid(1703));
+    let Expr::Call { operands, .. } = numeric else { panic!() };
+    assert_eq!(cast(&operands[0]).function, Oid(1740));
+
+    let encoded = String::from_utf8(bytes).unwrap();
+    for (old, new) in [
+        (r#""oid":10010"#, r#""oid":10011"#),
+        (r#""function":481"#, r#""function":480"#),
+        (r#""function":0"#, r#""function":481"#),
+        (r#""function":1703"#, r#""function":669"#),
+    ] {
+        let damaged = encoded.replace(old, new);
+        assert_ne!(damaged, encoded);
+        assert!(matches!(
+            load(&instance, damaged.as_bytes()),
+            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))
+        ));
+    }
+}
+
+#[test]
 fn stored_calls_validate_decimal_declarations_before_planning() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -140,7 +277,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q4\n"));
+    assert!(encoded.starts_with("Q5\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.
@@ -159,7 +296,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
             "{invalid}"
         );
     }
-    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}"] {
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}"] {
         assert!(matches!(
             load(&instance, old),
             Err(codec::Error::UnknownFormat)

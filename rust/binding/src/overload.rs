@@ -33,25 +33,32 @@ fn input(expr: &Expr) -> error::Result<Option<Oid>> {
         .transpose()
 }
 
+fn coercion(
+    catalog: &dyn Builtins,
+    from: Oid,
+    to: Oid,
+    context: Coercion,
+) -> error::Result<Option<Function>> {
+    if from == to {
+        return Ok(Some(Function::Cast));
+    }
+    if let Some(cast) = catalog.cast(from, to)?.filter(|cast| cast.context <= context) {
+        return Ok(Some(Function::CatalogCast(cast)));
+    }
+    // PostgreSQL also permits assignment to strings and explicit conversion
+    // from strings through the destination input function.
+    let via_io = (context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
+        || (context == Coercion::Explicit && catalog.preference(from)?.0 == b'S');
+    Ok(via_io.then_some(Function::Cast))
+}
+
 fn allowed(
     catalog: &dyn Builtins,
     from: Oid,
     to: Oid,
     context: Coercion,
 ) -> error::Result<bool> {
-    if from == to
-        || catalog
-            .cast(from, to)?
-            .is_some_and(|minimum| minimum <= context)
-    {
-        return Ok(true);
-    }
-    // PostgreSQL also permits assignment to strings and explicit conversion
-    // from strings through the destination input function.
-    Ok(
-        (context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
-            || (context == Coercion::Explicit && catalog.preference(from)?.0 == b'S'),
-    )
+    Ok(coercion(catalog, from, to, context)?.is_some())
 }
 
 fn select(
@@ -154,6 +161,25 @@ fn select(
         (SqlState::AMBIGUOUS_FUNCTION, "is not unique")
     };
     Err(Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into())
+}
+
+/// Aggregates and window calls use the parser's dedicated syntax, but
+/// share scalar overload resolution and the same catalog snapshot.
+pub(crate) fn grouped_function(
+    catalog: &dyn Builtins,
+    name: &str,
+    arguments: &mut [Expr],
+) -> error::Result<Routine> {
+    let name = CallName::Function(name);
+    let inputs = arguments.iter().map(input).collect::<error::Result<Vec<_>>>()?;
+    let routine = select(catalog, name, &inputs, catalog.candidates(name, &inputs)?)?;
+    for (expression, &target) in arguments.iter_mut().zip(routine.args) {
+        if target != Oid::ANY {
+            let value = std::mem::replace(expression, Expr::Null);
+            *expression = coerce(catalog, value, &target.sql_type(), Coercion::Implicit)?;
+        }
+    }
+    Ok(routine)
 }
 
 fn call(function: Function, operands: Vec<Expr>, return_type: SqlType) -> Expr {
@@ -293,12 +319,11 @@ pub(crate) fn coerce(
     let to = target.builtin().ok_or_else(sql_error::unsupported)?;
     if matches!(to, Oid::REGTYPE | Oid::REGPROC) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
-            let number = Expr::SignedInteger {
+            value = Expr::SignedInteger {
                 value: oid.into(),
                 length: 10,
                 precision: 10,
             };
-            return Ok(call(Function::Cast, vec![number], target.clone()));
         }
     }
     if let Expr::Parameter(BoundParameter::Prepare {
@@ -314,29 +339,37 @@ pub(crate) fn coerce(
             *sql_type = Some(inferred);
         }
     }
-    if let Some(from) = input(&value)? {
+    let source = input(&value)?;
+    let function = if let Some(from) = source {
         if from == to
             && ((context != Coercion::Explicit && target.typmod() == -1)
                 || value.sql_type().as_ref() == Some(target))
         {
             return Ok(value);
         }
-        if !allowed(catalog, from, to, context)? {
+        coercion(catalog, from, to, context)?.ok_or_else(|| {
             let state = if context == Coercion::Assignment {
                 SqlState::DATATYPE_MISMATCH
             } else {
                 SqlState::CANNOT_COERCE
             };
-            return Err(Diagnostic::error(
-                state,
-                format!("cannot cast type {} to {}", from.name(), to.name()),
-            )
-            .into());
-        }
+            Diagnostic::error(state, format!("cannot cast type {} to {}", from.name(), to.name()))
+        })?
     } else if context != Coercion::Explicit && value.sql_type().as_ref() == Some(target) {
         return Ok(value);
+    } else {
+        Function::Cast
+    };
+    // A base conversion and a length/precision coercion have independent
+    // pg_cast entries. The same parameter can have different typmods per use.
+    if target.typmod() != -1 {
+        if source != Some(to) {
+            value = call(function, vec![value], target.without_typmod());
+        }
+        let modifier = catalog.cast(to, to)?.ok_or_else(sql_error::unsupported)?;
+        return Ok(call(Function::CatalogCast(modifier), vec![value], target.clone()));
     }
-    Ok(call(Function::Cast, vec![value], target.clone()))
+    Ok(call(function, vec![value], target.clone()))
 }
 
 pub(crate) fn explicit(
@@ -393,8 +426,21 @@ pub(crate) fn comparison(
     op: ::sql_types::postgres::Comparison,
     left: &mut Expr,
     right: &mut Expr,
-) -> error::Result<::sql_types::postgres::Comparison> {
+) -> error::Result<query::ComparisonOperator> {
     bind_comparison(catalog, op, left, right, true)
+}
+
+pub(crate) fn comparison_routine(
+    catalog: &dyn Builtins,
+    operator: query::Comparison,
+    signature: [Option<Oid>; 2],
+) -> error::Result<Routine> {
+    let name = CallName::Operator(operator.symbol());
+    let procedure = select(catalog, name, &signature, catalog.candidates(name, &signature)?)?;
+    if procedure.operator.is_none() || !matches!(procedure.implementation, Implementation::Compare(_)) {
+        return Err(sql_error::unsupported());
+    }
+    Ok(procedure)
 }
 
 fn bind_comparison(
@@ -403,18 +449,9 @@ fn bind_comparison(
     left: &mut Expr,
     right: &mut Expr,
     predicate: bool,
-) -> error::Result<::sql_types::postgres::Comparison> {
+) -> error::Result<query::ComparisonOperator> {
     let signature = [input(left)?, input(right)?];
-    let name = CallName::Operator(op.symbol());
-    let proc = select(
-        catalog,
-        name,
-        &signature,
-        catalog.candidates(name, &signature)?,
-    )?;
-    let Implementation::Compare(operation) = proc.implementation else {
-        return Err(sql_error::unsupported());
-    };
+    let proc = comparison_routine(catalog, op, signature)?;
     // The catalog represents VARCHAR BINARY as VARCHAR. Keep the original
     // bytes of direct column operands when comparing them with CHAR.
     let stored = |value: &Expr| matches!(value,
@@ -422,24 +459,13 @@ fn bind_comparison(
     );
     let stored_pair = stored(left) && stored(right);
     for ((value, source), &ty) in [left, right].into_iter().zip(signature).zip(proc.args) {
-        if predicate {
-            match (source, ty) {
-                (Some(Oid::VARCHAR), Oid::BPCHAR) if stored_pair => continue,
-                (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => continue,
-                (None, Oid::NAME | Oid::CHAR) if matches!(value, Expr::Literal(_)) => continue,
-                (Some(Oid::INT4 | Oid::INT8), Oid::OID)
-                    if matches!(value, Expr::SignedInteger { value, .. }
-                    if u32::try_from(*value).is_ok()) =>
-                {
-                    continue
-                }
-                _ => {}
-            }
+        if predicate && value.comparison_relabel(source, ty, stored_pair) {
+            continue;
         }
         let expr = std::mem::replace(value, Expr::Null);
         *value = coerce(catalog, expr, &ty.sql_type(), Coercion::Implicit)?;
     }
-    Ok(operation)
+    Ok(query::ComparisonOperator::Catalog(proc.into()))
 }
 
 pub(crate) fn symbol(op: ArithmeticOperator) -> Option<&'static str> {
@@ -503,6 +529,9 @@ fn bind(
         }
     }
     let proc = select(catalog, name, &inputs, candidates)?;
+    if proc.implementation.kind() != "f" {
+        return Err(sql_error::unsupported());
+    }
     if proc.implementation == Implementation::CurrentSchema {
         let value = match catalog.current_schema()? {
             Some(schema) => Expr::Literal(Box::new(query::Literal {
@@ -512,7 +541,7 @@ fn bind(
             })),
             None => Expr::Null,
         };
-        return Ok(call(Function::SessionSchema, vec![value], proc.result.sql_type()));
+        return Ok(call(Function::SessionSchema(proc.into()), vec![value], proc.result.sql_type()));
     }
     if proc.implementation == Implementation::TypeOf {
         let source = inputs[0].unwrap_or(Oid::UNKNOWN);
@@ -524,7 +553,7 @@ fn bind(
             .into());
         }
         return Ok(call(
-            Function::TypeOf(source),
+            Function::TypeOf(proc.into(), source),
             values,
             proc.result.sql_type(),
         ));

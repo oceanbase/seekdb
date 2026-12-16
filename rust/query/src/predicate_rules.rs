@@ -14,12 +14,12 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
+use super::{BoundParameter, ComparisonOperator, ComparisonType, Expr, LogicalOperator, Predicate};
 use ::sql_types::{SqlType, Oid};
 
 impl Predicate {
     pub fn membership(
-        subject: Expr, mut values: Vec<Expr>, comparison_type: ComparisonType, operator: Comparison, negated: bool,
+        subject: Expr, mut values: Vec<Expr>, comparison_type: ComparisonType, operator: ComparisonOperator, negated: bool,
     ) -> Self {
         if values.len() == 1 {
             Self::Compare {
@@ -44,7 +44,7 @@ impl Predicate {
         lower: Expr,
         upper: Expr,
         comparison_types: [ComparisonType; 2],
-        operators: [Comparison; 2],
+        operators: [ComparisonOperator; 2],
         negated: bool,
     ) -> Self {
         if matching_constant_types(&lower, &upper) {

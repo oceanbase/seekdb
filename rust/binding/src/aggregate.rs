@@ -168,15 +168,31 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        let result = result_type(self.function, arguments.first(), context);
-        let (return_type, width) = result.unzip();
+        let (function, return_type, width) = if let Some(catalog) = parameters.builtins() {
+            use ::sql_types::postgres::routines::Implementation;
+            let name = match self.function {
+                AggregateFunction::Count => "count",
+                AggregateFunction::Sum => "sum",
+                _ => return Err(sql_error::unsupported()),
+            };
+            let routine = crate::overload::grouped_function(catalog, name, &mut arguments)?;
+            let width = match routine.implementation {
+                Implementation::Count => ColumnWidth::declared(20, 20),
+                Implementation::Sum => ColumnWidth::Default,
+                _ => return Err(sql_error::unsupported()),
+            };
+            (query::BoundFunction::Catalog(routine.into()), Some(routine.result.sql_type()), width)
+        } else {
+            let (ty, width) = result_type(self.function, arguments.first(), context).unzip();
+            (query::BoundFunction::Native(self.function), ty, width.unwrap_or_default())
+        };
         Ok(Some(Expr::Aggregate(Box::new(Aggregate {
-            function: self.function,
+            function,
             distinct: self.distinct,
             arguments,
             order,
             nullable: true,
-            display_width: width.unwrap_or_default(),
+            display_width: width,
             return_type,
         }))))
     }

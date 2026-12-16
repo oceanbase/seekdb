@@ -309,7 +309,7 @@ pub fn prepare_select<C: ReadCatalog>(
     } = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
     rewrite::query(&mut bound);
     let logical = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { catalog: &mut catalog, tables };
+    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
@@ -318,6 +318,7 @@ pub fn prepare_select<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
+    resolver: Option<::catalog::Resolver<'a, 'a>>,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
 }
@@ -326,6 +327,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Table = C::Table;
     type Index = C::Index;
     type Error = error::Error;
+
+    fn btree_strategy(
+        &self, operator: query::ComparisonOperator,
+    ) -> error::Result<Option<query::Comparison>> {
+        crate::catalog::btree_strategy(self.resolver, operator)
+    }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)

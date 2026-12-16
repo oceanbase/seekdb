@@ -19,6 +19,39 @@ use crate::{Expr, LiteralForm, NumericFunction};
 use ::sql_types::{SqlType, Oid};
 
 impl Expr {
+    /// Predicates can compare binary-compatible inputs without materializing
+    /// a cast. The stored definition must permit exactly those same inputs.
+    pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid, stored_pair: bool) -> bool {
+        match (source, target) {
+            (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
+            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => true,
+            (None, Oid::NAME | Oid::CHAR) => matches!(self, Expr::Literal(_)),
+            (Some(Oid::INT4 | Oid::INT8), Oid::OID) =>
+                matches!(self, Expr::SignedInteger { value, .. } if u32::try_from(*value).is_ok()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn accepts_comparison_type(&self, target: Oid) -> bool {
+        if let Expr::Quantified { query, .. } = self {
+            return query.accepts_comparison_type(target);
+        }
+        let source = self.sql_type().map(|ty| ty.oid());
+        source == Some(target)
+            || matches!(self, Expr::Null)
+            || self.comparison_relabel(source, target, matches!(self, Expr::Column(_)))
+            || (matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text)
+                && self.comparison_relabel(None, target, false))
+    }
+
+    pub(crate) fn matches_type_of(&self, source: Oid) -> bool {
+        if matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text) {
+            source == Oid::UNKNOWN
+        } else {
+            self.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()) == source
+        }
+    }
+
     pub fn sql_type(&self) -> Option<SqlType> {
         match self {
             Self::Call { .. }

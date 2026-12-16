@@ -189,6 +189,11 @@ comparisons! {
     Ge, ">=", is_ge;
 }
 
+/// PostgreSQL B-tree search strategies, indexed by strategy number minus one.
+pub const BTREE_STRATEGIES: [Comparison; 5] = [
+    Comparison::Lt, Comparison::Le, Comparison::Eq, Comparison::Ge, Comparison::Gt,
+];
+
 pub struct Operator {
     pub operands: [Oid; 2],
     pub operation: Comparison,
@@ -205,15 +210,6 @@ macro_rules! operators {
             operands: [Oid::$left, Oid::$right], operation: Comparison::$kind, oid: Oid($op),
             proc_oid: Oid($proc), function: stringify!($name),
         },)+)+];
-
-        /// Only the implementing procedure selects the comparison instruction.
-        /// The operator OID identifies the syntax entry, not the executable.
-        pub fn comparison_function(procedure: Oid) -> Option<([Oid; 2], Comparison)> {
-            match procedure {
-                $($(Oid($proc) => Some(([Oid::$left, Oid::$right], Comparison::$kind)),)+)+
-                _ => None,
-            }
-        }
     };
 }
 operators! {

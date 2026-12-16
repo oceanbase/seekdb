@@ -44,13 +44,21 @@ impl codec::Catalog for Resolver<'_, '_> {
         })
     }
 
+    fn check_cast(&self, cast: ResolvedCast) -> Result<()> {
+        if self.cast(cast.source, cast.target)? != Some(cast) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
-        function_row(self.reader.require::<Proc>(procedure.oid)?)?;
-        if let Some(op) = procedure.operator {
-            let routine = operator_row(self.reader.require::<Operator>(op)?)?;
+        if let Some(operator) = procedure.operator {
+            let routine = self.operator_row(self.reader.require::<Operator>(operator)?)?;
             if routine.oid != procedure.oid {
                 return Err(Error::InvalidCatalog);
             }
+        } else {
+            self.function_row(self.reader.require::<Proc>(procedure.oid)?)?;
         }
         Ok(())
     }

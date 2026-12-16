@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    routines::{CallName, Cast, Routine, ARITHMETIC, CASTS, FUNCTIONS},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -40,10 +40,6 @@ impl ParameterFacts for Catalog {
 impl CatalogSnapshot for Catalog {
     fn builtins(&self) -> Option<&dyn Builtins> {
         Some(self)
-    }
-
-    fn resolve_comparison(&self, op: Comparison, _: [Oid; 2]) -> error::Result<Comparison> {
-        Ok(op)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
@@ -93,11 +89,11 @@ impl Builtins for Catalog {
         Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
-            .map(|c| c.context))
+            .copied())
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
@@ -127,7 +123,10 @@ impl Builtins for Catalog {
                 .copied()
                 .filter(|proc| proc.name == name && proc.args.len() == args.len())
                 .collect(),
-            CallName::Operator("=") => vec![::sql_types::postgres::routines::routine(Oid(67)).unwrap()],
+            CallName::Operator("=") => vec![Routine {
+                operator: Some(Oid(98)),
+                ..::sql_types::postgres::routines::routine(Oid(67)).unwrap()
+            }],
             CallName::Operator(symbol) => ARITHMETIC
                 .iter()
                 .filter(|(_, op, _)| op.symbol() == symbol)

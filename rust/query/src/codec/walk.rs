@@ -15,6 +15,8 @@
 //! Walk every scope before storing or returning a definition. Unsupported
 //! statement-only features fail the operation instead of losing semantics.
 use super::*;
+use ::sql_types::postgres::routines::routine;
+use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
@@ -143,13 +145,56 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
+    fn call(
+        &self,
+        procedure: ProcedureRef,
+        arguments: &[Expr],
+        result: Option<&SqlType>,
+        kind: &str,
+    ) -> Result<(), Error<C::Error>> {
+        self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
+        let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
+        if routine.implementation.kind() != kind
+            || result.map(|ty| ty.oid()) != Some(routine.result)
+            || arguments.len() != routine.args.len()
+            || arguments.iter().zip(routine.args).any(|(arg, &ty)| {
+                ty != TypeOid::ANY && arg.sql_type().is_some_and(|input| input.oid() != ty)
+            })
+        {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(())
+    }
+
+    fn comparison(
+        &self,
+        operator: ComparisonOperator,
+        left: &Expr,
+        right: &[Expr],
+    ) -> Result<(), Error<C::Error>> {
+        let ComparisonOperator::Catalog(procedure) = operator else {
+            return Err(Error::Unsupported);
+        };
+        operator.operation().ok_or(Error::InvalidDefinition)?;
+        self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
+        let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
+        let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
+        if right.is_empty() || !left.accepts_comparison_type(lhs)
+            || !right.iter().all(|value| value.accepts_comparison_type(rhs))
+        {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(())
+    }
+
     fn predicate(&mut self, p: &mut Predicate) -> Result<(), Error<C::Error>> {
         match p {
             Predicate::Truth(e)
             | Predicate::Not(e)
             | Predicate::NullTest { operand: e, .. }
             | Predicate::Exists { query: e, .. } => self.expr(e),
-            Predicate::Compare { left, right, .. } => {
+            Predicate::Compare { operator, left, right, .. } => {
+                self.comparison(*operator, left, std::slice::from_ref(right))?;
                 self.expr(left)?;
                 self.expr(right)
             }
@@ -157,15 +202,19 @@ impl<C: Catalog> Context<'_, C> {
                 subject,
                 lower,
                 upper,
+                operators,
                 ..
             } => {
+                self.comparison(operators[0], subject, std::slice::from_ref(lower))?;
+                self.comparison(operators[1], subject, std::slice::from_ref(upper))?;
                 self.expr(subject)?;
                 self.expr(lower)?;
                 self.expr(upper)
             }
             Predicate::Membership {
-                subject, values, ..
+                subject, values, operator, ..
             } => {
+                self.comparison(*operator, subject, values)?;
                 self.expr(subject)?;
                 self.expressions(values)
             }
@@ -190,28 +239,39 @@ impl<C: Catalog> Context<'_, C> {
                 ..
             } => {
                 match *function {
-                    Function::Procedure(proc) => {
-                        self.catalog.check_procedure(proc).map_err(Error::Catalog)?;
-                        let routine = ::sql_types::postgres::routines::routine(proc.oid)
-                            .ok_or(Error::InvalidDefinition)?;
-                        if routine.args.len() != operands.len()
-                            || routine.result != return_type.oid()
-                            || operands.iter().zip(routine.args).any(|(operand, &oid)| {
-                                operand.sql_type().is_some_and(|arg| arg.oid() != oid)
-                            })
+                    Function::Procedure(procedure) => {
+                        self.call(procedure, operands, Some(return_type), "f")?;
+                    }
+                    Function::CatalogCast(cast) => {
+                        if operands.len() != 1
+                            || operands[0].sql_type().map(|ty| ty.oid()) != Some(cast.source)
+                            || return_type.oid() != cast.target
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        self.catalog.check_cast(cast).map_err(Error::Catalog)?;
+                    }
+                    Function::SessionSchema(_) => return Err(Error::Unsupported),
+                    Function::TypeOf(procedure, source) => {
+                        self.call(procedure, operands, Some(return_type), "f")?;
+                        if function.implementation().is_none()
+                            || operands.len() != 1
+                            || !operands[0].matches_type_of(source)
                         {
                             return Err(Error::InvalidDefinition);
                         }
                     }
-                    Function::SessionSchema => return Err(Error::Unsupported),
-                    Function::TypeOf(_) if function.implementation().is_none() => {
+                    Function::Cast if operands.len() != 1 => {
                         return Err(Error::InvalidDefinition)
                     }
-                    Function::Cast | Function::TypeOf(_) if operands.len() != 1 => {
-                        return Err(Error::InvalidDefinition)
-                    }
-                    Function::NullIf(_) if operands.len() != 2 => {
-                        return Err(Error::InvalidDefinition)
+                    Function::NullIf(operator) => {
+                        let [left, right] = operands.as_ref() else {
+                            return Err(Error::InvalidDefinition);
+                        };
+                        self.comparison(operator, left, std::slice::from_ref(right))?;
+                        if left.sql_type().as_ref() != Some(return_type) {
+                            return Err(Error::InvalidDefinition);
+                        }
                     }
                     _ => {}
                 }
@@ -235,6 +295,10 @@ impl<C: Catalog> Context<'_, C> {
                 self.expr(&mut c.otherwise)
             }
             Expr::Aggregate(a) => {
+                let BoundFunction::Catalog(procedure) = a.function else {
+                    return Err(Error::Unsupported);
+                };
+                self.call(procedure, &a.arguments, a.return_type.as_ref(), "a")?;
                 self.expressions(&mut a.arguments)?;
                 for key in &mut a.order {
                     self.expr(&mut key.expression)?;
@@ -242,6 +306,10 @@ impl<C: Catalog> Context<'_, C> {
                 Ok(())
             }
             Expr::Window(w) => {
+                let BoundFunction::Catalog(procedure) = w.function else {
+                    return Err(Error::Unsupported);
+                };
+                self.call(procedure, &w.arguments, w.return_type.as_ref(), "w")?;
                 self.expressions(&mut w.arguments)?;
                 self.expressions(&mut w.specification.partition)?;
                 for key in &mut w.specification.order {

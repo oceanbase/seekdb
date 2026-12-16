@@ -83,7 +83,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             ::sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
         }
         Expr::Call {
-            function: Function::Cast,
+            function: Function::Cast | Function::CatalogCast(_),
             return_type,
             ..
         } => return_type.builtin().map_or("?column?", |ty| ty.name()),
@@ -93,26 +93,30 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
         }
         | Expr::NullIf { .. } => "nullif",
         Expr::Call {
-            function: Function::TypeOf(_),
+            function: Function::TypeOf(..),
             ..
         } => "pg_typeof",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
         Expr::Aggregate(agg) => match agg.function {
-            Agg::Count => "count",
-            Agg::Sum => "sum",
-            Agg::Avg => "avg",
-            Agg::Min => "min",
-            Agg::Max => "max",
-            Agg::Stddev => "stddev",
-            Agg::StddevPop => "stddev_pop",
-            Agg::StddevSamp => "stddev_samp",
-            Agg::Variance => "variance",
-            Agg::VarPop => "var_pop",
-            Agg::VarSamp => "var_samp",
-            Agg::BitAnd => "bit_and",
-            Agg::BitOr => "bit_or",
-            Agg::BitXor => "bit_xor",
+            query::BoundFunction::Catalog(procedure) => ::sql_types::postgres::routines::routine(procedure.oid)
+                .map_or("?column?", |routine| routine.name),
+            query::BoundFunction::Native(function) => match function {
+                Agg::Count => "count",
+                Agg::Sum => "sum",
+                Agg::Avg => "avg",
+                Agg::Min => "min",
+                Agg::Max => "max",
+                Agg::Stddev => "stddev",
+                Agg::StddevPop => "stddev_pop",
+                Agg::StddevSamp => "stddev_samp",
+                Agg::Variance => "variance",
+                Agg::VarPop => "var_pop",
+                Agg::VarSamp => "var_samp",
+                Agg::BitAnd => "bit_and",
+                Agg::BitOr => "bit_or",
+                Agg::BitXor => "bit_xor",
+            },
         },
         _ => "?column?",
     }

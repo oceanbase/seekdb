@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::resolve::btree;
 use crate::storage::Records;
 use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
@@ -21,7 +22,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v9";
+const FORMAT: &[u8] = b"pg-catalog-v10";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -293,6 +294,10 @@ impl Reader<'_> {
             || self.all::<Cast>()?.len() != CASTS.len()
             || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<Operator>()?.len() != builtin_operators().count()
+            || self.all::<AccessMethod>()?.len() != 1
+            || self.all::<OperatorFamily>()?.len() != btree::families().count()
+            || self.all::<OperatorClass>()?.len() != btree::classes().count()
+            || self.all::<AccessMethodOperator>()?.len() != btree::members().count()
             || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
                 != builtin_types().count() + TABLES.len()
         {
@@ -342,6 +347,16 @@ trait Seed: Copy {
         for (function, operator) in builtin_operators() {
             self.accept(&function)?;
             self.accept(&operator)?;
+        }
+        self.accept(&btree::method())?;
+        for family in btree::families() {
+            self.accept(&family)?;
+        }
+        for class in btree::classes() {
+            self.accept(&class)?;
+        }
+        for member in btree::members() {
+            self.accept(&member)?;
         }
         for d in TABLES {
             let schema = (d.schema)();
@@ -425,9 +440,10 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
     ::sql_types::postgres::SESSION_PROCEDURES
         .iter()
-        .map(|p| (p.oid, p.name, p.args, p.result))
-        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result)))
-        .map(|(oid, name, args, result)| Proc {
+        .map(|p| (p.oid, p.name, p.args, p.result, "f"))
+        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.implementation.kind())))
+        .map(|(oid, name, args, result, kind)| Proc {
+            prokind: kind.into(),
             oid,
             proname: name.into(),
             pronamespace: Oid(11),
@@ -461,6 +477,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             _ => unreachable!(),
         };
         let function = Proc {
+            prokind: "f".into(),
             oid: proc_oid,
             proname: name.into(),
             pronamespace: Oid(11),

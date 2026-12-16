@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use sql_types::postgres::routines::{CallName, Coercion, Routine};
+use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
@@ -26,6 +26,20 @@ use sql_types::{SqlType, Oid};
 pub(crate) enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
+}
+
+pub(crate) fn btree_strategy(
+    resolver: Option<::catalog::Resolver<'_, '_>>,
+    operator: query::ComparisonOperator,
+) -> error::Result<Option<query::Comparison>> {
+    match (resolver, operator) {
+        (Some(resolver), query::ComparisonOperator::Catalog(procedure)) => {
+            let operator = procedure.operator.ok_or(::catalog::Error::InvalidCatalog)?;
+            Ok(resolver.btree_strategy(operator, procedure.oid)?)
+        }
+        (None, query::ComparisonOperator::Native(operation)) => Ok(Some(operation)),
+        _ => Ok(None),
+    }
 }
 
 pub(crate) struct Snapshot<'a, F> {
@@ -94,7 +108,7 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
             .builtin_type(name)?)
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
@@ -126,20 +140,6 @@ where
 
     fn builtins(&self) -> Option<&dyn binding::catalog::Builtins> {
         self.resolver.map(|_| self as _)
-    }
-
-    fn resolve_comparison(
-        &self,
-        operator: ::sql_types::postgres::Comparison,
-        operands: [Oid; 2],
-    ) -> error::Result<::sql_types::postgres::Comparison> {
-        match self.resolver {
-            Some(resolver) => Ok(resolver.comparison(operator, operands)?),
-            #[cfg(test)]
-            None => Ok(operator),
-            #[cfg(not(test))]
-            None => Err(::catalog::Error::InvalidCatalog.into()),
-        }
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {

@@ -92,7 +92,7 @@ impl<'a> Lowering<'a> {
                 let right = self.expression(right)?;
                 let comparison = Self::build(
                     PhysicalExprKind::Binary(
-                        BinaryOp::Compare(*operator),
+                        BinaryOp::Compare(operator.operation().ok_or(LoweringError::Unsupported)?),
                         left.ok_or(LoweringError::Unsupported)?,
                         right,
                     ),
@@ -420,7 +420,7 @@ impl<'a> Lowering<'a> {
                 left,
                 right,
             } => {
-                let operator = *operator;
+                let operator = operator.operation().ok_or(LoweringError::Unsupported)?;
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 let operation = match comparison_type {
@@ -430,7 +430,10 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Binary(operation, left, right)
             }
             Predicate::Between { subject, lower, upper, comparison_types, operators, negated } => PhysicalExprKind::Between {
-                operators: *operators,
+                operators: [
+                    operators[0].operation().ok_or(LoweringError::Unsupported)?,
+                    operators[1].operation().ok_or(LoweringError::Unsupported)?,
+                ],
                 input: self.expression(subject)?,
                 lower: self.expression(lower)?,
                 upper: self.expression(upper)?,
@@ -438,7 +441,7 @@ impl<'a> Lowering<'a> {
                 negated: *negated,
             },
             Predicate::Membership { subject, values, comparison_type, operator, negated } => PhysicalExprKind::In {
-                operator: *operator,
+                operator: operator.operation().ok_or(LoweringError::Unsupported)?,
                 input: self.expression(subject)?,
                 members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
                 collation: comparison_type.collation(),

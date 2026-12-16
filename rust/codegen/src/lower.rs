@@ -125,7 +125,7 @@ pub(super) fn project_query<'sql, T, I>(
         output.push(descriptor.clone());
         let (expression, column) = match &item.expression {
             Expr::Window(expression) => {
-                if window.is_some() || expression.function != WindowFunction::RowNumber
+                if window.is_some() || expression.function.window() != Some(WindowFunction::RowNumber)
                     || !expression.arguments.is_empty() || expression.frame_written
                     || expression.distinct || expression.ignore_nulls
                 {
@@ -146,7 +146,7 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
+                let argument = match (aggregate.function.aggregate().ok_or(LoweringError::Unsupported)?, aggregate.arguments.as_slice()) {
                     (AggregateFunction::Count, []) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -575,7 +575,7 @@ mod tests {
         let mut compiler = Lowering::new(&[19, 21, 16]);
         let equivalent = compiler.predicate(&Predicate::Compare {
             comparison_type: query::ComparisonType::Text(rule),
-            operator: Comparison::Eq, left: text(16), right: text(21),
+            operator: query::ComparisonOperator::Native(Comparison::Eq), left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
         let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type).unwrap(),

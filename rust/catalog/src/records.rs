@@ -345,6 +345,12 @@ pub(crate) fn operator_key(name: &str, left: Oid, right: Oid, namespace: Oid) ->
     bytes
 }
 
+pub(crate) fn search_operator_key(operator: Oid, family: Oid) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    key_parts!(bytes, operator, "s", family);
+    bytes
+}
+
 pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(16);
     key_parts!(bytes, left, right);
@@ -456,7 +462,7 @@ relations! {
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR,
+        proargtypes: OID_VECTOR, prokind: CHAR,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
@@ -467,6 +473,33 @@ relations! {
     }
     primary 2660 pg_cast_oid_index (oid);
     index 2661 pg_cast_source_target_index (castsource, casttarget) true;
+
+    table AccessMethod pg_am 2601 false {
+        oid: OID, amname: NAME, amtype: CHAR,
+    }
+    primary 2652 pg_am_oid_index (oid);
+    index 2651 pg_am_name_index (amname) true;
+
+    table OperatorFamily pg_opfamily 2753 false {
+        oid: OID, opfmethod: OID, opfname: NAME, opfnamespace: OID, opfowner: OID,
+    }
+    primary 2755 pg_opfamily_oid_index (oid);
+    index 2754 pg_opfamily_am_name_nsp_index (opfmethod, opfname, opfnamespace) true;
+
+    table OperatorClass pg_opclass 2616 false {
+        oid: OID, opcmethod: OID, opcname: NAME, opcnamespace: OID, opcowner: OID,
+        opcfamily: OID, opcintype: OID, opcdefault: BOOL,
+    }
+    primary 2687 pg_opclass_oid_index (oid);
+    index 2686 pg_opclass_am_name_nsp_index (opcmethod, opcname, opcnamespace) true;
+
+    table AccessMethodOperator pg_amop 2602 false {
+        oid: OID, amopfamily: OID, amoplefttype: OID, amoprighttype: OID,
+        amopstrategy: INT2, amoppurpose: CHAR, amopopr: OID, amopmethod: OID, amopsortfamily: OID,
+    }
+    primary 2756 pg_amop_oid_index (oid);
+    index 2653 pg_amop_fam_strat_index (amopfamily, amoplefttype, amoprighttype, amopstrategy) true;
+    index 2654 pg_amop_opr_fam_index (amopopr, amoppurpose, amopfamily) true;
 
     table Operator pg_operator 2617 false {
         oid: OID, oprname: NAME, oprnamespace: OID, oprleft: OID, oprright: OID,

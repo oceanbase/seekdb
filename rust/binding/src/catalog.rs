@@ -14,7 +14,7 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::sql_types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
+use ::sql_types::postgres::{Oid, routines::{CallName, Cast, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
@@ -25,20 +25,13 @@ pub trait Builtins {
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>>;
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>>;
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>>;
 }
 
 pub trait CatalogSnapshot {
     fn builtins(&self) -> Option<&dyn Builtins> { None }
-
-    /// Return the operation selected by the implementing procedure.
-    fn resolve_comparison(
-        &self,
-        operator: crate::Comparison,
-        operands: [Oid; 2],
-    ) -> error::Result<crate::Comparison>;
 
     /// Returns one lookup in source order for each name.
     /// Every batch in the binding request uses the same snapshot.

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::*;
-use ::sql_types::postgres::routines::{routine, CallName, Coercion, Routine};
-use ::sql_types::postgres::{comparison_function, Comparison, Procedure, SESSION_PROCEDURES};
+use ::sql_types::postgres::routines::{routine, CallName, Cast as ResolvedCast, Coercion, Routine};
+use ::sql_types::postgres::{Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
 /// binding. Compiled statements never own a snapshot or a cache reference.
@@ -24,6 +24,7 @@ pub struct Resolver<'s, 'p> {
     path: SearchPath<'p>,
 }
 
+pub(crate) mod btree;
 mod declaration;
 mod definition;
 mod namespace;
@@ -61,7 +62,7 @@ impl<'s> Reader<'s> {
 }
 
 impl Resolver<'_, '_> {
-    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<Coercion>> {
+    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<ResolvedCast>> {
         if !from.is_builtin() || !to.is_builtin() {
             return Err(Error::InvalidCatalog);
         }
@@ -69,29 +70,44 @@ impl Resolver<'_, '_> {
         let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
             return Ok(None);
         };
-        // Several casts share a conversion function through binary-compatible
-        // arguments. Validate the complete edge before dispatch.
-        let declaration = ::sql_types::postgres::routines::CASTS
-            .iter()
-            .find(|cast| cast.oid == row.oid)
-            .ok_or(Error::InvalidCatalog)?;
-        if declaration.source != from
-            || declaration.target != to
-            || declaration.function != row.castfunc
-            || row.castmethod
-                != if row.castfunc == Oid::INVALID {
-                    "b"
-                } else {
-                    "f"
-                }
+        if row.oid == Oid::INVALID
+            || row.castsource != from
+            || row.casttarget != to
+            || self.type_definition(from)?.is_none()
+            || (to != from && self.type_definition(to)?.is_none())
         {
             return Err(Error::InvalidCatalog);
         }
-        Ok(Some(match row.castcontext.as_str() {
+        // The catalog chooses the function. Only registered binary coercions,
+        // shared conversion signatures and typmod functions need special handling.
+        let registered = || ::sql_types::postgres::routines::CASTS.iter().any(|cast| {
+            cast.source == from && cast.target == to && cast.function == row.castfunc
+        });
+        match (row.castmethod.as_str(), row.castfunc) {
+            ("b", Oid::INVALID) if registered() => {}
+            ("f", function) if function != Oid::INVALID => {
+                let procedure = self.function_row(self.reader.require::<Proc>(function)?)?;
+                if procedure.implementation.kind() != "f"
+                    || ((procedure.args != [from] || procedure.result != to || from == to)
+                        && !registered())
+                {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
+            _ => return Err(Error::InvalidCatalog),
+        }
+        let context = match row.castcontext.as_str() {
             "i" => Coercion::Implicit,
             "a" => Coercion::Assignment,
             "e" => Coercion::Explicit,
             _ => return Err(Error::InvalidCatalog),
+        };
+        Ok(Some(ResolvedCast {
+            oid: row.oid,
+            source: from,
+            target: to,
+            context,
+            function: row.castfunc,
         }))
     }
 
@@ -119,7 +135,7 @@ impl Resolver<'_, '_> {
                         if SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid) {
                             return Ok(Vec::new());
                         }
-                        return Ok(vec![function_row(row)?]);
+                        return Ok(vec![self.function_row(row)?]);
                     }
                 }
                 self.reader
@@ -129,21 +145,21 @@ impl Resolver<'_, '_> {
                         row.pronargs == args.len() as i64
                             && !SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid)
                     })
-                    .map(function_row)
+                    .map(|row| self.function_row(row))
                     .collect()
             }
             CallName::Operator(symbol) => {
                 if let &[Some(r)] = args {
                     let key = operator_key(symbol, Oid::INVALID, r, PG_CATALOG);
                     if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
-                        return Ok(vec![operator_row(row)?]);
+                        return Ok(vec![self.operator_row(row)?]);
                     }
                 }
                 if let &[l, r] = args {
                     if let (Some(l), Some(r)) = (l.or(r), r.or(l)) {
                         let key = operator_key(symbol, l, r, PG_CATALOG);
                         if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
-                            return Ok(vec![operator_row(row)?]);
+                            return Ok(vec![self.operator_row(row)?]);
                         }
                     }
                 }
@@ -151,7 +167,7 @@ impl Resolver<'_, '_> {
                     .named::<Operator>(Oid(2689), symbol)?
                     .into_iter()
                     .filter(|row| (row.oprleft == Oid::INVALID) == (args.len() == 1))
-                    .map(operator_row)
+                    .map(|row| self.operator_row(row))
                     .collect()
             }
         }
@@ -184,74 +200,67 @@ impl Resolver<'_, '_> {
                 .iter()
                 .find(|p| p.oid == row.oid)
                 .ok_or(Error::InvalidCatalog)?;
-            if implementation.args != signature.args
-                || row.pronargs != arity as i64
-                || row.prorettype != implementation.result
-            {
+            if implementation.args != signature.args {
                 return Err(Error::InvalidCatalog);
             }
+            self.check_signature(&row, implementation.args, implementation.result, "f")?;
             return Ok(Some(implementation));
         }
         Ok(None)
     }
 
-    pub fn comparison(self, op: Comparison, operands: [Oid; 2]) -> Result<Comparison> {
-        let [left, right] = operands;
-        let key = operator_key(op.symbol(), left, right, PG_CATALOG);
-        let row = self
-            .reader
-            .lookup::<Operator>(Oid(2689), &key)?
-            .ok_or(Error::InvalidCatalog)?;
-        // Bootstrap and startup verify pg_proc against the same registry.
-        // The operator already supplies the OID needed for built-in dispatch.
-        let (input, operation) = comparison_function(row.oprcode).ok_or(Error::InvalidCatalog)?;
-        if input != operands
-            || row.oprleft != left
-            || row.oprright != right
-            || row.oprnamespace != PG_CATALOG
-            || row.oprname != op.symbol()
-            || row.oprresult != Oid::BOOL
+    fn check_signature(self, row: &Proc, args: &[Oid], result: Oid, kind: &str) -> Result<()> {
+        if row.prokind != kind
+            || row.prorettype != result
+            || row.proargtypes != argument_vector(args)
+            || row.pronargs != args.len() as i64
+            || row.pronamespace != PG_CATALOG
         {
             return Err(Error::InvalidCatalog);
         }
-        Ok(operation)
+        // Type references must resolve in this snapshot, even on an exact
+        // signature hit where overload resolution never probes pg_type.
+        for (index, &oid) in args.iter().chain([&result]).enumerate() {
+            if !args[..index].contains(&oid) && self.type_definition(oid)?.is_none() {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        Ok(())
     }
-}
 
-fn function_row(row: Proc) -> Result<Routine> {
-    let p = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-    if row.prorettype != p.result
-        || row.proargtypes != argument_vector(p.args)
-        || row.pronargs != p.args.len() as i64
-        || row.pronamespace != PG_CATALOG
-    {
-        return Err(Error::InvalidCatalog);
+    fn function_row(self, row: Proc) -> Result<Routine> {
+        let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;
+        self.check_signature(&row, function.args, function.result, function.implementation.kind())?;
+        Ok(function)
     }
-    Ok(p)
-}
 
-fn operator_row(row: Operator) -> Result<Routine> {
-    let p = routine(row.oprcode).ok_or(Error::InvalidCatalog)?;
-    let (l, r) = match *p.args {
-        [r] => (Oid::INVALID, r),
-        [l, r] => (l, r),
-        _ => return Err(Error::InvalidCatalog),
-    };
-    if row.oprleft != l
-        || row.oprright != r
-        || row.oprresult != p.result
-        || row.oprnamespace != PG_CATALOG
-    {
-        return Err(Error::InvalidCatalog);
+    fn operator_row(self, row: Operator) -> Result<Routine> {
+        // An installed kernel is not proof of a visible pg_proc declaration.
+        // Share this lookup with stored calls, including unary operators.
+        let function = self.function_row(self.reader.require::<Proc>(row.oprcode)?)?;
+        let (left, right) = match *function.args {
+            [right] => (Oid::INVALID, right),
+            [left, right] => (left, right),
+            _ => return Err(Error::InvalidCatalog),
+        };
+        if function.implementation.kind() != "f"
+            || row.oid == Oid::INVALID
+            || row.oprleft != left
+            || row.oprright != right
+            || row.oprresult != function.result
+            || row.oprnamespace != PG_CATALOG
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(Routine {
+            operator: Some(row.oid),
+            ..function
+        })
     }
-    Ok(Routine {
-        operator: Some(row.oid),
-        ..p
-    })
 }
 
 #[test]
-fn comparison_uses_the_registered_function_after_operator_lookup() -> error::Result<()> {
+fn missing_operator_procedure_fails_even_when_its_kernel_is_registered() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let cluster = ClusterCatalog;
@@ -264,22 +273,74 @@ fn comparison_uses_the_registered_function_after_operator_lookup() -> error::Res
     };
 
     // Only the test writer can remove this protected row. The operator
-    // still supplies a registered procedure OID even on a cold lookup.
+    // still supplies a registered OID, but the visible procedure is gone.
     let function = writer.read.require::<Proc>(Oid(65))?;
     writer.remove(&function)?;
     let changed = engine.catalog_snapshot(&tx)?;
     assert!(db.local(&changed).get::<Proc>(function.oid)?.is_none());
-    assert_eq!(
-        db.resolver(&changed)
-            .comparison(Comparison::Eq, [Oid::INT4; 2])?,
-        Comparison::Eq
-    );
+    for types in [[Some(Oid::INT4); 2], [None; 2]] {
+        assert!(matches!(
+            db.resolver(&changed).candidates(CallName::Operator("="), &types),
+            Err(Error::InvalidCatalog)
+        ));
+    }
     engine.commit(&tx)?;
     // The same damage must prevent the server from accepting connections.
     assert!(matches!(
         cluster.validate_storage_references(&engine),
         Err(Error::InvalidCatalog)
     ));
+    Ok(())
+}
+
+#[test]
+fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Result<()> {
+    use query::{codec::Catalog, ProcedureRef};
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = races::store(dir.path());
+    let cache = Cache::default();
+    let view = engine.snapshot(None)?;
+    let db = ClusterCatalog.database(&view, DEFAULT_DATABASE)?.with_cache(&cache);
+    let inputs = [Some(Oid::INT4); 2];
+    let plus = CallName::Operator("+");
+    let direct = CallName::Function("int4pl");
+    let original = db.resolver(&view);
+    let stored = |oid| ProcedureRef::try_from((oid, Some(Oid(551)))).unwrap();
+    assert_eq!(original.candidates(plus, &inputs)?[0].oid, Oid(177));
+    original.check_procedure(stored(Oid(177)))?;
+
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let writer = Writer {
+        read: db.local(&view),
+        tx: &engine.catalog_transaction(&tx),
+    };
+    let addition = writer.read.require::<Operator>(Oid(551))?;
+    let subtraction = writer.read.require::<Proc>(Oid(181))?;
+    // Same input and result types. Only the operator points to a new function.
+    let redirected = Operator { oprcode: subtraction.oid, ..addition.clone() };
+    writer.change(Some(&addition), Some(&redirected))?;
+    let remapped = engine.catalog_snapshot(&tx)?;
+    let local = db.resolver(&remapped);
+    let selected = local.candidates(plus, &inputs)?;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].operator, Some(addition.oid));
+    assert_eq!(selected[0].oid, subtraction.oid);
+    assert_eq!(local.candidates(direct, &inputs)?[0].oid, Oid(177));
+    assert!(matches!(local.check_procedure(stored(Oid(177))), Err(Error::InvalidCatalog)));
+    local.check_procedure(stored(subtraction.oid))?;
+
+    // A valid Rust implementation cannot override a mismatched pg_proc signature.
+    let damaged = Proc { prorettype: Oid::INT8, ..subtraction.clone() };
+    writer.change(Some(&subtraction), Some(&damaged))?;
+    let changed = engine.catalog_snapshot(&tx)?;
+    let invalid = db.resolver(&changed);
+    for name in [plus, CallName::Function("int4mi")] {
+        assert!(matches!(invalid.candidates(name, &inputs), Err(Error::InvalidCatalog)));
+    }
+    assert!(matches!(invalid.check_procedure(stored(subtraction.oid)), Err(Error::InvalidCatalog)));
+    original.check_procedure(stored(Oid(177)))?;
+    engine.abort(&tx)?;
     Ok(())
 }
 
@@ -307,6 +368,9 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             Err(Error::InvalidCatalog)
         ));
     }
+    for &cast in ::sql_types::postgres::routines::CASTS {
+        assert_eq!(resolver.cast(cast.source, cast.target)?, Some(cast));
+    }
     for entry in SESSION_PROCEDURES {
         let proc = resolver
             .session_procedure(entry.name, entry.args.len())?
@@ -323,11 +387,17 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             expected.map(|p| p.oid)
         );
     }
-    for entry in ::sql_types::postgres::OPERATORS {
-        assert_eq!(
-            resolver.comparison(entry.operation, entry.operands)?,
-            entry.operation
-        );
+    for function in ::sql_types::postgres::routines::FUNCTIONS {
+        let inputs: Vec<_> = function.args.iter().copied().map(Some).collect();
+        let name = CallName::Function(function.name);
+        assert_eq!(resolver.candidates(name, &inputs)?, [*function]);
+    }
+    for operator in db.local(&view).all::<Operator>()? {
+        let function = routine(operator.oprcode).unwrap();
+        let inputs: Vec<_> = function.args.iter().copied().map(Some).collect();
+        let name = CallName::Operator(&operator.oprname);
+        let selected = Routine { operator: Some(operator.oid), ..function };
+        assert_eq!(resolver.candidates(name, &inputs)?, [selected]);
     }
 
     // SQL cannot edit these protected relations. Exercise the same primary
@@ -346,8 +416,8 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
         ..gt.clone()
     }; // int8gt
     writer.change(Some(&gt), Some(&wrong_type))?;
-    let op = writer.read.require::<Operator>(Oid(96))?;
-    writer.remove(&op)?;
+    let concat = writer.read.require::<Operator>(Oid(654))?;
+    writer.remove(&concat)?;
     let proc = writer.read.require::<Proc>(Oid(2077))?;
     let renamed = Proc {
         proname: "renamed".into(),
@@ -363,6 +433,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     let changed = engine.catalog_snapshot(&tx)?;
     let local = db.resolver(&changed);
     assert_eq!(local.builtin_type("int4")?, None);
+    assert!(matches!(local.cast(Oid::INT4, Oid::OID), Err(Error::InvalidCatalog)));
     assert!(local.resolve_type(ty.oid, -1, Oid::INVALID).is_err());
     let attributes = TableName { schema: "pg_catalog", table: "pg_attribute" };
     // atttypmod itself is int4. Opening a system relation uses the same
@@ -374,13 +445,19 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
         local.session_procedure("renamed", 1)?.unwrap().oid,
         proc.oid
     );
-    for operator in [Comparison::Eq, Comparison::Lt, Comparison::Gt] {
-        assert!(matches!(
-            local.comparison(operator, [Oid::INT4; 2]),
-            Err(Error::InvalidCatalog)
-        ));
-        assert_eq!(resolver.comparison(operator, [Oid::INT4; 2])?, operator);
+    // A visible pg_proc row also requires visible input and result types.
+    for (name, inputs) in [
+        (CallName::Function("int4eq"), &[Some(Oid::INT4); 2][..]),
+        (CallName::Function("int4"), &[Some(Oid::INT8)][..]),
+        (CallName::Operator("<"), &[Some(Oid::INT4); 2][..]),
+        (CallName::Operator(">"), &[Some(Oid::INT4); 2][..]),
+    ] {
+        assert!(matches!(local.candidates(name, inputs), Err(Error::InvalidCatalog)));
+        assert_eq!(resolver.candidates(name, inputs)?.len(), 1);
     }
+    let concat = CallName::Operator("||");
+    assert!(local.candidates(concat, &[Some(Oid::TEXT); 2])?.is_empty());
+    assert_eq!(resolver.candidates(concat, &[Some(Oid::TEXT); 2])?.len(), 1);
     engine.abort(&tx)?;
     let after = engine.snapshot(None)?;
     let resolver = db.resolver(&after);

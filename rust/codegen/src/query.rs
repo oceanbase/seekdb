@@ -60,6 +60,9 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn btree_strategy(
+        &self, operator: query::ComparisonOperator,
+    ) -> Result<Option<query::Comparison>, Self::Error>;
     fn take_table(
         &mut self,
         source: &RelationRef<'_>,
@@ -216,7 +219,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                 catalog.require_base(&inner.handle)?;
                 let mut probe = None;
                 let mut index_probe = None;
-                if let Some((outer_key, key)) = access::join_keys(&conditions, relation)? {
+                if let Some((outer_key, key)) = access::join_keys(&conditions, relation, |op| catalog.btree_strategy(op))? {
                     let pos = outer_key.relation.0;
                     let column = outer_key.catalog_id().ok_or(Unsupported)?.0;
                     let slot = InputSlot(
@@ -351,10 +354,11 @@ fn scan<C: PlanCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
+    let keys = access::search_keys(&spec.filter, |op| catalog.btree_strategy(op))?;
     Ok(
-        match access::read_access(&spec.filter, input.origin.primary_key, policy, |primary| {
+        match access::read_access(&keys, input.origin.primary_key, policy, |primary| {
             catalog.index(&input.handle, primary, allowed, |id| {
-                access::index_search_key(&spec.filter, id)
+                access::index_search_key(&keys, id)
             })
         })?
         .ok_or(Unsupported)?

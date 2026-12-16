@@ -1,3 +1,21 @@
+pg_am
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+amname	0	0	19	64	0	-1	0
+amtype	0	0	18	1	0	-1	0
+oid	amname	amtype
+pg_amop
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+amopfamily	0	0	26	4	0	-1	0
+amoplefttype	0	0	26	4	0	-1	0
+amoprighttype	0	0	26	4	0	-1	0
+amopstrategy	0	0	21	2	0	-1	0
+amoppurpose	0	0	18	1	0	-1	0
+amopopr	0	0	26	4	0	-1	0
+amopmethod	0	0	26	4	0	-1	0
+amopsortfamily	0	0	26	4	0	-1	0
+oid	amopfamily	amoplefttype	amoprighttype	amopstrategy	amoppurpose	amopopr	amopmethod	amopsortfamily
 pg_attrdef
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -113,6 +131,17 @@ oid	0	0	26	4	0	-1	0
 nspname	0	0	19	64	0	-1	0
 nspowner	0	0	26	4	0	-1	0
 oid	nspname	nspowner
+pg_opclass
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+opcmethod	0	0	26	4	0	-1	0
+opcname	0	0	19	64	0	-1	0
+opcnamespace	0	0	26	4	0	-1	0
+opcowner	0	0	26	4	0	-1	0
+opcfamily	0	0	26	4	0	-1	0
+opcintype	0	0	26	4	0	-1	0
+opcdefault	0	0	16	1	0	-1	0
+oid	opcmethod	opcname	opcnamespace	opcowner	opcfamily	opcintype	opcdefault
 pg_operator
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -123,6 +152,14 @@ oprright	0	0	26	4	0	-1	0
 oprresult	0	0	26	4	0	-1	0
 oprcode	0	0	24	4	0	-1	0
 oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode
+pg_opfamily
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+opfmethod	0	0	26	4	0	-1	0
+opfname	0	0	19	64	0	-1	0
+opfnamespace	0	0	26	4	0	-1	0
+opfowner	0	0	26	4	0	-1	0
+oid	opfmethod	opfname	opfnamespace	opfowner
 pg_proc
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -131,7 +168,8 @@ pronamespace	0	0	26	4	0	-1	0
 prorettype	0	0	26	4	0	-1	0
 pronargs	0	0	21	2	0	-1	0
 proargtypes	0	0	30	-1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes
+prokind	0	0	18	1	0	-1	0
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	prokind
 pg_rewrite
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

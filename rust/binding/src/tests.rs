@@ -36,14 +36,6 @@ struct TestCatalog;
 fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
     struct FailingCatalog;
     impl CatalogSnapshot for FailingCatalog {
-        fn resolve_comparison(
-            &self,
-            op: Comparison,
-            _: [::sql_types::postgres::Oid; 2],
-        ) -> error::Result<Comparison> {
-            Ok(op)
-        }
-
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|_| Err(std::io::Error::other("catalog read failed").into())).collect()
         }
@@ -111,14 +103,6 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
     struct Heap;
     impl CatalogSnapshot for Heap {
-        fn resolve_comparison(
-            &self,
-            op: Comparison,
-            _: [::sql_types::postgres::Oid; 2],
-        ) -> error::Result<Comparison> {
-            Ok(op)
-        }
-
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names
                 .iter()
@@ -591,7 +575,7 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
         operand: Expr::UserVariable(name), negated: false,
     } if name == b"field"));
     assert!(matches!(compare.as_ref(), Predicate::Compare {
-        operator: Comparison::NullSafeEq, left: Expr::UserVariable(name), ..
+        operator: query::ComparisonOperator::Native(Comparison::NullSafeEq), left: Expr::UserVariable(name), ..
     } if name == b"field"));
 }
 
@@ -643,7 +627,7 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
     assert!(matches!(
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap(),
         Some(Expr::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Compare {
-            operator: Comparison::Ne,
+            operator: query::ComparisonOperator::Native(Comparison::Ne),
             left: Expr::UserVariable(name),
             right: Expr::SignedInteger { value: 2, .. },
             ..
@@ -787,14 +771,6 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 
     impl CatalogSnapshot for ViewCatalog {
-        fn resolve_comparison(
-            &self,
-            op: Comparison,
-            _: [::sql_types::postgres::Oid; 2],
-        ) -> error::Result<Comparison> {
-            Ok(op)
-        }
-
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
                 let (id, definition): (_, &[u8]) = match (name.schema, name.name) {
@@ -1269,14 +1245,6 @@ fn unsupported_json_table_columns_are_not_null_placeholders() {
 }
 
 impl CatalogSnapshot for TestCatalog {
-    fn resolve_comparison(
-        &self,
-        op: Comparison,
-        _: [::sql_types::postgres::Oid; 2],
-    ) -> error::Result<Comparison> {
-        Ok(op)
-    }
-
     fn read_partition_ids(&self, Oid(id): Oid, name: &[u8]) -> Option<Vec<u64>> {
         match (id, name) {
             (910, b"parent") => Some(vec![81, 82]),
@@ -1495,7 +1463,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let Expr::Window(window) = &query.projection[0].expression else {
         panic!("expected bound window");
     };
-    assert!(window.function == WindowFunction::Rank);
+    assert!(window.function.window() == Some(WindowFunction::Rank));
     assert!(matches!(
         window.specification.partition.as_slice(),
         [Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
@@ -1776,14 +1744,6 @@ fn multi_delete_uses_the_default_schema_for_physical_names_only() {
     struct MultiSchemaCatalog;
 
     impl CatalogSnapshot for MultiSchemaCatalog {
-        fn resolve_comparison(
-            &self,
-            op: Comparison,
-            _: [::sql_types::postgres::Oid; 2],
-        ) -> error::Result<Comparison> {
-            Ok(op)
-        }
-
         fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
             names.iter().map(|name| {
                 let mut table = test_table(TableName { schema_explicit: true, schema: b"db", name: name.name });
@@ -2608,7 +2568,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     assert!(matches!(
         query.projection[1].expression,
         Expr::Aggregate(ref aggregate)
-            if aggregate.function == AggregateFunction::Count && aggregate.arguments.is_empty()
+            if aggregate.function.aggregate() == Some(AggregateFunction::Count) && aggregate.arguments.is_empty()
     ));
 }
 
@@ -2682,7 +2642,7 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
         &query.having[0],
         Predicate::Compare {
             left: Expr::OutputRef { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
-            operator: Comparison::Gt,
+            operator: query::ComparisonOperator::Native(Comparison::Gt),
             ..
         } if column_type.is_decimal() && column_type.decimal_precision() == Some(42)
     ));

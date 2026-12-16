@@ -309,9 +309,22 @@ impl<'sql> WindowInput<'sql> {
                     | WindowFunction::Rank
                     | WindowFunction::DenseRank
             );
-        let (return_type, width) = result.unzip();
+        let (mut return_type, width) = result.unzip();
+        let function = if let Some(builtins) = catalog.builtins() {
+            if self.function != WindowFunction::RowNumber {
+                return Err(sql_error::unsupported());
+            }
+            let routine = crate::overload::grouped_function(builtins, "row_number", &mut arguments)?;
+            if routine.implementation != ::sql_types::postgres::routines::Implementation::RowNumber {
+                return Err(sql_error::unsupported());
+            }
+            return_type = Some(routine.result.sql_type());
+            query::BoundFunction::Catalog(routine.into())
+        } else {
+            query::BoundFunction::Native(self.function)
+        };
         Ok(Some(Expr::Window(Box::new(Window {
-            function: self.function,
+            function,
             arguments,
             distinct,
             nullable,

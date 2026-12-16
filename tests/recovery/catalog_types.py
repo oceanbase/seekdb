@@ -70,7 +70,14 @@ def check_seed(native, reference):
     for oid, label in rows(native.exec_(labels)):
         assert label == expected[oid], (oid, label, expected[oid])
     compare_catalog(native, reference, "pg_proc",
-                    "proname,proargtypes,prorettype,pronargs,oid::regproc")
+                    "proname,proargtypes,prorettype,pronargs,oid::regproc,prokind")
+    compare_catalog(native, reference, "pg_am", "amname,amtype")
+    compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
+    compare_catalog(native, reference, "pg_opclass",
+                    "opcmethod,opcname,opcnamespace,opcowner,opcfamily,opcintype,opcdefault")
+    compare_catalog(native, reference, "pg_amop",
+                    "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
+                    "amopopr,amopmethod,amopsortfamily")
     operators = compare_catalog(native, reference, "pg_operator",
                                 "oprname,oprleft,oprright,oprresult,oprcode")
     casts = compare_catalog(native, reference, "pg_cast",

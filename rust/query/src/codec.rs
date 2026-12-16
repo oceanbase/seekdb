@@ -38,6 +38,7 @@ pub struct Relation {
 pub trait Catalog {
     type Error;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
+    fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<(), Self::Error>;
 }
 
@@ -58,8 +59,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q4 stores each declaration as an OID, modifiers and optional type information.
-const FORMAT: &[u8] = b"Q4\n";
+/// Q5 stores comparison operators and casts by catalog identity.
+const FORMAT: &[u8] = b"Q5\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.

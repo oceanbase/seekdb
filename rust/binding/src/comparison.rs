@@ -14,27 +14,23 @@
 
 //! Bind the implementation before rewriting predicates or choosing index access.
 
-use query::{Expr, Comparison};
+use query::{Comparison, ComparisonOperator, Expr};
 use crate::BindingCatalog;
-use ::sql_types::postgres::Oid;
 
+/// The operands of USING, quantified predicates and multi-value IN are
+/// already bound. Use the same overload selection as scalar predicates.
 pub(crate) fn resolve(
     catalog: &impl BindingCatalog,
     operator: Comparison,
     left: &Expr,
     right: &Expr,
-) -> error::Result<Comparison> {
-    if operator != Comparison::NullSafeEq {
-        let integer = |expr: &Expr| {
-            expr.sql_type()?.builtin().filter(|ty| {
-                matches!(*ty, Oid::INT2 | Oid::INT4 | Oid::INT8)
-            })
-        };
-        if let (Some(lhs), Some(rhs)) = (integer(left), integer(right)) {
-            return catalog.resolve_comparison(operator, [lhs, rhs]);
-        }
-    }
-    resolve_inputs(catalog, operator, [left, right])
+) -> error::Result<ComparisonOperator> {
+    let Some(builtins) = catalog.builtins().filter(|_| operator != Comparison::NullSafeEq) else {
+        return Ok(ComparisonOperator::Native(operator));
+    };
+    let signature = [left, right].map(|expr| expr.sql_type().map(|ty| ty.oid()));
+    let procedure = crate::overload::comparison_routine(builtins, operator, signature)?;
+    Ok(ComparisonOperator::Catalog(procedure.into()))
 }
 
 pub(crate) fn membership(
@@ -42,16 +38,10 @@ pub(crate) fn membership(
     negated: bool,
     subject: &Expr,
     values: &[Expr],
-) -> error::Result<Comparison> {
-    let op = if negated {
-        Comparison::Ne
-    } else {
-        Comparison::Eq
-    };
-    if let [value] = values {
-        return resolve(catalog, op, subject, value);
-    }
-    resolve_inputs(catalog, op, std::iter::once(subject).chain(values))
+) -> error::Result<ComparisonOperator> {
+    let operator = if negated { Comparison::Ne } else { Comparison::Eq };
+    let first = values.first().ok_or_else(sql_error::unsupported)?;
+    resolve(catalog, operator, subject, first)
 }
 
 pub(crate) fn bounds(
@@ -59,66 +49,9 @@ pub(crate) fn bounds(
     subject: &Expr,
     lower: &Expr,
     upper: &Expr,
-) -> error::Result<[Comparison; 2]> {
+) -> error::Result<[ComparisonOperator; 2]> {
     Ok([
         resolve(catalog, Comparison::Ge, subject, lower)?,
         resolve(catalog, Comparison::Le, subject, upper)?,
     ])
-}
-
-/// Multi-value IN and coercible comparisons use one common signature.
-/// The individual bound operands keep their original types.
-fn resolve_inputs<'a>(
-    catalog: &impl BindingCatalog,
-    operator: Comparison,
-    inputs: impl IntoIterator<Item = &'a Expr>,
-) -> error::Result<Comparison> {
-    if operator == Comparison::NullSafeEq {
-        return Ok(operator);
-    }
-    let mut common = None;
-    for expr in inputs {
-        if matches!(expr, Expr::Null) {
-            continue;
-        }
-        let Some(ty) = expr.sql_type().and_then(|t| t.builtin()).map(operand_type) else {
-            return Ok(operator);
-        };
-        let Some(ty) = common_type(common.unwrap_or(ty), ty) else {
-            return Ok(operator);
-        };
-        common = Some(ty);
-    }
-    match common {
-        Some(ty) => catalog.resolve_comparison(operator, [ty; 2]),
-        None => Ok(operator),
-    }
-}
-
-pub(crate) fn operand_type(ty: Oid) -> Oid {
-    match ty {
-        Oid::VARCHAR => Oid::TEXT,
-        Oid::REGPROC => Oid::OID,
-        _ => ty,
-    }
-}
-
-fn common_type(left: Oid, right: Oid) -> Option<Oid> {
-    let integer = |oid| matches!(oid, Oid::INT2 | Oid::INT4 | Oid::INT8);
-    let identity = |oid| matches!(oid, Oid::OID | Oid::REGPROC);
-    if identity(left) && (identity(right) || integer(right)) || integer(left) && identity(right) {
-        return Some(Oid::OID);
-    }
-    Some(match (left, right) {
-        (Oid::BOOL, ty) | (ty, Oid::BOOL) if ty == Oid::BOOL || integer(ty) => Oid::BOOL,
-        (Oid::NAME, Oid::NAME | Oid::TEXT) | (Oid::TEXT, Oid::NAME) => Oid::NAME,
-        (Oid::CHAR, Oid::CHAR | Oid::TEXT) | (Oid::TEXT, Oid::CHAR) => Oid::CHAR,
-        (Oid::INT2, Oid::INT2) => Oid::INT2,
-        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Oid::INT4,
-        (a, b) if integer(a) && integer(b) => Oid::INT8,
-        (Oid::BPCHAR, Oid::BPCHAR) => Oid::BPCHAR,
-        (Oid::TEXT | Oid::BPCHAR, Oid::TEXT | Oid::BPCHAR) => Oid::TEXT,
-        (Oid::BYTEA, Oid::BYTEA) => Oid::BYTEA,
-        _ => return None,
-    })
 }
