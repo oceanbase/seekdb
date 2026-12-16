@@ -1204,6 +1204,7 @@ pub(crate) fn associate_join(kind: Kind, left: Node, mut right: Node, condition:
 pub(crate) fn join_kind(join: &Node) -> JoinKind {
     match join.children[0].kind {
         Kind::InnerJoin => JoinKind::Inner,
+        Kind::AntiJoin => JoinKind::Anti,
         Kind::StraightJoin => JoinKind::Straight,
         Kind::LeftJoin => JoinKind::Left,
         Kind::RightJoin => JoinKind::Right,

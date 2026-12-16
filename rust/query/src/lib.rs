@@ -114,6 +114,7 @@ pub enum JoinKind {
     Left,
     Right,
     Full,
+    Anti,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

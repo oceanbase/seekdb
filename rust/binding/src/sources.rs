@@ -1176,8 +1176,12 @@ impl<'sql> JoinInput<'sql> {
                     });
                 }
             }
-            let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys,
-                |left, right| parameters.identifier_names_equal(left, right));
+            let columns = if kind == JoinKind::Anti {
+                left_row.columns
+            } else {
+                merge_columns(left_row.columns, right_row.columns, kind, &keys,
+                    |left, right| parameters.identifier_names_equal(left, right))
+            };
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1215,6 +1219,7 @@ impl<'sql> JoinInput<'sql> {
             JoinKind::Left => query::JoinKind::Left,
             JoinKind::Right => query::JoinKind::Right,
             JoinKind::Full => query::JoinKind::Full,
+            JoinKind::Anti => query::JoinKind::Anti,
         };
         Ok(Some(Source::Join {
             kind,

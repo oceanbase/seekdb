@@ -118,6 +118,14 @@ pub struct IndexProbe<T, I> {
     pub index: I,
 }
 
+/// Output policy while probing the inner side for one outer row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JoinOutput {
+    Matches,
+    PreserveLeft { null_width: usize },
+    Anti,
+}
+
 pub struct JoinCondition {
     /// A derived right input must be evaluated for each left row.
     pub lateral: bool,
@@ -126,8 +134,7 @@ pub struct JoinCondition {
     /// Direct signed equality slots for a bounded lookup on an unindexed table.
     pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
     pub predicates: Vec<Arc<PhysicalExpr>>,
-    /// Number of NULLs to append when a left join finds no matching row.
-    pub null_width: Option<usize>,
+    pub output: JoinOutput,
     /// Number of NULLs to prepend to each unmatched right row.
     pub left_nulls: Option<usize>,
 }

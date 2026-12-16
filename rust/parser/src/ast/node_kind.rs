@@ -263,6 +263,7 @@ pub enum NodeKind {
     Exists,
     JoinedTable,
     InnerJoin,
+    AntiJoin,
     LeftJoin,
     RightJoin,
     FullJoin,

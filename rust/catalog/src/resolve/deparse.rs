@@ -372,6 +372,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     JoinKind::Left => "LEFT JOIN",
                     JoinKind::Right => "RIGHT JOIN",
                     JoinKind::Full => "FULL JOIN",
+                    JoinKind::Anti => return Err(Error::UnsupportedView),
                     _ if conditions.is_empty() && keys.is_empty() => "CROSS JOIN",
                     _ => "JOIN",
                 };

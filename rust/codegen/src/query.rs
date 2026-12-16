@@ -183,11 +183,12 @@ fn join_inputs<C: PlanCatalog>(
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _)| preserve_right(*kind));
     for (right, kind, conditions) in inputs.into_iter().rev() {
+        let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
         // next probe. Never move WHERE into the nullable side's ON clause.
-        let early: Vec<_> = filters.extract_if(.., |p| !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
+        let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -205,7 +206,7 @@ fn join_inputs<C: PlanCatalog>(
         // A WHERE equality can constrain the inner side of an inner join.
         // Never use a post-join filter to decide whether a left join matched.
         // Keep every original predicate as a residual check.
-        let keys = conditions.iter().chain(filters.iter().filter(|_| !preserve_left && !nullable_prefix))
+        let keys = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
             .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
         let mut lookup = None;
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
@@ -232,7 +233,13 @@ fn join_inputs<C: PlanCatalog>(
                 lookup = inner.slots.iter().position(|id| *id == key).map(|i| (outer_slots, InputSlot(i)));
             }
         }
-        let null_width = preserve_left.then_some(inner.slots.len());
+        let output = if anti {
+            executor::plan::JoinOutput::Anti
+        } else if preserve_left {
+            executor::plan::JoinOutput::PreserveLeft { null_width: inner.slots.len() }
+        } else {
+            executor::plan::JoinOutput::Matches
+        };
         slots.push(inner.slots);
         let mut lowering = Lowering::correlated(
             outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(),
@@ -241,7 +248,7 @@ fn join_inputs<C: PlanCatalog>(
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
         let condition = executor::plan::JoinCondition {
-            predicates, null_width, left_nulls, lookup, lateral,
+            predicates, output, left_nulls, lookup, lateral,
             parent_width: outer_slots.iter().map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -251,7 +258,11 @@ fn join_inputs<C: PlanCatalog>(
                 }),
             (inner, _) => PhysicalNode::NestedLoop { outer: Box::new(root), inner, probe, condition },
         };
-        origins.push(inner.origin);
+        if anti {
+            slots.pop();
+        } else {
+            origins.push(inner.origin);
+        }
     }
     Ok((root, slots, origins))
 }

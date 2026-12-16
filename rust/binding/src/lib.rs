@@ -573,8 +573,17 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    // ON sees both sides. An unmatched action can only reference the
+    // source, although the plan must retain the target for probing.
+    let visible = match sources.single_root() {
+        Some(Source::Join { kind: query::JoinKind::Anti, right, .. }) => {
+            let Some(Source::Table(id)) = sources.get(*right) else { return Ok(None) };
+            &scope[..id.0]
+        }
+        _ => scope.as_slice(),
+    };
     let namespace = Namespace {
-        tables: &scope,
+        tables: visible,
         hidden_tables: None,
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
@@ -687,7 +696,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
                     return Err(sql_error::syntax());
                 }
-                if qualifiers.is_empty() && scope.is_empty() {
+                if qualifiers.is_empty() && visible.is_empty() {
                     return Err(sql_error::unsupported());
                 }
                 if qualifiers.is_empty() {
@@ -702,7 +711,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     }
                 }
                 let mut matched = false;
-                for table in &scope {
+                for table in visible {
                     if !matches_qualifiers(qualifiers, &table.relation, context) {
                         continue;
                     }

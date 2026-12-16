@@ -444,7 +444,7 @@ fn instantiate<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.null_width,
+                    condition.output,
                     |row| qualify(row, condition, params, eval),
                 )
             })
@@ -460,12 +460,17 @@ fn instantiate<R: StatementReader>(
                 let layout = storage.layout::<R>();
                 if let Some(width) = condition.left_nulls {
                     let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                    let null_width = match condition.output {
+                        crate::plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
+                        crate::plan::JoinOutput::Matches => None,
+                        crate::plan::JoinOutput::Anti => return Err(R::invalid_row()),
+                    };
                     return crate::nested_loop::preserve_right(child, || {
                         control.check()?;
                         cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
                         }).transpose()
-                    }, memory, run, width, condition.null_width, |row| {
+                    }, memory, run, width, null_width, |row| {
                         control.check()?;
                         Ok(qualify(row, condition, params, eval)?)
                     });
@@ -493,7 +498,7 @@ fn instantiate<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.null_width,
+                    condition.output,
                     |row| qualify(row, condition, params, eval),
                 )
             })
@@ -826,7 +831,7 @@ fn join_rows<R: StatementReader>(
             },
             memory,
             run,
-            join.condition.null_width,
+            join.condition.output,
             |row| qualify(row, &join.condition, inputs.parameters, eval),
         )
     })

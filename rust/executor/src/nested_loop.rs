@@ -14,6 +14,7 @@
 
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
+use crate::plan::JoinOutput;
 use crate::{BatchSource, MemoryLimit};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
@@ -26,7 +27,7 @@ pub(super) fn join_where<S, E>(
     mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
-    null_width: Option<usize>,
+    output: JoinOutput,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
 ) -> Result<(), E>
 where
@@ -47,6 +48,10 @@ where
                     row.extend(right);
                     if accept(&row)? {
                         unmatched = false;
+                        if output == JoinOutput::Anti {
+                            inner = None;
+                            break;
+                        }
                         accepted.push(row);
                     }
                 }
@@ -60,7 +65,9 @@ where
         reservation.resize(0)?;
         if std::mem::take(&mut unmatched) {
             let mut row = std::mem::take(&mut held);
-            row.resize(row.len() + null_width.unwrap(), ScalarValue::NULL);
+            if let JoinOutput::PreserveLeft { null_width } = output {
+                row.resize(row.len() + null_width, ScalarValue::NULL);
+            }
             return Ok(Some(vec![row]));
         }
         let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
@@ -71,7 +78,7 @@ where
         }
         held = rows.pop().unwrap();
         let key = slot.map(|slot| held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-        unmatched = null_width.is_some();
+        unmatched = output != JoinOutput::Matches;
         if key.is_some_and(ScalarValue::is_null) {
             continue;
         }
@@ -203,7 +210,7 @@ mod tests {
                 assert!(pull(NonZeroUsize::MIN)?.is_none());
                 Ok(())
             },
-            None,
+            JoinOutput::Matches,
             |_| Ok(true),
         )
         .unwrap();

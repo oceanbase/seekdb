@@ -289,6 +289,7 @@ pub enum JoinKind {
     Left,
     Right,
     Full,
+    Anti,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
