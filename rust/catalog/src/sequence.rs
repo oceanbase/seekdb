@@ -196,6 +196,10 @@ impl SequenceCounter {
         let index = tx.reserve_row_ids(self.tablet, NonZeroU64::MIN)?
             .start
             - 1;
+        self.value_at(index)
+    }
+
+    pub(crate) fn value_at(&self, index: u64) -> Result<i64> {
         let spec = self.options;
         let step = i128::from(spec.increment);
         let first = i128::from(spec.first);

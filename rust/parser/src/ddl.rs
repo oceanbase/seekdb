@@ -1384,8 +1384,8 @@ impl Node {
             .then(|| (self.children[0].as_text(),self.children.get(1).map(Node::as_text), self.value & 1 != 0))
     }
 
-    pub fn create_sequence(&self) -> Option<(TableNameSyntax<'_>, bool, bool, impl Iterator<Item = (Kind, i64)> + '_)> {
-        (self.kind == Kind::CreateSequence).then(|| (
+    pub fn sequence_options(&self) -> Option<(TableNameSyntax<'_>, bool, bool, impl Iterator<Item = (Kind, i64)> + '_)> {
+        matches!(self.kind, Kind::CreateSequence | Kind::AlterSequence).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.value & 1 != 0, self.value & 2 != 0,
             self.children[1..].iter().map(|n| (n.kind, n.value as i64)),

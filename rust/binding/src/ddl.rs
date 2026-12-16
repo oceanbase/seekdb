@@ -650,47 +650,41 @@ pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::col
 pub fn bind_sequence(
     options: impl Iterator<Item = (NodeKind, i64)>, kind: ColumnKind,
 ) -> Result<catalog_types::column_history::SequenceOptions, ColumnError> {
-    use catalog_types::column_history::SequenceOptions;
-    let (low, high) = SequenceOptions::bounds(kind).ok_or(ColumnError::IdentityType)?;
-    let (mut start, mut step, mut min, mut max, mut cycle) = (None, None, None, None, None);
-    let mut cache = None;
-    for (option, value) in options {
-        let dest = match option {
-            NodeKind::SequenceStart => &mut start,
-            NodeKind::SequenceIncrement => &mut step,
-            NodeKind::SequenceMinimum => &mut min,
-            NodeKind::SequenceMaximum => &mut max,
-            NodeKind::SequenceCache => &mut cache,
-            NodeKind::SequenceNoMinimum => {
-                if min.replace(None).is_some() { return Err(ColumnError::ConflictingAttributes); }
-                continue;
-            }
-            NodeKind::SequenceNoMaximum => {
-                if max.replace(None).is_some() { return Err(ColumnError::ConflictingAttributes); }
-                continue;
-            }
-            NodeKind::SequenceCycle => &mut cycle,
+    sequence_changes(options)?.apply(kind, None).ok_or(ColumnError::IdentityOptions)
+}
+
+pub fn sequence_changes(
+    options: impl Iterator<Item = (NodeKind, i64)>,
+) -> Result<catalog_types::column_history::SequenceChanges, ColumnError> {
+    use sql_types::IntegerWidth;
+    let mut changes = catalog_types::column_history::SequenceChanges::default();
+    for (option, n) in options {
+        let repeated = match option {
+            NodeKind::SequenceStart => changes.start.replace(n).is_some(),
+            NodeKind::SequenceIncrement => changes.increment.replace(n).is_some(),
+            NodeKind::SequenceMinimum => changes.min.replace(Some(n)).is_some(),
+            NodeKind::SequenceMaximum => changes.max.replace(Some(n)).is_some(),
+            NodeKind::SequenceNoMinimum => changes.min.replace(None).is_some(),
+            NodeKind::SequenceNoMaximum => changes.max.replace(None).is_some(),
+            NodeKind::SequenceCycle => changes.cycle.replace(n != 0).is_some(),
+            NodeKind::SequenceCache => changes.cache.replace(n).is_some(),
+            NodeKind::SequenceRestart => changes.restart.replace(None).is_some(),
+            NodeKind::SequenceRestartWith => changes.restart.replace(Some(n)).is_some(),
+            NodeKind::SequenceType => changes.width.replace(match n {
+                16 => IntegerWidth::I16,
+                32 => IntegerWidth::I32,
+                64 => IntegerWidth::I64,
+                _ => return Err(ColumnError::IdentityType),
+            }).is_some(),
             _ => return Err(ColumnError::Unsupported),
         };
-        if dest.replace(Some(value)).is_some() {
-            return Err(ColumnError::ConflictingAttributes);
-        }
+        if repeated { return Err(ColumnError::ConflictingAttributes); }
     }
-    match cache.flatten().unwrap_or(1) {
-        1 => {}
-        n if n < 1 => return Err(ColumnError::IdentityOptions),
-        _ => return Err(ColumnError::Unsupported),
+    match changes.cache.unwrap_or(1) {
+        1 => Ok(changes),
+        n if n < 1 => Err(ColumnError::IdentityOptions),
+        _ => Err(ColumnError::Unsupported),
     }
-    let (min, max, start, cycle) = (min.flatten(), max.flatten(), start.flatten(), cycle.flatten());
-    let increment = step.flatten().unwrap_or(1);
-    let min = min.unwrap_or(if increment > 0 { 1 } else { low });
-    let max = max.unwrap_or(if increment > 0 { high } else { -1 });
-    let start = start.unwrap_or(if increment > 0 { min } else { max });
-    let spec = SequenceOptions {
-        start, first: start,
-        increment, min, max, cycle: cycle == Some(1),
-    };
-    spec.valid(kind).then_some(spec).ok_or(ColumnError::IdentityOptions)
 }
 
 pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {

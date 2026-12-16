@@ -96,6 +96,11 @@ pub(crate) enum DdlStatement<'sql> {
     AlterComposite(TableReference<'sql>, Vec<alter::AttributeAction<'sql>>),
     DropComposite(TableReference<'sql>, DropBehavior),
     CreateTable(CreateTable<'sql>),
+    AlterSequence {
+        target: TableReference<'sql>,
+        if_exists: bool,
+        changes: catalog_types::column_history::SequenceChanges,
+    },
     AlterSequenceOwner {
         target: TableReference<'sql>,
         owner: Option<(TableReference<'sql>, &'sql str)>,
@@ -487,29 +492,22 @@ pub(crate) fn prepare_ddl<'a>(
                 cascade,
             }
         }
-        NodeKind::CreateSequence => {
-            use sql_types::{postgres::Oid, IntegerWidth};
-            let (name, if_not_exists, unlogged, entries) = node.create_sequence().ok_or_else(sql_error::syntax)?;
-            let mut width = None;
-            let mut options = Vec::new();
-            for (kind, n) in entries {
-                if kind == NodeKind::SequenceType {
-                    if width.replace(n).is_some() { return Err(sql_error::syntax()); }
-                } else {
-                    options.push((kind, n));
+        NodeKind::CreateSequence | NodeKind::AlterSequence => {
+            use catalog_types::column_history::ColumnKind;
+            let (name, optional, unlogged, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
+            let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            let changes = binding::ddl::sequence_changes(entries).map_err(column_error)?;
+            if node.kind() == NodeKind::AlterSequence {
+                DdlStatement::AlterSequence { target, if_exists: optional, changes }
+            } else {
+                let width = changes.width.unwrap_or(sql_types::IntegerWidth::I64);
+                let kind = ColumnKind::Signed(width);
+                DdlStatement::CreateSequence {
+                    target, if_not_exists: optional, unlogged,
+                    ty: sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid(),
+                    options: changes.apply(kind, None)
+                        .ok_or_else(|| column_error(binding::ddl::ColumnError::IdentityOptions))?,
                 }
-            }
-            let (ty, width) = match width.unwrap_or(64) {
-                16 => (Oid::INT2, IntegerWidth::I16),
-                32 => (Oid::INT4, IntegerWidth::I32),
-                64 => (Oid::INT8, IntegerWidth::I64),
-                _ => return Err(sql_error::syntax()),
-            };
-            let kind = catalog_types::column_history::ColumnKind::Signed(width);
-            DdlStatement::CreateSequence {
-                target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
-                ty, if_not_exists, unlogged,
-                options: binding::ddl::bind_sequence(options.into_iter(), kind).map_err(column_error)?,
             }
         }
         NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
@@ -780,14 +778,13 @@ pub(crate) fn resolve_column_type(
         def.change_type(kind, size);
         def.sql_type = Some(domain);
     } else {
-        let ty = resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?;
-        if ty.is_named_enum() {
+        if resolver.is_enum(oid)? {
             def.change_type(ColumnKind::NamedEnum, 4);
         } else {
             resolver.composite_fields(oid)?;
             def.change_type(ColumnKind::Composite, u16::MAX.into());
         }
-        def.sql_type = Some(ty);
+        def.sql_type = Some(resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?);
     }
     Ok(())
 }

@@ -361,6 +361,8 @@ pub enum Error {
     TruncateReferenced { referencing: String, referenced: String },
     #[error("sequence must have same owner and be in same schema as table it is linked to")]
     SequenceOwnership,
+    #[error("sequence values are outside the allowed range")]
+    SequenceBounds,
     #[error("cannot truncate only a partitioned table")]
     TruncateOnlyParent,
     #[error("table does not exist")]

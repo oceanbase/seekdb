@@ -73,11 +73,70 @@ impl CatalogEdit<'_> {
         self.sequence_persistence(class, unlogged)
     }
 
-    pub(super) fn sequence_persistence(
+    pub fn alter_sequence(
         &self,
-        class: Class,
-        unlogged: bool,
+        name: TableName<'_>,
+        changes: &catalog_types::column_history::SequenceChanges,
     ) -> Result<PersistenceChange, Error> {
+        use catalog_types::column_history::ColumnKind;
+        let w = self.writer();
+        let class = self.relation_target(w.read, name)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::WrongObjectType);
+        }
+        let owner = self.lock_sequence_owner(&class)?;
+        self.lock_counter_relation(&class)?;
+        let before = w.read.require::<Sequence>(class.oid)?;
+        let old_width = Oid::as_builtin(before.seqtypid)
+            .and_then(|t| t.sql_type().integer_width()).ok_or(Error::InvalidCatalog)?;
+        let width = changes.width.unwrap_or(old_width);
+        if owner.is_some() && width != old_width {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let mut old = before.specification();
+        let mut called = false;
+        if changes.restart.is_none() {
+            let root = class.root(w.read.db)?;
+            let allocated = self.tx.allocated_row_ids(root)?;
+            if allocated != 0 {
+                // Anchor the new counter at the last value produced using the old
+                // increment. The next call advances using the new increment.
+                let counter = crate::SequenceCounter::new(class.relname.clone(), root, old);
+                old.first = match counter.value_at(allocated - 1) {
+                    Ok(value) => value,
+                    Err(Error::SequenceLimit { .. }) => {
+                        let limit = if old.increment > 0 { old.max } else { old.min };
+                        let distance = i128::from(limit) - i128::from(old.first);
+                        limit - (distance % i128::from(old.increment)) as i64
+                    }
+                    Err(e) => return Err(e),
+                };
+                called = true;
+            }
+        }
+        let options = changes.apply(ColumnKind::Signed(width), Some((ColumnKind::Signed(old_width), old)))
+            .ok_or(Error::SequenceBounds)?;
+        let after = Sequence {
+            seqtypid: sql_types::SqlType::integer(width).ok_or(Error::InvalidCatalog)?.oid(),
+            seqstart: options.start,
+            seqincrement: options.increment,
+            seqmin: options.min,
+            seqmax: options.max,
+            seqcycle: options.cycle.into(),
+            _first: options.first,
+            _reset_count: i64::from(called && class.relpersistence == "u"),
+            ..before.clone()
+        };
+        if after != before {
+            w.change(Some(&before), Some(&after))?;
+        }
+        let table = owner.map(|owner| self.publish_table_revision(&owner, &owner.relpersistence)).transpose()?;
+        let persistence = class.relpersistence.clone();
+        let replacement = self.replace_counter(class, &persistence, u64::from(called))?;
+        Ok(PersistenceChange { table, sequences: vec![replacement] })
+    }
+
+    fn lock_sequence_owner(&self, class: &Class) -> Result<Option<Class>, Error> {
         let read = self.writer().read;
         // Identity writers use a counter cached in the table descriptor.
         // Lock that table first, matching ALTER TABLE's lock order. Serial
@@ -86,13 +145,21 @@ impl CatalogEdit<'_> {
             .outgoing(ObjectAddress::relation(class.oid))?
             .into_iter()
             .find(|d| d.refclassid == Class::DEF.oid && d.refobjsubid > 0 && d.deptype == "i");
-        let owner = if let Some(edge) = identity {
+        Ok(if let Some(edge) = identity {
             let owner = read.require::<Class>(edge.refobjid)?;
             self.lock_counter_relation(&owner)?;
             Some(owner)
         } else {
             None
-        };
+        })
+    }
+
+    pub(super) fn sequence_persistence(
+        &self,
+        class: Class,
+        unlogged: bool,
+    ) -> Result<PersistenceChange, Error> {
+        let owner = self.lock_sequence_owner(&class)?;
         self.lock_counter_relation(&class)?;
         let persistence = if unlogged { "u" } else { "p" };
         if class.relpersistence == persistence {

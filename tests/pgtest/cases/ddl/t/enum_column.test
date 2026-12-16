@@ -13,3 +13,5 @@ DROP TYPE priority;
 ALTER TABLE task DROP COLUMN p;
 DROP TYPE priority;
 SELECT id FROM task ORDER BY id;
+--error 42809
+CREATE FUNCTION unused_void() RETURNS void LANGUAGE plpgsql AS 'begin end';

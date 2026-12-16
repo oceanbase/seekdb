@@ -178,6 +178,41 @@ pub struct SequenceOptions {
     pub cycle: bool,
 }
 
+/// Missing fields preserve the current value on ALTER. A present field
+/// without a number requests the SQL default (NO MINVALUE, RESTART).
+#[derive(Default)]
+pub struct SequenceChanges {
+    pub width: Option<sql_types::IntegerWidth>,
+    pub restart: Option<Option<i64>>,
+    pub start: Option<i64>,
+    pub increment: Option<i64>,
+    pub min: Option<Option<i64>>,
+    pub max: Option<Option<i64>>,
+    pub cycle: Option<bool>,
+    pub cache: Option<i64>,
+}
+
+impl SequenceChanges {
+    pub fn apply(&self, kind: ColumnKind, previous: Option<(ColumnKind, SequenceOptions)>) -> Option<SequenceOptions> {
+        let (low, high) = SequenceOptions::bounds(kind)?;
+        let mut old = previous.map(|(_, options)| options);
+        if let Some((old_kind, _)) = previous {
+            let (old_low, old_high) = SequenceOptions::bounds(old_kind)?;
+            let spec = old.as_mut()?;
+            if spec.min == old_low { spec.min = low; }
+            if spec.max == old_high { spec.max = high; }
+        }
+        let increment = self.increment.or(old.map(|s| s.increment)).unwrap_or(1);
+        let min = self.min.unwrap_or(old.map(|s| s.min)).unwrap_or(if increment > 0 { 1 } else { low });
+        let max = self.max.unwrap_or(old.map(|s| s.max)).unwrap_or(if increment > 0 { high } else { -1 });
+        let start = self.start.or(old.map(|s| s.start)).unwrap_or(if increment > 0 { min } else { max });
+        let first = self.restart.unwrap_or(old.map(|s| s.first)).unwrap_or(start);
+        let cycle = self.cycle.or(old.map(|s| s.cycle)).unwrap_or(false);
+        let spec = SequenceOptions { start, first, increment, min, max, cycle };
+        spec.valid(kind).then_some(spec)
+    }
+}
+
 impl SequenceOptions {
     pub fn bounds(kind: ColumnKind) -> Option<(i64, i64)> {
         use sql_types::IntegerWidth::*;

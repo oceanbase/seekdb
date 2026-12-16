@@ -353,6 +353,15 @@ impl Session {
                 self.create_view(ddl, target, columns, query, replace, &options)?;
                 "CREATE VIEW"
             }
+            AlterSequence { target, changes, if_exists } => {
+                match self.existing_name(target).and_then(|name| ddl.alter_sequence(name, &changes)) {
+                    Err(e) if if_exists && matches!(e.find::<catalog::Error>(), Some(catalog::Error::TableNotFound)) => {
+                        missing_relation(notices, target.name);
+                    }
+                    result => result?,
+                }
+                "ALTER SEQUENCE"
+            }
             AlterSequenceOwner { target, owner } => {
                 let owner = match owner {
                     Some((name, column)) => Some((self.existing_name(name)?, column)),

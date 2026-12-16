@@ -2713,6 +2713,18 @@ peg::parser! {
                     }
                     Ok(Node::new(Kind::AlterSequenceOwner,args))
                 }
+            / enabled(mode.postgres) kw("alter") kw("sequence") exists:if_exists()? name:relation_name()
+                options:(sequence_type() / sequence_option()
+                  / kw("restart") value:(kw("with")? n:sequence_number() {n})? {
+                      match value {
+                          Some(n) => Node::new(Kind::SequenceRestartWith,vec![]).value(n),
+                          None => Node::new(Kind::SequenceRestart,vec![]),
+                      }
+                  })+ {?
+                    let mut args = vec![Node::relation(name)?];
+                    args.extend(options);
+                    Ok(Node::new(Kind::AlterSequence,args).value(exists.is_some().into()))
+                }
             / enabled(mode.postgres) kw("alter") sequence:(kw("table") { false } / kw("sequence") { true })
                 name:relation_name() kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {?
                 Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?])

@@ -1,0 +1,24 @@
+nextval
+5
+nextval
+7
+nextval
+21
+nextval
+9
+nextval
+3
+nextval
+5
+nextval
+1
+seqtypid	seqmin	seqmax	seqincrement	seqstart	seqcycle
+smallint	1	6	2	3	t
+nextval
+6
+nextval
+3
+a
+19
+a
+1
