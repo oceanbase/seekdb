@@ -355,13 +355,16 @@ impl<'a, C> Read<'a, C> {
                 }
             }
         }
+        // Keep the leading source outside the heap. The heap root is the
+        // next competitor, unchanged until a different source takes the lead.
+        let mut leader = heads.pop();
         std::iter::from_fn(move || {
             if let [single] = inputs.as_mut_slice() {
                 return single.next().map(|(k, c)| (k, smallvec![c]));
             }
-            let key = heads.peek()?.key;
+            let key = leader.as_ref()?.key;
             let mut chains = Chains::new();
-            while let Some(mut head) = heads.peek_mut() {
+            while let Some(head) = leader.as_mut() {
                 if head.key != key {
                     break;
                 }
@@ -369,8 +372,15 @@ impl<'a, C> Read<'a, C> {
                 chains.push(iter.next().unwrap().1);
                 if let Some(&(next, _)) = iter.peek() {
                     head.key = next;
+                    let Some(mut other) = heads.peek_mut() else {
+                        break;
+                    };
+                    if *head > *other {
+                        break;
+                    }
+                    std::mem::swap(head, &mut *other);
                 } else {
-                    std::collections::binary_heap::PeekMut::pop(head);
+                    leader = heads.pop();
                 }
             }
             Some((key, chains))
