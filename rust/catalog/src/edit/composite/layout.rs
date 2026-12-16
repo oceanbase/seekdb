@@ -188,6 +188,11 @@ impl CatalogEdit<'_> {
                 return Err(conflict()?);
             }
             for dep in r.incoming(ObjectAddress::procedure(oid))? {
+                // A view calling the function keeps the procedure OID.
+                // Its own stored constants are checked as direct uses above.
+                if dep.classid == Rewrite::DEF.oid {
+                    continue;
+                }
                 if indexes.include_index(r, &dep, Some(class.oid))? {
                     continue;
                 }

@@ -110,6 +110,10 @@ pub enum TypeInfo {
     Composite {
         oid: Oid,
     },
+    RecordArray {
+        oid: Oid,
+        element: Oid,
+    },
     Domain {
         oid: Oid,
         base: SqlType,
@@ -147,8 +151,22 @@ impl SqlType {
         matches!(self.type_info(), Some(TypeInfo::Composite { .. }))
     }
 
+    pub fn record_array(oid: Oid, element: Oid) -> Option<Self> {
+        (user_defined(oid) && user_defined(element) && oid != element)
+            .then(|| Self::shared(TypeInfo::RecordArray { oid, element }))
+    }
+
+    pub fn record_element(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::RecordArray { element, .. }) => Some(*element),
+            _ => None,
+        }
+    }
+
     pub fn domain(oid: Oid, base: Self) -> Option<Self> {
-        (user_defined(oid) && base.builtin().is_some()).then(|| Self::shared(TypeInfo::Domain { oid, base }))
+        (user_defined(oid) && oid != base.oid()
+            && (base.builtin().is_some() || base.is_composite() || base.record_element().is_some()))
+            .then(|| Self::shared(TypeInfo::Domain { oid, base }))
     }
 
     pub fn is_domain(&self) -> bool {

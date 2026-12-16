@@ -150,7 +150,7 @@ impl SqlType {
     #[inline]
     pub fn oid(&self) -> Oid {
         match self.type_info() {
-            Some(TypeInfo::Composite { oid } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
+            Some(TypeInfo::Composite { oid } | TypeInfo::RecordArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             None => self.0.inline_oid().expect("inline type"),
         }
     }

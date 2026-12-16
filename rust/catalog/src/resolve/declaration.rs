@@ -48,8 +48,18 @@ impl Resolver<'_, '_> {
             }
             SqlType::composite(oid)
         } else if row.typtype == "d" {
-            if typmod != -1 || !row.typbasetype.is_builtin() {return Err(Error::InvalidCatalog);}
+            let base = self.reader.require::<TypeDefinition>(row.typbasetype)?;
+            if typmod != -1 || !matches!(base.typtype.as_str(), "b" | "c") {
+                return Err(Error::InvalidCatalog);
+            }
             SqlType::domain(oid, self.resolve_type(row.typbasetype,row.typtypmod.try_into()?,collation)?)
+        } else if row.typelem != Oid::INVALID
+            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "c"
+        {
+            if typmod != -1 || collation != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            SqlType::record_array(oid, row.typelem)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

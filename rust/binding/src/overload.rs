@@ -319,6 +319,9 @@ pub(crate) fn coerce(
     if target.is_domain() {
         return coerce(catalog, value, target.base_type().clone(), context);
     }
+    if let Some(element) = target.record_element() {
+        return record::array(catalog, value, target, element);
+    }
     if target.is_named_enum() {
         if value.sql_type().as_ref() == Some(&target) {
             return Ok(value);
@@ -387,6 +390,10 @@ pub(crate) fn explicit(
     let Some(builtin) = Oid::as_builtin(oid) else {
         if !modifiers.is_empty() {
             return Err(sql_error::unsupported());
+        }
+        if let Some(element) = catalog.record_element(oid)? {
+            let target = SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?;
+            return record::array(catalog, value, target, element);
         }
         if catalog.is_enum(oid)? {
             let result = catalog.enum_type(oid)?;

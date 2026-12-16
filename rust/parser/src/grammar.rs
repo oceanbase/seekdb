@@ -2962,8 +2962,9 @@ peg::parser! {
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
             / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")? base:data_type()
+                default:(kw("default") value:expr(0) { value })?
                 checks:(kw("check") "(" _ value:expr(0) ")" _ { value })* {?
-                let mut children = vec![Node::relation(name)?, base];
+                let mut children = vec![Node::relation(name)?, base, Node::optional(default)];
                 children.extend(checks);
                 Ok(Node::new(Kind::CreateDomain, children))
             }

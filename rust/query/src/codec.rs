@@ -45,6 +45,7 @@ pub struct RecordFields {
 pub trait Catalog {
     type Error;
     fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool, Self::Error>;
+    fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
@@ -293,14 +294,20 @@ pub fn expression_references<C: Catalog>(
 /// Defaults have no input row. Walk them with an empty scope so stored
 /// column references cannot resolve, even when an owner relation exists.
 pub fn encode_default<C: Catalog>(
-    mut value: Expr, catalog: &C,
+    value: Expr, catalog: &C,
 ) -> Result<Vec<u8>, Error<C::Error>> {
+    encode_default_definition(value, catalog).map(|(data, _)| data)
+}
+
+pub fn encode_default_definition<C: Catalog>(
+    mut value: Expr, catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let mut context = Context::new(catalog, Direction::Store);
     context.row_expression = true;
     context.expr(&mut value)?;
     let mut bytes = EXPRESSIONS.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
-    Ok(bytes)
+    Ok((bytes, context.references))
 }
 
 pub fn decode_default<C: Catalog>(
@@ -327,22 +334,22 @@ pub fn encode_domain_check<C: Catalog>(
     mut value: Expr,
     base: SqlType,
     catalog: &C,
-) -> Result<Vec<u8>, Error<C::Error>> {
-    Context::new(catalog, Direction::Store).body(&mut value, &[base])?;
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let refs = Context::new(catalog, Direction::Store).body(&mut value, &[base])?;
     let mut bytes = DOMAIN_CHECK.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
-    Ok(bytes)
+    Ok((bytes, refs))
 }
 
 pub fn decode_domain_check<C: Catalog>(
     data: &[u8],
     base: SqlType,
     catalog: &C,
-) -> Result<Expr, Error<C::Error>> {
+) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(DOMAIN_CHECK).ok_or(Error::UnknownFormat)?;
     let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
-    Context::new(catalog, Direction::Load).body(&mut value, &[base])?;
-    Ok(value)
+    let refs = Context::new(catalog, Direction::Load).body(&mut value, &[base])?;
+    Ok((value, refs))
 }
 
 const ARGUMENT_DEFAULTS: &[u8] = b"A1\n";

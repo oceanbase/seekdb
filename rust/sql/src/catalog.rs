@@ -87,6 +87,11 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         crate::relation_names::input(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?, text)
     }
 
+    fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
+        let resolver = self.resolver.ok_or(::catalog::Error::InvalidCatalog)?;
+        Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))
+    }
+
     fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.array_type_oid(element)?)
     }

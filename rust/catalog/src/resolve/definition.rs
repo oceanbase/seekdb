@@ -34,6 +34,10 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(source == target || self.cast(source, target)?.is_some_and(|c| c <= Coercion::Assignment))
     }
 
+    fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>> {
+        self.array_type_oid(element)
+    }
+
     fn record_fields(&self, oid: Oid) -> Result<codec::RecordFields> {
         if let Some((target, fields)) = self.projected {
             if target == oid {

@@ -77,6 +77,10 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
+    if let Some(element) = ty.record_element() {
+        let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
+        return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));
+    }
     if ty.is_composite() {
         return Ok((Type::new("record".into(), ty.oid().0, Kind::Simple, String::new()), -1));
     }
@@ -208,6 +212,15 @@ fn encode_value(
                     Some(Oid::POINT) => {
                         let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::PointField(point))
+                    }
+                    // The array is already formatted. Passing it as a
+                    // string to an array encoder would quote the entire
+                    // value as one element. Keep the real OID on the field.
+                    _ if ty.record_element().is_some() => {
+                        if format != FieldFormat::Text {
+                            return Err(sql_error::unsupported());
+                        }
+                        encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
                     }
                     Some(ty) if ty.array_element().is_some() => {
                         let array = sql_types::postgres::Array::parse(text, ty).ok_or_else(sql_error::invalid_row)?;

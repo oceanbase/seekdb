@@ -37,6 +37,12 @@ fn relation_dependents(
     let ty = read.require::<Class>(root.object_id)?.reltype;
     if ty != Oid::INVALID {
         for dep in read.incoming(ObjectAddress::row_type(ty))? {
+            if dep.classid == Constraint::DEF.oid && dep.deptype == "n" {
+                let check = read.require::<Constraint>(dep.objid)?;
+                if check.contypid != Oid::INVALID && !dropping(ObjectAddress::row_type(check.contypid)) {
+                    objects.push((dep.objid, format!("constraint {}", quote(check.conname))));
+                }
+            }
             if dep.classid == Proc::DEF.oid {
                 let function = resolver.object_name(Oid::REGPROCEDURE, dep.objid)?;
                 objects.push((dep.objid, format!("function {function}")));
@@ -64,7 +70,11 @@ fn relation_dependents(
             oid if oid == Constraint::DEF.oid => {
                 let constraint = read.require::<Constraint>(id)?;
                 if constraint.contype != "c" || dropping(ObjectAddress::relation(constraint.conrelid)) { continue; }
-                format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
+                if constraint.contypid != Oid::INVALID {
+                    format!("constraint {}", quote(constraint.conname))
+                } else {
+                    format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
+                }
             }
             oid if oid == Statistics::DEF.oid => {
                 let stats = read.require::<Statistics>(id)?;
@@ -129,6 +139,7 @@ impl CatalogEdit<'_> {
             if !dependents.is_empty() {
                 let class = read.require::<Class>(root.object_id)?;
                 let kind = match class.relkind.as_str() {
+                    "c" => "type",
                     "S" => "sequence",
                     "v" => "view",
                     _ => "table",
@@ -283,17 +294,17 @@ impl CatalogEdit<'_> {
         let mut cleared_defaults = BTreeSet::new();
         let mut revised_owners = BTreeSet::new();
         let mut constraint_owners = BTreeSet::new();
+        let mut changed_domains = BTreeSet::new();
         for object in &order {
             if roots.contains_key(object) {
                 continue;
             }
             let owner = if object.class_id == Constraint::DEF.oid {
-                Some(
-                    writer
-                        .read
-                        .require::<Constraint>(object.object_id)?
-                        .conrelid,
-                )
+                let c = writer.read.require::<Constraint>(object.object_id)?;
+                if c.contypid != Oid::INVALID && !selected.contains(&ObjectAddress::row_type(c.contypid)) {
+                    changed_domains.insert(c.contypid);
+                }
+                Some(c.conrelid)
             } else if object.class_id == Class::DEF.oid && object.sub_id == 0 {
                 writer
                     .read
@@ -318,6 +329,11 @@ impl CatalogEdit<'_> {
             if !selected.contains(&owner) && !selected.contains(&owner.parent()) {
                 cleared_defaults.insert(owner);
             }
+        }
+        for oid in changed_domains {
+            let domain = writer.read.require::<TypeDefinition>(oid)?;
+            self.lock_scalar_type(&domain, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            writer.invalidate_domain_users(oid)?;
         }
         Ok(DependencyClosure {
             writer,
@@ -464,6 +480,9 @@ impl DependencyClosure<'_> {
             if roots.contains(object) { continue; }
             if object.class_id == Constraint::DEF.oid {
                 let key = read.require::<Constraint>(object.object_id)?;
+                if key.contypid != Oid::INVALID {
+                    continue;
+                }
                 if self.selected.contains(&ObjectAddress::relation(key.conrelid)) {
                     continue;
                 }

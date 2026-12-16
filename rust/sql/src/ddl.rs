@@ -87,7 +87,7 @@ pub(crate) enum DdlStatement<'sql> {
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
-    CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
+    CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
     DropType { target: TableReference<'sql>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateComposite(CreateTable<'sql>),
     MoveType {
@@ -393,7 +393,8 @@ pub(crate) fn prepare_ddl<'a>(
             } else if node.kind() == NodeKind::CreateEnum {
                 DdlStatement::CreateEnum(target, elements)
             } else if node.kind() == NodeKind::CreateDomain {
-                DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
+                DdlStatement::CreateDomain(target, &elements[0],
+                    (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])
             } else if matches!(node.kind(), NodeKind::DropDomain | NodeKind::DropType) {
                 DdlStatement::DropType {
                     target, behavior: drop_behavior(node), domain: node.kind() == NodeKind::DropDomain,
@@ -888,8 +889,13 @@ pub(crate) fn resolve_column_type(
         if row.typtype == "e" {
             def.change_type(ColumnKind::NamedEnum, 4);
         } else {
-            resolver.composite_fields(oid)?;
+            let ty = resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?;
+            if !ty.is_composite() && ty.record_element().is_none() {
+                return Err(sql_error::unsupported());
+            }
             def.change_type(ColumnKind::Composite, u16::MAX.into());
+            def.sql_type = Some(ty);
+            return Ok(());
         }
         def.sql_type = Some(resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?);
     }

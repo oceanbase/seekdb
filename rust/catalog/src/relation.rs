@@ -101,6 +101,16 @@ impl Defaults {
                 }
             }
             let storage = &column.definition.storage;
+            if !virtual_only && !storage.has_current_default && !column.definition.generated
+                && column.definition.identity.is_none()
+            {
+                if let Some(ty) = column.definition.sql_type.as_ref().filter(|ty| ty.is_domain()) {
+                    let domain = reader.require::<crate::records::TypeDefinition>(ty.oid())?;
+                    if let Some(node) = domain.typdefaultbin {
+                        result.load_default(slot, node.as_bytes(), reader)?;
+                    }
+                }
+            }
             if !storage.current_default_is_expression || (virtual_only && !storage.virtual_only) {
                 continue;
             }
@@ -120,13 +130,18 @@ impl Defaults {
                 result.generated.push((slot, program));
                 continue;
             }
-            let expr = query::codec::decode_default(&storage.current_default, &reader.resolver())
-                .map_err(|_| Error::InvalidCatalog)?;
-            result.values.resize(slot + 1, None);
-            result.values[slot] = Some(Arc::new(expr));
-            result.bytes += storage.current_default.len() + size_of::<query::Expr>() + 2 * size_of::<usize>();
+            result.load_default(slot, &storage.current_default, reader)?;
         }
         Ok((result, query::VirtualColumns::new(virtuals)))
+    }
+
+    fn load_default(&mut self, slot: usize, data: &[u8], reader: Reader<'_>) -> Result<()> {
+        let expr = query::codec::decode_default(data, &reader.resolver())
+            .map_err(|_| Error::InvalidCatalog)?;
+        self.values.resize(slot + 1, None);
+        self.values[slot] = Some(Arc::new(expr));
+        self.bytes += data.len() + size_of::<query::Expr>() + 2 * size_of::<usize>();
+        Ok(())
     }
 }
 
@@ -204,7 +219,7 @@ impl Table {
                 )?);
             }
             for (slot, column) in codec.columns().iter().enumerate() {
-                if let Some(ty) = Some(&column.column_type.sql_type).filter(|ty| ty.is_composite()) {
+                if let Some(ty) = Some(column.column_type.sql_type.base_type()).filter(|ty| ty.is_composite()) {
                     let fields = resolver.composite_fields(ty.oid())?;
                     records.push((slot, fields.into_iter().map(|(_, ty)| ty).collect()));
                 }

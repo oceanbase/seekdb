@@ -515,7 +515,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         typcollation: ty.default_collation(),
         typcategory: ty.category().into(),
         typispreferred: ty.preferred().into(),
-        typowner: Oid(10), typdefault: None, typacl: None,
+        typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
         typelem: match ty {
             Oid::NAME => Oid::CHAR,
@@ -529,7 +529,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
             oid: Oid(oid), typname: name.into(), typnamespace: Oid(11), typtype: "p".into(),
             typrelid: Oid::INVALID, typlen: len, typcollation: Oid::INVALID,
             typcategory: "P".into(), typispreferred: 0, typnotnull: 0, typbasetype: Oid::INVALID,
-            typowner: Oid(10), typdefault: None, typacl: None,
+            typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
             typtypmod: -1, typelem: Oid::INVALID, typarray: Oid::INVALID,
         }))
 }

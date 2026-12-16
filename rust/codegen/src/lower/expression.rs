@@ -307,7 +307,12 @@ impl<'a> Lowering<'a> {
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
-                    element: return_type.oid().array_element().ok_or(LoweringError::Unsupported)?,
+                    // A constructed record already carries its PostgreSQL text.
+                    element: if return_type.record_element().is_some() {
+                        Oid::TEXT
+                    } else {
+                        return_type.oid().array_element().ok_or(LoweringError::Unsupported)?
+                    },
                 },
             Expr::Call { function: query::Function::ArrayComparison { procedure, all }, operands, .. } => {
                 use sql_types::postgres::routines::Implementation;
@@ -907,7 +912,7 @@ impl<'a> Lowering<'a> {
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
-        if target.is_composite() || target.is_named_enum() || target.is_blob() {
+        if target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
             return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
         }
         if target.is_varbinary() {

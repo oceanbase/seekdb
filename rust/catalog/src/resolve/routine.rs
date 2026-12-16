@@ -392,6 +392,10 @@ impl Resolver<'_, '_> {
                     let rule = self.reader.require::<Rewrite>(id)?;
                     format!("view {}", relation(rule.ev_class)?)
                 }
+                class if class == TypeDefinition::DEF.oid => {
+                    dependents = self.type_dependents(id)?;
+                    format!("type {}", self.format_type(id, None)?)
+                }
                 class if class == DefaultExpr::DEF.oid => {
                     let value = self.reader.require::<DefaultExpr>(id)?;
                     self.default_label(&value)?

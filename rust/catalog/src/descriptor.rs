@@ -100,7 +100,7 @@ impl Class {
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
             typispreferred: 0,
-            typowner: self.relowner, typdefault: None, typacl: None,
+            typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,
@@ -313,7 +313,7 @@ impl Attribute {
             }
             ty
         } else if composite {
-            if self.attisdropped == 0 && !ty.is_composite() {
+            if self.attisdropped == 0 && !ty.base_type().is_composite() && ty.base_type().record_element().is_none() {
                 return Err(Error::InvalidCatalog);
             }
             ty

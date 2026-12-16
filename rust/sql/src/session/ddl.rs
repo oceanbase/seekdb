@@ -655,7 +655,7 @@ impl Session {
                 ddl.create_enum(resolver.creation_target(table_name(target)?)?, &labels)?;
                 "CREATE TYPE"
             }
-            CreateDomain(target, base, checks) => {
+            CreateDomain(target, base, default, checks) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self
                     .instance
@@ -678,6 +678,25 @@ impl Session {
                     crate::ddl::resolve_column_type(resolver, base, &mut column)?;
                     column.sql_type.ok_or_else(sql_error::unsupported)?
                 };
+                let default = default.filter(|n| n.kind() != parser::NodeKind::Null).map(|expr| {
+                    let scope = catalog_types::Table {
+                        id: catalog::Oid::INVALID,
+                        schema: name.schema.as_bytes().to_vec(),
+                        version: std::num::NonZeroU64::MIN,
+                        has_triggers: false,
+                        columns: Vec::new(),
+                    };
+                    let value = self.bind_row_expression(name, resolver, scope, expr,
+                        ddl::ExpressionUse::Assignment(ty.clone()))?;
+                    // Verify the expression has an executable assignment. Only
+                    // literal inputs are evaluated while creating the domain.
+                    let program = codegen::row_assignment(&value, &[], ty.clone())
+                        .map_err(|_| sql_error::unsupported())?;
+                    if expr.literal().is_some() {
+                        program.evaluate_with_context(&[], Default::default())?;
+                    }
+                    Ok::<_, error::Error>(value)
+                }).transpose()?;
                 let checks = checks.iter().map(|expr| {
                     let scope = catalog_types::Table {
                         id: catalog::Oid::INVALID,
@@ -693,7 +712,7 @@ impl Session {
                     };
                     self.bind_row_expression(name, resolver, scope, expr, ddl::ExpressionUse::Check)
                 }).collect::<error::Result<Vec<_>>>()?;
-                ddl.create_domain(name, ty, checks)?;
+                ddl.create_domain(name, ty, default, checks)?;
                 "CREATE DOMAIN"
             }
             DropType { target, behavior, if_exists, domain } => {

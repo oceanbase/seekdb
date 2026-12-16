@@ -111,6 +111,18 @@ impl<'s, 'p> Resolver<'s, 'p> {
         (row.typelem != Oid::INVALID).then(|| self.resolve_type(oid, -1, row.typcollation)).transpose()
     }
 
+    /// Domain defaults are inherited when the column has no pg_attrdef.
+    /// Keep the expression on its type so DROP DEFAULT restores inheritance.
+    pub fn domain_default(self, oid: Oid) -> Result<Option<query::Expr>> {
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.typtype != "d" {
+            return Err(Error::WrongObjectType);
+        }
+        ty.typdefaultbin.map(|node| {
+            query::codec::decode_default(node.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)
+        }).transpose()
+    }
+
     pub fn domain_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         let row = self.reader.require::<TypeDefinition>(oid)?;
         if row.typtype != "d" {

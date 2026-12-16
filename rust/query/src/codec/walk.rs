@@ -388,7 +388,15 @@ impl<C: Catalog> Context<'_, C> {
                 return Err(Error::InvalidDefinition)
             }
             Function::ArrayConstructor => {
-                let element = result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                let element = if let Some(element) = result.record_element() {
+                    if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.row_types.insert(element);
+                    element
+                } else {
+                    result.oid().array_element().ok_or(Error::InvalidDefinition)?
+                };
                 if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(element)) {
                     return Err(Error::InvalidDefinition);
                 }

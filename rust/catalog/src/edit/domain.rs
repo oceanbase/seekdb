@@ -38,7 +38,7 @@ impl TypeDefinition {
             typarray: Oid::INVALID,
             typnotnull: 0,
             typbasetype: Oid::INVALID,
-            typowner: Oid(10), typdefault: None, typacl: None,
+            typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
             typtypmod: -1,
         }
     }
@@ -50,6 +50,7 @@ impl TypeDefinition {
             typnamespace: ns,
             typtype: "d".into(),
             typbasetype: self.oid,
+            typrelid: Oid::INVALID,
             typtypmod: modifier,
             typispreferred: 0,
             typelem: Oid::INVALID,
@@ -61,10 +62,27 @@ impl TypeDefinition {
 
 impl Reader<'_> {
     pub(crate) fn domain_check(self, c: &Constraint) -> Result<query::Expr, Error> {
+        self.domain_check_definition(c).map(|(expr, _)| expr)
+    }
+
+    pub(crate) fn domain_check_definition(self, c: &Constraint) -> Result<(query::Expr, query::codec::References), Error> {
         let resolver = self.resolver();
         let base = resolver.domain_type(c.contypid)?.ok_or(Error::InvalidCatalog)?.base_type().clone();
         let bytes = c.conbin.as_deref().ok_or(Error::InvalidCatalog)?.as_bytes();
         query::codec::decode_domain_check(bytes, base.clone(), &resolver).map_err(|_| Error::InvalidCatalog)
+    }
+}
+
+impl Writer<'_> {
+    // Both inherited defaults and CHECK programs are compiled into table
+    // descriptors. The domain owns the expression, not the column.
+    pub(super) fn invalidate_domain_users(self, oid: Oid) -> Result<(), Error> {
+        for dep in self.read.incoming(ObjectAddress::row_type(oid))? {
+            if dep.classid == Class::DEF.oid && dep.objsubid > 0 {
+                self.invalidate_relation(dep.objid)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -73,26 +91,39 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         base: SqlType,
+        default: Option<query::Expr>,
         checks: Vec<query::Expr>,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         let row = self.bound_type(base.oid())?;
-        if base.oid() >= Oid(FIRST) {
-            self.lock_column_types(None, [base.oid()].into_iter().collect())?;
-        }
-        if row.typtype != "b" || row.typcollation != base.collation_oid() {
+        if !matches!(row.typtype.as_str(), "b" | "c") || row.typcollation != base.collation_oid() {
             return Err(Error::UnsupportedConstraint);
         }
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
         domain.typowner = self.actor;
+        let mut refs = query::codec::References::default();
+        if let Some(value) = default {
+            let resolver = w.read.resolver().with_search_path(self.path);
+            let (encoded, uses) = query::codec::encode_default_definition(value, &resolver)
+                .map_err(|_| Error::UnsupportedConstraint)?;
+            let node = String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?;
+            domain.typdefault = resolver.expression_definition(&node, Oid::INVALID, false)?;
+            domain.typdefaultbin = Some(node);
+            refs = uses;
+        }
+        if base.oid() >= Oid(FIRST) {
+            refs.row_types.insert(base.oid());
+        }
+        self.lock_references(&refs)?;
         w.insert_type_pair(domain.clone(), super::type_name::TypeOrigin::Declared)?;
         for (n, expr) in checks.into_iter().enumerate() {
             let oid = w.oid()?;
             let suffix = if n == 0 { "check".into() } else { format!("check{n}") };
-            let bytes = query::codec::encode_domain_check(expr, base.clone(), &w.read.resolver())
+            let (bytes, refs) = query::codec::encode_domain_check(expr, base.clone(), &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
+            self.lock_references(&refs)?;
             let conname = format!("{}_{}", name.table, suffix);
             check_name(&conname)?;
             w.insert(&Constraint {
@@ -107,14 +138,14 @@ impl CatalogEdit<'_> {
                 conenforced: 1, convalidated: 1,
                 conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
             })?;
-            w.record_dependency(ObjectAddress::constraint(oid), ObjectAddress::row_type(domain.oid), DependencyKind::Auto)?;
+            let owner = ObjectAddress::constraint(oid);
+            w.record_dependency(owner, ObjectAddress::row_type(domain.oid), DependencyKind::Auto)?;
+            for dep in crate::DependencyEdge::references(owner, &refs, None)? {
+                w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
+            }
         }
-        if base.oid() >= Oid(FIRST) {
-            w.record_dependency(
-                ObjectAddress::row_type(domain.oid),
-                ObjectAddress::row_type(base.oid()),
-                DependencyKind::Normal,
-            )?;
+        for dep in crate::DependencyEdge::references(ObjectAddress::row_type(domain.oid), &refs, None)? {
+            w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
         }
         w.record_dependency(
             ObjectAddress::row_type(domain.oid),

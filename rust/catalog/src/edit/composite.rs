@@ -78,7 +78,7 @@ impl CatalogEdit<'_> {
             }
             let ty = self.bound_type(oid)?;
             if ty.typacl.is_some() && !reader.has_acl(&ty, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())? {
-                return Err(Error::RelationPermission("type", reader.resolver().format_type(oid, None)?));
+                return Err(Error::RelationPermission("type", reader.resolver().with_search_path(self.path).format_type(oid, None)?));
             }
             if ty.is_declared_scalar() || ty.typtype == "m" {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
@@ -95,15 +95,9 @@ impl CatalogEdit<'_> {
             if ty.typtype != "c" || owner.reltype != oid || owner.oid < Oid(FIRST) {
                 return Err(Error::WrongObjectType);
             }
-            let ns = reader.require::<Namespace>(owner.relnamespace)?;
-            self.lock_class(
-                TableName {
-                    schema: &ns.nspname,
-                    table: &owner.relname,
-                },
-                &owner.relkind,
-                catalog_storage::ObjectLockMode::AccessShare,
-            )?;
+            // Referencing a type requires USAGE (checked above). The class
+            // protects its descriptor, and need not belong to the caller.
+            let owner = self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessShare)?;
             // A freshly allocated type cannot already be referenced.
             if target.is_some() {
                 pending.extend(
@@ -274,7 +268,12 @@ impl CatalogEdit<'_> {
                     .enumerate()
                     .find(|(_, a)| a.attnum == i64::from(dep.objsubid))
                     .ok_or(Error::InvalidCatalog)?;
-                if attr.atttypid != ty {
+                let layout = attr.type_ref(r)?;
+                if layout.base_type().record_element() == Some(ty) {
+                    // The row projection code does not traverse array elements.
+                    return Err(record_in_use(class, format!("column \"{}.{}\"", owner.relname, attr.attname)));
+                }
+                if layout.base_type().oid() != ty {
                     return Err(Error::InvalidCatalog);
                 }
                 match owner.relkind.as_str() {
@@ -288,7 +287,7 @@ impl CatalogEdit<'_> {
                         owners
                             .entry(owner.oid)
                             .or_default()
-                            .entry(ty)
+                            .entry(attr.atttypid)
                             .or_default()
                             .insert(path.clone());
                     }
@@ -359,6 +358,9 @@ impl Reader<'_> {
             }
             id if id == Constraint::DEF.oid => {
                 let key = self.require::<Constraint>(dep.objid)?;
+                if key.contypid != Oid::INVALID {
+                    return Ok(Some(format!("constraint {}", key.conname)));
+                }
                 let table = self.require::<Class>(key.conrelid)?;
                 format!("constraint {} on table {}", key.conname, table.relname)
             }
@@ -387,13 +389,48 @@ impl Reader<'_> {
         }))
     }
 
+    fn domain_users(self, oid: Oid, records: &mut Vec<Dependency>) -> Result<(), Error> {
+        for dep in self.incoming(ObjectAddress::row_type(oid))? {
+            if dep.deptype == "n" {
+                records.push(dep);
+            }
+        }
+        Ok(())
+    }
+
     fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
-            // Companion arrays have no separate layout. A typed table has its
-            // own row type and follows the normal ALTER TABLE path instead.
-            if dep.classid == TypeDefinition::DEF.oid && dep.deptype == "i" {
-                continue;
+            // A typed table has its own row type and follows ALTER TABLE.
+            // Include users of a companion array without treating the
+            // internally generated pg_type row as a stored datum.
+            if dep.classid == TypeDefinition::DEF.oid {
+                if dep.deptype == "i" {
+                    for user in self.incoming(ObjectAddress::row_type(dep.objid))? {
+                        if user.classid == TypeDefinition::DEF.oid {
+                            let domain = self.require::<TypeDefinition>(user.objid)?;
+                            if domain.typtype == "d" && domain.typbasetype == dep.objid {
+                                self.domain_users(domain.oid, &mut records)?;
+                                continue;
+                            }
+                        }
+                        records.push(user);
+                    }
+                    continue;
+                }
+                let domain = self.require::<TypeDefinition>(dep.objid)?;
+                if domain.typtype == "d" && domain.typbasetype == ty {
+                    // The domain itself follows its base OID. Walk through
+                    // it to concrete columns, and retain the domain only
+                    // when its analyzed default pins this descriptor.
+                    self.domain_users(domain.oid, &mut records)?;
+                    let Some(node) = domain.typdefaultbin else { continue };
+                    let (_, refs) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    if !refs.row_types.contains(&ty) {
+                        continue;
+                    }
+                }
             }
             if dep.classid == Class::DEF.oid && dep.objsubid == 0
                 && self.require::<Class>(dep.objid)?.reloftype == ty {

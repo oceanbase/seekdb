@@ -43,7 +43,7 @@ impl TypeDefinition {
             typarray: Oid::INVALID,
             typcollation: Oid::INVALID,
             typbasetype: Oid::INVALID,
-            typdefault: None,
+            typdefault: None, typdefaultbin: None,
             typacl: None,
         }
     }

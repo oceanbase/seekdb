@@ -209,6 +209,10 @@ impl CatalogEdit<'_> {
                 class if class == Constraint::DEF.oid => w.read.require::<Constraint>(id)?.conrelid,
                 class if class == DefaultExpr::DEF.oid => w.read.require::<DefaultExpr>(id)?.adrelid,
                 class if class == Rewrite::DEF.oid => w.read.require::<Rewrite>(id)?.ev_class,
+                class if class == TypeDefinition::DEF.oid => {
+                    w.invalidate_domain_users(id)?;
+                    continue;
+                }
                 class if class == Class::DEF.oid => id,
                 _ => continue,
             };

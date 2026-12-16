@@ -60,6 +60,42 @@ pub(crate) fn whole_row(
     Ok(None)
 }
 
+pub(super) fn array(
+    catalog: &dyn Builtins,
+    value: Expr,
+    target: SqlType,
+    element: Oid,
+) -> error::Result<Expr> {
+    if value.sql_type().as_ref() == Some(&target) {
+        return Ok(value);
+    }
+    if matches!(value, Expr::Null) {
+        return super::call(Function::Cast, vec![value], target);
+    }
+    let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
+    if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }
+    let input = std::str::from_utf8(&literal.bytes)?;
+    let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
+        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
+    if array.lower != 1 { return Err(sql_error::unsupported()); }
+    let mut fields = Vec::with_capacity(array.elements.len());
+    for text in array.elements {
+        let expr = match text {
+            None => Expr::Null,
+            Some(value) => Expr::Literal(Box::new(query::Literal {
+                bytes: value.into_bytes().into_boxed_slice(),
+                return_type: literal.return_type.clone(),
+                form: LiteralForm::Text,
+            })),
+        };
+        fields.push(cast(catalog, expr, element, Coercion::Explicit)?);
+    }
+    Ok(Expr::Call {
+        sql: None, function: Function::ArrayConstructor, operands: fields.into(),
+        return_type: target, nullable: false,
+    })
+}
+
 pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
     let fields = catalog.composite_fields(oid)?;
     if value.sql_type() == Some(named(oid)) {

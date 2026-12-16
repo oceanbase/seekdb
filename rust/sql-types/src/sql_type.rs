@@ -51,7 +51,7 @@ impl SqlType {
         self.is_null()
             || self.builtin().is_some_and(|oid| oid != Oid::RECORD)
             || self.is_named_enum()
-            || self.is_composite()
+            || self.is_composite() || self.record_element().is_some()
             || self.is_domain()
     }
 
@@ -139,7 +139,7 @@ impl SqlType {
         self.is_binary_string() && !self.is_lob()
     }
     pub fn is_text(&self) -> bool {
-        self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite()
+        self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite() || self.record_element().is_some()
     }
     pub fn is_text_lob(&self) -> bool {
         self.oid() == Oid::TEXT && self.is_lob()

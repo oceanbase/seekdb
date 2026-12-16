@@ -656,11 +656,24 @@ impl Reader<'_> {
                 expected.typacl.clone_from(&ty.typacl);
                 expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
-                ensure(base.typtype == "b" && ty == expected)?;
+                let mut refs = query::codec::References::default();
+                if let Some(node) = &ty.typdefaultbin {
+                    let (expr, uses) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    ensure(expr.sql_type().is_some_and(|t| t.oid() == base.oid)
+                        && ty.typdefault.as_ref().is_some_and(|s| !s.is_empty()))?;
+                    refs = uses;
+                    // typdefault is the creation-time display text. Object
+                    // renames can change the deparse of the stored tree.
+                    expected.typdefault.clone_from(&ty.typdefault);
+                    expected.typdefaultbin.clone_from(&ty.typdefaultbin);
+                }
+                ensure(matches!(base.typtype.as_str(), "b" | "c") && ty == expected)?;
                 if base.oid >= first {
-                    ensure(edges.remove(&edge(
-                        Address::row_type(ty.oid), Address::row_type(base.oid), Normal,
-                    )))?;
+                    refs.row_types.insert(base.oid);
+                }
+                for dep in DependencyEdge::references(Address::row_type(ty.oid), &refs, None)? {
+                    ensure(edges.remove(&dep))?;
                 }
                 ensure(edges.remove(&edge(
                     Address::row_type(ty.oid),
@@ -716,7 +729,10 @@ impl Reader<'_> {
                 ensure(c.conrelid == Oid::INVALID && c.contype == "c" && ty.typtype == "d"
                     && c.connamespace == ty.typnamespace && c.convalidated == 1 && c.conenforced == 1
                     && edges.remove(&edge(address, Address::row_type(c.contypid), Auto)))?;
-                self.domain_check(&c)?;
+                let (_, refs) = self.domain_check_definition(&c)?;
+                for dep in DependencyEdge::references(address, &refs, None)? {
+                    ensure(edges.remove(&dep))?;
+                }
                 continue;
             }
             if c.contype == "c" {

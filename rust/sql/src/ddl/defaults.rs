@@ -33,6 +33,16 @@ pub(crate) fn declaration<'a>(
     {
         return set(resolver, context, column, Some(node), addition);
     }
+    if let Some(context) = addition.filter(|_| !column.generated && column.identity.is_none()) {
+        if let Some(ty) = column.sql_type.as_ref().filter(|ty| ty.is_domain()) {
+            if let Some(value) = resolver.domain_default(ty.oid())? {
+                // ADD needs the historical value, but future writes should
+                // still consult the type, not a copied column default.
+                let program = super::compile_assignment(&value, &[], column)?;
+                return backfill(column, program, &value, Some(context), false);
+            }
+        }
+    }
     Ok(None)
 }
 
@@ -44,7 +54,9 @@ pub(crate) fn set<'a>(
     addition: Option<scalar::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let node = value.map(parser::default_source);
-    if let Some(node) = node.filter(|n| n.kind() != NodeKind::Null) {
+    // A typed NULL suppresses an inherited default. DROP DEFAULT has no node.
+    if let Some(node) = node.filter(|n| n.kind() != NodeKind::Null
+        || column.sql_type.as_ref().is_some_and(|ty| ty.is_domain())) {
         let lookup = Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
@@ -88,9 +100,22 @@ fn install<'a>(
     literal: bool,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let program = super::compile_assignment(&assigned, &[], column)?;
-    let volatile = assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable);
-    let encoded =
+    let transform = backfill(column, program, &assigned, addition, literal)?;
+    column.storage.current_default =
         query::codec::encode_default(assigned, &resolver).map_err(|_| sql_error::unsupported())?;
+    column.storage.has_current_default = true;
+    column.storage.current_default_is_expression = true;
+    Ok(transform)
+}
+
+fn backfill<'a>(
+    column: &mut ColumnDefinition,
+    program: std::sync::Arc<scalar::PhysicalExpr>,
+    assigned: &query::Expr,
+    addition: Option<scalar::EvalContext<'a>>,
+    literal: bool,
+) -> error::Result<Option<row_store::RowTransform<'a>>> {
+    let volatile = assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable);
     let mut per_row = None;
     // Validate unknown strings with the type input function. Only an
     // addition needs a missing value or a program for preexisting rows.
@@ -102,8 +127,5 @@ fn install<'a>(
             row_store::set_missing_value(column, value)?;
         }
     }
-    column.storage.has_current_default = true;
-    column.storage.current_default_is_expression = true;
-    column.storage.current_default = encoded;
     Ok(per_row)
 }

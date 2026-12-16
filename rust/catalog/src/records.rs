@@ -682,7 +682,7 @@ relations! {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
         typelem: OID, typarray: OID, typnotnull: BOOL, typbasetype: OID, typtypmod: INT4,
-        typowner: OID, typdefault: OptionalText, typacl: Acl,
+        typowner: OID, typdefault: OptionalText, typdefaultbin: OptionalNode, typacl: Acl,
     }
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;

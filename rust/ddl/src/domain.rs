@@ -21,9 +21,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         base: SqlType,
+        default: Option<query::Expr>,
         checks: Vec<query::Expr>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_domain(name, base, checks)?))
+        self.execute(|catalog| Ok(catalog.stage_domain(name, base, default, checks)?))
     }
 
     pub fn create_range(&self, name: TableName<'_>, spec: catalog::RangeSpec<'_>) -> error::Result<()> {

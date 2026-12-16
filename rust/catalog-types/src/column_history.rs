@@ -39,6 +39,9 @@ impl ColumnKind {
     pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
         use sql_types::{postgres::Oid, IntegerWidth, LobSize};
         let ty = ty.base_type();
+        if ty.is_composite() || ty.record_element().is_some() {
+            return Some((Self::Composite, u16::MAX.into()));
+        }
         if ty.is_named_enum() {
             return Some((Self::NamedEnum, 4));
         }
