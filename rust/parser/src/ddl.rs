@@ -1443,6 +1443,7 @@ impl Node {
             Kind::CreateEnum
                 | Kind::CreateRange
                 | Kind::CreateDomain
+                | Kind::AlterDomain
                 | Kind::CreateComposite
                 | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
                 | Kind::RenameType | Kind::RenameDomain

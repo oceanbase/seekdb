@@ -102,6 +102,7 @@ pub(crate) enum DdlStatement<'sql> {
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
+    AlterDomain(TableReference<'sql>, &'sql Node, DropBehavior),
     CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateComposite(CreateTable<'sql>),
@@ -388,6 +389,7 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreateEnum
         | NodeKind::CreateRange
+        | NodeKind::AlterDomain
         | NodeKind::CreateDomain
         | NodeKind::CreateComposite
         | NodeKind::MoveComposite | NodeKind::MoveDomain
@@ -413,6 +415,8 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::CreateRange(target, elements)
             } else if node.kind() == NodeKind::CreateEnum {
                 DdlStatement::CreateEnum(target, elements)
+            } else if node.kind() == NodeKind::AlterDomain {
+                DdlStatement::AlterDomain(target, &elements[0], drop_behavior(&elements[0]))
             } else if node.kind() == NodeKind::CreateDomain {
                 DdlStatement::CreateDomain(target, &elements[0],
                     (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])

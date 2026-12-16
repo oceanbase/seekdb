@@ -614,7 +614,8 @@ impl Resolver<'_, '_> {
             }
             "c" if c.contypid != Oid::INVALID => {
                 let expr = self.reader.domain_check(&c)?;
-                format!("CHECK ({})", self.render_domain_check(&expr)?)
+                let suffix = if c.convalidated == 0 { " NOT VALID" } else { "" };
+                format!("CHECK ({}){suffix}", self.render_domain_check(&expr)?)
             }
             "c" => {
                 let (expr, _) = self.reader.check_expression(&c)?;

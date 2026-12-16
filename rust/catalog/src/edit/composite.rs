@@ -424,7 +424,7 @@ impl Reader<'_> {
         }))
     }
 
-    fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
+    pub(super) fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
             // A typed table has its own row type and follows ALTER TABLE.

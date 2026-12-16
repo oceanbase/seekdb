@@ -51,6 +51,8 @@ mod composite;
 mod comment;
 pub use comment::CommentTarget;
 mod domain;
+mod domain_check;
+pub use domain_check::{DomainCheck, DomainValidation};
 mod range;
 pub use range::RangeSpec;
 mod attribute_settings;
@@ -165,6 +167,7 @@ pub struct ClusterEdit<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NameScope {
+    Domain,
     Relation,
     Constraint,
     Both,
@@ -256,14 +259,15 @@ impl Writer<'_> {
             ..self.read
         };
         let constraints = if scope != NameScope::Relation && !generated {
-            read.children::<Constraint>(Oid(2665), owner)?
+            let index = if scope == NameScope::Domain { Oid(2666) } else { Oid(2665) };
+            read.children::<Constraint>(index, owner)?
         } else {
             Vec::new()
         };
         let mut name = base.to_owned();
         let mut suffix = 0u64;
         loop {
-            let collision = if scope != NameScope::Constraint
+            let collision = if matches!(scope, NameScope::Relation | NameScope::Both)
                 && read.class(&name, namespace)?.is_some()
             {
                 Error::IndexExists
@@ -279,6 +283,9 @@ impl Writer<'_> {
             if !generated {
                 return Err(match collision {
                     Error::IndexExists if scope == NameScope::Both => Error::DuplicateRelation(name),
+                    Error::ConstraintExists if scope == NameScope::Domain => {
+                        Error::DuplicateDomainConstraint(name, read.require::<TypeDefinition>(owner)?.typname)
+                    }
                     Error::ConstraintExists => match read.get::<Class>(owner)? {
                         Some(class) => Error::DuplicateConstraint(name, class.relname),
                         None => Error::ConstraintExists,

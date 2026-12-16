@@ -50,7 +50,7 @@ use records::*;
 use storage::*;
 
 pub use edit::{
-    SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
+    DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
@@ -392,6 +392,12 @@ pub enum Error {
     InvalidReplicaIndex(&'static str, String),
     #[error(r#"index "{0}" cannot be used as replica identity because column "{1}" is nullable"#)]
     ReplicaNullable(String, String),
+    #[error(r#"constraint "{0}" for domain "{1}" already exists"#)]
+    DuplicateDomainConstraint(String, String),
+    #[error(r#"constraint "{0}" of domain "{1}" does not exist"#)]
+    DomainConstraintNotFound(String, String),
+    #[error(r#"column "{0}" of table "{1}" contains values that violate the new constraint"#)]
+    InvalidDomainData(String, String),
     #[error("constraint does not exist")]
     ConstraintNotFound,
     #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]

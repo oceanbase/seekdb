@@ -733,7 +733,7 @@ impl Reader<'_> {
             if c.contypid != Oid::INVALID {
                 let ty = self.require::<TypeDefinition>(c.contypid)?;
                 ensure(c.conrelid == Oid::INVALID && c.contype == "c" && ty.typtype == "d"
-                    && c.connamespace == ty.typnamespace && c.convalidated == 1 && c.conenforced == 1
+                    && c.connamespace == ty.typnamespace && matches!(c.convalidated, 0 | 1) && c.conenforced == 1
                     && edges.remove(&edge(address, Address::row_type(c.contypid), Auto)))?;
                 let (_, refs) = self.domain_check_definition(&c)?;
                 for dep in DependencyEdge::references(address, &refs, None)? {

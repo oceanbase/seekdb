@@ -1,0 +1,36 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE DOMAIN rating AS int;
+CREATE DOMAIN stars AS rating;
+CREATE TABLE reviews(v stars);
+BEGIN;
+INSERT INTO reviews VALUES(0);
+--switch waiter
+--error 23514
+--send
+ALTER DOMAIN rating ADD CONSTRAINT low CHECK (value>0);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+DELETE FROM reviews;
+--switch default
+BEGIN;
+ALTER DOMAIN rating ADD CONSTRAINT low CHECK (value>0) NOT VALID;
+--switch waiter
+--error 23514
+--send
+INSERT INTO reviews VALUES(0);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO reviews VALUES(1);
+--switch default
+ALTER DOMAIN rating VALIDATE CONSTRAINT low;
+SELECT v FROM reviews;
+DROP TABLE reviews;
+DROP DOMAIN stars;
+DROP DOMAIN rating;
+--disconnect waiter
+--disconnect observer

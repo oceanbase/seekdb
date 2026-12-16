@@ -418,6 +418,7 @@ pub enum NodeKind {
     RangeCollation,
     MultirangeName,
     CreateDomain,
+    AlterDomain,
     DropDomain,
     CreateComposite,
     CreateTypedTable,

@@ -133,6 +133,7 @@ mod trigger;
 mod block;
 mod opclass;
 mod range;
+mod domain;
 mod type_drop;
 #[cfg(test)]
 mod tests;
@@ -657,70 +658,15 @@ impl Session {
             }
             CreateDomain(target, base, default, checks) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self
-                    .instance
-                    .catalog()?
-                    .resolver(&snapshot)
-                    .with_search_path(self.search_path());
-                let name = resolver.creation_target(table_name(target)?)?;
-                // The domain depends on its declared base type. Creating it
-                // does not materialize a column or require a table codec.
-                let declared = if let Some(oid) = crate::ddl::declared_type_oid(resolver, base)? {
-                    let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
-                    (row.typtype == "d" || row.typelem != catalog::Oid::INVALID)
-                        .then(|| resolver.resolve_type(oid, -1, row.typcollation))
-                        .transpose()?
-                } else {
-                    None
-                };
-                let ty = if let Some(ty) = declared {
-                    ty
-                } else {
-                    let mut column = binding::ddl::bind_column_type(1, target.name, base, true, true)
-                        .map_err(crate::ddl::column_error)?;
-                    crate::ddl::resolve_column_type(resolver, base, &mut column)?;
-                    column.sql_type.ok_or_else(sql_error::unsupported)?
-                };
-                let default = default.filter(|n| n.kind() != parser::NodeKind::Null || ty.is_domain());
-                if !ty.supports_value() && (default.is_some() || !checks.is_empty()) {
-                    return Err(sql_error::unsupported());
-                }
-                let default = default.map(|expr| {
-                    let scope = catalog_types::Table {
-                        id: catalog::Oid::INVALID,
-                        schema: name.schema.as_bytes().to_vec(),
-                        version: std::num::NonZeroU64::MIN,
-                        has_triggers: false,
-                        columns: Vec::new(),
-                    };
-                    let value = self.bind_row_expression(name, resolver, scope, expr,
-                        ddl::ExpressionUse::Assignment(ty.clone()))?;
-                    // Verify the expression has an executable assignment. Only
-                    // literal inputs are evaluated while creating the domain.
-                    let program = codegen::row_assignment(&value, &[], ty.clone())
-                        .map_err(|_| sql_error::unsupported())?;
-                    if expr.literal().is_some() {
-                        program.evaluate_with_context(&[], Default::default())?;
-                    }
-                    Ok::<_, error::Error>(value)
-                }).transpose()?;
-                let checks = checks.iter().map(|expr| {
-                    let scope = catalog_types::Table {
-                        id: catalog::Oid::INVALID,
-                        schema: name.schema.as_bytes().to_vec(),
-                        version: std::num::NonZeroU64::MIN,
-                        has_triggers: false,
-                        columns: vec![catalog_types::Column {
-                            id: 1, name: b"value".to_vec(), width:catalog_types::ColumnWidth::Default,
-                            visibility: catalog_types::ColumnVisibility::Visible,
-                            not_null_for_read: false, generated: false, auto_increment: false,
-                            column_type: binding::column_type(ty.base_type().clone(), true)?,
-                        }],
-                    };
-                    self.bind_row_expression(name, resolver, scope, expr, ddl::ExpressionUse::Check)
-                }).collect::<error::Result<Vec<_>>>()?;
-                ddl.create_domain(name, ty, default, checks)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                self.create_domain(&ddl, resolver, target, base, default, checks)?;
                 "CREATE DOMAIN"
+            }
+            AlterDomain(target, action, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                self.alter_domain(&ddl, resolver, table_name(target)?, action, behavior, notices)?;
+                "ALTER DOMAIN"
             }
             DropType { targets, behavior, if_exists, domain } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;

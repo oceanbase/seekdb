@@ -142,7 +142,7 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         base: SqlType,
         default: Option<query::Expr>,
-        checks: Vec<query::Expr>,
+        checks: Vec<DomainCheck>,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
@@ -175,31 +175,8 @@ impl CatalogEdit<'_> {
         }
         self.lock_references(&refs)?;
         w.insert_type_pair(domain.clone(), super::type_name::TypeOrigin::Declared)?;
-        for (n, expr) in checks.into_iter().enumerate() {
-            let oid = w.oid()?;
-            let suffix = if n == 0 { "check".into() } else { format!("check{n}") };
-            let (bytes, refs) = query::codec::encode_domain_check(expr, base.base_type().clone(), &w.read.resolver())
-                .map_err(|_| Error::UnsupportedConstraint)?;
-            self.lock_references(&refs)?;
-            let conname = format!("{}_{}", name.table, suffix);
-            check_name(&conname)?;
-            w.insert(&Constraint {
-                oid, conname, connamespace: ns.oid,
-                contype: "c".into(), contypid: domain.oid,
-                conrelid: Oid::INVALID, conindid: Oid::INVALID,
-                condeferrable: 0, condeferred: 0, conperiod: 0,
-                conparentid: Oid::INVALID, confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(),
-                confmatchtype: String::new(), connoinherit: 0,
-                conexclop: None, conkey: "{}".into(), conislocal: 1, coninhcount: 0,
-                conenforced: 1, convalidated: 1,
-                conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
-            })?;
-            let owner = ObjectAddress::constraint(oid);
-            w.record_dependency(owner, ObjectAddress::row_type(domain.oid), DependencyKind::Auto)?;
-            for dep in crate::DependencyEdge::references(owner, &refs, None)? {
-                w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
-            }
+        for check in checks {
+            self.insert_domain_check(&domain, base.base_type(), check)?;
         }
         for dep in crate::DependencyEdge::references(ObjectAddress::row_type(domain.oid), &refs, None)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;

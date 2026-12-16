@@ -240,7 +240,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some(format!("Partition key of the failing row contains ({key}) = ({values})."));
                 return Ok(report);
             }
-            Catalog::InvalidCheckData { .. } | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
+            Catalog::InvalidDomainData(..) | Catalog::InvalidCheckData { .. } | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword.".into());
@@ -337,11 +337,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
-            Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::ConstraintNotFound | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
-            Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) | Catalog::DuplicateDomainConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::InvalidViewReplacement | Catalog::RecursiveType(_) => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::MissingForeignColumn(_) | Catalog::UndefinedColumn(_) | Catalog::MissingColumn | Catalog::UnknownAttribute(..) | Catalog::UnknownAttributeNumber(..) =>
                 Some(SqlState::UNDEFINED_COLUMN),

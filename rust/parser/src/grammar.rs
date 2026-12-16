@@ -2067,6 +2067,9 @@ peg::parser! {
             }
         rule check_state() -> Kind
             = kw("not") kw("enforced") { Kind::NotEnforced } / kw("enforced") { Kind::Enforced }
+        rule add_check() -> Node = kw("add") value:check_constraint() invalid:(kw("not") kw("valid"))? { value.value(if invalid.is_some() { 2 } else { 1 }) }
+        rule validate_constraint() -> Node = kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
+        rule drop_constraint() -> Node = kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
         rule check_constraint() -> Node = name:constraint_name()?
             kw("check") "(" _ start:position!() value:expr(0) end:position!() ")" _
             local:(enabled(mode.postgres) kw("no") kw("inherit"))?
@@ -2449,7 +2452,7 @@ peg::parser! {
                 Ok(Node::new(Kind::TableOf, vec![Node::relation(ty)?]))
             }
             / pg_alter_options()
-            / kw("add") value:check_constraint() invalid:(kw("not") kw("valid"))? { value.value(if invalid.is_some() { 2 } else { 1 }) }
+            / add_check()
             / enabled(mode.postgres) kw("add")
                 constraint:(kw("constraint") name:ident() { Node::name(name) })?
                 start:position!() primary:(kw("primary") kw("key") { true } / kw("unique") { false })
@@ -2499,7 +2502,7 @@ peg::parser! {
                 let flags = value.value | (u64::from(invalid.is_some()) << 1);
                 value.value(flags)
             }
-            / kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
+            / validate_constraint()
             / kw("drop") (kw("check") / kw("constraint")) "(" _ names:(ident() ++ ("," _)) ")" _ {
                 Node::new(Kind::CheckConstraintDrop,names.into_iter().map(Node::name).collect())
             }
@@ -2512,7 +2515,7 @@ peg::parser! {
                 / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
                 value
             }
-            / kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
+            / drop_constraint()
             / alter_index()
             / alter_column()
             / kw("force") { Node::new(Kind::TableForce,vec![]) }
@@ -2965,9 +2968,13 @@ peg::parser! {
                 for target in &mut targets { target.value = u64::from(exists.is_some()); }
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
+            / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
+                change:(add_check() / validate_constraint() / drop_constraint()) {?
+                Ok(Node::new(Kind::AlterDomain, vec![Node::relation(name)?, change]))
+            }
             / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")? base:data_type()
                 default:(kw("default") value:expr(0) { value })?
-                checks:(kw("check") "(" _ value:expr(0) ")" _ { value })* {?
+                checks:check_constraint()* {?
                 let mut children = vec![Node::relation(name)?, base, Node::optional(default)];
                 children.extend(checks);
                 Ok(Node::new(Kind::CreateDomain, children))

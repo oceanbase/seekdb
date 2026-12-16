@@ -22,9 +22,54 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         base: SqlType,
         default: Option<query::Expr>,
-        checks: Vec<query::Expr>,
+        checks: Vec<catalog::DomainCheck>,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_domain(name, base, default, checks)?))
+    }
+
+    pub fn comment_domain_constraint(
+        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_domain_constraint_comment(oid, constraint, text)?))
+    }
+
+    pub fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {
+        self.execute(|catalog| self.scan_domain(catalog.stage_domain_check(oid, check)?))
+    }
+
+    pub fn validate_domain_check(&self, oid: Oid, name: &str) -> error::Result<()> {
+        self.execute(|catalog| self.scan_domain(catalog.stage_domain_validation(oid, name)?))
+    }
+
+    pub fn drop_domain_check(
+        &self, oid: Oid, name: &str, behavior: DropBehavior, if_exists: bool,
+    ) -> error::Result<bool> {
+        self.execute(|catalog| {
+            let Some(target) = catalog.domain_check_for_drop(oid, name, if_exists)? else {
+                return Ok(false);
+            };
+            self.delete_objects(&catalog, &[target], behavior, &mut [])?;
+            Ok(true)
+        })
+    }
+
+    fn scan_domain(&self, validation: Option<catalog::DomainValidation>) -> error::Result<()> {
+        let Some(validation) = validation else { return Ok(()) };
+        for (table, slots) in validation.scans {
+            let source = self.storage.read(table.leaf()?.base.tablet)?;
+            let mut rows = row_store::scan(table.codec(), &source, None, None)?;
+            while let Some(row) = rows.advance()? {
+                for &slot in &slots {
+                    if !validation.check.accepts_domain_value(&row.values()[slot], self.notice)? {
+                        let column = &table.codec().columns()[slot].name;
+                        return Err(catalog::Error::InvalidDomainData(
+                            String::from_utf8_lossy(column).into_owned(), table.name.clone(),
+                        ).into());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn create_range(&self, name: TableName<'_>, spec: catalog::RangeSpec<'_>) -> error::Result<()> {
