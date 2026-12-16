@@ -15,6 +15,7 @@
 //! Select a concrete PostgreSQL signature once, before rewriting expressions.
 
 mod identity;
+pub use identity::{procedure_input, type_input};
 mod record;
 pub(crate) use record::whole_row;
 

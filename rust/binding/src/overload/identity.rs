@@ -50,24 +50,28 @@ pub(super) fn literal(catalog: &dyn Builtins, expr: &Expr, to: Oid) -> error::Re
         };
     }
     if to == Oid::REGPROCEDURE {
-        let (function, params) = raw.trim().strip_suffix(')').and_then(|v| v.split_once('('))
-            .ok_or_else(sql_error::syntax)?;
-        let (schema, function) = parser::postgres_object_name(function.trim()).ok_or_else(sql_error::syntax)?;
-        let mut types = Vec::new();
-        if !params.trim().is_empty() {
-            for name in params.split(',') {
-                types.push(type_input(catalog, name.trim())?);
-            }
-        }
-        return catalog.procedure_by_signature(schema.as_deref(), &function, &types)?
-            .map(Some).ok_or_else(|| Diagnostic::error(
-                SqlState::UNDEFINED_FUNCTION, format!("function \"{raw}\" does not exist"),
-            ).into());
+        return procedure_input(catalog, raw).map(Some);
     }
     type_input(catalog, raw).map(Some)
 }
 
-fn type_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
+pub fn procedure_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
+    let (function, params) = raw.trim().strip_suffix(')').and_then(|v| v.split_once('('))
+        .ok_or_else(sql_error::syntax)?;
+    let (schema, function) = parser::postgres_object_name(function.trim()).ok_or_else(sql_error::syntax)?;
+    let mut types = Vec::new();
+    if !params.trim().is_empty() {
+        for name in params.split(',') {
+            types.push(type_input(catalog, name.trim())?);
+        }
+    }
+    catalog.procedure_by_signature(schema.as_deref(), &function, &types)?
+        .ok_or_else(|| Diagnostic::error(
+            SqlState::UNDEFINED_FUNCTION, format!("function \"{raw}\" does not exist"),
+        ).into())
+}
+
+pub fn type_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
     // All dimensions of an array share the element's one pg_type row.
     let mut base = raw.trim();
     let mut array = false;

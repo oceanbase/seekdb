@@ -14,7 +14,7 @@
 
 mod diagnostic;
 mod overload;
-pub use overload::{can_assign, column_type};
+pub use overload::{can_assign, column_type, procedure_input, type_input};
 mod aggregate;
 mod arithmetic;
 mod case;
