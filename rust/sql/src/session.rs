@@ -283,7 +283,7 @@ impl Session {
     }
 
     pub fn statement_clock(&self) -> impl values::TimestampTimeZone {
-        crate::temporal::StatementClock::new(self.time_zone())
+        scalar::NamedTimeZone::new(self.time_zone())
     }
 
     pub fn time_zone(&self) -> chrono_tz::Tz {

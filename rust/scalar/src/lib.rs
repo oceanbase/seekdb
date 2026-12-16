@@ -25,6 +25,8 @@ pub use sql_types::postgres::Comparison;
 
 use sql_types::postgres::routines::SessionFunction;
 mod postgres;
+mod time_zone;
+pub use time_zone::NamedTimeZone;
 pub mod record;
 pub use postgres::{diagnostic_value, regexp_replace, input as postgres_input, render as postgres_text, text_array};
 mod diagnostic;
@@ -350,6 +352,7 @@ pub enum BinaryOp {
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
+    TimeZone { to_local: bool },
     TimestampDifference,
     ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool },
@@ -515,7 +518,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
@@ -526,6 +529,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                         (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),
                         _=>Err(Error::InvalidRandomBounds),
                     },
+                    TimeZone { to_local } => time_zone::convert(&left, &right, to_local),
                     TimestampDifference => postgres::timestamp_difference(&left, &right),
                     ExtractEpoch => postgres::extract_epoch(&left, &right),
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),

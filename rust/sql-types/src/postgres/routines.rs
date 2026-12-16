@@ -433,6 +433,8 @@ pub enum Implementation {
     Negate,
     Compare(super::Comparison),
     Arithmetic(Arithmetic),
+    TimezoneLocal,
+    TimezoneUtc,
     TimestampDifference,
     ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool, reversed: bool },
@@ -638,6 +640,8 @@ routines! {
     2165: pg_get_function_result(OID) -> TEXT, Session(FunctionResult);
     1573: pg_get_ruledef(OID) -> TEXT, Session(RuleDefinition);
     2504: pg_get_ruledef(OID,BOOL) -> TEXT, Session(RuleDefinition);
+    1159: timezone(TEXT,TIMESTAMPTZ) -> TIMESTAMP, TimezoneLocal;
+    2069: timezone(TEXT,TIMESTAMP) -> TIMESTAMPTZ, TimezoneUtc;
     6204: extract(TEXT,INTERVAL) -> NUMERIC, ExtractEpoch;
     6203: extract(TEXT,TIMESTAMPTZ) -> NUMERIC, ExtractEpoch;
     6202: extract(TEXT,TIMESTAMP) -> NUMERIC, ExtractEpoch;

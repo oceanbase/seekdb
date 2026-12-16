@@ -989,6 +989,13 @@ peg::parser! {
             --
             left:(@) "^" enabled(!mode.postgres) _ right:@ { Node::binary("^".into(),left?,right?) }
             --
+            left:(@) enabled(mode.postgres) kw("at") kw("time") kw("zone") right:@ {
+                let (value, zone): (Node, Node) = (left?, right?);
+                let (start, end) = (value.start, zone.end);
+                Node::named_call(Kind::Function, Node::new(Kind::Ident,vec![]).text("timezone".into()),
+                    vec![zone, value]).expression(start, end)
+            }
+            --
             value:simple_expr(level) { Ok(value) }
         } {? value }
         rule simple_expr(level: usize) -> Node = left:unary(level)

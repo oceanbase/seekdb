@@ -86,38 +86,3 @@ impl TemporalConverter for DateOrder {
         Ok(TemporalValue::Valid { value, scale })
     }
 }
-
-pub(super) struct StatementClock {
-    zone: chrono_tz::Tz,
-}
-
-impl StatementClock {
-    pub(super) fn new(zone: chrono_tz::Tz) -> Self {
-        Self { zone }
-    }
-}
-
-impl values::TimestampTimeZone for StatementClock {
-    fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::Offset;
-        let time = chrono::DateTime::from_timestamp(seconds, 0).ok_or(values::Error::InvalidTemporal)?;
-        Ok(time
-            .with_timezone(&self.zone)
-            .offset()
-            .fix()
-            .local_minus_utc())
-    }
-
-    fn offset_at_local(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::{Offset, TimeZone};
-        let local = chrono::DateTime::from_timestamp(seconds, 0)
-            .ok_or(values::Error::InvalidTemporal)?
-            .naive_utc();
-        let offset = self
-            .zone
-            .offset_from_local_datetime(&local)
-            .latest()
-            .ok_or(values::Error::UnexpectedTimeZoneTransition)?;
-        Ok(offset.fix().local_minus_utc())
-    }
-}

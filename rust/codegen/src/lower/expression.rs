@@ -518,6 +518,9 @@ impl<'a> Lowering<'a> {
                             .map(|arg| self.expression(arg))
                             .collect::<Result<_, _>>()?,
                     },
+                    (kind @ (Implementation::TimezoneLocal | Implementation::TimezoneUtc), [zone, time]) =>
+                        PhysicalExprKind::Binary(BinaryOp::TimeZone { to_local: matches!(kind, Implementation::TimezoneLocal) },
+                            self.expression(zone)?, self.expression(time)?),
                     (Implementation::TimestampDifference, [left, right]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
                     (Implementation::ExtractEpoch, [unit, value]) =>
