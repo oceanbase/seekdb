@@ -93,6 +93,8 @@ pub struct IndexProbe<T, I> {
 }
 
 pub struct JoinCondition {
+    /// Enclosing query columns precede the two local inputs only in ON predicates.
+    pub parent_width: usize,
     /// Direct signed equality slots for a bounded lookup on an unindexed table.
     pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
     pub predicates: Vec<Arc<PhysicalExpr>>,

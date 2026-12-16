@@ -819,23 +819,27 @@ fn join_matcher<'a>(
                 None => return Ok(None),
             },
         };
-        let row = RowValues::Borrowed {
-            width: left.len() + width,
-            get: &|slot| match (left.get(slot), right) {
-                (Some(v), _) => Ok(v.as_ref()),
-                (None, Some(base)) => Ok(base.value(slot - left.len())?),
-                (None, None) => Ok(ValueRef::Null),
-            },
+        let local = |slot: usize| match (left.get(slot), right) {
+            (Some(v), _) => Ok(v.as_ref()),
+            (None, Some(base)) => Ok(base.value(slot - left.len())?),
+            (None, None) => Ok(ValueRef::Null),
         };
         if right.is_some() {
+            let parent = pipeline.eval.outer.unwrap_or_default()
+                .get(..condition.parent_width).ok_or(scalar::Error::MissingInput)?;
+            let input = |slot: scalar::InputSlot| match parent.get(slot.0) {
+                Some(value) => Ok(value.as_ref()),
+                None => local(slot.0 - parent.len()),
+            };
             for predicate in &condition.predicates {
-                if row.evaluate(predicate, pipeline.parameters, pipeline.eval)?.truth()? != Truth::True {
+                let value = predicate.evaluate_with_borrowed_input(input, pipeline.parameters, pipeline.eval)?;
+                if value.truth()? != Truth::True {
                     return Ok(None);
                 }
             }
             unmatched = None;
         }
-        pipeline.evaluate(row)
+        pipeline.evaluate(RowValues::Borrowed { width: left.len() + width, get: &local })
     })
 }
 
