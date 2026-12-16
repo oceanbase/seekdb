@@ -132,12 +132,18 @@ def check_aggregate_results(native, reference):
 def check_function_calls(native, reference):
     for expression in (
             "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
-            "pg_catalog.substr('abc', 0, 2)", "substring('abc' FROM 0 FOR 2)",
+            "INT4(2::bigint), INT8(2), INT2(2), FLOAT4(1), Float8(1)",
+            "pg_catalog.substr('abc', 0, 2)", "SUBSTR('abc', 2, 1)", "substr('abc', 2)",
+            "substring('abc' FROM 0 FOR 2)", "substring('abc' FROM 2)",
+            "substring('abc' FOR 1 FROM 2)", "substring('abc' FOR '2')",
             "substring('界abc', 2)", "pg_catalog.upper('abc')", "abs(ALL -2)"):
         compare_expression(native, reference, expression)
     for expression in (
             'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
             'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
+            "substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)", "substr('abc', 2) OVER ()",
+            "substring('abc', 2) OVER ()", "substring(ALL 'abc', 2)", "substring(*)",
+            "numeric(2)", "varchar(2)",
             '"SUM"(1)', 'concat()', "substring('abc', 1, -1)", '+true'):
         query = f"SELECT {expression}".encode()
         pg, db = reference.exec_(query), native.exec_(query)

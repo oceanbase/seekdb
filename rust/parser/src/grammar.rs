@@ -248,7 +248,7 @@ peg::parser! {
                 if level < MAX_DEPTH { Ok(()) } else { Err("SQL nesting below 1024 levels") }
             }
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
-        rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text) { Ok(()) } else { Err("reserved keyword") } }
+        rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text, mode.postgres) { Ok(()) } else { Err("reserved keyword") } }
         rule ident() -> Name
             = quiet!{ start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
@@ -286,7 +286,7 @@ peg::parser! {
         rule expression_name() -> Vec<Name>
             = column_name()
             / quiet!{ name:name_keyword() enabled(keyword_function(&name.text)) { vec![name] } }
-            / start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
+            / enabled(!mode.postgres) start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
                 enabled(["int2","int4","int8","float4","float8","numeric","varchar"].iter().any(|s|name.eq_ignore_ascii_case(s)))
                 { vec![Name { text: name.into(), quoted:false, start, end }] }
             / start:position!() name:(kw("database") { "database" } / kw("schema") { "schema" }
@@ -475,7 +475,8 @@ peg::parser! {
                 let end=names[1].end;Node::column(names,false,start,end)
             }
             / depth(level) start:position!() !([b'x'|b'X'] "'") parts:expression_name() tail:("." _ "*" end:position!() _ { (None, end) }
-                / enabled(parts.len()!=1 || parts[0].quoted || !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map","array_agg",
+                / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && parts[0].text == "substring")
+                    && !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map","array_agg",
                     "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","group_concat","listagg","get_format","cast","convert",
                     "date_add","date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
@@ -645,12 +646,43 @@ peg::parser! {
                 call.children.extend(tail.1);call.children.extend(tail.2);
                 call.expression(start,end)
             }
-        rule string_function(level: usize) -> Node = weight_string(level) / start:position!() function:(
+        // PostgreSQL gram.y: SUBSTRING has its own argument grammar. SUBSTR
+        // is an ordinary identifier and goes through the general call rule.
+        rule postgres_substring(level: usize) -> Node
+            = enabled(mode.postgres) start:position!() keyword("substring") name_end:position!() _ "(" _
+                values:expr_list(level)? bounds:substring_bounds(level)? ")" end:position!() _ {?
+                let mut arguments = values.unwrap_or_default();
+                let mut name = Vec::new();
+                if let Some((position, length)) = bounds {
+                    if arguments.len() != 1 { return Err("one expression before FROM or FOR"); }
+                    arguments.push(position);
+                    arguments.extend(length);
+                    name.push(Name { text: "pg_catalog".into(), quoted: false, start, end: start });
+                }
+                name.push(Name { text: "substring".into(), quoted: false, start, end: name_end });
+                Node::named_function(name, None, arguments, None, start, end)
+            }
+        rule substring_bounds(level: usize) -> (Node, Option<Node>)
+            = kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? {
+                (position, length)
+            }
+            / kw("for") length:expr(level) position:(kw("from") value:expr(level) { value })? {?
+                if let Some(position) = position {
+                    return Ok((position, Some(length)));
+                }
+                // FOR alone means substring(value, 1, length::int4).
+                let (start, end) = (length.start, length.end);
+                let cast = Node::new(Kind::Ident, vec![]).text("cast".into()).at(start, start);
+                let int4 = Node::new(Kind::CastType, vec![]).text("int4".into()).at(end, end);
+                let length = Node::named_call(Kind::Cast, cast, vec![length, int4]).expression(start, end)?;
+                Ok((Node::number("1", start, start)?, Some(length)))
+            }
+        rule string_function(level: usize) -> Node = weight_string(level) / postgres_substring(level) / start:position!() function:(
                 kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) { ("position",vec![needle,haystack]) }
-                / function:(kw("substr") { "substr" } / kw("substring") { if mode.postgres { "substring" } else { "substr" } }) "(" _ value:expr(level)
+                / enabled(!mode.postgres) (kw("substr") / kw("substring")) "(" _ value:expr(level)
                     rest:("," _ position:expr(level) length:("," _ value:expr(level) { value })? { (position,length) }
                         / kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? { (position,length) }) {
-                    let mut args=vec![value,rest.0];args.extend(rest.1);(function,args)
+                    let mut args=vec![value,rest.0];args.extend(rest.1);("substr",args)
                 }
                 / kw("convert") "(" _ value:expr(level) kw("using") !kw("default") charset:charset_name() { ("convert",vec![value,charset]) }
                 / (kw("char") / kw("character")) "(" _ args:expr_list(level) charset:(kw("using") value:charset_name() { value })? {

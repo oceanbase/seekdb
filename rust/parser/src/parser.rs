@@ -71,6 +71,32 @@ mod tests {
     }
 
     #[test]
+    fn substr_is_an_ordinary_postgres_function() {
+        let parse_expression = |sql: &str, postgres| {
+            parse(
+                sql.as_bytes(),
+                SqlMode { postgres, ansi_quotes: postgres, ..SqlMode::default() },
+                ParseMode::Expression,
+                StackBounds { low: 0, high: usize::MAX },
+            )
+        };
+        let call = parse_expression("SUBSTR('abc', 2) OVER ()", true).unwrap();
+        let syntax = call.root().function_syntax().unwrap();
+        assert_eq!(syntax.name, "substr");
+        assert!(syntax.window.is_some());
+
+        for name in ["substr", "substring"] {
+            let sql = format!("{name}('abc' FROM 2 FOR 1)");
+            let legacy = parse_expression(&sql, false).unwrap();
+            assert_eq!(legacy.root().function_syntax().unwrap().name, "substr");
+        }
+        for sql in ["substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)"] {
+            let error = parse_expression(sql, true).err().expect("unexpected SUBSTR syntax");
+            assert_eq!(error.kind, ParseErrorKind::Syntax);
+        }
+    }
+
+    #[test]
     fn stored_trigger_spans_cover_only_the_table_identifier_and_body() {
         let source = br#"TRIGGER t BEFORE INSERT ON "sc"."a""b" FOR EACH ROW SET NEW.x = 2"#;
         let parsed = parse(
