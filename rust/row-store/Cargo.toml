@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-charset = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
 engine = { workspace = true }
@@ -13,3 +12,6 @@ catalog-types = { workspace = true }
 values = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
+
+[dev-dependencies]
+charset = { workspace = true }

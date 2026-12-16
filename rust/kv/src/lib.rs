@@ -289,7 +289,6 @@ static LAYOUT: std::sync::LazyLock<storage_row::Layout> = std::sync::LazyLock::n
     let column = |id| storage_row::Column {
         id,
         storage_type: storage_row::StorageType::Bytes,
-        byte_constraint: storage_row::ByteConstraint::None,
         nullable: false,
         added: 0,
         dropped: None,

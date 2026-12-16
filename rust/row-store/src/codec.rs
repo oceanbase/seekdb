@@ -444,14 +444,6 @@ impl RowCodec {
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
                 storage_type,
-                byte_constraint: match descriptor
-                    .logical_type
-                    .text_collation()
-                    .map(|rule| rule.charset())
-                {
-                    None => storage_row::ByteConstraint::None,
-                    Some(charset::CharacterSet::Utf8mb4) => storage_row::ByteConstraint::Utf8,
-                },
                 // Older images can still contain NULL before a later SET NOT NULL.
                 nullable: descriptor.nullable
                     || (column.definition.key_position == 0 && schema.generation > 0),

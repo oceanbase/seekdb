@@ -27,22 +27,12 @@ pub enum StorageType {
     Bytes,
 }
 
-/// On-disk byte constraints only. SQL character counts and ordering belong
-/// to the adapter that constructed this layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ByteConstraint {
-    None,
-    Utf8,
-}
-
 // Persist the codec tags independently of the Rust enum.
-fn storage_tag(column: &Column) -> Option<u8> {
-    match (column.storage_type, column.byte_constraint) {
-        (StorageType::Bytes, ByteConstraint::None) => Some(1),
-        (StorageType::I64, ByteConstraint::None) => Some(2),
-        (StorageType::Bytes, ByteConstraint::Utf8) => Some(3),
-        (StorageType::F64, ByteConstraint::None) => Some(5),
-        _ => None,
+fn storage_tag(storage_type: StorageType) -> u8 {
+    match storage_type {
+        StorageType::Bytes => 1,
+        StorageType::I64 => 2,
+        StorageType::F64 => 5,
     }
 }
 
@@ -50,8 +40,6 @@ fn storage_tag(column: &Column) -> Option<u8> {
 pub struct Column {
     pub id: u32,
     pub storage_type: StorageType,
-    /// Only byte columns can require valid UTF-8, including their missing value.
-    pub byte_constraint: ByteConstraint,
     pub nullable: bool,
     pub added: u32,
     pub dropped: Option<u32>,
@@ -68,10 +56,7 @@ impl Column {
         match value {
             None => self.nullable,
             Some(bytes) => match self.storage_type {
-                StorageType::Bytes => match self.byte_constraint {
-                    ByteConstraint::None => true,
-                    ByteConstraint::Utf8 => std::str::from_utf8(bytes).is_ok(),
-                },
+                StorageType::Bytes => true,
                 StorageType::I64 | StorageType::F64 => bytes.len() == 8,
             },
         }
@@ -96,7 +81,6 @@ impl Layout {
         }
         let mut previous = 0;
         for c in &columns {
-            storage_tag(c)?;
             if c.id <= previous
                 || c.id == Self::GENERATION
                 || c.added > generation
@@ -127,7 +111,7 @@ impl Layout {
         bytes.extend_from_slice(&(self.columns.len() as u32).to_le_bytes());
         for c in &self.columns {
             bytes.extend_from_slice(&c.id.to_le_bytes());
-            let tag = storage_tag(c).expect("validated by Layout::new");
+            let tag = storage_tag(c.storage_type);
             bytes.extend_from_slice(&[tag, c.nullable as u8]);
             bytes.extend_from_slice(&c.added.to_le_bytes());
             bytes.extend_from_slice(&c.dropped.unwrap_or_default().to_le_bytes());
@@ -152,11 +136,10 @@ impl Layout {
         let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             let id = number(&mut bytes)?;
-            let (storage_type, byte_constraint) = match bytes.split_off_first()? {
-                1 => (StorageType::Bytes, ByteConstraint::None),
-                2 => (StorageType::I64, ByteConstraint::None),
-                3 => (StorageType::Bytes, ByteConstraint::Utf8),
-                5 => (StorageType::F64, ByteConstraint::None),
+            let storage_type = match bytes.split_off_first()? {
+                1 => StorageType::Bytes,
+                2 => StorageType::I64,
+                5 => StorageType::F64,
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
@@ -173,7 +156,6 @@ impl Layout {
             columns.push(Column {
                 id,
                 storage_type,
-                byte_constraint,
                 nullable,
                 added,
                 dropped,

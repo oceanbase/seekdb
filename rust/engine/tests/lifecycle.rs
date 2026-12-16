@@ -590,7 +590,6 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     let key = Column {
         id: 16,
         storage_type: StorageType::I64,
-        byte_constraint: storage_row::ByteConstraint::None,
         nullable: false,
         added: 0,
         dropped: None,
@@ -604,7 +603,6 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             Column {
                 id: 17,
                 storage_type: StorageType::Bytes,
-                byte_constraint: storage_row::ByteConstraint::None,
                 nullable: false,
                 added: 1,
                 dropped: None,
