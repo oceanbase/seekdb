@@ -19,7 +19,8 @@ use catalog_types::column_history::{ColumnKind, SequenceChanges, SequenceOptions
 pub struct SequenceReplacement {
     pub previous: TabletId,
     pub replacement: TabletId,
-    pub last_value: Option<i64>,
+    pub value: i64,
+    pub called: bool,
 }
 
 impl CatalogEdit<'_> {
@@ -141,7 +142,7 @@ impl CatalogEdit<'_> {
             w.change(Some(&before), Some(&after))?;
         }
         let persistence = class.relpersistence.clone();
-        self.replace_counter(class, &persistence, called.then_some(options.first))
+        self.replace_counter(class, &persistence, options.first, called)
     }
 
     fn lock_sequence_owner(&self, class: &Class) -> Result<Option<Class>, Error> {
@@ -196,7 +197,7 @@ impl CatalogEdit<'_> {
         if before != after {
             w.change(Some(&before), Some(&after))?;
         }
-        self.replace_counter(class, persistence, last_value)
+        self.replace_counter(class, persistence, after._first, last_value.is_some())
     }
 
     pub(super) fn lock_owned_sequences(
@@ -231,7 +232,7 @@ impl CatalogEdit<'_> {
                 w.change(Some(&before), Some(&after))?;
             }
             let persistence = class.relpersistence.clone();
-            self.replace_counter(class, &persistence, None)
+            self.replace_counter(class, &persistence, before.seqstart, false)
         }).collect()
     }
 
@@ -244,14 +245,15 @@ impl CatalogEdit<'_> {
             return Err(Error::InvalidCatalog);
         }
         let seq = self.writer().read.require::<Sequence>(class.oid)?;
-        self.replace_counter(class, "u", (seq._reset_called != 0).then_some(seq._first))
+        self.replace_counter(class, "u", seq._first, seq._reset_called != 0)
     }
 
     fn replace_counter(
         &self,
         class: Class,
         persistence: &str,
-        last_value: Option<i64>,
+        value: i64,
+        called: bool,
     ) -> Result<SequenceReplacement, Error> {
         let w = self.writer();
         let previous = class.root(w.read.db)?;
@@ -264,7 +266,8 @@ impl CatalogEdit<'_> {
         Ok(SequenceReplacement {
             previous,
             replacement,
-            last_value,
+            value,
+            called,
         })
     }
 
@@ -591,6 +594,9 @@ impl Writer<'_> {
         };
         self.insert_with_defaults(&class, class.relnamespace)?;
         self.insert(&sequence)?;
+        if !self.tx.initialize_sequence(tablet, options.first, false)? {
+            return Err(Error::InvalidCatalog);
+        }
         for attr in class.system_attributes().chain(sequence.attributes()?) {
             self.insert(&attr)?;
         }

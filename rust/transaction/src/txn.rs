@@ -4364,6 +4364,19 @@ impl Engine {
         }
     }
 
+    /// Advancing an already logged reservation skips the independent commit.
+    /// Still honor its admission, expiry and WAL fencing checks.
+    pub fn check_reservation_write(&self, tx: &Transaction) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let state = self.reader.state.read().unwrap();
+        state.accepting()?;
+        if state.transactions.get(&tx.id).is_none_or(|entry| entry.outcome() != Outcome::Active) {
+            return Err(Error::Finished);
+        }
+        self.wal.check_local_append_enabled().map_err(Error::Wal)
+    }
+
     /// Stage an operation for a storage-aware commit. A savepoint rollback
     /// discards operations staged after that savepoint, along with row writes.
     pub fn stage_storage_effect(

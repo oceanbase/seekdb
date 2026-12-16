@@ -41,7 +41,7 @@ impl TabletStore {
         match effect.kind {
             STAGE_BACKFILL => self.apply_backfill_record(payload, version),
             FINISH_BACKFILL => self.apply_backfill_finish(payload, version, lsn, source_rows),
-            SET_POSITION => self.apply_position(payload),
+            SET_POSITION => self.apply_position(payload, lsn),
             RESERVE_SEQUENCE => self.apply_sequence_reservation(payload),
             _ => Err(Error::InvalidExport),
         }
@@ -52,6 +52,19 @@ impl TabletStore {
         engine: &Arc<Engine>,
         deadline: Option<std::time::Instant>,
         effect: StorageEffect<&[u8]>,
+    ) -> Result<(), Error> {
+        self.commit_effect_with(engine, deadline, effect, |commit| self.install_tablet_effect(
+            &effect, commit.version(), commit.lsn(),
+            |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
+        ))
+    }
+
+    pub(super) fn commit_effect_with(
+        &self,
+        engine: &Arc<Engine>,
+        deadline: Option<std::time::Instant>,
+        effect: StorageEffect<&[u8]>,
+        install: impl FnOnce(&transaction::EffectCommit) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let tx = match deadline {
             Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
@@ -66,10 +79,7 @@ impl TabletStore {
             return Err(Error::Corrupt);
         };
         commit
-            .install(|commit| self.install_tablet_effect(
-                &effect, commit.version(), commit.lsn(),
-                |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
-            ))
+            .install(install)
             .map(|_| ())
             .map_err(|error| {
                 let cause = match error {

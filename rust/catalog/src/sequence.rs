@@ -13,10 +13,15 @@
 // limitations under the License.
 
 use super::*;
-use catalog_storage::{Edit, SequencePosition};
+use catalog_storage::{Edit, SequenceLog, SequencePosition};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind, Identity, SequenceOptions};
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 use sql_types::{postgres::Oid, IntegerWidth};
+use values::ScalarValue;
+
+// PostgreSQL reserves at most 32 steps beyond the session cache in WAL.
+// The cache itself never crosses the sequence's cycle boundary.
+const PRELOG_STEPS: u8 = 32;
 
 pub const SEQUENCE_FIELDS: &[(&str, Oid, bool)] = &[
     ("last_value", Oid::INT8, false),
@@ -164,6 +169,18 @@ impl Reader<'_> {
 }
 
 impl DatabaseCatalog<'_> {
+    /// Read the current root after waiting for concurrent RESTART or DROP.
+    pub fn sequence_data(
+        self, tx: &dyn Edit, oid: Oid, role: Oid, path: SearchPath<'_>,
+    ) -> Result<Vec<ScalarValue>> {
+        if oid == Oid::INVALID {
+            return Ok(vec![ScalarValue::NULL; 3]);
+        }
+        self.lock_relation(tx, oid, catalog_storage::ObjectLockMode::AccessShare, false)?;
+        let snapshot = tx.view()?;
+        self.resolver(snapshot.as_ref()).with_search_path(path).sequence_data(oid, role, tx)
+    }
+
     /// Lock by OID before looking up the physical counter. RESTART can
     /// replace the root without changing the identity of the sequence.
     pub fn sequence(
@@ -226,16 +243,15 @@ impl SequenceCounter {
     /// Retry from the latest position if another caller reserved or reset
     /// the sequence. Only a successful publication consumes a value.
     fn update<T>(
-        &self, tx: &dyn Edit, compute: impl Fn(Option<SequencePosition>) -> Result<(i64, bool, T)>,
+        &self,
+        tx: &dyn Edit,
+        compute: impl Fn(SequencePosition) -> Result<(SequencePosition, SequenceLog, T)>,
     ) -> Result<T> {
         loop {
-            let old = tx.sequence_position(self.tablet)?;
-            let (value, called, result) = compute(old)?;
-            let revision = match old {
-                None => NonZeroU64::MIN,
-                Some(p) => p.revision.checked_add(1).ok_or(Error::IdExhausted)?,
-            };
-            if tx.update_sequence(self.tablet, SequencePosition { revision, value, called })? {
+            let old = tx.sequence_position(self.tablet)?.ok_or(Error::InvalidCatalog)?;
+            let (mut next, log, result) = compute(old)?;
+            next.revision = old.revision.checked_add(1).ok_or(Error::IdExhausted)?;
+            if tx.update_sequence(self.tablet, next, log)? {
                 return Ok(result);
             }
         }
@@ -249,21 +265,30 @@ impl SequenceCounter {
             (spec.max, spec.min, "minimum")
         };
         self.update(tx, |old| {
-            let current = match old {
-                None => spec.first,
-                Some(p) if !p.called => p.value,
-                Some(p) => match p.value.checked_add(spec.increment) {
+            let current = if old.called {
+                match old.value.checked_add(spec.increment) {
                     Some(value) if (spec.min..=spec.max).contains(&value) => value,
                     _ if spec.cycle => reset,
                     _ => return Err(Error::SequenceLimit { name: self.name.clone(), bound, limit }),
-                },
+                }
+            } else {
+                old.value
             };
             // A single cache range never straddles a cycle boundary.
             let step = i128::from(spec.increment);
             let available = (i128::from(limit) - i128::from(current)) / step;
             let remaining = available.min(i128::from(count) - 1);
             let last = i64::try_from(i128::from(current) + remaining * step)?;
-            Ok((last, true, Reservation {
+            let mut next = SequencePosition::initial(last, true);
+            let log = if old.called && count <= i64::from(old.log_cnt) {
+                next.log_cnt = old.log_cnt - u8::try_from(count)?;
+                SequenceLog::Covered
+            } else {
+                next.log_cnt = u8::try_from((available - remaining).min(i128::from(PRELOG_STEPS)))?;
+                let end = i128::from(last) + i128::from(next.log_cnt) * step;
+                SequenceLog::ReserveThrough(i64::try_from(end)?)
+            };
+            Ok((next, log, Reservation {
                 root: self.tablet, current, remaining: u64::try_from(remaining)?,
             }))
         })
@@ -314,7 +339,9 @@ impl SequenceSession {
         if !(min..=max).contains(&value) {
             return Err(Error::SequenceValue { name: counter.name.clone(), value, min, max });
         }
-        counter.update(tx, |_| Ok((value, called, ())))?;
+        counter.update(tx, |_| Ok((
+            SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value), (),
+        )))?;
         // setval never changes which sequence lastval refers to. Only this
         // session's unused values are discarded, even for is_called=false.
         if called {

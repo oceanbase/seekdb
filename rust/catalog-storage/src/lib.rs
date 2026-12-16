@@ -76,6 +76,23 @@ pub struct SequencePosition {
     pub revision: NonZeroU64,
     pub value: i64,
     pub called: bool,
+    /// Number of additional steps covered by the durable WAL reservation.
+    pub log_cnt: u8,
+    /// WAL record that established the reservation, zero before publication.
+    pub page_lsn: u64,
+}
+
+impl SequencePosition {
+    pub fn initial(value: i64, called: bool) -> Self {
+        Self { revision: NonZeroU64::MIN, value, called, log_cnt: 0, page_lsn: 0 }
+    }
+}
+
+/// A reset must log a new bound even when its value did not change.
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceLog {
+    ReserveThrough(i64),
+    Covered,
 }
 
 /// The records, schema and cache epochs must all come from the same pinned view.
@@ -103,7 +120,10 @@ pub trait Edit {
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
     fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
     /// Install the next revision only if the preceding one is still current.
-    fn update_sequence(&self, tablet: TabletId, next: SequencePosition) -> error::Result<bool>;
+    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
+    fn initialize_sequence(&self, tablet: TabletId, value: i64, called: bool) -> error::Result<bool> {
+        self.update_sequence(tablet, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
+    }
     fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
     fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
     fn reserve(

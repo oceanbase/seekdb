@@ -219,8 +219,8 @@ impl Edit for CatalogTransaction<'_> {
     fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
         Ok(self.engine.tablets.transaction_position(&self.engine.engine, &self.tx.0, tablet)?)
     }
-    fn update_sequence(&self, tablet: TabletId, next: SequencePosition) -> error::Result<bool> {
-        Ok(self.engine.tablets.update_sequence(&self.engine.engine, &self.tx.0, tablet, next, self.tx.deadline())?)
+    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: catalog_storage::SequenceLog) -> error::Result<bool> {
+        Ok(self.engine.tablets.update_sequence(&self.engine.engine, &self.tx.0, tablet, next, log, self.tx.deadline())?)
     }
     fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64> {
         Ok(self.engine.allocated_row_ids(self.tx, tablet)?)

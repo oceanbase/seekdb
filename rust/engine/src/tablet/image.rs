@@ -152,7 +152,7 @@ impl TabletStore {
         let history_floor = read_u64(&mut reader)?;
         let sequence = match read_u64(&mut reader)? {
             0 => {
-                let mut bytes = [0; 17];
+                let mut bytes = [0; super::sequence::POSITION_LEN];
                 reader.read_exact(&mut bytes)?;
                 super::sequence::Counter::Position(super::sequence::decode_position(&bytes)?)
             }

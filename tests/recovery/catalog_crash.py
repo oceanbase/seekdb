@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,6 +20,40 @@ from tempfile import TemporaryDirectory
 
 import psycopg
 from native_server import connect, server, server_command, wait_for_log
+
+
+def check_sequence_redo(binary, root):
+    # pgtest can restart an intact database, but cannot isolate the case
+    # where the reservation reached WAL before its metadata page was installed.
+    source = root / "sequence-source"
+    recovered = root / "sequence-redo"
+    log = root / "sequence.log"
+    with server(binary, source, "", log) as port, closing(connect(port, "")) as db:
+        db.execute("CREATE SEQUENCE asc_seq CACHE 4")
+        db.execute("CREATE SEQUENCE desc_seq INCREMENT -3 MINVALUE -20 START -1")
+    # Store 1 backs the KV metadata and has its own WAL. Preserve that
+    # entire store at its original point, including its log.
+    row_store = source / "store" / "2"
+    shutil.copytree(source, recovered, ignore=lambda path, _: ["wal"] if Path(path) == row_store else [])
+    with server(binary, source, "", log) as port, closing(connect(port, "")) as db:
+        assert db.execute("SELECT nextval('asc_seq') FROM generate_series(1,5)").fetchall() == [
+            (1,), (2,), (3,), (4,), (5,)
+        ]
+        assert db.execute("SELECT nextval('desc_seq')").fetchone() == (-1,)
+        assert db.execute("SELECT * FROM asc_seq").fetchone() == (8, 28, True)
+        assert db.execute("SELECT * FROM desc_seq").fetchone() == (-1, 6, True)
+    shutil.copytree(row_store / "wal", recovered / "store" / "2" / "wal")
+    with server(binary, recovered, "", log) as port, closing(connect(port, "")) as db:
+        assert db.execute("SELECT * FROM asc_seq").fetchone() == (36, 0, True)
+        assert db.execute("SELECT nextval('asc_seq')").fetchone() == (37,)
+        assert db.execute("SELECT * FROM desc_seq").fetchone() == (-19, 0, True)
+        try:
+            db.execute("SELECT nextval('desc_seq')")
+        except psycopg.Error as exc:
+            assert exc.sqlstate == "2200H"
+        else:
+            raise AssertionError("recovery reused a reserved descending value")
+    print("sequence WAL replay passed", flush=True)
 
 
 def timed_startup(binary, root):
@@ -635,4 +670,7 @@ if __name__ == "__main__":
             run = check_actions
         else:
             run = timed_startup if "--timed-only" in sys.argv else check
-        run(Path(sys.argv[1]).resolve(), Path(tmp))
+        binary = Path(sys.argv[1]).resolve()
+        if run in (timed_startup, check):
+            check_sequence_redo(binary, Path(tmp))
+        run(binary, Path(tmp))

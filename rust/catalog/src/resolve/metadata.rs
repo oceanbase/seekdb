@@ -74,14 +74,30 @@ impl Resolver<'_, '_> {
             return Err(Error::NotSequence(class.relname));
         }
         self.reader.check_sequence(&class, role, crate::SequenceAccess::Select)?;
-        let (value, called) = match self.sequence_position(&class, tx)? {
-            Some(position) => (position.value, position.called),
-            None => (self.reader.require::<Sequence>(oid)?._first, false),
+        let p = self.sequence_position(&class, tx)?.ok_or(Error::InvalidCatalog)?;
+        Ok(vec![ScalarValue::bigint(p.value), ScalarValue::bigint(p.log_cnt.into()), ScalarValue::bigint(p.called.into())])
+    }
+
+    pub(crate) fn sequence_data(
+        self, oid: Oid, role: Oid, tx: &dyn catalog_storage::Edit,
+    ) -> Result<Vec<ScalarValue>> {
+        use sql_types::postgres::acl::Privileges;
+        let hidden = || vec![ScalarValue::NULL; 3];
+        let Some(class) = self.reader.get::<Class>(oid)? else {
+            return Ok(hidden());
         };
-        // log_cnt counts values prelogged beyond last_value. The storage
-        // effect persists exactly the reservation, with no WAL lookahead.
-        let log_cnt = 0;
-        Ok(vec![ScalarValue::bigint(value), ScalarValue::bigint(log_cnt), ScalarValue::bigint(called.into())])
+        if class.relkind != "S"
+            || !self.path.can_access(&self.reader.require::<Namespace>(class.relnamespace)?.nspname)
+            || !self.reader.relation_rights(&class, role)?.contains(Privileges::SELECT)
+        {
+            return Ok(hidden());
+        }
+        let p = self.sequence_position(&class, Some(tx))?.ok_or(Error::InvalidCatalog)?;
+        Ok(vec![
+            ScalarValue::bigint(p.value),
+            ScalarValue::bigint(p.called.into()),
+            ScalarValue::bigint(sql_types::postgres::Lsn(p.page_lsn).packed()),
+        ])
     }
 
     pub fn sequence_last_value(
