@@ -30,3 +30,4 @@ TRUNCATE ONLY ti;
 SELECT * FROM ti;
 TRUNCATE ti;
 SELECT count(*) FROM tj;
+DROP TABLE tg,tc,tp,tj,ti;

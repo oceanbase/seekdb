@@ -40,3 +40,4 @@ ALTER TABLE pi ADD CONSTRAINT pib UNIQUE(b) INCLUDE(a);
 --shutdown
 --start
 SELECT conname,conkey,pg_get_constraintdef(oid) FROM pg_constraint WHERE conname IN ('pik','pib') ORDER BY conname;
+DROP TABLE child, parent, cv, pi;

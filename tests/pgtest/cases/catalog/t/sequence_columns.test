@@ -5,3 +5,5 @@ SELECT column_name,is_identity,identity_generation,identity_start,identity_incre
 SELECT sequence_name,data_type,numeric_precision,start_value,increment,cycle_option FROM information_schema.sequences WHERE sequence_schema='public';
 SELECT nextval('free_counter');
 SELECT sequencename, start_value, increment_by, last_value FROM pg_sequences WHERE schemaname='public' ORDER BY 1;
+DROP TABLE it;
+DROP SEQUENCE free_counter;

@@ -34,3 +34,4 @@ SELECT * FROM d;
 DROP SEQUENCE sq CASCADE;
 --error 55000
 SELECT lastval();
+DROP TABLE d,t;
