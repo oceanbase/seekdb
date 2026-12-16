@@ -456,7 +456,7 @@ impl TabletStore {
                 writer.append(&row).map_err(Error::sstable)?;
                 previous = Some((row.key, row.version));
             }
-            Ok((writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect(), 0))
+            Ok(writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect())
         })
     }
 
@@ -466,7 +466,7 @@ impl TabletStore {
         sequence: u64,
         major_baseline: Option<u64>,
         major_sums: &[super::MajorColumnSum],
-        materialize: impl FnOnce() -> Result<(Vec<PinnedTable>, u64), Error>,
+        materialize: impl FnOnce() -> Result<Vec<PinnedTable>, Error>,
     ) -> Result<(), Error> {
         let TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt } = point;
         let mut view = TabletView {
@@ -482,10 +482,8 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
         drop(snapshot);
-        let (tables, required_commit) = materialize()?;
-        view.tables = tables;
+        view.tables = materialize()?;
         self.tables.publish_with([Change::Create(view)], |write| {
-            super::metadata::require_commit(write, required_commit)?;
             if sequence > 1 {
                 write.put(&Key::Sequence.for_tablet(tablet), &sequence.to_be_bytes())?;
             }

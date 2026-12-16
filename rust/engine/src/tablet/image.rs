@@ -178,7 +178,6 @@ impl TabletStore {
             if through == 0 || through > replay_scn || attempt.is_some() { return Err(Error::InvalidExport); }
             return self.restore_tablet_tables(point, sequence, major_baseline, &major_sums, || {
                 let mut tables = Vec::new();
-                let mut required_commit = 0;
                 let mut writer = None;
                 loop {
                     let [tag] = read_bytes(&mut reader)?;
@@ -196,7 +195,6 @@ impl TabletStore {
                             let version = if tag < 2 && first > 0 && first <= through {
                                 FrozenRowVersion::Committed { version: first }
                             } else if tag >= 6 && first > 0 && first <= replay_scn {
-                                if first > through { required_commit = required_commit.max(first); }
                                 FrozenRowVersion::Resolved { version: first, sequence: read_u64(&mut reader)? }
                             } else if (4..=5).contains(&tag) && first > 0 {
                                 FrozenRowVersion::Pending { transaction: TxId(first), sequence: read_u64(&mut reader)? }
@@ -208,7 +206,7 @@ impl TabletStore {
                         _ => return Err(Error::InvalidExport),
                     }
                 }
-                Ok((tables, required_commit))
+                Ok(tables)
             });
         }
         let rows = std::iter::from_fn(|| read_row(&mut reader).transpose());
