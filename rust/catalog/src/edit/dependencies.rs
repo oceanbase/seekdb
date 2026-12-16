@@ -49,6 +49,39 @@ impl CatalogEdit<'_> {
         self.plan_deletions(roots.iter().map(|&root| (root, behavior)))
     }
 
+    pub fn describe_blockers(
+        &self, roots: &[ObjectAddress], path: crate::SearchPath<'_>,
+    ) -> Result<Error, Error> {
+        let read = self.writer().read;
+        let resolver = read.resolver().with_search_path(path);
+        for &root in roots {
+            if root.class_id != Class::DEF.oid || root.sub_id != 0 {
+                continue;
+            }
+            let mut blockers = Vec::new();
+            for dependency in read.incoming(root)? {
+                let edge = dependency.edge()?;
+                if edge.kind == DependencyKind::Normal && edge.dependent.class_id == DefaultExpr::DEF.oid {
+                    let default = read.require::<DefaultExpr>(edge.dependent.object_id)?;
+                    if !roots.contains(&ObjectAddress::relation(default.adrelid)) {
+                        blockers.push(crate::Dependent::from(resolver.default_label(&default)?));
+                    }
+                }
+            }
+            if !blockers.is_empty() {
+                let class = read.require::<Class>(root.object_id)?;
+                let kind = match class.relkind.as_str() {
+                    "S" => "sequence",
+                    "v" => "view",
+                    _ => "table",
+                };
+                let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
+                return Ok(Error::ObjectInUse(format!("{kind} {name}"), blockers));
+            }
+        }
+        Ok(Error::DependentObjects)
+    }
+
     /// Each ALTER subcommand owns its drop policy. Build one closure so
     /// shared dependents are locked and removed only once.
     pub fn plan_deletions(
@@ -368,6 +401,15 @@ impl DependencyClosure<'_> {
             order.sort_by_key(|o| o.object_id);
         }
         for object in order {
+            if object.class_id == DefaultExpr::DEF.oid && !roots.contains(object) {
+                let default = read.require::<DefaultExpr>(object.object_id)?;
+                if !self.selected.contains(&ObjectAddress::relation(default.adrelid))
+                    && read.outgoing(*object)?.iter().any(|d| d.deptype == "n"
+                        && d.refclassid == Class::DEF.oid && roots.contains(&ObjectAddress::relation(d.refobjid)))
+                {
+                    tables.push(resolver.default_label(&default)?);
+                }
+            }
             if object.class_id == Constraint::DEF.oid && !roots.contains(object) {
                 let key = read.require::<Constraint>(object.object_id)?;
                 if self.selected.contains(&ObjectAddress::relation(key.conrelid)) {

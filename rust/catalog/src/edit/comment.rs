@@ -18,6 +18,7 @@ use super::*;
 
 pub enum CommentTarget<'a> {
     Table,
+    Sequence,
     Column(&'a str),
     Index,
     Constraint(&'a str),
@@ -32,6 +33,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let w = self.writer();
         let kinds: &[&str] = match target {
+            CommentTarget::Sequence => &["S"],
             CommentTarget::Index => &["i", "I"],
             CommentTarget::Column(_) => &["r", "p", "v"],
             CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p"],
@@ -56,7 +58,7 @@ impl CatalogEdit<'_> {
                     .ok_or(Error::ConstraintNotFound)?;
                 ObjectAddress::constraint(row.oid)
             }
-            CommentTarget::Table | CommentTarget::Index => ObjectAddress::relation(class.oid),
+            CommentTarget::Table | CommentTarget::Index | CommentTarget::Sequence => ObjectAddress::relation(class.oid),
         };
         let old = w.read.get::<Description>(address.description_key())?;
         let new = text.filter(|s| !s.is_empty()).map(|s| Description {

@@ -27,7 +27,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
         if roots.is_empty() { return Ok(Vec::new()); }
-        let plan = catalog.dependency_closure(roots, behavior)?;
+        let plan = match catalog.dependency_closure(roots, behavior) {
+            Err(catalog::Error::DependentObjects) => return Err(catalog.describe_blockers(roots, path)?.into()),
+            result => result?,
+        };
         let notices = if behavior == DropBehavior::Cascade {
             plan.cascade_notices(roots, path)?
         } else {
@@ -104,8 +107,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         mut names: Vec<TableName<'_>>,
         if_exists: bool,
         behavior: DropBehavior,
+        path: catalog::SearchPath<'_>,
         lock: impl Fn(&CatalogEdit<'_>, TableName<'_>) -> Result<ObjectAddress, catalog::Error>,
-    ) -> error::Result<()> {
+    ) -> error::Result<Vec<String>> {
         names.sort_unstable_by_key(|n| (n.schema, n.table));
         names.dedup_by_key(|n| (n.schema, n.table));
         self.execute(|catalog| {
@@ -120,7 +124,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     root => roots.push(root?),
                 }
             }
-            self.delete_objects(&catalog, &roots, behavior, &mut [])
+            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
         })
     }
 }

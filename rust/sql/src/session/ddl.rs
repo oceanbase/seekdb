@@ -334,13 +334,18 @@ impl Session {
                 })?;
                 "DROP DATABASE"
             }
-            CreateSequence { target, ty, options, if_not_exists, unlogged, owner } => {
+            CreateSequence { target, ty, changes, if_not_exists, unlogged, owner } => {
                 let access = self.read_access()?;
                 let resolver = access.resolver()?;
                 let name = resolver.creation_target(table_name(target)?)?;
+                let width = ty.map(|node| crate::ddl::sequence_width(resolver, node))
+                    .transpose()?.unwrap_or(sql_types::IntegerWidth::I64);
+                let ty = sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid();
                 if resolver.builtin_type(ty.name())? != Some(ty) {
                     return Err(catalog::Error::InvalidCatalog.into());
                 }
+                let options = changes.apply(catalog_types::column_history::ColumnKind::Signed(width), None)
+                    .map_err(|e| crate::ddl::column_error(binding::ddl::ColumnError::IdentityOptions(e)))?;
                 match ddl.create_sequence(name, ty, options, unlogged) {
                     Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
                         relation_exists(name.table, if_not_exists, notices)?;
@@ -390,9 +395,12 @@ impl Session {
                 self.create_view(ddl, target, columns, query, replace, &options)?;
                 "CREATE VIEW"
             }
-            AlterSequence { target, changes, if_exists, owner } => {
+            AlterSequence { target, ty, changes, if_exists, owner } => {
                 let result = self.existing_name(target).and_then(|name| {
-                    if let Some(changes) = changes {
+                    if let Some(mut changes) = changes {
+                        if let Some(ty) = ty {
+                            changes.width = Some(crate::ddl::sequence_width(self.read_access()?.resolver()?, ty)?);
+                        }
                         ddl.alter_sequence(name, &changes)?;
                     }
                     Ok(name)
@@ -711,10 +719,11 @@ impl Session {
                             if if_exists {
                                 continue;
                             }
-                            if matches!(kind, DropKind::View) {
+                            if matches!(kind, DropKind::View | DropKind::Sequence) {
+                                let kind = if matches!(kind, DropKind::Sequence) { "sequence" } else { "view" };
                                 let name = table_name(relation)?;
                                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
-                                    format!(r#"view "{}" does not exist"#, name.table)).into());
+                                    format!(r#"{kind} "{}" does not exist"#, name.table)).into());
                             }
                             if matches!(kind, DropKind::Index) {
                                 return Err(catalog::Error::IndexNotFound.into());
@@ -726,11 +735,11 @@ impl Session {
                 }
                 match kind {
                     DropKind::Sequence => {
-                        ddl.drop_sequences(names, if_exists, behavior)?;
+                        report_dropped(ddl.drop_sequences(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP SEQUENCE"
                     }
                     DropKind::View => {
-                        ddl.drop_views(names, if_exists, behavior)?;
+                        report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP VIEW"
                     }
                     DropKind::Table => {

@@ -56,8 +56,8 @@ pub(crate) enum DdlStatement<'sql> {
     },
     CreateSequence {
         target: TableReference<'sql>,
-        ty: sql_types::postgres::Oid,
-        options: catalog_types::column_history::SequenceOptions,
+        ty: Option<&'sql Node>,
+        changes: catalog_types::column_history::SequenceChanges,
         owner: Option<(TableReference<'sql>, &'sql str)>,
         if_not_exists: bool,
         unlogged: bool,
@@ -100,6 +100,7 @@ pub(crate) enum DdlStatement<'sql> {
     AlterSequence {
         target: TableReference<'sql>,
         if_exists: bool,
+        ty: Option<&'sql Node>,
         changes: Option<catalog_types::column_history::SequenceChanges>,
         owner: Option<Option<(TableReference<'sql>, &'sql str)>>,
     },
@@ -294,6 +295,7 @@ pub(crate) fn prepare_ddl<'a>(
                 TableReference {schema:name.schema.map(Node::as_text),name:name.table.as_text()},
                 match target {
                     parser::CommentTarget::Table => catalog::CommentTarget::Table,
+                    parser::CommentTarget::Sequence => catalog::CommentTarget::Sequence,
                     parser::CommentTarget::Index => catalog::CommentTarget::Index,
                     parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
                     parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
@@ -493,7 +495,6 @@ pub(crate) fn prepare_ddl<'a>(
             }
         }
         NodeKind::CreateSequence | NodeKind::AlterSequence => {
-            use catalog_types::column_history::ColumnKind;
             let (name, optional, unlogged, temporary, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
             let mut target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
             if temporary {
@@ -517,19 +518,19 @@ pub(crate) fn prepare_ddl<'a>(
                 Some(None) => Some(None),
                 None => None,
             };
+            let mut types = node.sequence_types();
+            let ty = types.next();
+            if types.next().is_some() {
+                return Err(column_error(binding::ddl::ColumnError::ConflictingAttributes));
+            }
             let mut entries = entries.peekable();
-            let has_changes = entries.peek().is_some();
+            let has_changes = ty.is_some() || entries.peek().is_some();
             let changes = binding::ddl::sequence_changes(entries).map_err(column_error)?;
             if node.kind() == NodeKind::AlterSequence {
-                DdlStatement::AlterSequence { target, if_exists: optional, changes: has_changes.then_some(changes), owner }
+                DdlStatement::AlterSequence { target, ty, if_exists: optional, changes: has_changes.then_some(changes), owner }
             } else {
-                let width = changes.width.unwrap_or(sql_types::IntegerWidth::I64);
-                let kind = ColumnKind::Signed(width);
                 DdlStatement::CreateSequence {
-                    target, if_not_exists: optional, unlogged, owner: owner.flatten(),
-                    ty: sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid(),
-                    options: changes.apply(kind, None)
-                        .map_err(|e| column_error(binding::ddl::ColumnError::IdentityOptions(e)))?,
+                    target, if_not_exists: optional, unlogged, owner: owner.flatten(), ty, changes,
                 }
             }
         }
@@ -768,6 +769,19 @@ pub(crate) fn declared_type_oid(
         oid
     };
     Ok(Some(oid))
+}
+
+pub(crate) fn sequence_width(
+    resolver: catalog::Resolver<'_, '_>, ty: &Node,
+) -> error::Result<sql_types::IntegerWidth> {
+    use sql_types::{IntegerWidth, postgres::Oid};
+    match declared_type_oid(resolver, ty)? {
+        Some(Oid::INT2) => Ok(IntegerWidth::I16),
+        Some(Oid::INT4) => Ok(IntegerWidth::I32),
+        Some(Oid::INT8) => Ok(IntegerWidth::I64),
+        _ => Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            "sequence type must be smallint, integer, or bigint").into()),
+    }
 }
 
 pub(crate) fn resolve_column_type(

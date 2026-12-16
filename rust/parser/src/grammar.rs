@@ -1912,11 +1912,7 @@ peg::parser! {
             / kw("no") kw("maxvalue") { Node::new(Kind::SequenceNoMaximum,vec![]) }
             / kw("cache") size:sequence_number() { Node::new(Kind::SequenceCache,vec![]).value(size) }
         rule sequence_type() -> Node
-            = kw("as") bits:((kw("smallint") / kw("int2")) { 16 }
-                  / (kw("integer") / kw("int") / kw("int4")) { 32 }
-                  / (kw("bigint") / kw("int8")) { 64 }) {
-                Node::new(Kind::SequenceType,vec![]).value(bits)
-            }
+            = kw("as") ty:data_type() { Node::new(Kind::SequenceType, vec![ty]) }
         rule identity_mode() -> bool
             = kw("always") { true } / kw("by") kw("default") { false }
         rule identity_definition() -> Node
@@ -2807,6 +2803,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("comment") kw("on")
                 target:(kw("constraint") constraint:ident() kw("on") { (3,Some(Node::name(constraint))) }
+                    / kw("sequence") { (4,None) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
                 name:relation_name() kw("is") comment:(value:string() {Some(value)} / kw("null") {None}) {?
                 let mut name = name;

@@ -90,8 +90,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         names: Vec<TableName<'_>>,
         if_exists: bool,
         behavior: DropBehavior,
-    ) -> error::Result<()> {
-        self.drop_relations(names, if_exists, behavior, |catalog, name| {
+        path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
             catalog.lock_sequence_for_drop(name)
         })
     }

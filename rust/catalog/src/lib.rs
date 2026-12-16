@@ -365,8 +365,14 @@ pub enum Error {
     UnsupportedConstraint,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
     TruncateReferenced { referencing: String, referenced: String },
-    #[error("sequence must have same owner and be in same schema as table it is linked to")]
+    #[error("sequence must have same owner as table it is linked to")]
     SequenceOwnership,
+    #[error("sequence must be in same schema as table it is linked to")]
+    SequenceNamespace,
+    #[error(r#"sequence cannot be owned by relation "{name}""#)]
+    InvalidSequenceOwner { name: String, kind: &'static str },
+    #[error(r#""{0}" is not a sequence"#)]
+    NotSequence(String),
     #[error("{0}")]
     SequenceBounds(catalog_types::column_history::SequenceError),
     #[error("cannot truncate only a partitioned table")]

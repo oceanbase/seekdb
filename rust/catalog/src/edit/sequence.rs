@@ -68,7 +68,7 @@ impl CatalogEdit<'_> {
     ) -> Result<PersistenceChange, Error> {
         let class = self.persistence_target(name)?;
         if class.relkind != "S" {
-            return Err(Error::WrongObjectType);
+            return Err(Error::NotSequence(class.relname));
         }
         self.sequence_persistence(class, unlogged)
     }
@@ -82,7 +82,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let class = self.relation_target(w.read, name)?.ok_or(Error::TableNotFound)?;
         if class.relkind != "S" {
-            return Err(Error::WrongObjectType);
+            return Err(Error::NotSequence(class.relname));
         }
         let owner = self.lock_sequence_owner(&class)?;
         self.lock_counter_relation(&class)?;
@@ -410,12 +410,27 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         use catalog_storage::ObjectLockMode::AccessExclusive;
         let w = self.writer();
+        // Classify the referenced object before acquiring mutation locks.
+        // A reference to a catalog object must not request schema creation rights.
         let target = if let Some((table, column)) = owner {
-            let class = self.lock_definition(table, &["r", "p", "v"], AccessExclusive)?;
-            let attr = w.read.attributes(class.oid)?.into_iter()
-                .find(|a| a.attisdropped == 0 && a.attname == column)
-                .ok_or_else(|| Error::UndefinedColumn(column.into()))?;
-            Some((class, attr.attnum))
+            let ns = w.read.namespace(table.schema)?.ok_or(Error::SchemaNotFound)?;
+            let class = w.read.class(table.table, ns)?.ok_or(Error::TableNotFound)?;
+            let kind = match class.relkind.as_str() {
+                "r" | "p" | "v" => None,
+                "i" | "I" => Some("indexes"),
+                "S" => Some("sequences"),
+                "c" => Some("composite types"),
+                _ => return Err(Error::WrongObjectType),
+            };
+            if let Some(kind) = kind {
+                return Err(Error::InvalidSequenceOwner { name: class.relname, kind });
+            }
+            let class = if class.oid < Oid(FIRST) {
+                class
+            } else {
+                self.lock_definition(table, &["r", "p", "v"], AccessExclusive)?
+            };
+            Some((class, column))
         } else {
             None
         };
@@ -428,10 +443,19 @@ impl CatalogEdit<'_> {
                 return Err(Error::UnsupportedConstraint);
             }
         }
-        let dest = if let Some((class, attnum)) = target {
-            if class.relowner != seq.relowner || class.relnamespace != seq.relnamespace {
+        let dest = if let Some((class, column)) = target {
+            if class.relowner != seq.relowner {
                 return Err(Error::SequenceOwnership);
             }
+            if class.relnamespace != seq.relnamespace {
+                return Err(Error::SequenceNamespace);
+            }
+            if class.oid < Oid(FIRST) {
+                return Err(Error::ProtectedSchema);
+            }
+            let attnum = w.read.attributes(class.oid)?.into_iter()
+                .find(|a| a.attisdropped == 0 && a.attname == column)
+                .ok_or_else(|| Error::UnknownAttribute(column.into(), class.relname))?.attnum;
             Some(ObjectAddress::column(class.oid, attnum)?)
         } else {
             None

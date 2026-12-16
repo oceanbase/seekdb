@@ -258,12 +258,14 @@ impl CatalogEdit<'_> {
             return Err(Error::InvalidCatalog);
         }
         let before =
-            self.lock_definition(from, &["r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
+            self.lock_definition(from, &["r", "p", "S"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         self.require_vacant_name(to)?;
         let w = self.writer();
         let mut new = before.clone();
         new.relname = to.table.into();
-        w.rename_row_type(&new)?;
+        if new.relkind != "S" {
+            w.rename_row_type(&new)?;
+        }
         w.change(Some(&before), Some(&new))
     }
 }

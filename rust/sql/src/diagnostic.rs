@@ -260,7 +260,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::SequenceBounds(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
-            Catalog::SequenceOwnership => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+            Catalog::SequenceOwnership | Catalog::SequenceNamespace => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TruncateOnlyParent => {
                 let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.".into());
@@ -327,13 +327,13 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::InvalidForeignKey(_) | Catalog::MissingPrimaryKey(_) | Catalog::ForeignKeyArity => Some(SqlState::INVALID_FOREIGN_KEY),
             Catalog::DuplicateColumn => Some(SqlState::DUPLICATE_COLUMN),
-            Catalog::UnsupportedAlter { kind, .. } => {
+            Catalog::UnsupportedAlter { kind, .. } | Catalog::InvalidSequenceOwner { kind, .. } => {
                 let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
                 report.detail = Some(format!("This operation is not supported for {kind}."));
                 return Ok(report);
             }
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
-            Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::WrongObjectType => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)

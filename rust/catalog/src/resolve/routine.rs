@@ -305,6 +305,13 @@ impl Resolver<'_, '_> {
         Ok(objects)
     }
 
+    pub(crate) fn default_label(self, value: &DefaultExpr) -> Result<String> {
+        let key = (i64::from(value.adrelid) << 16) | value.adnum;
+        let attr = self.reader.require::<Attribute>(key)?;
+        let relation = self.relation_label(value.adrelid)?.ok_or(Error::InvalidCatalog)?;
+        Ok(format!("default value for column {} of table {relation}", identifier::quote(attr.attname)))
+    }
+
     pub fn function_dependents(self, oid: Oid) -> Result<Vec<Dependent>> {
         let mut objects = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -340,13 +347,7 @@ impl Resolver<'_, '_> {
                 }
                 class if class == DefaultExpr::DEF.oid => {
                     let value = self.reader.require::<DefaultExpr>(id)?;
-                    let key = (i64::from(value.adrelid) << 16) | value.adnum;
-                    let attr = self.reader.require::<Attribute>(key)?;
-                    format!(
-                        "default value for column {} of table {}",
-                        identifier::quote(attr.attname),
-                        relation(value.adrelid)?
-                    )
+                    self.default_label(&value)?
                 }
                 class if class == Constraint::DEF.oid => {
                     let check = self.reader.require::<Constraint>(id)?;

@@ -27,6 +27,8 @@ name
 ids.records_id_seq
 ids.records_big_seq
 ids.records_extra_seq
+Warnings:
+NOTICE	00000	drop cascades to default value for column big of table ids.archive
 rid	big	label	extra
 4	80	four	5
 count

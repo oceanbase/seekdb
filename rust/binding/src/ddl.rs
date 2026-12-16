@@ -667,7 +667,6 @@ pub fn bind_sequence(
 pub fn sequence_changes(
     options: impl Iterator<Item = (NodeKind, i64)>,
 ) -> Result<catalog_types::column_history::SequenceChanges, ColumnError> {
-    use sql_types::IntegerWidth;
     let mut changes = catalog_types::column_history::SequenceChanges::default();
     for (option, n) in options {
         let repeated = match option {
@@ -681,12 +680,6 @@ pub fn sequence_changes(
             NodeKind::SequenceCache => changes.cache.replace(n).is_some(),
             NodeKind::SequenceRestart => changes.restart.replace(None).is_some(),
             NodeKind::SequenceRestartWith => changes.restart.replace(Some(n)).is_some(),
-            NodeKind::SequenceType => changes.width.replace(match n {
-                16 => IntegerWidth::I16,
-                32 => IntegerWidth::I32,
-                64 => IntegerWidth::I64,
-                _ => return Err(ColumnError::IdentityType),
-            }).is_some(),
             _ => return Err(ColumnError::Unsupported),
         };
         if repeated { return Err(ColumnError::ConflictingAttributes); }

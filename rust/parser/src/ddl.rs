@@ -1471,11 +1471,15 @@ impl Node {
         })
     }
 
+    pub fn sequence_types(&self) -> impl Iterator<Item = &Node> {
+        self.children.iter().filter(|n| n.kind == Kind::SequenceType).map(|n| &n.children[0])
+    }
+
     pub fn sequence_options(&self) -> Option<(TableNameSyntax<'_>, bool, bool, bool, impl Iterator<Item = (Kind, i64)> + '_)> {
         matches!(self.kind, Kind::CreateSequence | Kind::AlterSequence).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0,
-            self.children[1..].iter().filter(|n| n.kind != Kind::SequenceOwnedBy).map(|n| (n.kind, n.value as i64)),
+            self.children[1..].iter().filter(|n| !matches!(n.kind, Kind::SequenceOwnedBy | Kind::SequenceType)).map(|n| (n.kind, n.value as i64)),
         ))
     }
 
@@ -2293,6 +2297,7 @@ pub enum MemberObject<'a> {
 
 pub enum CommentTarget<'a> {
     Table,
+    Sequence,
     Column(&'a str),
     Index,
     Constraint(&'a str),
@@ -2305,6 +2310,7 @@ impl Node {
         let owner = TableNameSyntax::from_relation(nodes.next()?);
         let target = match self.value {
             0 => CommentTarget::Table,
+            4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),

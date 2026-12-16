@@ -1,0 +1,30 @@
+--disable_query_log
+--error 22023
+CREATE SEQUENCE s AS text;
+--error 42704
+CREATE SEQUENCE s AS nonexistent_type;
+--error 42809
+CREATE SEQUENCE s OWNED BY pg_class_oid_index.oid;
+--error 55000
+CREATE SEQUENCE s OWNED BY pg_class.relname;
+CREATE SEQUENCE s AS pg_catalog.int2;
+CREATE TABLE tickets(id int DEFAULT nextval('s'));
+COMMENT ON SEQUENCE s IS 'ticket counter';
+ALTER TABLE s RENAME TO counter;
+INSERT INTO tickets DEFAULT VALUES;
+SELECT id FROM tickets;
+SELECT obj_description('counter'::regclass, 'pg_class') AS description;
+BEGIN;
+COMMENT ON SEQUENCE counter IS NULL;
+ALTER SEQUENCE counter AS integer;
+SELECT seqtypid FROM pg_sequence WHERE seqrelid = 'counter'::regclass;
+ROLLBACK;
+SELECT seqtypid FROM pg_sequence WHERE seqrelid = 'counter'::regclass;
+SELECT obj_description('counter'::regclass, 'pg_class') AS description;
+--error 2BP01
+DROP SEQUENCE counter RESTRICT;
+DROP SEQUENCE counter CASCADE;
+SELECT count(*) AS remaining FROM pg_description WHERE description = 'ticket counter';
+INSERT INTO tickets DEFAULT VALUES;
+SELECT count(*) AS missing FROM tickets WHERE id IS NULL;
+DROP TABLE tickets;
