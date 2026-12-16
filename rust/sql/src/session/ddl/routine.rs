@@ -45,14 +45,15 @@ pub(super) fn resolve_function(
         .map(|t| resolver.format_type(t.oid(), None))
         .collect::<Result<Vec<_>, _>>()?
         .join(",");
-    let label = format!("function {}({types})", name.table);
+    let qualified = schema.map_or_else(|| name.table.to_owned(), |ns| format!("{ns}.{}", name.table));
+    let label = format!("function {qualified}({types})");
     let target = if omitted_signature {
         match resolver.procedure_oids(schema, name.table)?.as_slice() {
             [] => None,
             [oid] => Some(*oid),
             _ => {
                 let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                    format!(r#"function name "{}" is not unique"#, name.table));
+                    format!(r#"function name "{qualified}" is not unique"#));
                 report.hint = Some("Specify the argument list to select the function unambiguously.".into());
                 return Err(report.into());
             }
@@ -71,7 +72,7 @@ pub(super) fn resolve_function(
         return Err(Diagnostic::error(
             SqlState::UNDEFINED_FUNCTION,
             if omitted_signature {
-                format!(r#"could not find a function named "{}""#, name.table)
+                format!(r#"could not find a function named "{qualified}""#)
             } else {
                 format!("{label} does not exist")
             },
@@ -79,6 +80,20 @@ pub(super) fn resolve_function(
         .into());
     };
     Ok(Some(oid))
+}
+
+pub(super) fn grant_function(
+    resolver: Resolver<'_, '_>,
+    reference: parser::FunctionReference<'_>,
+    notices: &mut Notices,
+) -> error::Result<catalog::Oid> {
+    let name = super::opclass::object_name(&reference.name)?;
+    let omitted = reference.args.is_none();
+    let args = reference.args.unwrap_or_default().into_iter()
+        .map(|node| signature_type(resolver, node))
+        .collect::<error::Result<Vec<_>>>()?;
+    resolve_function(resolver, name, &args, omitted, false, notices)?
+        .ok_or_else(sql_error::unsupported)
 }
 
 impl Session {

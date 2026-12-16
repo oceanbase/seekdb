@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE restricted_user;
+CREATE DATABASE udf_db;
+--connect (other,,,,udf_db)
+REVOKE ALL ON FUNCTION pg_catalog.abs(integer),int8(int) FROM PUBLIC;
+SET ROLE restricted_user;
+--error 42501
+SELECT abs(-3);
+--error 42501
+SELECT 4::bigint;
+--error 42501
+SELECT int8(5);
+SELECT abs(-3000000000) AS other_overload;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION abs(integer) TO restricted_user;
+--switch default
+--disconnect other
+--kill
+--start
+SET ROLE restricted_user;
+SELECT abs(-8) AS local_abs,4::bigint AS local_cast;
+RESET ROLE;
+--connect (other,,,,udf_db)
+SET ROLE restricted_user;
+SELECT abs(-2) AS granted_abs;
+--error 42501
+SELECT 4::bigint;
+RESET ROLE;
+DROP OWNED BY restricted_user;
+--switch default
+--disconnect other
+DROP DATABASE udf_db;
+DROP ROLE restricted_user;

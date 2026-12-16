@@ -377,17 +377,35 @@ impl Session {
                         }
                         tag
                     }
-                    parser::GrantTarget::Types { domain, names } => {
-                        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                        let mut ids = Vec::with_capacity(names.len());
-                        for name in names {
-                            let schema = name.schema.map(|s| std::str::from_utf8(s.as_text())).transpose()?;
-                            let label = std::str::from_utf8(name.table.as_text())?;
-                            ids.push(resolver.type_oid(schema, label)?
-                                .ok_or_else(|| catalog::Error::TypeNotFound(label.into()))?);
+                    parser::GrantTarget::Functions(target) => {
+                        let warnings = ddl.change_function_privileges(grantees, rights, change, |resolver| {
+                            match target {
+                                parser::FunctionTargets::Named(names) => names.into_iter()
+                                    .map(|name| routine::grant_function(resolver, name, notices))
+                                    .collect(),
+                                parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas)?),
+                            }
+                        })?;
+                        for function in warnings {
+                            use sql_error::SqlState;
+                            let (state, message) = if syntax.grant {
+                                (SqlState::PRIVILEGE_NOT_GRANTED, "no privileges were granted")
+                            } else {
+                                (SqlState::PRIVILEGE_NOT_REVOKED, "no privileges could be revoked")
+                            };
+                            notices.warning(state, format!(r#"{message} for "{function}""#));
                         }
-                        ddl.change_type_privileges(&ids, domain, grantees, rights, change)?;
+                        tag
+                    }
+                    parser::GrantTarget::Types { domain, names } => {
+                        ddl.change_type_privileges(domain, grantees, rights, change, |resolver| {
+                            names.into_iter().map(|name| {
+                                let schema = name.schema.map(|s| std::str::from_utf8(s.as_text())).transpose()?;
+                                let label = std::str::from_utf8(name.table.as_text())?;
+                                Ok(resolver.type_oid(schema, label)?
+                                    .ok_or_else(|| catalog::Error::TypeNotFound(label.into()))?)
+                            }).collect()
+                        })?;
                         tag
                     }
                     parser::GrantTarget::Scope { kind, names } => {

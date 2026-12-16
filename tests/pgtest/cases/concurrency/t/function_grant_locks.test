@@ -1,0 +1,52 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE ROLE first_caller;
+CREATE ROLE second_caller;
+CREATE FUNCTION f(int) RETURNS int LANGUAGE SQL AS $$ SELECT $1 $$;
+REVOKE EXECUTE ON FUNCTION f(int) FROM PUBLIC;
+BEGIN;
+GRANT EXECUTE ON FUNCTION f(int) TO first_caller;
+--switch waiter
+--send
+GRANT EXECUTE ON FUNCTION f(int) TO second_caller;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT has_function_privilege('first_caller','f(int)','EXECUTE') AS first_grant,
+has_function_privilege('second_caller','f(int)','EXECUTE') AS second_grant;
+--switch default
+BEGIN;
+DROP FUNCTION f(int);
+--switch waiter
+--error 42883
+--send
+GRANT EXECUTE ON FUNCTION f(int) TO PUBLIC;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+CREATE FUNCTION f(int) RETURNS int LANGUAGE SQL AS $$ SELECT $1 $$;
+GRANT EXECUTE ON FUNCTION f(int) TO first_caller;
+BEGIN;
+DROP FUNCTION f(int);
+CREATE FUNCTION f(int) RETURNS int LANGUAGE SQL AS $$ SELECT $1+1 $$;
+REVOKE EXECUTE ON FUNCTION f(int) FROM PUBLIC;
+--switch waiter
+--send
+GRANT EXECUTE ON FUNCTION f(int) TO second_caller;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT has_function_privilege('first_caller','f(int)','EXECUTE') AS old_grant,
+has_function_privilege('second_caller','f(int)','EXECUTE') AS new_grant;
+SET ROLE second_caller;
+SELECT f(9) AS replacement;
+RESET ROLE;
+--switch default
+DROP FUNCTION f(int);
+--disconnect observer
+--disconnect waiter
+DROP ROLE first_caller,second_caller;

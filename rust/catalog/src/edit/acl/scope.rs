@@ -104,6 +104,34 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
+    pub fn change_function_privileges(
+        &self, ids: &[Oid], grantees: &[&str], modes: Option<Privileges>, change: PrivilegeChange,
+    ) -> Result<Vec<String>, Error> {
+        let rights = modes.unwrap_or(Privileges::EXECUTE);
+        AclKind::Function.validate(rights)?;
+        let read = self.writer().read;
+        let mut warnings = Vec::new();
+        for &name in grantees {
+            if !name.is_empty() {
+                read.role_id(name)?;
+            }
+        }
+        // A list can name one overload more than once. Both explicit lists
+        // and schema grants acquire procedure locks in the same order.
+        for id in ids.iter().copied().collect::<BTreeSet<_>>() {
+            let row = read.require::<Proc>(id)?;
+            self.lock_record(&row, ObjectLockKind::Procedure, ObjectLockMode::ShareRowExclusive)?;
+            if self.apply_privileges(&row, grantees, rights, change)? {
+                continue;
+            }
+            if !read.has_acl(&row, self.actor, Privileges::EXECUTE, Privileges::default())? {
+                return Err(Error::RelationPermission("function", row.proname));
+            }
+            warnings.push(row.proname);
+        }
+        Ok(warnings)
+    }
+
     pub fn change_type_privileges(
         &self, ids: &[Oid], domain: bool, grantees: &[&str],
         modes: Option<Privileges>, change: PrivilegeChange,

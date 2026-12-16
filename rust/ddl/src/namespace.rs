@@ -148,12 +148,38 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn change_type_privileges(
-        &self, ids: &[catalog::Oid], domain: bool, grantees: &[&str],
-        modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
-    ) -> error::Result<()> {
+    // Waiting for the role lock can outlive a concurrent DROP or a
+    // replacement of the same name. Bind targets only after that wait.
+    fn with_grant_targets<T>(
+        &self,
+        resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
+        apply: impl FnOnce(&catalog::CatalogEdit<'_>, &[catalog::Oid]) -> error::Result<T>,
+    ) -> error::Result<T> {
         self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?))
+        self.execute(|catalog| {
+            let ids = resolve(catalog.resolver())?;
+            apply(&catalog, &ids)
+        })
+    }
+
+    pub fn change_function_privileges(
+        &self, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
+        change: catalog::PrivilegeChange,
+        resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
+    ) -> error::Result<Vec<String>> {
+        self.with_grant_targets(resolve, |catalog, ids| {
+            Ok(catalog.change_function_privileges(ids, grantees, modes, change)?)
+        })
+    }
+
+    pub fn change_type_privileges(
+        &self, domain: bool, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
+        change: catalog::PrivilegeChange,
+        resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
+    ) -> error::Result<()> {
+        self.with_grant_targets(resolve, |catalog, ids| {
+            Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?)
+        })
     }
 
     pub fn change_scope_privileges(

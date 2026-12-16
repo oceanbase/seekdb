@@ -1,0 +1,14 @@
+unchanged
+t
+int_call	text_call
+f	t
+allowed
+ok
+Warnings:
+WARNING	01007	no privileges were granted for "f"
+delegated	zero_args
+6	88
+direct	indirect
+t	f
+revoked	granted
+f	t

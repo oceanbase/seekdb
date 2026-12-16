@@ -227,6 +227,19 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    pub fn functions_in_schemas(self, schemas: &[&str]) -> Result<Vec<Oid>> {
+        let mut namespaces = std::collections::BTreeSet::new();
+        for &name in schemas {
+            let ns = self.reader.acl_object(AclKind::Schema, name)?;
+            self.searchable(ns, name, true)?;
+            namespaces.insert(ns);
+        }
+        Ok(self.reader.all::<Proc>()?.into_iter()
+            .filter(|p| p.prokind != "p" && namespaces.contains(&p.pronamespace))
+            .map(|p| p.oid)
+            .collect())
+    }
+
     pub fn procedure_oids(self, schema: Option<&str>, name: &str) -> Result<Vec<Oid>> {
         Ok(self
             .matching_procedures(schema, name, None, None)?

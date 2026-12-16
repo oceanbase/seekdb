@@ -2478,7 +2478,20 @@ impl Node {
     }
 }
 
+pub struct FunctionReference<'a> {
+    pub name: TableNameSyntax<'a>,
+    // An omitted signature requires a unique name. Empty parentheses
+    // explicitly identify a function with zero arguments.
+    pub args: Option<Vec<&'a Node>>,
+}
+
+pub enum FunctionTargets<'a> {
+    Named(Vec<FunctionReference<'a>>),
+    InSchemas(Vec<&'a str>),
+}
+
 pub enum GrantTarget<'a> {
+    Functions(FunctionTargets<'a>),
     Types { domain: bool, names: Vec<TableNameSyntax<'a>> },
     Relations { sequence: bool, names: Vec<TableNameSyntax<'a>> },
     Scope { kind: &'a str, names: Vec<&'a str> },
@@ -2512,6 +2525,17 @@ impl Node {
                 }
             }
             GrantTarget::Defaults { kind, owners, schemas }
+        } else if kind == "function" {
+            GrantTarget::Functions(FunctionTargets::Named(objects.children.iter().map(|target| {
+                let args = &target.children[1];
+                FunctionReference {
+                    name: TableNameSyntax::from_relation(&target.children[0]),
+                    args: (args.kind != Kind::Missing).then(||
+                        args.children.iter().map(|arg| &arg.children[0]).collect()),
+                }
+            }).collect()))
+        } else if kind == "functions" {
+            GrantTarget::Functions(FunctionTargets::InSchemas(objects.role_names()))
         } else if matches!(kind, "schema" | "database") {
             GrantTarget::Scope { kind, names: objects.role_names() }
         } else if matches!(kind, "type" | "domain") {

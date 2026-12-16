@@ -2606,6 +2606,12 @@ peg::parser! {
                 Ok(Node::new(Kind::SupportMember, vec![left, right, Node::relation(name)?]).value(number))
             }
 
+        rule pg_function_reference(kind: Kind) -> Node
+            = name:expression_name()
+              args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })? {?
+                Ok(Node::new(kind, vec![Node::relation(name)?, Node::optional(args)]))
+            }
+
         rule sql_argument() -> Node
             = name:ident() ty:data_type() &("," / ")" / "=" / kw("default")) { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
             / ty:data_type() { Node::new(Kind::FunctionArgument, vec![ty]) }
@@ -2886,7 +2892,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("cast")
                 "(" _ source:data_type() kw("as") target:data_type() ")" _
-                kw("with") kw("function") name:relation_name()
+                kw("with") kw("function") name:expression_name()
                 signature:("(" _ args:(data_type() ** ("," _)) ")" _ { Node::new(Kind::ExprList, args) })?
                 context:(kw("as") kw("assignment") {1} / kw("as") kw("implicit") {2} / {0}) {?
                 let mut args = vec![source, target, Node::relation(name)?];
@@ -2977,10 +2983,8 @@ peg::parser! {
                 name:relation_name() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("drop") kw("function") exists:if_exists()? targets:((name:relation_name()
-                    args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })? {?
-                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::optional(args)]))
-                }) ++ ("," _)) behavior:drop_behavior() {
+            / enabled(mode.postgres) kw("drop") kw("function") exists:if_exists()?
+                targets:(pg_function_reference(Kind::DropSqlFunction) ++ ("," _)) behavior:drop_behavior() {
                 let mut targets = targets;
                 for target in &mut targets { target.value = u64::from(exists.is_some()); }
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
@@ -4098,7 +4102,12 @@ peg::parser! {
 
         rule pg_relation_privileges() -> Node = enabled(mode.postgres)
             op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
-            targets:(kind:(kw("schema") { "schema" } / kw("database") { "database" }) names:pg_role_names() {
+            targets:((kw("function") / kw("routine"))
+                names:(pg_function_reference(Kind::FunctionPrivilegeObject) ++ ("," _)) {
+                Node::new(Kind::TableList, names).text("function".into())
+            } / kw("all") (kw("functions") / kw("routines")) kw("in") kw("schema") names:pg_role_names() {
+                Node::new(Kind::TableList, names).text("functions".into())
+            } / kind:(kw("schema") { "schema" } / kw("database") { "database" }) names:pg_role_names() {
                 Node::new(Kind::TableList, names).text(kind.into())
             } / kind:(kw("sequence") { "sequence" } / kw("table") { "table" }
                 / kw("type") { "type" } / kw("domain") { "domain" })?

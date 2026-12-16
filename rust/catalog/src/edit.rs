@@ -219,6 +219,11 @@ impl CatalogEdit<'_> {
         self.reserved_constraints.extend(names.map(str::to_owned));
     }
 
+    /// Resolve names against the same post-lock snapshot as the staged edit.
+    pub fn resolver(&self) -> crate::Resolver<'_, '_> {
+        self.writer().read.resolver().with_search_path(self.path)
+    }
+
     fn writer(&self) -> Writer<'_> {
         Writer {
             read: self.catalog.local(self.snapshot),
