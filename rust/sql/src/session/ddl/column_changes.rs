@@ -415,7 +415,20 @@ fn apply_column<'a, 'eval>(
         }
         Ok(())
     };
-    if let ColumnChange::Primary { name, .. } = change {
+    if let ColumnChange::Primary { name, column } = change {
+        // Only a native integer key can replace the hidden row locator.
+        // Other primary keys use the same validation and index build as
+        // a multi-column primary key, including checks on existing rows.
+        let key = plan.schema.columns.iter().find(|c| c.definition.visible
+            && c.lifetime.contains(plan.schema.generation) && c.definition.name == column);
+        if let Some(key) = key {
+            if !key.definition.data_type.supports_native_index_key() {
+                plan.unique.push(crate::ddl::definition::primary(
+                    relname.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),
+                ));
+                return Ok(true);
+            }
+        }
         plan.replace_row_id(name)?;
     }
     let schema = &mut plan.schema;

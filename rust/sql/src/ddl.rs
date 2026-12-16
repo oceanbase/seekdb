@@ -824,7 +824,10 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
         ).into(),
         ColumnError::Unsupported => sql_error::unsupported(),
         ColumnError::UnknownColumn => crate::diagnostic::unknown_column(),
-        ColumnError::DuplicateColumn => crate::diagnostic::duplicate_column(),
+        ColumnError::DuplicateColumn(name) => sql_error::Diagnostic::error(
+            sql_error::SqlState::DUPLICATE_COLUMN,
+            format!(r#"column "{}" specified more than once"#, String::from_utf8_lossy(&name)),
+        ).into(),
         ColumnError::MultiplePrimaryKeys => crate::diagnostic::invalid_definition(),
         ColumnError::ConflictingAttributes => sql_error::syntax(),
         ColumnError::InvalidBoolean => scalar::Error::InvalidText.into(),

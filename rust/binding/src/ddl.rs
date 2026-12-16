@@ -30,7 +30,7 @@ pub enum ColumnError {
     IdentityOptions(catalog_types::column_history::SequenceError),
     Unsupported,
     UnknownColumn,
-    DuplicateColumn,
+    DuplicateColumn(Vec<u8>),
     MultiplePrimaryKeys,
     ConflictingAttributes,
     InvalidBoolean,
@@ -391,7 +391,7 @@ fn bind_column_definitions<'a>(
         if item.like_clause().is_some() {
             for mut def in sources.next().ok_or(ColumnError::Unsupported)? {
                 if columns.iter().any(|c| c.name == def.name) {
-                    return Err(ColumnError::DuplicateColumn);
+                    return Err(ColumnError::DuplicateColumn(def.name));
                 }
                 def.id = FIRST_USER_COLUMN_ID + columns.len() as i64;
                 def.storage.id = def.id as u64;
@@ -429,7 +429,7 @@ fn bind_column_definitions<'a>(
         let slot = columns.iter().position(|column| catalog_types::name_matches(case_sensitive, &column.name, name))
             .unwrap_or(columns.len());
         if slot < columns.len() && (slot >= inherited || !local.insert(slot)) {
-            return Err(ColumnError::DuplicateColumn);
+            return Err(ColumnError::DuplicateColumn(name.to_vec()));
         }
         let mut definition = bind_column_type(
             FIRST_USER_COLUMN_ID + slot as i64, name,
@@ -574,7 +574,7 @@ fn bind_column_definitions<'a>(
             } else {
                 let keys = &mut constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?.composite_primary;
                 if keys.contains(&columns[slot].name) {
-                    return Err(ColumnError::DuplicateColumn);
+                    return Err(ColumnError::DuplicateColumn(columns[slot].name.clone()));
                 }
                 if explicit_nullable[slot] {
                     return Err(ColumnError::ConflictingAttributes);
@@ -595,7 +595,7 @@ fn bind_column_definitions<'a>(
             if explicit_null {
                 return Err(ColumnError::ConflictingAttributes);
             }
-            if !matches!(column.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean) {
+            if !column.data_type.supports_native_index_key() {
                 if !case_sensitive || !column.data_type.supports_index_key() {
                     return Err(ColumnError::Unsupported);
                 }

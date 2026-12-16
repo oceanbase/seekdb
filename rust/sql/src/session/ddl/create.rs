@@ -185,7 +185,15 @@ impl Session {
                 expressions,
             })?;
             for copy in &copies {
-                ddl.finish_copy(name,copy)?;
+                ddl.finish_copy(name, copy).map_err(|err| {
+                    if matches!(err.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {
+                        return sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
+                        ).into();
+                    }
+                    err
+                })?;
             }
             if !parents.copies.is_empty() {
                 ddl.link_parents(name,&parents)?;
