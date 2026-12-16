@@ -1228,7 +1228,8 @@ peg::parser! {
             }
         rule window_name() -> Name = !(kw("rows") / kw("commit") / kw("end") / kw("except")
             / kw("intersect") / kw("lateral") / kw("minus") / kw("over") / kw("rollback") / kw("window")) name:ident() { name }
-        rule window_spec(level: usize) -> Node = start:position!() "(" _ name:window_name()?
+        rule window_spec(level: usize) -> Node = start:position!() "(" _
+            name:(!(kw("partition") kw("by")) value:window_name() { value })?
             partition:(kw("partition") kw("by") values:expr_list(level) { values })?
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             frame:window_frame(level)? ")" end:position!() _ {

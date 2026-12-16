@@ -480,9 +480,10 @@ impl Node {
     }
 
     pub fn update_from_target(&self) -> Option<crate::query::NamedTable<'_>> {
-        if self.kind != Kind::Update || !self.children.iter().any(|n| n.kind == Kind::UpdateFrom)
+        if self.kind != Kind::Update || !self.children.iter().any(|n|
+            n.kind == Kind::UpdateFrom || n.kind == Kind::AssignList && n.contains_subquery())
             || !self.children.iter().all(|n| matches!(n.kind,
-                Kind::FromList | Kind::AssignList | Kind::UpdateFrom | Kind::Where)) {
+                Kind::FromList | Kind::AssignList | Kind::UpdateFrom | Kind::Where | Kind::WithClause)) {
             return None;
         }
         let [target] = crate::query::query_sources(self) else { return None };
@@ -500,6 +501,7 @@ impl Node {
         let parameter = |i: usize| Self::new(Kind::Parameter, vec![])
             .text(format!("${}", i + 1)).value(i as u64);
         let mut read = Box::<Select>::default();
+        read.with = self.children.iter().find(|n| n.kind == Kind::WithClause).map(Self::copy_subtree);
         read.projection.push(Self::projection(key_column.copy_subtree(), None));
         let mut assignments = Vec::new();
         for (i, assignment) in self.children.iter().find(|n| n.kind == Kind::AssignList)?
@@ -509,8 +511,10 @@ impl Node {
             assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + 1)]));
         }
         let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
-        let sources = self.children.iter().find(|n| n.kind == Kind::UpdateFrom)?;
-        read.from.extend(target.children.iter().chain(&sources.children).map(Self::copy_subtree));
+        read.from.extend(target.children.iter().map(Self::copy_subtree));
+        if let Some(sources) = self.children.iter().find(|n| n.kind == Kind::UpdateFrom) {
+            read.from.extend(sources.children.iter().map(Self::copy_subtree));
+        }
         if crate::query::query_has_filter(self) {
             read.filter = Some(crate::query::query_filter(self).copy_subtree());
         }

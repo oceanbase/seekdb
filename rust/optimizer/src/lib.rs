@@ -326,29 +326,13 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
     if query.sources.roots.is_empty() && query.relations.is_empty() {
         return Ok(LogicalPlan::OneRow);
     }
+    // Keep definition indexes stable when join inputs consume CTEs out of
+    // order. Repeated references require a shared materialized result.
+    let mut definitions = std::mem::take(&mut query.common_tables).into_iter()
+        .map(|cte| Some(cte.query)).collect::<Vec<_>>();
     if let Some(Source::Table(id)) = query.sources.single_root() {
-            let id = *id;
-            let [relation] = std::mem::take(&mut query.relations)
-                .try_into()
-                .map_err(|_| Unsupported)?;
-            match relation {
-                RangeTableEntry::CommonTable {
-                    reference,
-                    name,
-                    alias,
-                    ..
-                } if reference.levels == 0 && reference.index < query.common_tables.len() => {
-                    let child = query.common_tables.swap_remove(reference.index).query;
-                    Ok(LogicalPlan::Inline {
-                        lateral: false,
-                        input: Box::new(optimize(child)?),
-                        schema: Vec::new(),
-                        name: name.to_vec(),
-                        alias: alias.unwrap_or(name).to_vec(),
-                    })
-                }
-                relation => scan(id, relation),
-            }
+        let [relation] = std::mem::take(&mut query.relations).try_into().map_err(|_| Unsupported)?;
+        scan(*id, relation, &mut definitions)
     } else {
         // Comma-separated FROM items form a Cartesian product. Append each
         // left-deep chain in binding order, keeping its own ON clauses.
@@ -397,7 +381,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         for (n, ((id, kind, conditions), relation)) in inputs.into_iter()
             .zip(std::mem::take(&mut query.relations)).enumerate() {
             if id != RelationIndex(n) { return Err(Unsupported); }
-            let right = scan(id, relation)?;
+            let right = scan(id, relation, &mut definitions)?;
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
@@ -409,8 +393,20 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
     }
 }
 
-fn scan(id: RelationIndex, relation: RangeTableEntry<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &mut [Option<Query<'sql>>])
+    -> Result<LogicalPlan<'sql>, Unsupported>
+{
     let table = match relation {
+        RangeTableEntry::CommonTable { reference, name, alias } if reference.levels == 0 => {
+            let child = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
+            return Ok(LogicalPlan::Inline {
+                lateral: false,
+                input: Box::new(optimize(child)?),
+                schema: Vec::new(),
+                name: name.to_vec(),
+                alias: alias.unwrap_or(name).into_owned(),
+            });
+        }
         RangeTableEntry::Generator { argument, ordinality, function_source: true, .. } =>
             return Ok(LogicalPlan::FunctionScan {argument, ordinality}),
         RangeTableEntry::Table(table) => table,
