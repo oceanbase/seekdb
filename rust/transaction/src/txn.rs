@@ -1376,8 +1376,15 @@ struct ActiveWriter {
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabletAccess {
+    Live,
+    Creating,
+}
+
 #[derive(Clone, Copy)]
 struct ActiveTabletWrite {
+    access: TabletAccess,
     oldest_schema: Option<NonZeroU64>,
     first_version: Option<u64>,
 }
@@ -1394,6 +1401,9 @@ pub(crate) struct State {
     pub discarded_versions: BTreeMap<TabletId, u64>,
     pub(crate) pages: Arc<crate::checkpoint::Pages>,
     pub physical_dependencies: BTreeMap<TabletId, crate::TabletPublication>,
+    // Only the native storage owner registers every root except its bootstrap tablet.
+    // Standalone transaction users supply their own tablet namespace.
+    pub(crate) bootstrap_tablet: Option<TabletId>,
     pub(crate) live_tablets: BTreeSet<TabletId>,
     pub retired_tablets: BTreeMap<TabletId, u64>,
     pub write_schema_versions: BTreeMap<TabletId, NonZeroU64>,
@@ -1497,11 +1507,37 @@ impl State {
         Ok(())
     }
 
-    fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<()> {
-        let tablet = target.tablet;
+    pub(crate) fn requires_registration(&self, tablet: TabletId) -> bool {
+        self.bootstrap_tablet.is_some_and(|bootstrap| tablet != bootstrap)
+    }
+
+    fn check_write_target(&self, owner: TxId, tablet: TabletId) -> Result<TabletAccess> {
         if self.retired_tablets.contains_key(&tablet) {
             return Err(TxFailure::StaleWrite.into());
         }
+        if !self.requires_registration(tablet) || self.live_tablets.contains(&tablet) {
+            return Ok(TabletAccess::Live);
+        }
+        let entry = &self.transactions[&owner];
+        // The active writer registration blocks DROP through the transaction decision.
+        // A private creation, however, can be rolled back to a savepoint.
+        if let Some(write) = entry.workspace().writer.lock().unwrap().tablets.get(&tablet) {
+            if write.access == TabletAccess::Live {
+                return Ok(TabletAccess::Live);
+            }
+        }
+        if entry.creates_tablet(tablet) {
+            return Ok(TabletAccess::Creating);
+        }
+        if self.pages.contains_live(tablet)? {
+            return Ok(TabletAccess::Live);
+        }
+        Err(TxFailure::StaleWrite.into())
+    }
+
+    fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<TabletAccess> {
+        let tablet = target.tablet;
+        let access = self.check_write_target(tx.id, tablet)?;
         if self.held_write_reservations.contains_key(&tablet)
             || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx.id)
             || self.tablet_object_lock_conflicts(tx.id, tablet, ObjectLockMode::RowExclusive)
@@ -1511,7 +1547,7 @@ impl State {
         if self.write_schema_versions.get(&tablet).is_some_and(|&minimum| target.schema_version < Some(minimum)) {
             return Err(TxFailure::StaleSchema.into());
         }
-        Ok(())
+        Ok(access)
     }
 
     fn check_write_keys<'a>(
@@ -1570,9 +1606,7 @@ impl State {
         tablet: TabletId,
         advancing_write_schema: bool,
     ) -> Result<()> {
-        if self.retired_tablets.contains_key(&tablet) {
-            return Err(TxFailure::StaleWrite.into());
-        }
+        self.check_write_target(owner, tablet)?;
         let lock_mode = if advancing_write_schema {
             ObjectLockMode::RowExclusive
         } else {
@@ -3965,11 +3999,12 @@ impl Engine {
                 drop(state);
                 let mut state = self.reader.state.write().unwrap();
                 state.running()?;
+                state.check_write_target(tx.id, tablet)?;
                 state.rows.ensure_tablet(tablet);
             };
             state.running()?;
             self.pin_repeatable_read(&state, tx)?;
-            state.check_write_admission(tx, target)?;
+            let access = state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
                 if mutations.iter().any(|row| locks.get(row.key()).is_some_and(|owner| *owner != tx.id)) {
                     return Err(TxFailure::Conflict.into());
@@ -4038,7 +4073,7 @@ impl Engine {
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
-                oldest_schema: target.schema_version, first_version: None,
+                access, oldest_schema: target.schema_version, first_version: None,
             });
             write.oldest_schema = write.oldest_schema.min(target.schema_version);
             // The operation guard excludes decisions for this transaction. Register

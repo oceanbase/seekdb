@@ -243,6 +243,14 @@ fn tablet_creation_follows_commit_and_rollback() {
         db.validate_tablet(cancelled),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, cancelled, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::StaleWrite
+        )))
+    ));
+    db.abort(&tx).unwrap();
     assert_eq!(latest(&db, live).unwrap(), b"kept");
 }
 
@@ -712,4 +720,40 @@ fn read_committed_insert_checks_newly_flushed_keys_during_a_statement() {
         .unwrap();
     assert!(rows[0].is_none() && rows[1].is_none());
     assert_eq!(&*rows[2].as_ref().unwrap().value, b"concurrent");
+}
+
+#[test]
+fn a_write_blocks_retirement_and_rollback_revokes_private_roots() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let live = create(&db);
+    db.checkpoint().unwrap();
+    let writer = begin(&db);
+    db.write(&writer, live, Mutation::put(b"k", b"value")).unwrap();
+    let ddl = begin(&db);
+    assert!(db.stage_retire_tablets(&ddl, &[live]).is_err());
+    db.abort(&ddl).unwrap();
+    db.commit(&writer).unwrap();
+
+    let ddl = begin(&db);
+    db.stage_retire_tablets(&ddl, &[live]).unwrap();
+    let writer = begin(&db);
+    assert!(matches!(
+        db.write(&writer, live, Mutation::put(b"k", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
+    db.abort(&writer).unwrap();
+    db.abort(&ddl).unwrap();
+    assert_eq!(latest(&db, live).unwrap(), b"value");
+
+    let tx = begin(&db);
+    db.savepoint_named(&tx, b"before").unwrap();
+    let private = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, private, Mutation::put(b"k", b"private")).unwrap();
+    db.rollback_to_named(&tx, b"before").unwrap();
+    assert!(matches!(
+        db.write(&tx, private, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
 }
