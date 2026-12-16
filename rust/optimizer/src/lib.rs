@@ -211,8 +211,22 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
         if let Some(slot) = kinds.get_mut(*index) {
             *slot = Some(*kind);
         }
-    } else {
-        expr.for_each_child(|child| collect_expr(child, kinds));
+        Expr::Predicate(p) => collect_predicate(p, kinds),
+        Expr::Call { operands, .. } | Expr::Coalesce { operands, .. } | Expr::Concat { operands, .. } =>
+            operands.iter().for_each(|e| collect_expr(e, kinds)),
+        Expr::Aggregate(aggregate) => {
+            for argument in &aggregate.arguments { collect_expr(argument, kinds); }
+            for key in &aggregate.order { collect_expr(&key.expression, kinds); }
+        }
+        Expr::Case(case) => {
+            if let Some(selector) = &case.operand { collect_expr(selector, kinds); }
+            for [test, value] in &case.arms {
+                collect_expr(test, kinds);
+                collect_expr(value, kinds);
+            }
+            collect_expr(&case.otherwise, kinds);
+        }
+        _ => {}
     }
 }
 

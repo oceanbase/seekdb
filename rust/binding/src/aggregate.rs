@@ -140,7 +140,7 @@ impl<'sql> AggregateInput<'sql> {
             let Some(value) = operand.bind(&inputs, context, argument_scope, parameters)? else {
                 return Ok(None);
             };
-            if matches!(value, Expr::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
+            if matches!(value, Expr::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope, true) {
                 return Ok(None);
             }
             if value.has_window(scope) {

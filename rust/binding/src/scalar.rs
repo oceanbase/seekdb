@@ -855,17 +855,31 @@ impl<'sql> OperandInput<'sql> {
 }
 
 pub(crate) trait ExpressionScope: Sized {
-    fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool;
+    fn uses_query_scope(&self, scope: &Namespace<'_, '_>, allow_subqueries: bool) -> bool;
     fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool;
     fn has_window(&self, scope: &Namespace<'_, '_>) -> bool;
 }
 
 impl ExpressionScope for Expr {
-    fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
+    fn uses_query_scope(&self, scope: &Namespace<'_, '_>, allow_subqueries: bool) -> bool {
         match scope.target(self) {
-            Self::OuterColumn { .. } | Self::OuterOutput { .. }
-            | Self::Subquery { .. } | Self::Quantified { .. } => true,
-            expr => expr.any_child(|child| child.uses_query_scope(scope)),
+            Self::OuterColumn { .. } | Self::OuterOutput { .. } | Self::Quantified { .. } => true,
+            Self::Subquery { .. } => !allow_subqueries,
+            Self::DefaultColumn(column) => column.uses_query_scope(scope, allow_subqueries),
+            Self::Arithmetic(operation) => operation.left.uses_query_scope(scope, allow_subqueries) || operation.right.uses_query_scope(scope, allow_subqueries),
+            Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope, allow_subqueries)),
+            Self::Bitwise { operands, .. }
+            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::Call { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
+                operands.iter().any(|value| value.uses_query_scope(scope, allow_subqueries)),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_query_scope(scope, allow_subqueries),
+            Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope, allow_subqueries)),
+            Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope, allow_subqueries)),
+            Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope, allow_subqueries)),
+            _ => false,
         }
     }
 

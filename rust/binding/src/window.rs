@@ -199,7 +199,7 @@ impl<'sql> WindowSpecInput<'sql> {
                         Ok(_) => crate::diagnostic::window("window function calls cannot be nested"),
                     });
                 }
-                if location == ColumnScope::NamedWindow && value.uses_query_scope(scope) {
+                if location == ColumnScope::NamedWindow && value.uses_query_scope(scope, false) {
                     return Ok(None);
                 }
             }
