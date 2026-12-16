@@ -58,6 +58,16 @@ impl OwnedRecord for DefaultAcl {
     }
 }
 
+impl Acl {
+    // The initial ACL has at most two distinct entries (owner and PUBLIC).
+    // Revoking and restoring a right can reorder them. Compare complete
+    // entries without changing the display order of a non-default ACL.
+    fn matches_initial(&self, initial: &Self) -> bool {
+        self.items.len() == initial.items.len()
+            && initial.items.iter().all(|item| self.items.contains(item))
+    }
+}
+
 impl Reader<'_> {
     fn default_acl(
         self,
@@ -171,7 +181,7 @@ impl Writer<'_> {
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade)?;
         }
-        if acl.items == initial.items {
+        if acl.matches_initial(&initial) {
             if let Some(row) = old {
                 self.remove_object(ObjectAddress::whole(DefaultAcl::DEF.oid, row.oid))?;
             }
@@ -228,7 +238,7 @@ impl Writer<'_> {
                 acl.merge(item);
             }
         }
-        if acl.items == initial.items {
+        if acl.matches_initial(&initial) {
             return self.change_owned(None, Some(row));
         }
         let mut next = row.clone();

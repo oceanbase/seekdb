@@ -1,0 +1,21 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+SELECT defaclobjtype,defaclacl FROM pg_default_acl ORDER BY defaclobjtype;
+BEGIN;
+ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO PUBLIC;
+SELECT count(*) AS inside FROM pg_default_acl;
+ROLLBACK;
+SELECT count(*) AS restored FROM pg_default_acl;
+ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON TYPES TO PUBLIC;
+SELECT count(*) AS remaining FROM pg_default_acl;
+CREATE FUNCTION twice(int) RETURNS int LANGUAGE SQL AS $$ SELECT $1*2 $$;
+SELECT proacl IS NULL AS inherited_default FROM pg_proc WHERE proname='twice';
+DROP FUNCTION twice(int);
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die restoring the built-in defaults left an ACL or dependency
+}
