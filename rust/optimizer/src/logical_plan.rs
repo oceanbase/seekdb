@@ -103,6 +103,7 @@ pub enum LogicalPlan<'sql> {
     },
     Distinct {
         input: Box<Self>,
+        prefix: usize,
     },
     Order {
         input: Box<Self>,

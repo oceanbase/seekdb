@@ -547,7 +547,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let options = bind_select_options(query.options(), allow_found_rows)
+    let mut options = bind_select_options(query.options(), allow_found_rows)
         .map_err(|_| sql_error::syntax())?;
     let local_ctes = CteScope::definitions(&common_tables, ctes);
     if !common_tables.is_empty() {
@@ -773,9 +773,15 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             let Some(having) = having.bind(&output, context, ColumnScope::Having, catalog)? else {
                 return Ok(None);
             };
-            let Some(tail) = tail.bind(&output, context, catalog)? else {
+            let Some(mut tail) = tail.bind(&output, context, catalog)? else {
                 return Ok(None);
             };
+            if query.distinct_on().len() > 0 {
+                let Some(keys) = tail::TailInput::read(query.distinct_on(), None, context, tail::TailScope::Select)
+                    else { return Ok(None) };
+                let Some(keys) = keys.bind(&output, context, catalog)? else { return Ok(None) };
+                options.distinct_on = tail::distinct_prefix(&mut tail.order, keys.order, &projection)?;
+            }
             Ok(Some((grouping, having, tail)))
         })().or_else(|error| {
             // Preserve earlier warnings when a later clause fails until diagnostics can carry both.

@@ -34,6 +34,47 @@ pub use query::Limit;
 
 pub use query::LimitValue;
 
+/// A DISTINCT ON key may match any position in the leading ORDER BY keys.
+/// Resolve ordinal and alias references to the projected expression first.
+pub(crate) fn distinct_prefix(
+    order: &mut Vec<SortKey>,
+    keys: Vec<SortKey>,
+    projection: &[query::TargetEntry<'_>],
+) -> error::Result<usize> {
+    fn resolved<'a>(expr: &'a Expr, projection: &'a [query::TargetEntry<'_>]) -> &'a Expr {
+        if let Expr::OutputRef { index, .. } = expr {
+            &projection[index.0].expression
+        } else {
+            expr
+        }
+    }
+    let same = |a: &SortKey, b: &SortKey| {
+        resolved(&a.expression, projection) == resolved(&b.expression, projection)
+    };
+    let mut remaining = Vec::new();
+    for key in keys {
+        if !remaining.iter().any(|other| same(&key, other)) {
+            remaining.push(key);
+        }
+    }
+    let mut prefix = 0;
+    for (i, key) in order.iter().enumerate() {
+        if remaining.is_empty() { break; }
+        if let Some(index) = remaining.iter().position(|other| same(key, other)) {
+            remaining.remove(index);
+        } else if !order[..i].iter().any(|other| same(key, other)) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                "SELECT DISTINCT ON expressions must match initial ORDER BY expressions").into());
+        }
+        prefix += 1;
+    }
+    // With no tie breakers PostgreSQL supplies the remaining keys in
+    // declaration order, using the default direction and null placement.
+    prefix += remaining.len();
+    order.extend(remaining);
+    Ok(prefix)
+}
+
 pub struct BoundTail {
     pub order: Vec<SortKey>,
     pub limit: Option<Limit>,

@@ -360,8 +360,9 @@ fn generate_block<'sql, C: PlanCatalog>(
         spec.order = keys;
         node = *input;
     }
-    if let LogicalPlan::Distinct { input } = node {
+    if let LogicalPlan::Distinct { input, prefix } = node {
         spec.distinct = true;
+        spec.distinct_on = prefix;
         node = *input;
     }
     match node {

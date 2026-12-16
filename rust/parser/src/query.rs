@@ -603,6 +603,14 @@ impl<'a> Query<'a> {
         query_options(self.0)
     }
 
+    pub fn distinct_on(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        self.options().iter().find(|node| node.kind == Kind::Distinct)
+            .map_or(&[][..], |node| node.children.as_slice()).iter()
+            .map(|expression| SortKey {
+                expression, direction: SortDirection::Unspecified, nulls: NullPlacement::Default,
+            })
+    }
+
     pub fn hints(self) -> &'a [Node] {
         query_hints(self.0)
     }

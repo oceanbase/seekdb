@@ -205,6 +205,9 @@ pub struct AccessPathHint<'sql> {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SelectOptions {
     pub distinct: bool,
+    /// Nonzero for DISTINCT ON. Only this prefix of the order defines equality.
+    #[serde(default)]
+    pub distinct_on: usize,
     pub straight_join: bool,
     pub calc_found_rows: bool,
 }

@@ -1618,8 +1618,11 @@ peg::parser! {
             }
             / kind:(kw("compression") { Kind::OutputCompression } / kw("binary_format") { Kind::OutputBinaryFormat })
                 "=" _ value:(load_string() / name:ident() { Node::name(name) }) { Node::new(kind,vec![value]) }
-        rule select_option() -> Node
-            = kind:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All }
+        rule select_option(level: usize) -> Node
+            = enabled(mode.postgres) kw("distinct") kw("on") "(" _ keys:expr_list(level+1) ")" _ {
+                Node::new(Kind::Distinct, keys)
+            }
+            / kind:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All }
                 / kw("sql_calc_found_rows") { Kind::FoundRows } / kw("straight_join") { Kind::StraightJoin }) { Node::new(kind,vec![]) }
             / (kw("sql_no_cache") / kw("sql_cache") / kw("high_priority") / kw("sql_small_result")
                 / kw("sql_big_result") / kw("sql_buffer_result")) { Node::missing() }
@@ -1650,7 +1653,7 @@ peg::parser! {
             }
         }
 
-        rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option()* projection:(item(level) ++ ("," _)) into:(pg_into_table() / select_into(level))?
+        rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option(level)* projection:(item(level) ++ ("," _)) into:(pg_into_table() / select_into(level))?
             from:(kw("from") tables:(kw("dual") { vec![] } / tables:(table(level) ++ ("," _)) { tables }) { tables })?
             filter:(kw("where") value:expr(level) { value })?
             group_by:group_by(level)?

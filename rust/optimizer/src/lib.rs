@@ -97,6 +97,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if distinct {
         root = LogicalPlan::Distinct {
             input: Box::new(root),
+            prefix: query.options.distinct_on,
         };
     }
     if !query.order.is_empty() {

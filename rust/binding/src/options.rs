@@ -129,6 +129,7 @@ pub fn bind_select_options(
     let mut all = false;
     for node in syntax {
         match node.kind() {
+            NodeKind::Distinct if options.distinct => return Err(SelectOptionError::ConflictingQuantifiers),
             NodeKind::Distinct => options.distinct = true,
             NodeKind::All => all = true,
             NodeKind::StraightJoin => options.straight_join = true,

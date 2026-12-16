@@ -287,6 +287,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
         } else {
             sql.push_str(if q.options.distinct { "SELECT DISTINCT " } else { "SELECT " });
+            if q.options.distinct_on > 0 {
+                let prefix = q.order.get(..q.options.distinct_on).ok_or(Error::UnsupportedView)?;
+                sql.push_str(&format!("ON ({}) ", self.keys(prefix, false)?));
+            }
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
                 let mut text = self.expr(&target.expression)?;

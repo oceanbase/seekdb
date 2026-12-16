@@ -50,6 +50,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub group_keys: Vec<SortKey>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
+    pub distinct_on: usize,
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
@@ -301,8 +302,8 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             let slot = if let Some(slot) = projected {
                 slot
             } else {
-                if query.distinct || !aggregates.is_empty() {
-                    return Err(LoweringError::Unsupported.into());
+                if (query.distinct && query.distinct_on == 0) || !aggregates.is_empty() {
+                    return Err(LoweringError::Unsupported);
                 }
                 let slot = slots.len();
                 let expression = &order.expression;
@@ -315,7 +316,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             };
             keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
-        if query.distinct {
+        if query.distinct && query.distinct_on == 0 {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
                     keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
@@ -414,7 +415,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         }
         if let Some(keys) = ordering {
             let input_layout = if grouped { Arc::new(output.clone()) } else { input_layout };
-            let distinct_keys = query.distinct.then(|| keys.clone());
+            let distinct_keys = if query.distinct_on > 0 {
+                Some(keys.get(..query.distinct_on).ok_or(LoweringError::Unsupported)?.to_vec())
+            } else {
+                query.distinct.then(|| keys.clone())
+            };
             root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             if let Some(keys) = distinct_keys {
                 root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
