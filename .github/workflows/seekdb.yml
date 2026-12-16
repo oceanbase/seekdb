@@ -79,16 +79,9 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      - name: Cache PostgreSQL client packages
-        if: steps.pgtest-source.outcome == 'success'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/pg19-packages
-          key: pg19-linux-64-${{ hashFiles('.github/script/seekdb/pg19-client.sha256') }}
-
       - name: Prepare PostgreSQL regression clients
         if: steps.pgtest-source.outcome == 'success'
-        run: .github/script/seekdb/pg19-client.sh "$RUNNER_TEMP/pg19-packages" "$RUNNER_TEMP/pg19-client.tar.gz"
+        run: .github/script/seekdb/pg19-client.sh "$RUNNER_TEMP/pg19-client.tar.gz"
 
       - name: Upload PostgreSQL regression clients
         if: steps.pgtest-source.outcome == 'success'

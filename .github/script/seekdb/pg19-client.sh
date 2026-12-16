@@ -3,25 +3,17 @@
 set -euo pipefail
 
 manifest="$(dirname "$0")/pg19-client.sha256"
-cache="$1"
-archive="$2"
+archive="$1"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$cache" "$work/prefix" "$work/client/"{bin,lib,licenses}
-
-valid() {
-  [[ -f "$1" ]] && echo "$digest  $1" | sha256sum --check --status
-}
+mkdir -p "$work/prefix" "$work/client/"{bin,lib,licenses}
 
 while read -r digest package; do
-  file="$cache/$package"
-  if ! valid "$file"; then
-    echo "Downloading $package"
-    curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 120 \
-      "https://conda.anaconda.org/conda-forge/linux-64/$package" -o "$work/download"
-    valid "$work/download" || { echo "SHA256 mismatch for $package" >&2; exit 1; }
-    mv "$work/download" "$file"
-  fi
+  file="$work/$package"
+  echo "Downloading $package"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 120 \
+    "https://conda.anaconda.org/conda-forge/linux-64/$package" -o "$file"
+  echo "$digest  $file" | sha256sum --check
   unzip -p "$file" 'pkg-*.tar.zst' | zstd -dc | tar -xf - -C "$work/prefix"
   mkdir "$work/client/licenses/$package"
   unzip -p "$file" 'info-*.tar.zst' | zstd -dc |

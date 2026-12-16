@@ -70,14 +70,14 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
 
 ### Required PostgreSQL cases on seekrust
 
-CI uses prebuilt Linux x86_64 clients from conda-forge compatible with glibc 2.17.
+Each CI run downloads prebuilt Linux x86_64 clients compatible with glibc 2.17 from conda-forge.
 The download manifest pins each package by SHA256. Both tools must report the
 `pg_version` in `UPSTREAM_VERSION`. The upstream commit still identifies the test
 inputs. To reproduce the CI run with curl, unzip, zstd and GNU tar installed, run
 
 ```bash
-.github/script/seekdb/pg19-client.sh build/pg19-packages build/pg19-client.tar.gz
 mkdir -p build/pg19-client
+.github/script/seekdb/pg19-client.sh build/pg19-client.tar.gz
 tar -xzf build/pg19-client.tar.gz -C build/pg19-client
 ./tests/pg_regress/run.sh --schedule ci --max-connections 8 \
   --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
