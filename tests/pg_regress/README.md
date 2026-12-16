@@ -71,7 +71,7 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
 ### Required PostgreSQL cases on seekrust
 
 Each CI run downloads prebuilt Linux x86_64 clients compatible with glibc 2.17 from conda-forge.
-The download manifest pins each package by SHA256. Both tools must report the
+The download script pins each package by SHA256. Both tools must report the
 `pg_version` in `UPSTREAM_VERSION`. The upstream commit still identifies the test
 inputs. To reproduce the CI run with curl, unzip, zstd and GNU tar installed, run
 
