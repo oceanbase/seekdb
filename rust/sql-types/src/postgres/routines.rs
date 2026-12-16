@@ -177,6 +177,7 @@ pub enum Implementation {
     RowNumber,
     NullIf(super::Comparison),
     Concat,
+    ConcatValues,
     CurrentSchema,
     TypeOf,
     TypeOfValue(Oid),
@@ -192,13 +193,44 @@ pub enum Implementation {
     Abs,
     Length,
     Octets,
+    Substring,
     Lower,
     Upper,
     Convert,
 }
 
+/// Validated pg_proc.prokind for an installed SQL routine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcedureKind {
+    Function,
+    Aggregate,
+    Window,
+}
+
+impl ProcedureKind {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "f" => Some(Self::Function),
+            "a" => Some(Self::Aggregate),
+            "w" => Some(Self::Window),
+            _ => None,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Function => "f",
+            Self::Aggregate => "a",
+            Self::Window => "w",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Routine {
+    pub kind: ProcedureKind,
+    /// pg_proc.provariadic, or zero for a fixed-arity signature.
+    pub variadic: Oid,
     /// Set by operator lookup, absent for a direct call to the same procedure.
     pub operator: Option<Oid>,
     pub oid: Oid,
@@ -208,20 +240,35 @@ pub struct Routine {
     pub implementation: Implementation,
 }
 
+impl Routine {
+    pub fn accepts_arity(self, count: usize) -> bool {
+        count == self.args.len() || (self.variadic != Oid::INVALID && count > self.args.len())
+    }
+
+    /// Expand the trailing variadic type after checking the call's arity.
+    pub fn argument_type(self, index: usize) -> Oid {
+        self.args.get(index).copied().unwrap_or(self.variadic)
+    }
+}
+
 impl Implementation {
     /// pg_proc.prokind for registered procedures.
-    pub fn kind(self) -> &'static str {
+    const fn declared_kind(self) -> ProcedureKind {
         match self {
-            Self::Aggregate => "a",
-            Self::RowNumber => "w",
-            _ => "f",
+            Self::Aggregate => ProcedureKind::Aggregate,
+            Self::RowNumber => ProcedureKind::Window,
+            _ => ProcedureKind::Function,
         }
     }
 }
 
 macro_rules! routines {
-    ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident, $kind:ident;)+) => {
+    (@variadic) => { Oid::INVALID };
+    (@variadic $ty:ident) => { Oid::$ty };
+    ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident, $kind:ident $(, variadic $variadic:ident)?;)+) => {
         pub const FUNCTIONS: &[Routine] = &[$(Routine {
+            kind: Implementation::$kind.declared_kind(),
+            variadic: routines!(@variadic $($variadic)?),
             operator: None, oid: Oid($id), name: stringify!($name), args: &[$(Oid::$arg),*],
             result: Oid::$result, implementation: Implementation::$kind,
         },)+];
@@ -237,6 +284,7 @@ routines! {
     2110: sum(FLOAT4) -> FLOAT4, Aggregate;
     2111: sum(FLOAT8) -> FLOAT8, Aggregate;
     2114: sum(NUMERIC) -> NUMERIC, Aggregate;
+    3058: concat(ANY) -> TEXT, ConcatValues, variadic ANY;
     3100: row_number() -> INT8, RowNumber;
     1402: current_schema() -> NAME, CurrentSchema;
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
@@ -299,6 +347,10 @@ routines! {
     720: octet_length(BYTEA) -> INT4, Octets;
     870: lower(TEXT) -> TEXT, Lower;
     871: upper(TEXT) -> TEXT, Upper;
+    877: substr(TEXT, INT4, INT4) -> TEXT, Substring;
+    883: substr(TEXT, INT4) -> TEXT, Substring;
+    936: substring(TEXT, INT4, INT4) -> TEXT, Substring;
+    937: substring(TEXT, INT4) -> TEXT, Substring;
     1317: length(TEXT) -> INT4, Length;
     1318: length(BPCHAR) -> INT4, Length;
     1372: char_length(BPCHAR) -> INT4, Length;
@@ -332,6 +384,8 @@ macro_rules! arithmetic {
     ($($oid:literal: $op:ident($l:ident, $r:ident) -> $ret:ident, $proc:literal, $name:ident;)+) => {
         pub const ARITHMETIC: &[(Oid, Arithmetic, Routine)] = &[$((
             Oid($oid), Arithmetic::$op, Routine {
+                kind: ProcedureKind::Function,
+                variadic: Oid::INVALID,
                 operator: None, oid: Oid($proc), name: stringify!($name), args: &[Oid::$l, Oid::$r],
                 result: Oid::$ret, implementation: Implementation::Arithmetic(Arithmetic::$op),
             },
@@ -405,9 +459,9 @@ arithmetic! {
 macro_rules! unary {
     ($($ty:ident: $neg:literal, $neg_fn:literal, $neg_name:ident, $pos:literal, $pos_fn:literal, $pos_name:ident;)+) => {
         pub const UNARY: &[(Oid, &str, Routine)] = &[$(
-            (Oid($neg), "-", Routine { operator: None, oid: Oid($neg_fn), name: stringify!($neg_name),
+            (Oid($neg), "-", Routine { kind: ProcedureKind::Function, variadic: Oid::INVALID, operator: None, oid: Oid($neg_fn), name: stringify!($neg_name),
                 args: &[Oid::$ty], result: Oid::$ty, implementation: Implementation::Negate}),
-            (Oid($pos), "+", Routine { operator: None, oid: Oid($pos_fn), name: stringify!($pos_name),
+            (Oid($pos), "+", Routine { kind: ProcedureKind::Function, variadic: Oid::INVALID, operator: None, oid: Oid($pos_fn), name: stringify!($pos_name),
                 args: &[Oid::$ty], result: Oid::$ty, implementation: Implementation::Identity}),
         )+];
     }
@@ -423,6 +477,8 @@ unary! {
 }
 
 pub const CONCAT: Routine = Routine {
+    kind: ProcedureKind::Function,
+    variadic: Oid::INVALID,
     operator: None,
     oid: Oid(1258),
     name: "textcat",
@@ -453,7 +509,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     };
     match name {
         "current_schema" => Borrowed("\"current_schema\""),
-        "char" | "varchar" | "numeric" => Owned(format!("pg_catalog.\"{name}\"")),
+        "char" | "varchar" | "numeric" | "substring" => Owned(format!("pg_catalog.\"{name}\"")),
         // PostgreSQL also declares overloads on types outside the local seed.
         "bool" | "lower" | "upper" => Owned(format!("pg_catalog.{name}")),
         _ if FUNCTIONS.iter().filter(|p| p.name == name).nth(1).is_some()
@@ -472,6 +528,8 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
 pub fn routine(oid: Oid) -> Option<Routine> {
     if let Some(op) = super::OPERATORS.iter().find(|op| op.proc_oid == oid) {
         return Some(Routine {
+            kind: ProcedureKind::Function,
+            variadic: Oid::INVALID,
             operator: None,
             oid,
             name: op.function,

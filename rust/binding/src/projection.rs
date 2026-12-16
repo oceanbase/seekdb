@@ -65,8 +65,8 @@ pub(crate) fn view_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [
     if let Some(name) = input.column_path().and_then(|path| path.last()) {
         return name.as_text();
     }
-    if let Some((_, name, _)) = input.function_call() {
-        return name.as_bytes();
+    if let Some(call) = input.function_syntax() {
+        return call.name.as_bytes();
     }
     implicit_name(expr).as_bytes()
 }

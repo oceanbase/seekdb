@@ -37,3 +37,28 @@ pub enum OverflowPolicy {
     Clamp,
     Error,
 }
+
+/// PostgreSQL uses fixed notation for exponents in [-4, 6) for float4
+/// and [-4, 15) for float8. Compare against the lower bound in the
+/// original precision so that 0.0001::real stays in fixed notation.
+pub fn write_postgres_float<T>(out: &mut impl std::fmt::Write, number: T) -> std::fmt::Result
+where
+    T: std::fmt::Display + std::fmt::LowerExp + Into<f64> + Copy,
+{
+    let value = number.into();
+    let fixed = if std::mem::size_of::<T>() == 4 {
+        f64::from(1e-4_f32)..1e6
+    } else {
+        1e-4..1e15
+    };
+    if value.is_infinite() {
+        return out.write_str(if value.is_sign_negative() { "-Infinity" } else { "Infinity" });
+    }
+    if value == 0.0 || value.is_nan() || fixed.contains(&value.abs()) {
+        return write!(out, "{number}");
+    }
+    let scientific = format!("{number:e}");
+    let (mantissa, exponent) = scientific.split_once('e').ok_or(std::fmt::Error)?;
+    let exponent = exponent.parse::<i32>().map_err(|_| std::fmt::Error)?;
+    write!(out, "{mantissa}e{exponent:+03}")
+}

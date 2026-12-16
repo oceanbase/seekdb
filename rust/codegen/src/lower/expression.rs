@@ -20,6 +20,7 @@ use std::sync::Arc;
 use charset::TextCollation;
 use scalar::{
     BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
+    SubstringMode,
 };
 use sql_types::{IntegerWidth, SqlType, Oid};
 
@@ -205,6 +206,19 @@ impl<'a> Lowering<'a> {
                         }
                         PhysicalExprKind::Binary(arithmetic(op, ty)?, lhs, rhs)
                     }
+                    (Implementation::Substring, [input, position, rest @ ..]) if rest.len() <= 1 => {
+                        PhysicalExprKind::Substring {
+                            input: self.expression(input)?,
+                            position: self.expression(position)?,
+                            length: rest.first().map(|length| self.expression(length)).transpose()?,
+                            mode: SubstringMode::Postgres,
+                        }
+                    }
+                    (Implementation::ConcatValues, inputs) if !inputs.is_empty() => {
+                        PhysicalExprKind::ConcatValues(
+                            inputs.iter().map(|input| self.expression(input)).collect::<Result<_, _>>()?,
+                        )
+                    }
                     (Implementation::Concat, [left, right]) => PhysicalExprKind::Concat {
                         inputs: vec![self.expression(left)?,self.expression(right)?],
                         text_type: Some(TextCollation::C),
@@ -318,7 +332,7 @@ impl<'a> Lowering<'a> {
                     input: self.string_operand(input, text_type)?,
                     position: self.integer_operand(position)?,
                     length,
-                    text_type,
+                    mode: SubstringMode::MySql(text_type),
                 }
             }
             Expr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
@@ -577,4 +591,59 @@ fn decimal_literal(
     Ok(PhysicalExprKind::Constant(
         ScalarValue::decimal_with_type(decimal_type, value).map_err(scalar::Error::from)?,
     ))
+}
+
+#[test]
+fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
+    use query::BoundParameter;
+    use sql_types::postgres::routines::routine;
+    use executor::plan::{Projection, ProjectionItem};
+
+    let compile = |oid, types: &[Oid]| {
+        let operands = types.iter().enumerate().map(|(index, ty)| {
+            Expr::Parameter(BoundParameter::Prepare { index, sql_type: Some(ty.sql_type()) })
+        }).collect();
+        Lowering::new(&[]).expression(&Expr::Call {
+            function: routine(Oid(oid)).unwrap().into(),
+            operands,
+            return_type: Oid::TEXT.sql_type(),
+            nullable: true,
+        }).unwrap()
+    };
+    let text = |value: &str| ScalarValue::text(value.as_bytes().into(), TextCollation::C).unwrap();
+    let program = compile(3058, &[Oid::BOOL, Oid::BOOL, Oid::INT4, Oid::NUMERIC, Oid::TEXT, Oid::BYTEA]);
+    let values = [
+        ScalarValue::boolean(true), ScalarValue::boolean(false), ScalarValue::integer(-42),
+        ScalarValue::decimal(Decimal::from_sql_text(b"1.20").unwrap()).unwrap(),
+        text("😀"), ScalarValue::binary([0xab, 0xc0].into()),
+    ];
+    assert_eq!(program.evaluate_without_row(&values, Default::default()), Ok(text("tf-421.20😀\\xabc0")));
+
+    for (kind, argument, expected) in [
+        (Oid::FLOAT4, ScalarValue::float(1e-4), "0.0001"),
+        (Oid::FLOAT4, ScalarValue::float(1e-5), "1e-05"),
+        (Oid::FLOAT4, ScalarValue::float(1e6), "1e+06"),
+        (Oid::FLOAT8, ScalarValue::double(1e15), "1e+15"),
+        (Oid::FLOAT8, ScalarValue::double(-0.0), "-0"),
+        (Oid::FLOAT8, ScalarValue::double(f64::NEG_INFINITY), "-Infinity"),
+        (Oid::FLOAT8, ScalarValue::double(f64::NAN), "NaN"),
+    ] {
+        let program = compile(3058, &[kind]);
+        assert_eq!(program.evaluate_without_row(&[argument], Default::default()), Ok(text(expected)));
+    }
+
+    let calls = [1258, 3058, 1258, 3058].map(|oid| compile(oid, &[Oid::TEXT, Oid::TEXT]));
+    let columns = vec![sql_types::ColumnDesc::new(Oid::TEXT.sql_type(), true); calls.len()];
+    let Projection::Expressions { items, memo_slots } = super::share_projection(calls.into(), &columns).unwrap()
+    else { panic!("expected expression projection") };
+    let expressions = items.into_iter().map(|item| match item {
+        ProjectionItem::Compute { expr, .. } => expr,
+        _ => panic!("expected computed call"),
+    }).collect::<Vec<_>>();
+    for (value, expected) in [(text("A"), text("A")), (ScalarValue::NULL, text(""))] {
+        let results = PhysicalExpr::evaluate_projection(
+            &expressions, memo_slots, |_, _| unreachable!(), &[value, ScalarValue::NULL], Default::default(),
+        ).unwrap();
+        assert_eq!(results, [ScalarValue::NULL, expected.clone(), ScalarValue::NULL, expected]);
+    }
 }

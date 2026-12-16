@@ -24,7 +24,7 @@ use std::ops::Bound::Unbounded;
 
 mod aggregate;
 
-const FORMAT: &[u8] = b"pg-catalog-v11";
+const FORMAT: &[u8] = b"pg-catalog-v12";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -446,11 +446,12 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
     ::sql_types::postgres::SESSION_PROCEDURES
         .iter()
-        .map(|p| (p.oid, p.name, p.args, p.result, "f"))
-        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.implementation.kind())))
+        .map(|p| (p.oid, p.name, p.args, p.result, "f", Oid::INVALID))
+        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.kind.code(), p.variadic)))
         .chain(::sql_types::postgres::AGGREGATE_SUPPORT_PROCEDURES.iter()
-            .map(|p| (p.oid, p.name, p.args, p.result, "f")))
-        .map(|(oid, name, args, result, kind)| Proc {
+            .map(|p| (p.oid, p.name, p.args, p.result, "f", Oid::INVALID)))
+        .map(|(oid, name, args, result, kind, provariadic)| Proc {
+            provariadic,
             prokind: kind.into(),
             oid,
             proname: name.into(),
@@ -486,6 +487,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
         };
         let function = Proc {
             prokind: "f".into(),
+            provariadic: Oid::INVALID,
             oid: proc_oid,
             proname: name.into(),
             pronamespace: Oid(11),

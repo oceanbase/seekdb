@@ -154,10 +154,11 @@ impl<C: Catalog> Context<'_, C> {
     ) -> Result<(), Error<C::Error>> {
         self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
         let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
-        if routine.implementation.kind() != kind
+        if routine.kind.code() != kind
             || result.map(|ty| ty.oid()) != Some(routine.result)
-            || arguments.len() != routine.args.len()
-            || arguments.iter().zip(routine.args).any(|(arg, &ty)| {
+            || !routine.accepts_arity(arguments.len())
+            || arguments.iter().enumerate().any(|(index, arg)| {
+                let ty = routine.argument_type(index);
                 ty != TypeOid::ANY && arg.sql_type().is_some_and(|input| input.oid() != ty)
             })
         {

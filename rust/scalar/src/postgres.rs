@@ -20,7 +20,7 @@ use sql_types::postgres::Oid;
 use sql_types::SqlType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
-fn text(value: String) -> ScalarValue {
+pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
@@ -56,6 +56,33 @@ fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
         }
         _ => return Err(Error::TypeMismatch),
     })
+}
+
+/// concat uses type output functions. For example, boolout returns t/f,
+/// whereas an explicit cast to text returns true/false.
+pub(super) fn append_output(
+    result: &mut String,
+    value: ScalarValueView<'_>,
+    source: Oid,
+) -> Result<(), Error> {
+    match value {
+        ScalarValueView::Null(_) => {}
+        ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
+            result.push(if value == 0 { 'f' } else { 't' });
+        }
+        ScalarValueView::Text { bytes, .. } => {
+            result.push_str(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?);
+        }
+        ScalarValueView::NamedEnum { .. } => result.push_str(value.named_enum_label()?),
+        ScalarValueView::Float32 { value, .. } => {
+            values::write_postgres_float(result, value).map_err(|_| Error::InvalidProgram)?;
+        }
+        ScalarValueView::Float64 { value, .. } => {
+            values::write_postgres_float(result, value).map_err(|_| Error::InvalidProgram)?;
+        }
+        _ => result.push_str(&render(value, source)?),
+    }
+    Ok(())
 }
 
 fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {

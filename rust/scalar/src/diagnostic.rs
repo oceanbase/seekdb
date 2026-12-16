@@ -52,6 +52,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
         }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
         Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
+        Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }

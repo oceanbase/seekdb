@@ -484,7 +484,7 @@ relations! {
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR, prokind: CHAR,
+        proargtypes: OID_VECTOR, prokind: CHAR, provariadic: OID,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;

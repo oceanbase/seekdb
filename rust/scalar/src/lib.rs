@@ -113,6 +113,7 @@ pub enum Error {
         right_bits: u64,
     },
     DivisionByZero,
+    NegativeSubstringLength,
     StringTooLong,
     ValueTooLong,
     DataTruncated,
@@ -664,6 +665,12 @@ pub enum CharacterAssignment {
     Fixed { pad: bool },
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SubstringMode {
+    Postgres,
+    MySql(Option<TextCollation>),
+}
+
 /// Position in the input row of a physical operator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputSlot(pub usize);
@@ -741,8 +748,10 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         position: T,
         length: Option<T>,
-        text_type: Option<TextCollation>,
+        mode: SubstringMode,
     },
+    /// PostgreSQL concat(any, ...), distinct from strict text concatenation.
+    ConcatValues(Vec<T>),
     Concat {
         inputs: Vec<T>,
         text_type: Option<TextCollation>,
@@ -873,12 +882,15 @@ impl<T> PhysicalExprKind<T> {
             },
             Self::NegateDouble(value) => PhysicalExprKind::NegateDouble(map(value)?),
             Self::Sqrt(value) => PhysicalExprKind::Sqrt(map(value)?),
-            Self::Substring { input, position, length, text_type } => PhysicalExprKind::Substring {
+            Self::Substring { input, position, length, mode } => PhysicalExprKind::Substring {
                 input: map(input)?,
                 position: map(position)?,
                 length: length.map(&mut map).transpose()?,
-                text_type,
+                mode,
             },
+            Self::ConcatValues(inputs) => PhysicalExprKind::ConcatValues(
+                inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+            ),
             Self::Concat { inputs, text_type, max_bytes } => PhysicalExprKind::Concat {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
@@ -984,6 +996,7 @@ impl<T> PhysicalExprKind<T> {
                 members.iter().for_each(&mut visit);
             }
             Self::FirstNonNull { inputs, .. }
+            | Self::ConcatValues(inputs)
             | Self::Concat { inputs, .. } => {
                 inputs.iter().for_each(&mut visit);
             }
@@ -1509,7 +1522,7 @@ impl PhysicalExpr {
                 ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.sqrt())),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::Substring { input, position, length, text_type } => {
+            PhysicalExprKind::Substring { input, position, length, mode } => {
                 let input = operand(input)?;
                 let position = child(position)?;
                 let length = length.as_ref().map(child).transpose()?.unwrap_or(ScalarValue::bigint(i64::MAX));
@@ -1519,6 +1532,19 @@ impl PhysicalExpr {
                 }
                 let (Some(position), Some(length)) = (position.as_i64()?, length.as_i64()?) else {
                     return Err(Error::TypeMismatch);
+                };
+                // PostgreSQL clips the original interval to the first character.
+                // MySQL instead counts negative positions from the end.
+                let (position, length, text_type) = match mode {
+                    SubstringMode::Postgres => {
+                        if length < 0 {
+                            return Err(Error::NegativeSubstringLength);
+                        }
+                        let start = position.max(1);
+                        let end = position.saturating_add(length);
+                        (start, end.saturating_sub(start), Some(TextCollation::C))
+                    }
+                    SubstringMode::MySql(text_type) => (position, length, *text_type),
                 };
                 use charset::substring::Unit;
                 let (bytes, unit) = match (input, text_type) {
@@ -1531,9 +1557,20 @@ impl PhysicalExpr {
                 let range = unit.range(bytes, position, length).map_err(|_| Error::TypeMismatch)?;
                 let result = Arc::from(&bytes[range]);
                 match text_type {
-                    Some(rule) => ScalarValue::text(result, *rule).map_err(|_| Error::TypeMismatch),
+                    Some(rule) => ScalarValue::text(result, rule).map_err(|_| Error::TypeMismatch),
                     None => Ok(ScalarValue::binary(result)),
                 }
+            }
+            PhysicalExprKind::ConcatValues(inputs) => {
+                let mut result = String::new();
+                for (index, input) in inputs.iter().enumerate() {
+                    context.check_iteration(index)?;
+                    postgres::append_output(&mut result, operand(input)?.view()?, input.result_type().oid())?;
+                    if result.len() > i32::MAX as usize {
+                        return Err(Error::StringTooLong);
+                    }
+                }
+                Ok(postgres::text(result))
             }
             PhysicalExprKind::Concat { inputs, text_type, max_bytes } => {
                 let mut bytes = Vec::new();

@@ -447,7 +447,7 @@ peg::parser! {
             }
             / depth(level) start:position!() kw("exists") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::new(Kind::Exists, vec![query]).expression(start, end) }
-            / depth(level) start:position!() function:window_value(level+1) kw("over") window:window(level+1) {?
+            / depth(level) start:position!() enabled(!mode.postgres) function:window_value(level+1) kw("over") window:window(level+1) {?
                 let end=window.end;
                 Node::new(Kind::WindowFunction,vec![function,window]).expression(start,end)
             }
@@ -481,8 +481,10 @@ peg::parser! {
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
                     &"(" valid_function(parts.as_slice(),start)
                     "(" _ modifier:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All })?
-                    args:(enabled(parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("count")
-                            && modifier!=Some(Kind::Distinct)) value:star() { vec![value] }
+                    args:(enabled(if mode.postgres { modifier.is_none() } else {
+                            parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("count")
+                                && modifier!=Some(Kind::Distinct)
+                        }) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() }) ")" close:position!() _
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
                     { let end=window.as_ref().map_or(close,|value| value.end); (Some((modifier, args,window,followed_by_over)), end) })? failure:position!()
@@ -495,8 +497,12 @@ peg::parser! {
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
                     Some((Some((modifier, arguments, window, followed_by_over)), end)) =>
-                        Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
-                            .map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
+                        (if mode.postgres {
+                            if window.is_none() && followed_by_over { Err("OVER clause") }
+                            else { Node::named_function(parts, modifier, arguments, window, start, end) }
+                        } else {
+                            Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
+                        }).map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
                 } }
             / enabled(pl) depth(level) start:position!() text:syntax_text(<$(keyword("force") / keyword("cascade"))>) end:position!() _ {?
                 Node::column(vec![Name { text:text.to_owned(),quoted:false,start,end }],false,start,end)
@@ -641,10 +647,10 @@ peg::parser! {
             }
         rule string_function(level: usize) -> Node = weight_string(level) / start:position!() function:(
                 kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) { ("position",vec![needle,haystack]) }
-                / (kw("substr") / kw("substring")) "(" _ value:expr(level)
+                / function:(kw("substr") { "substr" } / kw("substring") { if mode.postgres { "substring" } else { "substr" } }) "(" _ value:expr(level)
                     rest:("," _ position:expr(level) length:("," _ value:expr(level) { value })? { (position,length) }
                         / kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? { (position,length) }) {
-                    let mut args=vec![value,rest.0];args.extend(rest.1);("substr",args)
+                    let mut args=vec![value,rest.0];args.extend(rest.1);(function,args)
                 }
                 / kw("convert") "(" _ value:expr(level) kw("using") !kw("default") charset:charset_name() { ("convert",vec![value,charset]) }
                 / (kw("char") / kw("character")) "(" _ args:expr_list(level) charset:(kw("using") value:charset_name() { value })? {

@@ -145,7 +145,7 @@ pub(crate) enum OperandInput<'sql> {
     NumericSigns(Box<Self>, NumericPrefix),
     NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
     QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
-    Call(Option<&'sql str>, &'sql str, Box<[Self]>),
+    Call(Box<crate::function::CallInput<'sql>>),
     Cast {
         value: Box<Self>,
         target: CastSyntax,
@@ -216,6 +216,19 @@ impl<'sql> OperandInput<'sql> {
                 || matches!(node.kind(), NodeKind::GetUserVariable | NodeKind::SystemVariable))
         {
             return Some(Self::ViewVariable);
+        }
+        // CHAR(... USING ...) and CONVERT(... USING ...) carry a character
+        // set identifier, not a list of ordinary SQL expressions.
+        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
+            let values = values.iter()
+                .map(|value| Self::read_operand(value, context, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::CharsetFunction { function, values, charset });
+        }
+        if context.catalog_types {
+            if let Some(call) = node.function_syntax() {
+                return crate::function::CallInput::read(call, context, depth);
+            }
         }
         if node.statement_timestamp().is_some()
             || node.unqualified_function().is_some_and(|(name, _)| {
@@ -289,7 +302,7 @@ impl<'sql> OperandInput<'sql> {
         {
             if context.catalog_types && matches!(path, [name]
                 if name.as_text() == b"current_schema" && !parser::query::identifier_is_quoted(name)) {
-                return Some(Self::Call(None, "current_schema", Box::new([])));
+                return Some(Self::Call(Box::new(crate::function::CallInput::current_schema())));
             }
             return Some(Self::Column(path));
         }
@@ -364,12 +377,6 @@ impl<'sql> OperandInput<'sql> {
         if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
             let value = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::WeightString(Box::new(value), options));
-        }
-        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
-            let values = values.iter()
-                .map(|value| Self::read_operand(value, context, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::CharsetFunction { function, values, charset });
         }
         if let Some(((target, charset), document, path, arguments)) = json_query_input(node) {
             let mut operands = vec![
@@ -487,26 +494,18 @@ impl<'sql> OperandInput<'sql> {
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
         }
-        if let Some(aggregate) = AggregateInput::read(node, context, depth) {
-            return Some(Self::Aggregate(aggregate));
-        }
-        if let Some(window) = WindowInput::read(node, context, depth) {
-            return Some(Self::Window(window));
+        if !context.catalog_types {
+            if let Some(aggregate) = AggregateInput::read(node, context, depth) {
+                return Some(Self::Aggregate(aggregate));
+            }
+            if let Some(window) = WindowInput::read(node, context, depth) {
+                return Some(Self::Window(window));
+            }
         }
         if let Some((schema, symbol, args)) = node.qualified_operator() {
             let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::QualifiedOperator(schema, symbol, operands));
-        }
-        if let Some((schema, name, args)) = node.function_call() {
-            let schema = match schema {
-                [] => None,
-                [ns] if context.catalog_types => Some(std::str::from_utf8(ns.as_text()).ok()?),
-                _ => return None,
-            };
-            let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Call(schema, name, operands));
         }
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
             return Some(Self::Predicate(Box::new(predicate)));
@@ -542,7 +541,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::DefaultColumn(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands) | Self::Numeric(_, _, operands)
+            Self::QualifiedOperator(_, _, operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _)
@@ -554,6 +553,7 @@ impl<'sql> OperandInput<'sql> {
                 value.references_column(),
             Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
             Self::Case(case) => case.references_column(),
+            Self::Call(call) => call.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
@@ -857,7 +857,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return Ok(options.bind(value, Some(context)));
             }
-            Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands)
+            Self::QualifiedOperator(_, _, operands)
             | Self::Numeric(_, _, operands)
             | Self::Round(_, operands)
             | Self::Truncate(operands)
@@ -913,23 +913,10 @@ impl<'sql> OperandInput<'sql> {
                             let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
                             return crate::overload::operator(catalog, symbol, left, right).map(Some);
                         }
-                        Self::Call(schema, name, _) => {
-                            if !catalog.builtin_namespace(*schema)? {
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                                    format!("function {name} does not exist")).into());
-                            }
-                            return crate::overload::function(catalog, name, values).map(Some);
-                        }
-                        Self::Round(name, _)
-                        | Self::Numeric(NumericFunction::Abs | NumericFunction::Sign
-                            | NumericFunction::Floor | NumericFunction::Ceil | NumericFunction::Ceiling, name, _)
-                        | Self::CaseConversion(_, name, _) | Self::StringLength(_, name, _) => {
-                            return crate::overload::function(catalog, name, values).map(Some);
-                        }
                         _ => {}
                     }
                 }
-                if matches!(self, Self::Call(..) | Self::QualifiedOperator(..)) { return Ok(None) }
+                if matches!(self, Self::QualifiedOperator(..)) { return Ok(None) }
                 match self {
                     Self::Numeric(function, name, _) => {
                         let candidate_type = match function {
@@ -1085,20 +1072,7 @@ impl<'sql> OperandInput<'sql> {
                                 crate::type_rules::bind_integer_parameter(position);
                             }
                         }
-                        let Some(result) = string_edit_type(*function, &values, context) else {
-                            return Ok(None);
-                        };
-                        let Some(return_type) = result.declaration() else {
-                            return Ok(None);
-                        };
-                        Expr::StringEdit {
-                            function: *function,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable: true,
-                            length: result.length,
-                            return_type: Some(return_type),
-                        }
+                        return Ok(bind_string_edit(*function, name, values, context));
                     }
                     Self::Trim(function, name, _) => {
                         if values.iter().any(|value| value.value_width() != 1) {
@@ -1245,6 +1219,7 @@ impl<'sql> OperandInput<'sql> {
                     NumericPrefix::Negations(count) => value.with_numeric_signs(*count),
                 }
             }
+            Self::Call(call) => return call.bind(scope, context, location, parameters),
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
@@ -1971,6 +1946,23 @@ impl StringBounds {
     fn declaration(self) -> Option<SqlType> {
         types::string(self.shape, self.length, self.collation)
     }
+}
+
+pub(super) fn bind_string_edit(
+    function: StringEditFunction,
+    name: &str,
+    operands: Vec<Expr>,
+    context: BindingContext<'_>,
+) -> Option<Expr> {
+    let result = string_edit_type(function, &operands, context)?;
+    Some(Expr::StringEdit {
+        function,
+        name: name.as_bytes().into(),
+        operands: operands.into_boxed_slice(),
+        nullable: true,
+        length: result.length,
+        return_type: Some(result.declaration()?),
+    })
 }
 
 fn string_edit_type(

@@ -819,7 +819,36 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 
+/// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
+pub struct FunctionSyntax<'a> {
+    pub qualifiers: &'a [Node],
+    pub name: &'a str,
+    pub quoted: bool,
+    pub arguments: &'a [Node],
+    pub quantifier: AggregateQuantifier,
+    pub window: Option<WindowSpec<'a>>,
+}
+
 impl Node {
+    pub fn function_syntax(&self) -> Option<FunctionSyntax<'_>> {
+        let (call, window) = match self.window_call() {
+            Some((call, spec)) => (call, Some(spec)),
+            None => (self.unparenthesized(), None),
+        };
+        if call.kind != Kind::Function {
+            return None;
+        }
+        let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
+        Some(FunctionSyntax {
+            qualifiers,
+            name: name.text.as_str(),
+            quoted: name.value != 0,
+            arguments: call_arguments(call),
+            quantifier: aggregate_quantifier(call),
+            window,
+        })
+    }
+
     pub fn function_call(&self) -> Option<(&[Node], &str, &[Node])> {
         let call = self.unparenthesized();
         if call.kind != Kind::Function || call.children.len() != 2 {

@@ -177,6 +177,13 @@ impl CatalogEdit<'_> {
         writer.change(Some(&old), Some(&new))
     }
 
+    pub fn rename_procedure_for_test(&self, procedure: Oid, name: &str) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Proc>(procedure)?;
+        let renamed = Proc { proname: name.into(), ..old.clone() };
+        writer.change(Some(&old), Some(&renamed))
+    }
+
     pub fn replace_aggregate_transition_for_test(
         &self,
         aggregate: Oid,

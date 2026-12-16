@@ -121,7 +121,7 @@ impl Builtins for Catalog {
             CallName::Function(name) => FUNCTIONS
                 .iter()
                 .copied()
-                .filter(|proc| proc.name == name && proc.args.len() == args.len())
+                .filter(|proc| proc.name == name && proc.accepts_arity(args.len()))
                 .collect(),
             CallName::Operator("=") => vec![Routine {
                 operator: Some(Oid(98)),

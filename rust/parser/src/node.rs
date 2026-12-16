@@ -769,6 +769,33 @@ impl Node {
                     .is_some_and(|child| child.kind == Kind::Star))
     }
 
+    /// Preserve the written name and syntax. PostgreSQL overload resolution
+    /// determines the kind of the call after its arguments have types.
+    pub(crate) fn named_function(
+        name: Vec<Name>,
+        modifier: Option<Kind>,
+        arguments: Vec<Self>,
+        window: Option<Self>,
+        start: usize,
+        end: usize,
+    ) -> Result<Self, &'static str> {
+        if name.len() > 3 {
+            return Err("qualified function call");
+        }
+        if modifier.is_some() && arguments.is_empty() {
+            return Err("function argument after ALL or DISTINCT");
+        }
+        let mut call = Self::new(Kind::Function, vec![
+            Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
+            Self::new(Kind::CallArguments, arguments),
+        ]);
+        call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
+        match window {
+            Some(window) => Self::new(Kind::WindowFunction, vec![call, window]),
+            None => call,
+        }.expression(start, end)
+    }
+
     pub(crate) fn call(
         mut name: Vec<Name>,
         modifier: Option<Kind>,
@@ -782,18 +809,7 @@ impl Node {
             return Err("function argument after ALL or DISTINCT");
         }
         if name.len() > 1 {
-            if name.len() > 3 {
-                return Err("qualified function call");
-            }
-            let mut call = Self::new(Kind::Function, vec![
-                Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
-                Self::new(Kind::CallArguments, arguments),
-            ]);
-            call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
-            return match window {
-                Some(window) => Self::new(Kind::WindowFunction, vec![call, window]),
-                None => call,
-            }.expression(start, end);
+            return Self::named_function(name, modifier, arguments, window, start, end);
         }
         let mut name = name.pop().unwrap();
         let function = if !name.quoted {

@@ -80,14 +80,15 @@ fn select(
     let mut best = (0, 0);
     let mut matches = Vec::new();
     'candidate: for proc in candidates {
-        if proc.args.len() != inputs.len()
+        if !proc.accepts_arity(inputs.len())
             || !proc.result.is_builtin()
             || proc.args.iter().any(|arg| !arg.is_builtin())
         {
             return Err(sql_error::unsupported());
         }
         let mut score = (0, 0);
-        for (&source, &target) in inputs.iter().zip(proc.args) {
+        for (index, &source) in inputs.iter().enumerate() {
+            let target = proc.argument_type(index);
             let Some(source) = source else { continue };
             if target == Oid::ANY {
                 continue;
@@ -116,7 +117,7 @@ fn select(
         }
         let types = matches
             .iter()
-            .map(|p| catalog.preference(p.args[i]))
+            .map(|p| catalog.preference(p.argument_type(i)))
             .collect::<error::Result<Vec<_>>>()?;
         let category = if types.iter().any(|t| t.0 == b'S') {
             b'S'
@@ -135,7 +136,7 @@ fn select(
                 let mut viable = Vec::new();
                 'outer: for p in &matches {
                     for &arg in p.args {
-                        if !allowed(catalog, known, arg, Coercion::Implicit)? {
+                        if arg != Oid::ANY && !allowed(catalog, known, arg, Coercion::Implicit)? {
                             continue 'outer;
                         }
                     }
@@ -165,25 +166,6 @@ fn select(
         (SqlState::AMBIGUOUS_FUNCTION, "is not unique")
     };
     Err(Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into())
-}
-
-/// Aggregates and window calls use the parser's dedicated syntax, but
-/// share scalar overload resolution and the same catalog snapshot.
-pub(crate) fn grouped_function(
-    catalog: &dyn Builtins,
-    name: &str,
-    arguments: &mut [Expr],
-) -> error::Result<Routine> {
-    let name = CallName::Function(name);
-    let inputs = arguments.iter().map(input).collect::<error::Result<Vec<_>>>()?;
-    let routine = select(catalog, name, &inputs, catalog.candidates(name, &inputs)?)?;
-    for (expression, &target) in arguments.iter_mut().zip(routine.args) {
-        if target != Oid::ANY {
-            let value = std::mem::replace(expression, Expr::Null);
-            *expression = coerce(catalog, value, &target.sql_type(), Coercion::Implicit)?;
-        }
-    }
-    Ok(routine)
 }
 
 fn call(function: Function, operands: Vec<Expr>, return_type: SqlType) -> Expr {
@@ -497,45 +479,78 @@ pub(crate) fn operator(
     bind(catalog, CallName::Operator(name), vec![left, right])
 }
 
-pub(crate) fn function(
-    catalog: &dyn Builtins,
-    name: &str,
-    values: Vec<Expr>,
-) -> error::Result<Expr> {
-    bind(
-        catalog,
-        CallName::Function(name),
-        values,
-    )
-}
-
 fn bind(
     catalog: &dyn Builtins,
     name: CallName<'_>,
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
     let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
-    let candidates = catalog.candidates(name, &inputs)?;
+    let routine = select(catalog, name, &inputs, catalog.candidates(name, &inputs)?)?;
+    scalar(catalog, routine, values)
+}
+
+pub(super) enum ResolvedCall {
+    NativeExtension(query::StringEditFunction, Vec<Expr>),
+    Scalar(Expr),
+    Aggregate(Routine, Vec<Expr>),
+    Window(Routine, Vec<Expr>),
+}
+
+/// One lookup for all named calls, before applying kind-specific syntax rules.
+pub(super) fn resolve_call(
+    catalog: &dyn Builtins,
+    syntax: &crate::function::CallInput<'_>,
+    values: Vec<Expr>,
+) -> error::Result<ResolvedCall> {
+    use ::sql_types::postgres::routines::ProcedureKind;
+    let name = syntax.name;
+    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
+    let candidates = catalog.candidates(CallName::Function(name), &inputs)?;
     // Exact pg_proc signatures precede the type-name form of a cast.
-    if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
+    if let [input] = inputs.as_slice() {
         let exact = candidates.iter().any(|p| p.args.first().copied() == *input);
-        if !exact {
+        if syntax.scalar_arguments().is_some() && !exact {
             if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
                 let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
                 let target = result_collation(ty.sql_type(), values.iter())?;
-                return coerce(
-                    catalog,
-                    values.into_iter().next().unwrap(),
-                    &target,
-                    Coercion::Explicit,
-                );
+                return coerce(catalog, values.into_iter().next().unwrap(), &target, Coercion::Explicit)
+                    .map(ResolvedCall::Scalar);
             }
         }
     }
-    let proc = select(catalog, name, &inputs, candidates)?;
-    if proc.implementation.kind() != "f" {
-        return Err(sql_error::unsupported());
+    if candidates.is_empty() {
+        if let Some(function) = syntax.native_extension() {
+            return Ok(ResolvedCall::NativeExtension(function, values));
+        }
     }
+    let routine = select(catalog, CallName::Function(name), &inputs, candidates)?;
+    match routine.kind {
+        ProcedureKind::Function => scalar(catalog, routine, values).map(ResolvedCall::Scalar),
+        ProcedureKind::Aggregate => Ok(ResolvedCall::Aggregate(routine, arguments(catalog, routine, values)?)),
+        ProcedureKind::Window => Ok(ResolvedCall::Window(routine, arguments(catalog, routine, values)?)),
+    }
+}
+
+fn arguments(
+    catalog: &dyn Builtins,
+    routine: Routine,
+    values: Vec<Expr>,
+) -> error::Result<Vec<Expr>> {
+    values.into_iter().enumerate().map(|(index, value)| {
+        let target = routine.argument_type(index);
+        if target == Oid::ANY {
+            Ok(value)
+        } else {
+            coerce(catalog, value, &target.sql_type(), Coercion::Implicit)
+        }
+    }).collect()
+}
+
+fn scalar(
+    catalog: &dyn Builtins,
+    proc: Routine,
+    values: Vec<Expr>,
+) -> error::Result<Expr> {
     if proc.implementation == Implementation::CurrentSchema {
         let value = match catalog.current_schema()? {
             Some(schema) => Expr::Literal(Box::new(query::Literal {
@@ -548,7 +563,7 @@ fn bind(
         return Ok(call(Function::SessionSchema(proc.into()), vec![value], proc.result.sql_type()));
     }
     if proc.implementation == Implementation::TypeOf {
-        let source = inputs[0].unwrap_or(Oid::UNKNOWN);
+        let source = input(&values[0])?.unwrap_or(Oid::UNKNOWN);
         if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
             return Err(Diagnostic::error(
                 SqlState::INDETERMINATE_DATATYPE,
@@ -563,10 +578,6 @@ fn bind(
         ));
     }
     let result = result_collation(proc.result.sql_type(), values.iter())?;
-    let operands = values
-        .into_iter()
-        .zip(proc.args)
-        .map(|(value, target)| coerce(catalog, value, &target.sql_type(), Coercion::Implicit))
-        .collect::<error::Result<_>>()?;
+    let operands = arguments(catalog, proc, values)?;
     Ok(call(Function::from(proc), operands, result))
 }

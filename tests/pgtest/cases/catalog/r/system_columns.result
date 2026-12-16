@@ -194,7 +194,8 @@ prorettype	0	0	26	4	0	-1	0
 pronargs	0	0	21	2	0	-1	0
 proargtypes	0	0	30	-1	0	-1	0
 prokind	0	0	18	1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes	prokind
+provariadic	0	0	26	4	0	-1	0
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	prokind	provariadic
 pg_rewrite
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

@@ -48,6 +48,7 @@ impl BindAggregate for AggregateFunction {
 
 pub use query::Aggregate;
 
+/// Compatibility binder for statements without a catalog snapshot.
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
     distinct: bool,
@@ -168,27 +169,9 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        let (function, return_type, width) = if let Some(catalog) = parameters.builtins() {
-            use ::sql_types::postgres::routines::Implementation;
-            let name = match self.function {
-                AggregateFunction::Count => "count",
-                AggregateFunction::Sum => "sum",
-                _ => return Err(sql_error::unsupported()),
-            };
-            let routine = crate::overload::grouped_function(catalog, name, &mut arguments)?;
-            if routine.implementation != Implementation::Aggregate {
-                return Err(sql_error::unsupported());
-            }
-            let width = if self.function == AggregateFunction::Count {
-                ColumnWidth::declared(20, 20)
-            } else {
-                ColumnWidth::Default
-            };
-            (query::BoundFunction::Catalog(routine.into()), Some(routine.result.sql_type()), width)
-        } else {
-            let (ty, width) = result_type(self.function, arguments.first(), context).unzip();
-            (query::BoundFunction::Native(self.function), ty, width.unwrap_or_default())
-        };
+        let (return_type, width) = result_type(self.function, arguments.first(), context).unzip();
+        let width = width.unwrap_or_default();
+        let function = query::BoundFunction::Native(self.function);
         Ok(Some(Expr::Aggregate(Box::new(Aggregate {
             function,
             distinct: self.distinct,
@@ -211,22 +194,6 @@ pub(crate) fn result_type(
         return Some((Oid::INT8.sql_type(), ColumnWidth::declared(20, 20)));
     }
     let argument = argument?;
-    if context.catalog_types {
-        use ::sql_types::postgres::Oid;
-        let source = argument.sql_type()?;
-        let result = match function {
-            Min | Max => source,
-            Sum | Avg => match source.builtin()? {
-                Oid::INT2 | Oid::INT4 if function == Sum => Oid::INT8.sql_type(),
-                Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC => Oid::NUMERIC.sql_type(),
-                Oid::FLOAT4 if function == Sum => Oid::FLOAT4.sql_type(),
-                Oid::FLOAT4 | Oid::FLOAT8 => Oid::FLOAT8.sql_type(),
-                _ => return None,
-            },
-            _ => return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default)),
-        };
-        return Some((result, ColumnWidth::Default));
-    }
     if function.is_statistical() {
         return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
     }

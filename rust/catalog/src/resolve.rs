@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use ::sql_types::postgres::routines::{aggregate_support, routine, CallName, Cast as ResolvedCast, Coercion, Routine};
+use ::sql_types::postgres::routines::{aggregate_support, routine, CallName, Cast as ResolvedCast, Coercion, ProcedureKind, Routine};
 use ::sql_types::postgres::{Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
@@ -94,7 +94,7 @@ impl Resolver<'_, '_> {
             ("b", Oid::INVALID) if registered() => {}
             ("f", function) if function != Oid::INVALID => {
                 let procedure = self.function_row(self.reader.require::<Proc>(function)?)?;
-                if procedure.implementation.kind() != "f"
+                if procedure.kind != ProcedureKind::Function
                     || ((procedure.args != [from] || procedure.result != to || from == to)
                         && !registered())
                 {
@@ -149,7 +149,8 @@ impl Resolver<'_, '_> {
                     .named::<Proc>(Oid(2691), name)?
                     .into_iter()
                     .filter(|row| {
-                        row.pronargs == args.len() as i64
+                        (row.pronargs == args.len() as i64
+                            || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
                             && !special_procedure(row.oid)
                     })
                     .map(|row| self.function_row(row))
@@ -210,14 +211,15 @@ impl Resolver<'_, '_> {
             if implementation.args != signature.args {
                 return Err(Error::InvalidCatalog);
             }
-            self.check_signature(&row, implementation.args, implementation.result, "f")?;
+            self.check_signature(&row, implementation.args, implementation.result, "f", Oid::INVALID)?;
             return Ok(Some(implementation));
         }
         Ok(None)
     }
 
-    fn check_signature(self, row: &Proc, args: &[Oid], result: Oid, kind: &str) -> Result<()> {
+    fn check_signature(self, row: &Proc, args: &[Oid], result: Oid, kind: &str, variadic: Oid) -> Result<()> {
         if row.prokind != kind
+            || row.provariadic != variadic
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
@@ -237,8 +239,9 @@ impl Resolver<'_, '_> {
 
     fn function_row(self, row: Proc) -> Result<Routine> {
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-        self.check_signature(&row, function.args, function.result, function.implementation.kind())?;
-        Ok(function)
+        let kind = ProcedureKind::from_code(&row.prokind).ok_or(Error::InvalidCatalog)?;
+        self.check_signature(&row, function.args, function.result, function.kind.code(), function.variadic)?;
+        Ok(Routine { kind, variadic: row.provariadic, ..function })
     }
 
     fn operator_row(self, row: Operator) -> Result<Routine> {
@@ -250,7 +253,7 @@ impl Resolver<'_, '_> {
             [left, right] => (left, right),
             _ => return Err(Error::InvalidCatalog),
         };
-        if function.implementation.kind() != "f"
+        if function.kind != ProcedureKind::Function
             || row.oid == Oid::INVALID
             || row.oprleft != left
             || row.oprright != right

@@ -18,6 +18,7 @@ use crate::catalog::{Parameters, Snapshot};
 use ::query::{codec, ColumnRef, Expr, Function, Query};
 use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;
+use values::ScalarValue;
 
 fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalog::Error>> {
     let db = database(instance.main.engine());
@@ -40,7 +41,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
     );
     let parsed = parse(
         sql,
-        SqlMode::default(),
+        SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
         ParseMode::Sql,
         StackBounds {
             low: 0,
@@ -174,6 +175,89 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     for definition in &definitions {
         load(&instance, definition).unwrap();
     }
+}
+
+fn check_procedure_rename(name: &str, oid: u32, sql: &str, expected: &[Vec<ScalarValue>]) {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE items(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO items VALUES(3),(4)").unwrap();
+    assert_eq!(query(&mut session, sql).unwrap(), expected);
+    let stored = store(&instance, sql.as_bytes()).unwrap();
+
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let db = database(engine);
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    let edit = db.edit(&transaction, &snapshot);
+    // Move every overload so that implicit casts cannot select a different
+    // sum overload under the old name.
+    let procedures = db.resolver(&snapshot).procedure_oids(name).unwrap();
+    assert!(procedures.contains(&catalog::Oid(oid)));
+    for procedure in procedures {
+        edit.rename_procedure_for_test(procedure, "renamed_call").unwrap();
+    }
+    let changed = engine.catalog_snapshot(tx).unwrap();
+    codec::decode(&stored, &db.resolver(&changed)).unwrap();
+    let renamed = sql.replace(name, "renamed_call");
+    assert_eq!(query(&mut session, &renamed).unwrap(), expected);
+    assert!(query(&mut session, sql).is_err());
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, sql).unwrap(), expected);
+    assert!(query(&mut session, &renamed).is_err());
+}
+
+#[test]
+fn renamed_aggregate_uses_its_catalog_kind() {
+    check_procedure_rename("count", 2803, "SELECT pg_catalog.count(*) FROM items", &[vec![ScalarValue::bigint(2)]]);
+    check_procedure_rename("sum", 2108, "SELECT sum(id) FROM items", &[vec![ScalarValue::bigint(7)]]);
+}
+
+#[test]
+fn overload_selection_precedes_function_kind_and_native_extensions() {
+    use catalog::Oid;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE items(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO items VALUES (3), (4)").unwrap();
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    let edit = database(engine).edit(&transaction, &snapshot);
+    // One spelling now denotes a scalar, an aggregate and a window function.
+    for oid in [871, 2108, 3100] {
+        edit.rename_procedure_for_test(Oid(oid), "collation").unwrap();
+    }
+    let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
+    assert_eq!(query(&mut session, "SELECT collation('abc'::text)").unwrap(), [vec![expected]]);
+    assert_eq!(query(&mut session, "SELECT collation(id) FROM items").unwrap(),
+               [vec![ScalarValue::bigint(7)]]);
+    assert_eq!(query(&mut session, "SELECT collation() OVER (ORDER BY id) FROM items").unwrap(),
+               [vec![ScalarValue::bigint(1)], vec![ScalarValue::bigint(2)]]);
+    query(&mut session, "ROLLBACK").unwrap();
+}
+
+#[test]
+fn renamed_window_uses_its_catalog_kind() {
+    check_procedure_rename(
+        "row_number", 3100, "SELECT row_number() OVER (ORDER BY id) FROM items",
+        &[vec![ScalarValue::bigint(1)], vec![ScalarValue::bigint(2)]],
+    );
+}
+
+#[test]
+fn renamed_scalar_uses_its_catalog_kind() {
+    let expected = ScalarValue::from_bytes(&catalog::Oid::TEXT.sql_type(), b"ABC").unwrap();
+    check_procedure_rename("upper", 871, "SELECT pg_catalog.upper('abc')", &[vec![expected.clone()]]);
+    check_procedure_rename("concat", 3058, "SELECT concat('A', NULL, 'B', 'C')", &[vec![expected]]);
 }
 
 #[test]

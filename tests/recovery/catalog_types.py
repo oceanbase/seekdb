@@ -119,12 +119,32 @@ def check_aggregate_results(native, reference):
                     "(1,32767,2147483647,9223372036854775807),(1,1,1,1),"
                     "(1,NULL,NULL,NULL),(2,NULL,NULL,NULL)")
         compare_expression(native, reference, columns + source)
+        compare_expression(native, reference, 'pg_catalog.count(*),pg_catalog.sum(i),"sum"(s)' + source)
+        compare_expression(native, reference, "pg_catalog.row_number() OVER (ORDER BY bucket)" + source)
         compare_expression(native, reference, "bucket," + columns + source +
                            " GROUP BY bucket ORDER BY bucket")
     finally:
         for connection in (native, reference):
             command(connection, "ROLLBACK")
     print("empty, mixed and grouped aggregate results and descriptors matched")
+
+
+def check_function_calls(native, reference):
+    for expression in (
+            "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
+            "pg_catalog.substr('abc', 0, 2)", "substring('abc' FROM 0 FOR 2)",
+            "substring('界abc', 2)", "pg_catalog.upper('abc')", "abs(ALL -2)"):
+        compare_expression(native, reference, expression)
+    for expression in (
+            'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
+            'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
+            '"SUM"(1)', 'concat()', "substring('abc', 1, -1)", '+true'):
+        query = f"SELECT {expression}".encode()
+        pg, db = reference.exec_(query), native.exec_(query)
+        state = psycopg.pq.DiagnosticField.SQLSTATE
+        assert pg.error_field(state) and pg.error_field(state) == db.error_field(state), (
+            expression, pg.error_message, db.error_message)
+    print("function resolution, modifiers and SQLSTATEs matched")
 
 
 def check_seed(native, reference):
@@ -136,9 +156,10 @@ def check_seed(native, reference):
     for oid, label in rows(native.exec_(labels)):
         assert label == expected[oid], (oid, label, expected[oid])
     procedures = compare_catalog(native, reference, "pg_proc",
-                                 "proname,proargtypes,prorettype,pronargs,oid::regproc,prokind")
+                                 "proname,proargtypes,prorettype,pronargs,oid::regproc,provariadic,prokind")
     check_aggregate_catalog(native, reference, procedures, names)
     check_aggregate_results(native, reference)
+    check_function_calls(native, reference)
     compare_expression(native, reference,
                        "typtype='base', NULLIF(typtype,'base') IS NULL FROM pg_type WHERE oid=23")
     compare_expression(native, reference,

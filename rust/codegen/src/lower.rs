@@ -353,6 +353,57 @@ mod tests {
     use charset::TextCollation;
 
     #[test]
+    fn postgres_substring_uses_character_positions_and_strict_arguments() {
+        use query::BoundParameter;
+        use sql_types::postgres::routines::routine;
+
+        let compile = |oid| {
+            let procedure = routine(Oid(oid)).unwrap();
+            let operands = procedure.args.iter().enumerate().map(|(index, ty)| {
+                Expr::Parameter(BoundParameter::Prepare {
+                    index,
+                    sql_type: Some(ty.sql_type()),
+                })
+            }).collect();
+            Lowering::new(&[]).expression(&Expr::Call {
+                function: procedure.into(),
+                operands,
+                return_type: procedure.result.sql_type(),
+                nullable: true,
+            }).unwrap()
+        };
+        let text = |value: &str| ScalarValue::text(value.as_bytes().into(), TextCollation::C).unwrap();
+        let int = ScalarValue::integer;
+        let null = ScalarValue::NULL;
+        let input = "Aé😀Z";
+        for oid in [883, 937] {
+            let program = compile(oid);
+            let eval = |start| program.evaluate_without_row(&[text(input), int(start)], Default::default());
+            assert_eq!(program.result_type(), &Oid::TEXT.sql_type());
+            assert_eq!(eval(i32::MIN), Ok(text(input)));
+            assert_eq!(eval(0), Ok(text(input)));
+            assert_eq!(eval(2), Ok(text("é😀Z")));
+        }
+        for oid in [877, 936] {
+            let program = compile(oid);
+            let eval = |value, start, length| program.evaluate_without_row(&[value, start, length], Default::default());
+            for (start, length, expected) in [
+                (i32::MIN, 3, ""), (-1, 3, "A"), (0, 3, "Aé"), (2, 2, "é😀"),
+                (2, 0, ""), (2, i32::MAX, "é😀Z"), (i32::MAX, 2, ""),
+            ] {
+                assert_eq!(eval(text(input), int(start), int(length)), Ok(text(expected)));
+            }
+            assert_eq!(eval(null.clone(), int(1), int(-1)), Ok(null.clone()));
+            assert_eq!(eval(text(input), null.clone(), int(-1)), Ok(null.clone()));
+            assert_eq!(eval(text(input), int(1), null.clone()), Ok(null.clone()));
+            let error: error::Error = eval(text(input), int(99), int(-1)).unwrap_err().into();
+            let diagnostic = error.downcast_ref::<sql_error::Diagnostic>().unwrap();
+            assert_eq!(diagnostic.state.code(), "22011");
+            assert_eq!(diagnostic.message, "negative substring length not allowed");
+        }
+    }
+
+    #[test]
     fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
         use query::{BoundParameter, Function};
         use sql_types::SqlType;

@@ -14,6 +14,7 @@
 
 mod diagnostic;
 mod overload;
+mod function;
 mod aggregate;
 mod statement;
 mod arithmetic;

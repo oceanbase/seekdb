@@ -551,7 +551,9 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
+        OperandInput::Call(call) => call.scalar_arguments()
+            .is_some_and(|args| args.iter().all(|value| is_insert_scalar(value, allow_predicate))),
+        OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Numeric(_, _, operands)
         | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
         | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)

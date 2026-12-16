@@ -116,7 +116,7 @@ struct ResolvedWindowSpec {
     frame: BoundFrame,
 }
 
-struct WindowSpecInput<'sql> {
+pub(super) struct WindowSpecInput<'sql> {
     reference: Option<&'sql [u8]>,
     partition: Vec<OperandInput<'sql>>,
     order: Vec<(OperandInput<'sql>, bool)>,
@@ -309,20 +309,8 @@ impl<'sql> WindowInput<'sql> {
                     | WindowFunction::Rank
                     | WindowFunction::DenseRank
             );
-        let (mut return_type, width) = result.unzip();
-        let function = if let Some(builtins) = catalog.builtins() {
-            if self.function != WindowFunction::RowNumber {
-                return Err(sql_error::unsupported());
-            }
-            let routine = crate::overload::grouped_function(builtins, "row_number", &mut arguments)?;
-            if routine.implementation != ::sql_types::postgres::routines::Implementation::RowNumber {
-                return Err(sql_error::unsupported());
-            }
-            return_type = Some(routine.result.sql_type());
-            query::BoundFunction::Catalog(routine.into())
-        } else {
-            query::BoundFunction::Native(self.function)
-        };
+        let (return_type, width) = result.unzip();
+        let function = query::BoundFunction::Native(self.function);
         Ok(Some(Expr::Window(Box::new(Window {
             function,
             arguments,
@@ -375,7 +363,40 @@ fn is_name_error(error: &error::Error) -> bool {
 }
 
 impl<'sql> WindowSpecInput<'sql> {
-    fn read(
+    pub(super) fn bind_call(
+        &self,
+        routine: ::sql_types::postgres::routines::Routine,
+        arguments: Vec<Expr>,
+        scope: &Namespace<'_, 'sql>,
+        context: BindingContext<'_>,
+        location: ColumnScope,
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<Expr>> {
+        if !scope.query_windows || scope.set_output
+            || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
+        {
+            return Err(crate::diagnostic::window("window functions are not allowed here"));
+        }
+        let Some(specification) = self.bind(None, true, scope, context, location, catalog)? else {
+            return Ok(None);
+        };
+        Ok(Some(Expr::Window(Box::new(Window {
+            function: query::BoundFunction::Catalog(routine.into()),
+            arguments,
+            distinct: false,
+            nullable: false,
+            display_width: ColumnWidth::Default,
+            return_type: Some(routine.result.sql_type()),
+            specification: specification.keys,
+            frame: specification.frame.shape,
+            frame_offsets: specification.frame.offsets,
+            frame_written: self.frame.is_some(),
+            from_first: true,
+            ignore_nulls: false,
+        }))))
+    }
+
+    pub(super) fn read(
         spec: ParsedWindowSpec<'sql>,
         context: BindingContext<'_>,
         depth: usize,
@@ -408,7 +429,7 @@ impl<'sql> WindowSpecInput<'sql> {
         })
     }
 
-    fn references_column(&self) -> bool {
+    pub(super) fn references_column(&self) -> bool {
         self.partition
             .iter()
             .chain(self.order.iter().map(|(key, _)| key))

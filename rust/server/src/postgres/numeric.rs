@@ -46,25 +46,7 @@ impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSql
         out: &mut BytesMut,
         _: &FormatOptions,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        let value: f64 = self.0.into();
-        let limit = if std::mem::size_of::<T>() == 4 {
-            1e6
-        } else {
-            1e15
-        };
-        if value.is_infinite() {
-            out.put_slice(if value.is_sign_negative() {
-                b"-Infinity"
-            } else {
-                b"Infinity"
-            });
-        } else if value != 0.0 && !value.is_nan() && !(1e-4..limit).contains(&value.abs()) {
-            let s = format!("{:e}", self.0);
-            let (mantissa, exp) = s.split_once('e').ok_or("invalid float exponent")?;
-            write!(out, "{mantissa}e{:+03}", exp.parse::<i32>()?)?;
-        } else {
-            write!(out, "{}", self.0)?;
-        }
+        values::write_postgres_float(out, self.0)?;
         Ok(IsNull::No)
     }
 }

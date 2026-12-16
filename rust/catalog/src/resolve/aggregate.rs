@@ -27,7 +27,7 @@ impl Resolver<'_, '_> {
         let function = self.function_row(procedure)?;
         let oid = function.oid;
         let row = self.reader.require::<Aggregate>(oid)?;
-        if function.implementation.kind() != "a"
+        if function.kind != ProcedureKind::Aggregate
             || row.aggkind != "n"
             || row.aggnumdirectargs != 0
             || row.aggfinalextra != 0
@@ -72,12 +72,12 @@ impl Resolver<'_, '_> {
             (procedure.args, procedure.result)
         } else {
             let function = routine(oid).ok_or(Error::InvalidCatalog)?;
-            if function.implementation.kind() != "f" {
+            if function.kind != ProcedureKind::Function {
                 return Err(Error::InvalidCatalog);
             }
             (function.args, function.result)
         };
-        self.check_signature(&row, arguments, result, "f")?;
+        self.check_signature(&row, arguments, result, "f", Oid::INVALID)?;
         Ok((arguments, result))
     }
 }
