@@ -151,9 +151,12 @@ impl Writer<'_> {
             };
             for key in catalog.foreign_keys(&snapshot, id)? {
                 if key.child == id {
-                    // The parent writer holds RowExclusive. Hold Share until commit
-                    // so the probed row cannot disappear after validation.
-                    catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
+                    // Do not upgrade RowExclusive to Share on our own table
+                    // unless an immediate check actually needs a parent probe.
+                    // Deferred checks bypass validate's probe loop.
+                    if key.parent != id || key.timing == catalog::ConstraintTiming::Deferred {
+                        catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
+                    }
                     refs.checks.push(Check {
                         schema: relation.schema_name.clone(),
                         table: relation.name.clone(),
@@ -211,6 +214,12 @@ impl References {
         for check in self.checks {
             if check.values.is_empty() {
                 continue;
+            }
+            // Protect the referenced row through commit. Acquire before
+            // selecting a snapshot so a concurrent parent change is visible.
+            if check.key.child == check.key.parent {
+                catalog.lock_relation(&writer.engine.catalog_transaction(writer.tx),
+                    check.key.parent, ObjectLockMode::Share, false)?;
             }
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;

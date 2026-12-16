@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE tasks(id int primary key, previous_id int REFERENCES tasks(id), claimed bool NOT NULL);
+INSERT INTO tasks VALUES(1,NULL,false),(2,1,false);
+BEGIN;
+UPDATE tasks SET claimed=true WHERE id=1;
+--connect other
+SET lock_timeout='500ms';
+BEGIN;
+WITH pending AS (SELECT id FROM tasks WHERE NOT claimed ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
+UPDATE tasks AS t SET claimed=true FROM pending WHERE t.id=pending.id RETURNING t.id;
+COMMIT;
+--disconnect other
+--switch default
+COMMIT;
+SELECT id,claimed FROM tasks ORDER BY id;
+--error 23503
+UPDATE tasks SET previous_id=8 WHERE id=2;
+--error 23503
+DELETE FROM tasks WHERE id=1;
+SELECT previous_id FROM tasks WHERE id=2;
+DROP TABLE tasks;
