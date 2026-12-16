@@ -16,7 +16,7 @@ use query::{Expr};
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
 use types::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
-use types::LogicalType;
+use types::SqlType;
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
@@ -31,7 +31,7 @@ pub(crate) fn generate_set_values<T, I>(
             Expr::OutputRef {
                 return_type: None, ..
             } if column.logical_type.is_none() => Ok(ColumnDesc {
-                logical_type: LogicalType::NULL,
+                logical_type: SqlType::NULL,
                 nullable: true,
             }),
             _ => target_column(column),
@@ -44,7 +44,7 @@ pub(crate) fn generate_set_values<T, I>(
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
             super::check_projection(cell)?;
-            if target.logical_type == LogicalType::NULL {
+            if target.logical_type == SqlType::NULL {
                 lowering.expression(cell)
             } else {
                 lowering.assignment(cell, target.logical_type.clone())

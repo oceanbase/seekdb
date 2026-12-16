@@ -205,7 +205,7 @@ impl<'a> Project<'a> {
 fn assemble(
     input: &DataChunk,
     next: &mut usize,
-    declaration: &scalar::LogicalType,
+    declaration: &scalar::SqlType,
 ) -> Result<Vector, Error> {
     if let Some(fields) = declaration.fields() {
         let mut children = DataChunkWriter::new(input.row_count(), fields.len());

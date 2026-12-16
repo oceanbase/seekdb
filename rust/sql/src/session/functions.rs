@@ -17,7 +17,7 @@ use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
 use values::{ScalarValue, ScalarValueView};
 use ::types::postgres::{Oid, Procedure, SessionFunction};
-use ::types::LogicalType;
+use ::types::SqlType;
 
 fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
     system_view::column(label, procedure.result)
@@ -28,7 +28,7 @@ pub(super) fn describe(
     args: &[Node],
     label: &[u8],
     count: usize,
-) -> error::Result<(Vec<Option<LogicalType>>, Vec<SelectColumn>)> {
+) -> error::Result<(Vec<Option<SqlType>>, Vec<SelectColumn>)> {
     let mut parameters = vec![None; count];
     for (arg, ty) in args.iter().zip(procedure.args) {
         if let Some(slot) = parameter(arg) {

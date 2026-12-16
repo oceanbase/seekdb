@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::plan::SortKey;
-use scalar::{Error, LogicalType};
+use scalar::{Error, SqlType};
 use values::{DataChunk, DataChunkWriter, ScalarValue, ScalarValueView};
 
 use crate::memory::retained_bytes;
@@ -36,7 +36,7 @@ enum RowData {
     // Retain a common declaration once for a row of signed integer columns.
     // Option preserves NULL without reserving a full typed scalar per cell.
     Signed {
-        declaration: LogicalType,
+        declaration: SqlType,
         values: Box<[Option<i64>]>,
     },
     Scalars {
@@ -85,7 +85,7 @@ impl SortRow {
         chunk: &DataChunk,
         row: usize,
         ordinal: usize,
-        signed: Option<&LogicalType>,
+        signed: Option<&SqlType>,
     ) -> Result<Self, Error> {
         let width = chunk.column_count();
         if let Some(declaration) = signed {
@@ -362,8 +362,8 @@ mod tests {
     #[test]
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
         let text = TextCollation::C;
-        let t = LogicalType::varchar(512, text);
-        let b = LogicalType::blob(::types::LobSize::Long);
+        let t = SqlType::varchar(512, text);
+        let b = SqlType::blob(::types::LobSize::Long);
         let values = vec![
             ScalarValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
             ScalarValue::null(t.clone()),

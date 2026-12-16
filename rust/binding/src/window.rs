@@ -24,7 +24,7 @@ use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
 use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
-use ::types::LogicalType;
+use ::types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::WindowFunction;
@@ -75,7 +75,7 @@ pub(crate) trait WindowResultType: Sized {
         self,
         arguments: &[Expr],
         context: BindingContext<'_>,
-    ) -> Option<(LogicalType, ColumnWidth)>;
+    ) -> Option<(SqlType, ColumnWidth)>;
 }
 
 impl WindowResultType for WindowFunction {
@@ -83,10 +83,10 @@ impl WindowResultType for WindowFunction {
         self,
         arguments: &[Expr],
         context: BindingContext<'_>,
-    ) -> Option<(LogicalType, ColumnWidth)> {
+    ) -> Option<(SqlType, ColumnWidth)> {
         let logical_type = match self {
-            Self::PercentRank | Self::CumeDist => LogicalType::F64,
-            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => LogicalType::I64,
+            Self::PercentRank | Self::CumeDist => SqlType::F64,
+            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => SqlType::I64,
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let input = arguments.first()?;
                 return Some((input.operand_type()?.clone(), input.width()));
@@ -329,7 +329,7 @@ impl<'sql> WindowInput<'sql> {
 
 fn offset_value_type(
     arguments: &[Expr],
-) -> Option<Option<(LogicalType, ColumnWidth)>> {
+) -> Option<Option<(SqlType, ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;
     };

@@ -15,10 +15,10 @@
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
 
-use types::LogicalType;
+use types::SqlType;
 
-pub const MAX_PRECISION: u8 = LogicalType::MAX_DECIMAL_PRECISION;
-pub const MAX_SCALE: u8 = LogicalType::MAX_DECIMAL_SCALE;
+pub const MAX_PRECISION: u8 = SqlType::MAX_DECIMAL_PRECISION;
+pub const MAX_SCALE: u8 = SqlType::MAX_DECIMAL_SCALE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecimalError {
@@ -53,7 +53,7 @@ pub struct Assignment {
     pub warning: Option<AssignmentWarning>,
 }
 
-fn limits(target: &LogicalType) -> Result<(u8, u8), DecimalError> {
+fn limits(target: &SqlType) -> Result<(u8, u8), DecimalError> {
     target.decimal_parts().ok_or(DecimalError::InvalidType)
 }
 
@@ -91,7 +91,7 @@ impl Decimal {
 
     pub fn from_coefficient(
         coefficient: BigInt,
-        target: &LogicalType,
+        target: &SqlType,
     ) -> Result<Self, DecimalError> {
         let (precision, scale) = limits(target)?;
         Self::checked_coefficient(coefficient, precision, scale)
@@ -114,7 +114,7 @@ impl Decimal {
         })
     }
 
-    pub fn parse_literal(input: &[u8], target: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn parse_literal(input: &[u8], target: &SqlType) -> Result<Self, DecimalError> {
         if target.is_dynamic_numeric() {
             return Self::from_sql_text(input);
         }
@@ -243,7 +243,7 @@ impl Decimal {
         self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))
     }
 
-    pub fn absolute(&self, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn absolute(&self, result_type: &SqlType) -> Result<Self, DecimalError> {
         let coefficient = if self.is_negative() {
             -&self.coefficient
         } else {
@@ -253,7 +253,7 @@ impl Decimal {
     }
 
     /// Discard digits toward zero at a signed position without rounding twice.
-    pub fn truncate(&self, places: i64, target: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn truncate(&self, places: i64, target: &SqlType) -> Result<Self, DecimalError> {
         if places >= i64::from(self.scale) {
             return self.cast(target);
         }
@@ -265,7 +265,7 @@ impl Decimal {
     }
 
     /// Round at a signed decimal position and preserve the declared output scale.
-    pub fn round(&self, places: i64, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn round(&self, places: i64, result_type: &SqlType) -> Result<Self, DecimalError> {
         let (precision, scale) = limits(result_type)?;
         if places >= i64::from(scale) {
             return self.cast(result_type);
@@ -288,11 +288,11 @@ impl Decimal {
         Self::quantize(integral, 0, result_type)
     }
 
-    pub fn cast(&self, target_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn cast(&self, target_type: &SqlType) -> Result<Self, DecimalError> {
         Self::quantize(self.coefficient.clone(), self.scale, target_type)
     }
 
-    pub fn add(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn add(&self, rhs: &Self, result_type: &SqlType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
             self.coefficient_at(scale) + rhs.coefficient_at(scale),
@@ -301,7 +301,7 @@ impl Decimal {
         )
     }
 
-    pub fn sub(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn sub(&self, rhs: &Self, result_type: &SqlType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
             self.coefficient_at(scale) - rhs.coefficient_at(scale),
@@ -310,7 +310,7 @@ impl Decimal {
         )
     }
 
-    pub fn mul(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn mul(&self, rhs: &Self, result_type: &SqlType) -> Result<Self, DecimalError> {
         Self::quantize(
             &self.coefficient * &rhs.coefficient,
             self.scale
@@ -320,14 +320,14 @@ impl Decimal {
         )
     }
 
-    pub fn div(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn div(&self, rhs: &Self, result_type: &SqlType) -> Result<Self, DecimalError> {
         self.divide_with(rhs, result_type, round_quotient)
     }
 
     pub fn div_truncate(
         &self,
         rhs: &Self,
-        result_type: &LogicalType,
+        result_type: &SqlType,
     ) -> Result<Self, DecimalError> {
         self.divide_with(rhs, result_type, |numerator, denominator| {
             numerator / denominator
@@ -337,7 +337,7 @@ impl Decimal {
     fn divide_with(
         &self,
         rhs: &Self,
-        result_type: &LogicalType,
+        result_type: &SqlType,
         quotient: impl FnOnce(BigInt, &BigInt) -> BigInt,
     ) -> Result<Self, DecimalError> {
         let (_, scale) = limits(result_type)?;
@@ -364,7 +364,7 @@ impl Decimal {
     fn quantize(
         coefficient: BigInt,
         scale: u8,
-        target_type: &LogicalType,
+        target_type: &SqlType,
     ) -> Result<Self, DecimalError> {
         // Unconstrained NUMERIC carries the actual result scale. The
         // finite carrier has limits but never rounds to make a value fit.
@@ -397,7 +397,7 @@ impl Decimal {
 /// Check the range after rounding. A truncation warning can accompany an error.
 pub fn assign_decimal(
     input: Option<&Decimal>,
-    target: &LogicalType,
+    target: &SqlType,
     context: AssignmentContext,
 ) -> Assignment {
     if target.is_dynamic_numeric() {
@@ -433,7 +433,7 @@ pub fn assign_decimal(
 /// Widen FLOAT exactly to DOUBLE before calling this function.
 pub fn assign_floating_decimal(
     input: f64,
-    target: &LogicalType,
+    target: &SqlType,
     mode: AssignmentMode,
 ) -> Result<Decimal, DecimalError> {
     // A normalized scientific exponent above 125 overflows the SQL number
@@ -483,7 +483,7 @@ pub fn assign_floating_decimal(
 fn apply_assignment_mode(
     result: Result<Decimal, DecimalError>,
     sign: Sign,
-    target: &LogicalType,
+    target: &SqlType,
     mode: AssignmentMode,
 ) -> Result<Decimal, DecimalError> {
     match result {

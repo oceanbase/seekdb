@@ -29,7 +29,7 @@ use charset::{CharacterSet, TextCollation};
 use std::sync::Arc;
 use types::postgres::Oid;
 use types::RowLayout;
-use types::{CollationCoercibility, LogicalType};
+use types::{CollationCoercibility, SqlType};
 
 fn invalid(message: &str) -> ArrowError {
     ArrowError::InvalidArgumentError(message.into())
@@ -42,7 +42,7 @@ const COERCIBILITY: &str = "seekdb.sql.coercibility";
 
 /// Declarations for which the Arrow mapping would conflate different
 /// SQL types. Do not infer these from an integer width or a string buffer.
-fn catalog_mapping(t: &LogicalType) -> Option<DataType> {
+fn catalog_mapping(t: &SqlType) -> Option<DataType> {
     match t.oid() {
         Oid::BOOL => Some(DataType::Int8),
         Oid::OID | Oid::REGPROC | Oid::REGTYPE => Some(DataType::Int64),
@@ -52,7 +52,7 @@ fn catalog_mapping(t: &LogicalType) -> Option<DataType> {
     }
 }
 
-fn catalog_declaration(field: &Field) -> Result<LogicalType, ArrowError> {
+fn catalog_declaration(field: &Field) -> Result<SqlType, ArrowError> {
     let metadata = field.metadata();
     let invalid_id = || invalid("invalid catalog type metadata");
     let read = |name: &str| metadata.get(name).ok_or_else(invalid_id);
@@ -62,7 +62,7 @@ fn catalog_declaration(field: &Field) -> Result<LogicalType, ArrowError> {
             .map(Oid)
             .map_err(|_| invalid_id())
     };
-    let declaration = LogicalType::from_catalog(
+    let declaration = SqlType::from_catalog(
         oid(TYPE_OID)?,
         read(TYPMOD)?.parse().map_err(|_| invalid_id())?,
         oid(COLLATION_OID)?,
@@ -91,7 +91,7 @@ fn concrete<A: Array + 'static>(array: &ArrayRef) -> Result<&A, ArrowError> {
         .ok_or_else(|| invalid("unexpected Arrow array implementation"))
 }
 
-fn decimal_type(declaration: &LogicalType) -> Result<DataType, ArrowError> {
+fn decimal_type(declaration: &SqlType) -> Result<DataType, ArrowError> {
     use types::PhysicalType;
     let (precision, scale) = declaration
         .decimal_parts()
@@ -105,7 +105,7 @@ fn decimal_type(declaration: &LogicalType) -> Result<DataType, ArrowError> {
     })
 }
 
-fn check_text_width(strings: &StringArray, declaration: &LogicalType) -> Result<(), ArrowError> {
+fn check_text_width(strings: &StringArray, declaration: &SqlType) -> Result<(), ArrowError> {
     for s in strings.iter().flatten() {
         ScalarValue::validate_bytes(declaration, s.as_bytes())
             .map_err(|_| invalid("Arrow string violates SQL declaration"))?;
@@ -113,15 +113,15 @@ fn check_text_width(strings: &StringArray, declaration: &LogicalType) -> Result<
     Ok(())
 }
 
-fn binary(field: &Field) -> Result<LogicalType, ArrowError> {
+fn binary(field: &Field) -> Result<SqlType, ArrowError> {
     let metadata = field.metadata();
     field_coercibility(field)?;
     let kind = metadata.get("seekdb.sql.type").map(String::as_str);
     match (kind, metadata.get("seekdb.sql.max_bytes")) {
-        (None, None) => Ok(LogicalType::BYTEA),
+        (None, None) => Ok(SqlType::BYTEA),
         (Some("VARBINARY"), Some(width)) => width
             .parse()
-            .map(LogicalType::varbinary)
+            .map(SqlType::varbinary)
             .map_err(|_| invalid("invalid SQL binary length")),
         _ => Err(invalid("invalid SQL declaration for Arrow Binary")),
     }
@@ -167,7 +167,7 @@ fn make_arrow_schema(
                 let t = &desc.logical_type;
                 // Expression widths outside PostgreSQL's typmod range and LOB
                 // limits would be lost if reconstructed from catalog fields.
-                if LogicalType::from_catalog(t.oid(), t.typmod(), t.collation_oid()).as_ref()
+                if SqlType::from_catalog(t.oid(), t.typmod(), t.collation_oid()).as_ref()
                     != Some(t)
                 {
                     return Err(invalid(
@@ -258,7 +258,7 @@ pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowE
     }
 }
 
-fn character(field: &Field) -> Result<LogicalType, ArrowError> {
+fn character(field: &Field) -> Result<SqlType, ArrowError> {
     let m = field.metadata();
     if m.get("seekdb.sql.charset")
         .and_then(|s| CharacterSet::from_sql_name(s.as_bytes()))
@@ -279,8 +279,8 @@ fn character(field: &Field) -> Result<LogicalType, ArrowError> {
         .ok_or_else(|| invalid("invalid SQL character length"))?;
     field_coercibility(field)?;
     match m.get("seekdb.sql.type").map(String::as_str) {
-        Some("CHAR") => Ok(LogicalType::char(max_chars, collation)),
-        Some("VARCHAR") => Ok(LogicalType::varchar(max_chars, collation)),
+        Some("CHAR") => Ok(SqlType::char(max_chars, collation)),
+        Some("VARCHAR") => Ok(SqlType::varchar(max_chars, collation)),
         _ => Err(invalid("invalid SQL declaration for Arrow Utf8")),
     }
 }
@@ -319,7 +319,7 @@ impl DataChunk {
 
 // Inference is confined to the Arrow boundary. Never infer SQL semantics
 // from an internal primitive array or the field name.
-fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
+fn declaration(field: &Field) -> Result<SqlType, ArrowError> {
     if [TYPE_OID, TYPMOD, COLLATION_OID]
         .iter()
         .any(|key| field.metadata().contains_key(key))
@@ -347,12 +347,12 @@ fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
         return Err(invalid("unsupported SQL type modifier"));
     }
     let declaration = match field.data_type() {
-        DataType::Null => LogicalType::NULL,
+        DataType::Null => SqlType::NULL,
         DataType::Decimal32(p, s)
         | DataType::Decimal64(p, s)
         | DataType::Decimal128(p, s)
         | DataType::Decimal256(p, s) => {
-            let declared = LogicalType::decimal(
+            let declared = SqlType::decimal(
                 *p,
                 u8::try_from(*s).map_err(|_| invalid("negative decimal scale"))?,
             )
@@ -362,11 +362,11 @@ fn declaration(field: &Field) -> Result<LogicalType, ArrowError> {
             }
             declared
         }
-        DataType::Int16 => LogicalType::I16,
-        DataType::Int32 => LogicalType::I32,
-        DataType::Int64 => LogicalType::I64,
-        DataType::Float32 => LogicalType::F32,
-        DataType::Float64 => LogicalType::F64,
+        DataType::Int16 => SqlType::I16,
+        DataType::Int32 => SqlType::I32,
+        DataType::Int64 => SqlType::I64,
+        DataType::Float32 => SqlType::F32,
+        DataType::Float64 => SqlType::F64,
         DataType::Binary => binary(field)?,
         DataType::Utf8 => character(field)?,
         _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
@@ -457,7 +457,7 @@ impl Vector {
 
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let expected = declaration(field)?;
-        let integer = |t: &LogicalType| matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8);
+        let integer = |t: &SqlType| matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8);
         if &expected != self.logical_type() && !(integer(&expected) && integer(self.logical_type()))
         {
             return Err(invalid("Arrow field does not match SQL declaration"));

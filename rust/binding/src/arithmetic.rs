@@ -15,7 +15,7 @@
 use parser::BinaryOperator;
 
 use crate::{BindingContext, BoundParameter, Expr};
-use ::types::LogicalType;
+use ::types::SqlType;
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
@@ -83,7 +83,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (LogicalType::F64, -1, -1)
+                (SqlType::F64, -1, -1)
             }
             _ if matches!(
                 operator,
@@ -94,7 +94,7 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (LogicalType::F64, -1, -1),
+            _ => (SqlType::F64, -1, -1),
         };
         let return_type = crate::types::number(scalar, precision, scale)?;
         Some(Expr::Arithmetic(Box::new(Self {
@@ -120,7 +120,7 @@ fn exact_result(
     left: ExactNumber,
     right: ExactNumber,
     context: BindingContext<'_>,
-) -> Option<(LogicalType, i16, i16)> {
+) -> Option<(SqlType, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
     // PostgreSQL integer division truncates towards zero. Keep the original
     // operator in the bound expression so codegen can apply its zero policy.
@@ -131,9 +131,9 @@ fn exact_result(
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
     let scalar = if integer {
-        LogicalType::I64
+        SqlType::I64
     } else {
-        LogicalType::NUMERIC
+        SqlType::NUMERIC
     };
     let scale = match operator {
         IntegerDivide => 0,
@@ -239,15 +239,15 @@ impl NumericSigns for Expr {
 /// operation. Division computes in groups of nine decimal digits.
 pub fn decimal_calculation(
     operator: ArithmeticOperator,
-    (left, left_scale): (&::types::LogicalType, u8),
-    (right, right_scale): (&::types::LogicalType, u8),
+    (left, left_scale): (&::types::SqlType, u8),
+    (right, right_scale): (&::types::SqlType, u8),
     increment: u8,
-) -> Option<(::types::LogicalType, u8)> {
-    use ::types::LogicalType;
+) -> Option<(::types::SqlType, u8)> {
+    use ::types::SqlType;
     use ArithmeticOperator::{Add, Divide, Multiply, Subtract};
     let (lp, ls) = left.decimal_parts()?;
     let (rp, rs) = right.decimal_parts()?;
-    if left_scale > ls || right_scale > rs || increment > LogicalType::MAX_DECIMAL_SCALE {
+    if left_scale > ls || right_scale > rs || increment > SqlType::MAX_DECIMAL_SCALE {
         return None;
     }
     let (precision, scale, sql_scale) = match operator {
@@ -267,22 +267,22 @@ pub fn decimal_calculation(
             (
                 (lp - ls + rs + scale).max(1),
                 scale,
-                (left_scale + increment).min(LogicalType::MAX_DECIMAL_SCALE),
+                (left_scale + increment).min(SqlType::MAX_DECIMAL_SCALE),
             )
         }
         _ => return None,
     };
-    Some((LogicalType::decimal(precision, scale).ok()?, sql_scale))
+    Some((SqlType::decimal(precision, scale).ok()?, sql_scale))
 }
 
 #[cfg(test)]
 mod decimal_tests {
     use super::{decimal_calculation, ArithmeticOperator::*};
-    use ::types::LogicalType;
+    use ::types::SqlType;
 
     #[test]
     fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
-        let operand = LogicalType::decimal(8, 2).unwrap();
+        let operand = SqlType::decimal(8, 2).unwrap();
         let x = (&operand, 2);
         let (inner, scale) = decimal_calculation(Divide, x, x, 4).unwrap();
         assert_eq!(scale, 6);
@@ -290,7 +290,7 @@ mod decimal_tests {
         let (outer, sql_scale) = decimal_calculation(Divide, (&inner, scale), x, 4).unwrap();
         assert_eq!(sql_scale, 10);
         assert_eq!(outer.decimal_scale(), Some(18));
-        let unit = LogicalType::decimal(1, 0).unwrap();
+        let unit = SqlType::decimal(1, 0).unwrap();
         let (product, inherited) =
             decimal_calculation(Multiply, (&inner, scale), (&unit, 0), 4).unwrap();
         assert_eq!(
@@ -311,8 +311,8 @@ mod decimal_tests {
 
     #[test]
     fn exact_addition_reserves_a_carry_and_rejects_oversized_results() {
-        let x = LogicalType::decimal(4, 4).unwrap();
-        let y = LogicalType::decimal(20, 0).unwrap();
+        let x = SqlType::decimal(4, 4).unwrap();
+        let y = SqlType::decimal(20, 0).unwrap();
         assert_eq!(
             decimal_calculation(Add, (&x, 4), (&y, 0), 0)
                 .unwrap()
@@ -321,7 +321,7 @@ mod decimal_tests {
             Some((25, 4))
         );
         for precision in [64, 65] {
-            let x = LogicalType::decimal(precision, 0).unwrap();
+            let x = SqlType::decimal(precision, 0).unwrap();
             assert_eq!(
                 decimal_calculation(Add, (&x, 0), (&y, 0), 0).is_some(),
                 precision == 64

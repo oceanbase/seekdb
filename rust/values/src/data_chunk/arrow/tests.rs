@@ -15,7 +15,7 @@
 use super::*;
 use types::ColumnDesc;
 
-fn one_column(declaration: &LogicalType) -> SchemaRef {
+fn one_column(declaration: &SqlType) -> SchemaRef {
     schema(
         &RowLayout::new(vec![ColumnDesc {
             logical_type: declaration.clone(),
@@ -66,7 +66,7 @@ fn import_rejects_unregistered_layouts_and_type_modifiers() {
     let bytes = Arc::new(BinaryArray::from(vec![b"abc".as_slice()]));
     let field = Field::new("b", DataType::Binary, true);
     let chunk = import(bytes.clone(), field.clone()).unwrap();
-    assert_eq!(chunk.column(0).unwrap().logical_type(), &LogicalType::BYTEA);
+    assert_eq!(chunk.column(0).unwrap().logical_type(), &SqlType::BYTEA);
     let field = field.with_metadata([("seekdb.sql.type", "BINARY"), ("seekdb.sql.max_bytes", "3")]);
     assert!(import(bytes, field).is_err());
 }
@@ -74,7 +74,7 @@ fn import_rejects_unregistered_layouts_and_type_modifiers() {
 #[test]
 fn decimal_import_checks_coefficients_and_shares_valid_buffers() {
     for p in [1, 9, 10, 18, 19, 38, 39, 65] {
-        let declaration = LogicalType::decimal(p, 0).unwrap();
+        let declaration = SqlType::decimal(p, 0).unwrap();
         let schema = one_column(&declaration);
         let value = ScalarValue::decimal_with_type(
             &declaration,
@@ -147,7 +147,7 @@ fn catalog_type_and_collation_survive_empty_all_null_and_populated_batches() {
         Oid::REGPROC.logical_type(),
         Oid::REGTYPE.logical_type(),
         Oid::OID.logical_type(),
-        LogicalType::numeric(9, 2).unwrap(),
+        SqlType::numeric(9, 2).unwrap(),
     ] {
         let schema = one_column(&t);
         let payload = if t.is_text() {
@@ -210,17 +210,17 @@ fn catalog_import_rejects_invalid_payloads_and_inconsistent_metadata() {
 fn arrow_rejects_declarations_without_a_lossless_mapping() {
     for logical_type in [
         Oid::NUMERIC.logical_type(),
-        LogicalType::numeric(5, -1).unwrap(),
-        LogicalType::numeric(90, 2).unwrap(),
-        LogicalType::varchar(0, TextCollation::C)
+        SqlType::numeric(5, -1).unwrap(),
+        SqlType::numeric(90, 2).unwrap(),
+        SqlType::varchar(0, TextCollation::C)
             .with_collation_oid(Oid::DEFAULT_COLLATION)
             .unwrap(),
-        LogicalType::text(::types::LobSize::Tiny, TextCollation::C)
+        SqlType::text(::types::LobSize::Tiny, TextCollation::C)
             .with_collation_oid(Oid::DEFAULT_COLLATION)
             .unwrap(),
-        LogicalType::row([LogicalType::I32]),
-        LogicalType::opaque(Oid(16001), 47, Oid::INVALID).unwrap(),
-        LogicalType::named_enum(Oid(16002), [(Oid(16003), "label".into())]).unwrap(),
+        SqlType::row([SqlType::I32]),
+        SqlType::opaque(Oid(16001), 47, Oid::INVALID).unwrap(),
+        SqlType::named_enum(Oid(16002), [(Oid(16003), "label".into())]).unwrap(),
     ] {
         let layout = RowLayout::new(vec![ColumnDesc {
             logical_type,

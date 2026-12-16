@@ -110,7 +110,7 @@ impl Attribute {
 
     /// The native row codec constrains the type and size, while a column
     /// can specify its own collation independently of the type default.
-    pub(crate) fn declaration(&self, resolver: Resolver<'_, '_>) -> Result<::types::LogicalType> {
+    pub(crate) fn declaration(&self, resolver: Resolver<'_, '_>) -> Result<::types::SqlType> {
         let typmod = self.atttypmod.try_into()?;
         // Catalog relations have fixed codecs shared across different SQL
         // identities (e.g. OID, int8 and regproc).

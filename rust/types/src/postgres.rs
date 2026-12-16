@@ -14,7 +14,7 @@
 
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
-use crate::LogicalType;
+use crate::SqlType;
 use std::cmp::Ordering;
 
 pub mod routines;
@@ -158,10 +158,10 @@ impl Oid {
     }
 
     /// For known built-in constants. Resolve external OIDs through the
-    /// catalog or LogicalType::from_catalog before constructing a type.
-    pub const fn logical_type(self) -> LogicalType {
+    /// catalog or SqlType::from_catalog before constructing a type.
+    pub const fn logical_type(self) -> SqlType {
         assert!(self.is_builtin(), "expected a built-in type OID");
-        LogicalType::unmodified(self)
+        SqlType::unmodified(self)
     }
 }
 

@@ -17,7 +17,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use executor::plan::Projection;
-use scalar::{BinaryOp, Error, InputSlot, LogicalType, PhysicalExpr, PhysicalExprKind};
+use scalar::{BinaryOp, Error, InputSlot, SqlType, PhysicalExpr, PhysicalExprKind};
 use values::ScalarValueView;
 use charset::TextCollation;
 
@@ -26,11 +26,11 @@ use charset::TextCollation;
 enum Key {
     Input(usize),
     Parameter(usize),
-    Null(LogicalType),
-    Signed(i64, LogicalType),
-    Bytes(Arc<[u8]>, LogicalType),
+    Null(SqlType),
+    Signed(i64, SqlType),
+    Bytes(Arc<[u8]>, SqlType),
     Binary(BinaryOp, usize, usize),
-    Absolute(usize, LogicalType),
+    Absolute(usize, SqlType),
     ToText(usize, TextCollation),
     ConvertCharset(usize, TextCollation),
     ToBinary(usize),
@@ -164,7 +164,7 @@ fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
             .unwrap()
         })
         .collect();
-    let columns = vec![ColumnDesc::new(LogicalType::BOOL, false); 2];
+    let columns = vec![ColumnDesc::new(SqlType::BOOL, false); 2];
     let Projection::Expressions { items, .. } = share_projection(comparisons, columns).unwrap()
     else {
         panic!("expected scalar expressions")

@@ -18,7 +18,7 @@ pub mod cast;
 mod ddl_history;
 pub mod declaration;
 pub mod expression;
-mod logical_type;
+mod sql_type;
 mod physical_type;
 pub mod postgres;
 pub mod query;
@@ -29,8 +29,8 @@ mod width;
 pub use ddl_history::is_table_ddl_operation;
 pub use declaration::FloatingDeclarationError;
 pub use expression::CollationCoercibility;
-pub use logical_type::{
-    DecimalDeclarationError, EnumMembers, FieldError, LogicalType, NumericSpec,
+pub use sql_type::{
+    DecimalDeclarationError, EnumMembers, FieldError, SqlType, NumericSpec,
     RecordField, TypeInfo,
 };
 pub use postgres::Oid;
@@ -43,12 +43,12 @@ mod lob_tests {
     use super::*;
     #[test]
     fn unit_width_is_distinct_from_payload_capacity() {
-        let text = LogicalType::varchar(4, charset::TextCollation::C);
-        let binary = LogicalType::varbinary(4);
+        let text = SqlType::varchar(4, charset::TextCollation::C);
+        let binary = SqlType::varbinary(4);
         assert_eq!((text.max_bytes_per_unit(), text.max_bytes()), (Some(4), Some(16)));
         assert_eq!((binary.max_bytes_per_unit(), binary.max_bytes()), (Some(1), Some(4)));
-        assert_eq!(LogicalType::NULL.max_bytes_per_unit(), None);
-        assert_eq!(LogicalType::varchar(u32::MAX, charset::TextCollation::C).max_bytes(), None);
+        assert_eq!(SqlType::NULL.max_bytes_per_unit(), None);
+        assert_eq!(SqlType::varchar(u32::MAX, charset::TextCollation::C).max_bytes(), None);
     }
 
     #[test]

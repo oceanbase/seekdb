@@ -25,7 +25,7 @@ use crate::{
     tail::{TailInput, TailScope},
     BindingCatalog, BindingContext, Expr, Query, QueryUse, SelectOptions, Sources, TargetEntry,
 };
-use ::types::LogicalType;
+use ::types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::{SetBranch, SetInput, SetOperation};
@@ -312,7 +312,7 @@ fn set_nullable(expression: &Expr, pull_up: bool) -> bool {
 
 fn set_output(
     index: usize,
-    output: Option<(LogicalType, ColumnWidth)>,
+    output: Option<(SqlType, ColumnWidth)>,
     nullable: bool,
 ) -> Expr {
     let (return_type, display_width) = output.unzip();
@@ -324,7 +324,7 @@ fn set_output(
     }
 }
 
-fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)>> {
+fn set_input_type(expression: &Expr) -> Option<Option<(SqlType, ColumnWidth)>> {
     if is_null_output(expression) {
         return Some(None);
     }
@@ -335,7 +335,7 @@ fn set_input_type(expression: &Expr) -> Option<Option<(LogicalType, ColumnWidth)
 
 /// Widen a compatible string bound without changing the collation or the
 /// display attributes of an unrelated type.
-pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
+pub(crate) fn widen_string(left: &mut SqlType, right: &SqlType) {
     if ((left.is_char() && right.is_char())
         || (left.is_varchar() && right.is_varchar())
         || (left.is_varbinary() && right.is_varbinary()))
@@ -347,9 +347,9 @@ pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
 }
 
 pub(crate) fn merge_types(
-    left: Option<(LogicalType, ColumnWidth)>,
-    right: Option<(LogicalType, ColumnWidth)>,
-) -> Option<Option<(LogicalType, ColumnWidth)>> {
+    left: Option<(SqlType, ColumnWidth)>,
+    right: Option<(SqlType, ColumnWidth)>,
+) -> Option<Option<(SqlType, ColumnWidth)>> {
     let ((left, left_width), (right, right_width)) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some((mut declaration, width)), None) | (None, Some((mut declaration, width))) => {
@@ -366,24 +366,24 @@ pub(crate) fn merge_types(
         let precision = numeric_accuracy(&left, left_width)
             .0
             .max(numeric_accuracy(&right, right_width).0);
-        let merged = if left == LogicalType::I64 || right == LogicalType::I64 {
-            LogicalType::I64
+        let merged = if left == SqlType::I64 || right == SqlType::I64 {
+            SqlType::I64
         } else {
-            LogicalType::I32
+            SqlType::I32
         };
         return Some(Some((
             merged,
             ColumnWidth::declared(precision, precision.into()),
         )));
     }
-    let exact = |value: &LogicalType| value.is_integer() || value.decimal_parts().is_some();
+    let exact = |value: &SqlType| value.is_integer() || value.decimal_parts().is_some();
     if exact(&left) && exact(&right) {
         let (left_digits, left_scale) = numeric_accuracy(&left, left_width);
         let (right_digits, right_scale) = numeric_accuracy(&right, right_width);
         let scale = left_scale.max(right_scale).min(30);
         let precision = (left_digits.max(right_digits) + scale).min(65);
         return Some(Some((
-            crate::types::number(LogicalType::NUMERIC, precision, scale)?,
+            crate::types::number(SqlType::NUMERIC, precision, scale)?,
             ColumnWidth::Length(precision.into()),
         )));
     }
@@ -395,7 +395,7 @@ pub(crate) fn merge_types(
     if string.is_varchar() && other.is_integer() {
         let length = u32::try_from(numeric_accuracy(&other, width).0).ok()?;
         if length > string.max_chars()? {
-            string = LogicalType::varchar(length, string.collation()?);
+            string = SqlType::varchar(length, string.collation()?);
         }
     } else if ((string.is_varchar() && other.is_varchar())
         || (string.is_varbinary() && other.is_varbinary()))
@@ -408,7 +408,7 @@ pub(crate) fn merge_types(
     Some(Some((string, ColumnWidth::Default)))
 }
 
-pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) -> (i16, i16) {
+pub(crate) fn numeric_accuracy(declaration: &SqlType, width: ColumnWidth) -> (i16, i16) {
     let precision = width.precision(declaration);
     match declaration.integer_width() {
         Some(integer) => (
@@ -419,8 +419,8 @@ pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) ->
     }
 }
 
-pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
-    if *declaration == LogicalType::I16 {
-        *declaration = LogicalType::I32;
+pub(crate) fn promote_small_integer(declaration: &mut SqlType) {
+    if *declaration == SqlType::I16 {
+        *declaration = SqlType::I32;
     }
 }

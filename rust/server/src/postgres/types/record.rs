@@ -15,7 +15,7 @@
 //! PostgreSQL composite output. The parent declaration supplies the field
 //! order and identities. Child payloads use the ordinary scalar encoders.
 
-use super::{encode_value, wire_type, DataRowEncoder, LogicalType, PgWireResult, Type};
+use super::{encode_value, wire_type, DataRowEncoder, SqlType, PgWireResult, Type};
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, Kind, ToSql};
@@ -24,7 +24,7 @@ use values::RecordView;
 
 /// Validate nested schemas even for a zero-row result. Bound recursion before
 /// invoking the per-value codecs, including nested text quoting.
-pub(super) fn output_type(ty: &LogicalType, depth: usize) -> error::Result<(Type, i16)> {
+pub(super) fn output_type(ty: &SqlType, depth: usize) -> error::Result<(Type, i16)> {
     if let Some(builtin) = ty.builtin() {
         return Ok((wire_type(builtin)?, builtin.len_bytes()));
     }
@@ -81,7 +81,7 @@ impl FieldWriter for Payload<'_> {
 
 #[derive(Debug)]
 pub(super) struct Record<'a> {
-    pub(super) declaration: &'a LogicalType,
+    pub(super) declaration: &'a SqlType,
     pub(super) value: RecordView<'a>,
 }
 
@@ -212,14 +212,14 @@ mod tests {
 
     #[test]
     fn record_fields_use_enum_labels_and_nested_binary_headers() {
-        let state = LogicalType::named_enum(Oid(13070), [(Oid(13075), "a,b".into())]).unwrap();
+        let state = SqlType::named_enum(Oid(13070), [(Oid(13075), "a,b".into())]).unwrap();
         let member = ScalarValue::named_enum(&state, Oid(13075)).unwrap();
         assert_eq!(
             encoded(&member, FieldFormat::Binary).unwrap().as_ref(),
             b"a,b"
         );
-        let empty = LogicalType::row([]);
-        let ty = LogicalType::row([state, LogicalType::numeric(9, 2).unwrap(), empty.clone()]);
+        let empty = SqlType::row([]);
+        let ty = SqlType::row([state, SqlType::numeric(9, 2).unwrap(), empty.clone()]);
         let row = ScalarValue::record(
             &ty,
             vec![
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn record_quotes_empty_and_special_values_but_leaves_null_empty() {
         let text = Oid::UNKNOWN.logical_type();
-        let ty = LogicalType::row([text.clone(), text.clone(), text.clone(), text.clone()]);
+        let ty = SqlType::row([text.clone(), text.clone(), text.clone(), text.clone()]);
         let mut fields = vec![ScalarValue::NULL];
         for bytes in [b"".as_slice(), b"x y", br#"a"b\c"#] {
             fields.push(ScalarValue::from_bytes(&text, bytes).unwrap());
@@ -265,7 +265,7 @@ mod tests {
             (4, 705, -1)
         );
         assert_eq!((data.get_u32(), data.get_i32()), (705, 0));
-        let unsupported = LogicalType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
-        assert!(output_type(&LogicalType::row([unsupported]), 0).is_err());
+        let unsupported = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
+        assert!(output_type(&SqlType::row([unsupported]), 0).is_err());
     }
 }

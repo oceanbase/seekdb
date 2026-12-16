@@ -40,7 +40,7 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
         (Some(20), default)
     );
     assert_eq!((explicit.typmod(), explicit.collation_oid()), (24, c));
-    let empty = LogicalType::varchar(0, charset::TextCollation::C);
+    let empty = SqlType::varchar(0, charset::TextCollation::C);
     let changed = resolver.with_collation(&empty, default)?;
     assert_eq!(
         (changed.max_chars(), changed.collation_oid()),
@@ -58,7 +58,7 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
     assert_eq!(unspecified.collation_oid(), Oid::INVALID);
     assert_eq!(
         resolver.resolve_type(Oid::NUMERIC, 589830, Oid::INVALID)?,
-        LogicalType::numeric(9, 2).unwrap()
+        SqlType::numeric(9, 2).unwrap()
     );
     for (oid, typmod, collation) in [
         (Oid::INVALID, -1, Oid::INVALID),
@@ -376,7 +376,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         .unwrap()
         .open()?;
     let columns = relation.codec().columns();
-    assert_eq!(columns[0].column_type.logical_type, LogicalType::I16);
+    assert_eq!(columns[0].column_type.logical_type, SqlType::I16);
     assert_eq!(columns[1].column_type.logical_type, label);
     let raw = &columns[2].column_type.logical_type;
     let note = &columns[3].column_type.logical_type;

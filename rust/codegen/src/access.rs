@@ -181,7 +181,7 @@ mod tests {
     fn native_index_lookup_rejects_text_even_with_the_default_collation() {
         let lookup = |rule: TextCollation| {
             let column_type =
-                types::ColumnDesc::new(types::LogicalType::varchar(12, rule), false);
+                types::ColumnDesc::new(types::SqlType::varchar(12, rule), false);
             let predicate = Predicate::Compare {
                 operator: Comparison::Eq,
                 comparison_type: ComparisonType::Text(rule),

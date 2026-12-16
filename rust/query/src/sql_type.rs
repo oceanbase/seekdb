@@ -17,10 +17,10 @@
 
 use crate::{Expr, LiteralForm};
 use ::types::expression::NumericFunction;
-use ::types::{LogicalType, Oid};
+use ::types::{SqlType, Oid};
 
 impl Expr {
-    pub fn logical_type(&self) -> Option<LogicalType> {
+    pub fn logical_type(&self) -> Option<SqlType> {
         match self {
             Self::Call { .. }
             | Self::Column(_)
@@ -52,13 +52,13 @@ impl Expr {
                         _ => field.logical_type(),
                     })
                     .collect::<Option<Vec<_>>>()?;
-                Some(LogicalType::row(types))
+                Some(SqlType::row(types))
             }
             Self::Literal(literal) => Some(match literal.form {
-                LiteralForm::Text => LogicalType::TEXT,
-                LiteralForm::Hex => LogicalType::BYTEA,
-                LiteralForm::Decimal => LogicalType::NUMERIC,
-                LiteralForm::Double => LogicalType::F64,
+                LiteralForm::Text => SqlType::TEXT,
+                LiteralForm::Hex => SqlType::BYTEA,
+                LiteralForm::Decimal => SqlType::NUMERIC,
+                LiteralForm::Double => SqlType::F64,
             }),
             Self::Arithmetic(expr) => common(expr.left.logical_type(), expr.right.logical_type()),
             Self::Negate(value) if matches!(**value, Self::UnsignedInteger { .. }) => {
@@ -71,9 +71,9 @@ impl Expr {
                 ..
             }
             | Self::Coalesce { operands, .. } => operands.first()?.logical_type(),
-            Self::Round { .. } => Some(LogicalType::NUMERIC),
-            Self::StringLength { .. } => Some(LogicalType::I32),
-            Self::StringEdit { .. } | Self::Concat { .. } => Some(LogicalType::TEXT),
+            Self::Round { .. } => Some(SqlType::NUMERIC),
+            Self::StringLength { .. } => Some(SqlType::I32),
+            Self::StringEdit { .. } | Self::Concat { .. } => Some(SqlType::TEXT),
             Self::Case(case) => {
                 let mut result = case.otherwise.logical_type();
                 for [_, value] in &case.arms {
@@ -89,7 +89,7 @@ impl Expr {
 
 /// Determine an output type for already compatible branches. Comparisons
 /// must retain both operand identities until operator selection.
-pub fn common(left: Option<LogicalType>, right: Option<LogicalType>) -> Option<LogicalType> {
+pub fn common(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> {
     let (left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (value, None) | (None, value) => return value,
@@ -106,16 +106,16 @@ pub fn common(left: Option<LogicalType>, right: Option<LogicalType>) -> Option<L
         }
     }
     match pair {
-        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Some(LogicalType::I32),
+        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Some(SqlType::I32),
         (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8) => {
-            Some(LogicalType::I64)
+            Some(SqlType::I64)
         }
         (
             Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC,
             Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC,
-        ) => Some(LogicalType::NUMERIC),
+        ) => Some(SqlType::NUMERIC),
         (Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR, Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR) => {
-            Some(LogicalType::TEXT)
+            Some(SqlType::TEXT)
         }
         _ => None,
     }
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn stored_order_record_preserves_nested_declarations_and_member_order() {
-        let state = LogicalType::named_enum(
+        let state = SqlType::named_enum(
             Oid(13070),
             [
                 (Oid(13072), "queued".into()),
@@ -164,13 +164,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let item = LogicalType::row([
-            LogicalType::numeric(9, 2).unwrap(),
-            LogicalType::from_catalog(Oid::VARCHAR, 24, Oid::C_COLLATION).unwrap(),
+        let item = SqlType::row([
+            SqlType::numeric(9, 2).unwrap(),
+            SqlType::from_catalog(Oid::VARCHAR, 24, Oid::C_COLLATION).unwrap(),
             state,
         ]);
         let encoded = serde_json::to_vec(&item).unwrap();
-        let restored: LogicalType = serde_json::from_slice(&encoded).unwrap();
+        let restored: SqlType = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(restored, item);
         assert_eq!(restored.physical_type(), None);
         assert!(restored.has_value_layout());
@@ -184,17 +184,17 @@ mod tests {
         let bad = String::from_utf8(encoded)
             .unwrap()
             .replace("running", "done");
-        assert!(serde_json::from_str::<LogicalType>(&bad).is_err());
-        assert!(common(Some(item), Some(LogicalType::row([]))).is_none());
+        assert!(serde_json::from_str::<SqlType>(&bad).is_err());
+        assert!(common(Some(item), Some(SqlType::row([]))).is_none());
     }
 
     #[test]
     fn stored_declarations_use_flat_oid_fields_and_validate_before_use() {
         for (declaration, json) in [
-            (LogicalType::NULL, r#"{"oid":0,"typmod":-1,"collation":0}"#),
-            (LogicalType::I64, r#"{"oid":20,"typmod":-1,"collation":0}"#),
+            (SqlType::NULL, r#"{"oid":0,"typmod":-1,"collation":0}"#),
+            (SqlType::I64, r#"{"oid":20,"typmod":-1,"collation":0}"#),
             (
-                LogicalType::numeric(9, 2).unwrap(),
+                SqlType::numeric(9, 2).unwrap(),
                 r#"{"oid":1700,"typmod":589830,"collation":0}"#,
             ),
             (
@@ -202,17 +202,17 @@ mod tests {
                 r#"{"oid":1043,"typmod":24,"collation":100}"#,
             ),
             (
-                LogicalType::row([]),
+                SqlType::row([]),
                 r#"{"oid":2249,"typmod":-1,"collation":0,"fields":[]}"#,
             ),
             (
-                LogicalType::varbinary(u32::MAX),
+                SqlType::varbinary(u32::MAX),
                 r#"{"oid":17,"typmod":-1,"collation":0,"width":4294967295}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&declaration).unwrap(), json);
             assert_eq!(
-                serde_json::from_str::<LogicalType>(json).unwrap(),
+                serde_json::from_str::<SqlType>(json).unwrap(),
                 declaration
             );
         }
@@ -232,7 +232,7 @@ mod tests {
             r#"{"Builtin":{"oid":20,"typmod":-1,"collation":0}}"#,
             "12345678",
         ] {
-            assert!(serde_json::from_str::<LogicalType>(bad).is_err(), "{bad}");
+            assert!(serde_json::from_str::<SqlType>(bad).is_err(), "{bad}");
         }
     }
 
@@ -245,7 +245,7 @@ mod tests {
             (LobSize::Long, "Long"),
         ] {
             let json = format!(r#"{{"oid":25,"typmod":-1,"collation":950,"lob_size":"{tag}"}}"#);
-            let declaration: LogicalType = serde_json::from_str(&json).unwrap();
+            let declaration: SqlType = serde_json::from_str(&json).unwrap();
             assert!(declaration.is_text_lob());
             assert_eq!(declaration.lob_size(), Some(size));
             assert_eq!(declaration.collation_oid(), Oid::C_COLLATION);
@@ -253,39 +253,39 @@ mod tests {
         }
         for tier in ["TinyText", "I64", "Set"] {
             let bad = format!(r#"{{"oid":25,"typmod":-1,"collation":950,"lob_size":"{tier}"}}"#);
-            assert!(serde_json::from_str::<LogicalType>(&bad).is_err());
+            assert!(serde_json::from_str::<SqlType>(&bad).is_err());
         }
     }
 
     #[test]
     fn stored_bounds_and_extension_parameters_round_trip_without_narrowing() {
-        let collation = LogicalType::TEXT.collation().unwrap();
+        let collation = SqlType::TEXT.collation().unwrap();
         for declaration in [
-            LogicalType::char(0, collation),
-            LogicalType::varchar(u32::MAX, collation),
-            LogicalType::text(LobSize::Medium, collation)
+            SqlType::char(0, collation),
+            SqlType::varchar(u32::MAX, collation),
+            SqlType::text(LobSize::Medium, collation)
                 .with_collation_oid(Oid::DEFAULT_COLLATION)
                 .unwrap(),
-            LogicalType::blob(LobSize::Long),
-            LogicalType::opaque(Oid(u32::MAX), i32::MIN, Oid(u32::MAX)).unwrap(),
+            SqlType::blob(LobSize::Long),
+            SqlType::opaque(Oid(u32::MAX), i32::MIN, Oid(u32::MAX)).unwrap(),
         ] {
             let encoded = serde_json::to_vec(&declaration).unwrap();
-            let restored: LogicalType = serde_json::from_slice(&encoded).unwrap();
+            let restored: SqlType = serde_json::from_slice(&encoded).unwrap();
             assert_eq!(restored, declaration);
         }
     }
 
     #[test]
     fn expression_result_keeps_only_shared_modifiers() {
-        let first = LogicalType::numeric(9, 2).unwrap();
-        let second = LogicalType::numeric(10, 2).unwrap();
+        let first = SqlType::numeric(9, 2).unwrap();
+        let second = SqlType::numeric(10, 2).unwrap();
         assert_eq!(
             common(Some(first.clone()), Some(first.clone())),
             Some(first.clone())
         );
         assert_eq!(
             common(Some(first), Some(second)),
-            Some(LogicalType::NUMERIC)
+            Some(SqlType::NUMERIC)
         );
     }
 }

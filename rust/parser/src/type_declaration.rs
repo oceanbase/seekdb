@@ -41,11 +41,11 @@ impl<'a> TypeSyntax<'a> {
 
     /// Only a declared boolean may use the one-byte boolean representation.
     /// Other integer declarations require a matching catalog type.
-    pub fn integer_logical_type(&self) -> Option<types::LogicalType> {
+    pub fn integer_logical_type(&self) -> Option<types::SqlType> {
         if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
-            Some(types::LogicalType::BOOL)
+            Some(types::SqlType::BOOL)
         } else {
-            types::LogicalType::integer(self.integer_type()?)
+            types::SqlType::integer(self.integer_type()?)
         }
     }
 
@@ -81,8 +81,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => ::types::LogicalType::F32,
-            TypeName::Double => ::types::LogicalType::F64,
+            TypeName::Float => ::types::SqlType::F32,
+            TypeName::Double => ::types::SqlType::F64,
             _ => return Ok(None),
         };
         let mut precision = self.precision;

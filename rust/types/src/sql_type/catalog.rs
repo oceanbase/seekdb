@@ -14,7 +14,7 @@
 
 //! Use-site modifiers. Only this module knows how a catalog typmod is packed.
 
-use super::{LogicalType, Repr, TypeInfo};
+use super::{SqlType, Repr, TypeInfo};
 use crate::Oid;
 use charset::TextCollation;
 
@@ -60,17 +60,17 @@ impl NumericSpec {
 }
 
 impl Oid {
-    pub fn declared(self, size: u32) -> Option<LogicalType> {
+    pub fn declared(self, size: u32) -> Option<SqlType> {
         if matches!(self, Self::VARCHAR | Self::BPCHAR) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
-            LogicalType::from_catalog(self, typmod, self.default_collation())
+            SqlType::from_catalog(self, typmod, self.default_collation())
         } else {
             self.as_builtin().map(Self::logical_type)
         }
     }
 }
 
-impl LogicalType {
+impl SqlType {
     pub(crate) const fn unmodified(builtin: Oid) -> Self {
         Self(Repr::catalog(builtin, -1, builtin.default_collation()))
     }

@@ -14,7 +14,7 @@
 
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
-use crate::LogicalType;
+use crate::SqlType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingDeclarationError {
@@ -59,7 +59,7 @@ impl IntegerDeclarationInput {
 
 #[derive(Clone)]
 pub struct FloatingDeclaration {
-    pub base: LogicalType,
+    pub base: SqlType,
     unsigned: bool,
     pub precision: u64,
     pub scale: Option<u64>,
@@ -67,7 +67,7 @@ pub struct FloatingDeclaration {
 
 impl FloatingDeclaration {
     pub fn new(
-        base: LogicalType,
+        base: SqlType,
         unsigned: bool,
         zerofill: bool,
         precision: u64,
@@ -81,11 +81,11 @@ impl FloatingDeclaration {
         }
     }
 
-    pub fn bind(self) -> Result<LogicalType, FloatingDeclarationError> {
+    pub fn bind(self) -> Result<SqlType, FloatingDeclarationError> {
         if self.unsigned {
             return Err(FloatingDeclarationError::UnsupportedModifier);
         }
-        LogicalType::declare_floating(self.base, self.precision, self.scale)
+        SqlType::declare_floating(self.base, self.precision, self.scale)
     }
 }
 
@@ -105,8 +105,8 @@ impl StringDeclaration {
     /// Return the SQL declaration limit if the width exceeds it.
     pub fn exceeded_limit(self) -> Option<u32> {
         let limit = match (self.binary, self.fixed) {
-            (false, true) => crate::LogicalType::MAX_CHAR_WIDTH,
-            (true, false) => crate::LogicalType::MAX_VARBINARY_BYTES,
+            (false, true) => crate::SqlType::MAX_CHAR_WIDTH,
+            (true, false) => crate::SqlType::MAX_VARBINARY_BYTES,
             _ => return None,
         };
         (self.width > limit).then_some(limit)

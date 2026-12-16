@@ -233,10 +233,10 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
 
 #[test]
 fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
-    use scalar::{InputSlot, LogicalType, TextCollation};
+    use scalar::{InputSlot, SqlType, TextCollation};
     use values::ScalarValue;
-    let key = LogicalType::char(4, TextCollation::C);
-    let payload = LogicalType::varchar(200, TextCollation::C);
+    let key = SqlType::char(4, TextCollation::C);
+    let payload = SqlType::varchar(200, TextCollation::C);
     let keys = [SortKey {
         slot: InputSlot(0),
         descending: false,
@@ -281,7 +281,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
 #[cfg(all(test, target_pointer_width = "64"))]
 mod budget_tests {
     use super::*;
-    use scalar::{InputSlot, LogicalType, TextCollation};
+    use scalar::{InputSlot, SqlType, TextCollation};
     use values::ScalarValue;
 
     #[derive(Debug)]
@@ -329,7 +329,7 @@ mod budget_tests {
         let mut rows = Vec::new();
         for n in (0..64).rev() {
             let mut row = vec![ScalarValue::bigint(n); 8];
-            row[2] = ScalarValue::null(LogicalType::I64);
+            row[2] = ScalarValue::null(SqlType::I64);
             rows.push(row);
         }
         // Previous limit for 64 eight-column rows, including their sort headers.
@@ -338,13 +338,13 @@ mod budget_tests {
         let budget = MemoryBudget::new(11776, None);
         assert_eq!(sorted(&input, &budget, &|| Ok(())).unwrap(), rows);
 
-        let text = LogicalType::varchar(256, TextCollation::C);
-        let binary = LogicalType::varbinary(256);
+        let text = SqlType::varchar(256, TextCollation::C);
+        let binary = SqlType::varbinary(256);
         let mut rows = Vec::new();
         for n in 0..64 {
             let mut bytes = format!("中{n}").into_bytes();
             bytes.resize(33, b' ');
-            let value = |declaration: &LogicalType, data: &[u8], null: bool| {
+            let value = |declaration: &SqlType, data: &[u8], null: bool| {
                 if null {
                     ScalarValue::null(declaration.clone())
                 } else {
@@ -402,7 +402,7 @@ mod budget_tests {
 
 #[test]
 fn signed_sort_keeps_null_order_and_stable_ties_across_chunks() {
-    use scalar::{InputSlot, LogicalType};
+    use scalar::{InputSlot, SqlType};
     use values::ScalarValue;
 
     let keys = [
@@ -424,7 +424,7 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_chunks() {
         let b = (ordinal % 3 != 0).then_some(ordinal % 11);
         expected.push((std::cmp::Reverse(a), b, ordinal));
         let value = |n: Option<i64>| {
-            n.map_or_else(|| ScalarValue::null(LogicalType::I64), ScalarValue::bigint)
+            n.map_or_else(|| ScalarValue::null(SqlType::I64), ScalarValue::bigint)
         };
         rows.push(vec![value(a), value(b)]);
     }

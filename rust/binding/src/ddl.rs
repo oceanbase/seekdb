@@ -18,7 +18,7 @@ use parser::{
     ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
     NodeKind, TypeName,
 };
-use ::types::{declaration::IntegerDeclarationInput, LogicalType};
+use ::types::{declaration::IntegerDeclarationInput, SqlType};
 use charset::TextCollation;
 use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
@@ -241,7 +241,7 @@ fn bind_column_definitions<'a>(
                 let ty = syntax
                     .integer_logical_type()
                     .ok_or(ColumnError::Unsupported)?;
-                let kind = if ty == LogicalType::BOOL {
+                let kind = if ty == SqlType::BOOL {
                     ColumnKind::Boolean
                 } else {
                     ColumnKind::Signed(integer.integer_type)
@@ -256,7 +256,7 @@ fn bind_column_definitions<'a>(
                 if !syntax.has_length
                     || syntax.argument_count != 1
                     || syntax.length == 0
-                    || syntax.length > u64::from(::types::LogicalType::MAX_VARBINARY_BYTES)
+                    || syntax.length > u64::from(::types::SqlType::MAX_VARBINARY_BYTES)
                 {
                     return Err(ColumnError::Unsupported);
                 }
@@ -264,7 +264,7 @@ fn bind_column_definitions<'a>(
                     TypeName::VarBinary if binary => ColumnKind::Varbinary,
                     TypeName::VarChar | TypeName::Char => {
                         if syntax.name == TypeName::Char {
-                            if syntax.length > u64::from(::types::LogicalType::MAX_CHAR_WIDTH) {
+                            if syntax.length > u64::from(::types::SqlType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
                             ColumnKind::Char(text)

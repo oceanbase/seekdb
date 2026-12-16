@@ -15,8 +15,8 @@
 use parser::Node;
 
 pub enum ParameterLookup {
-    Prepare(Option<::types::LogicalType>),
-    Value(::types::LogicalType),
+    Prepare(Option<::types::SqlType>),
+    Value(::types::SqlType),
     Missing,
     Unsupported,
 }

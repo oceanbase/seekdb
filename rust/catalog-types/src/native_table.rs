@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{IntegerWidth, LobSize, LogicalType};
+use types::{IntegerWidth, LobSize, SqlType};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -102,7 +102,7 @@ pub struct InvalidDefinition;
 
 pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
     Ok(match kind {
-        ColumnKind::Signed(width) if LogicalType::integer(width).is_some() => width.bits(),
+        ColumnKind::Signed(width) if SqlType::integer(width).is_some() => width.bits(),
         ColumnKind::Boolean => 4,
         ColumnKind::Float4 => 5,
         ColumnKind::Varbinary => 1,
@@ -125,7 +125,7 @@ pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
         44..=47 => ColumnKind::Blob(lob_size(code)?),
         _ => ColumnKind::Signed(
             IntegerWidth::from_integer_bits(code, false)
-                .filter(|&width| LogicalType::integer(width).is_some())
+                .filter(|&width| SqlType::integer(width).is_some())
                 .ok_or(InvalidDefinition)?,
         ),
     })
@@ -174,7 +174,7 @@ mod tests {
             assert!(decode_kind(width.bits()).is_err());
         }
         let boolean = decode_kind(encode_kind(ColumnKind::Boolean).unwrap()).unwrap();
-        assert_eq!(boolean.declared_type(0), Some(LogicalType::BOOL));
+        assert_eq!(boolean.declared_type(0), Some(SqlType::BOOL));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use error::transaction::Failure as TxFailure;
 use super::{RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
-use types::{LogicalType, Oid};
+use types::{SqlType, Oid};
 use values::ScalarValue;
 use std::path::Path;
 use std::sync::Arc;
@@ -164,7 +164,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    let blob = types::LogicalType::blob(::types::LobSize::Long);
+    let blob = types::SqlType::blob(::types::LobSize::Long);
     assert!(rows == [vec![payload.with_type(&blob).unwrap()]]);
 }
 
@@ -263,7 +263,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
     let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
-    assert_eq!(original.columns[0].descriptor.logical_type, LogicalType::I32);
+    assert_eq!(original.columns[0].descriptor.logical_type, SqlType::I32);
     let mut empty_types = |sql: &[u8]| {
         let mut types = Vec::new();
         session.query(sql, None, false, |columns, batch| {
@@ -286,7 +286,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     let c = label.with_collation_oid(Oid::C_COLLATION).unwrap();
     assert_eq!(
         empty_types(br#"SELECT id, label COLLATE "C", label, c FROM labels"#),
-        [LogicalType::I64, c.clone(), label, c],
+        [SqlType::I64, c.clone(), label, c],
     );
 }
 
@@ -641,11 +641,11 @@ fn integer_sums_are_typed_before_wire_encoding() {
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
     let sql = "SELECT sum(i), sum(b) FROM totals";
-    let numeric = LogicalType::NUMERIC;
+    let numeric = SqlType::NUMERIC;
     assert_eq!(
         query(&mut session, sql).unwrap(),
         [vec![
-            ScalarValue::null(LogicalType::I64),
+            ScalarValue::null(SqlType::I64),
             ScalarValue::null(numeric.clone())
         ]],
     );
@@ -665,9 +665,9 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
     let metadata = session.describe_prepared(sql, &[]).unwrap();
-    let numeric = LogicalType::NUMERIC;
+    let numeric = SqlType::NUMERIC;
     assert_eq!(metadata.parameters, [Some(numeric.clone())]);
-    let expected = [LogicalType::numeric(9, 2).unwrap(), LogicalType::numeric(10, 3).unwrap()];
+    let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];
     assert_eq!(metadata.columns.len(), expected.len());
     for (column, ty) in metadata.columns.iter().zip(&expected) {
         assert_eq!(&column.descriptor.logical_type, ty);

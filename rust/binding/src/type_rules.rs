@@ -14,7 +14,7 @@
 
 //! Comparison admissibility and prepared parameter types.
 
-use ::types::LogicalType;
+use ::types::SqlType;
 use ::types::{postgres::Oid, CollationCoercibility};
 use charset::TextCollation;
 use query::{
@@ -82,7 +82,7 @@ pub(crate) fn bind_range(
     ])
 }
 
-fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<LogicalType> {
+fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<SqlType> {
     let mut types = inputs
         .into_iter()
         .filter(|input| !matches!(input, Expr::Null))
@@ -91,7 +91,7 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<L
     types.all(|ty| ty.as_ref() == Some(&first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut Expr, ty: Option<LogicalType>) {
+fn constrain_parameter(expression: &mut Expr, ty: Option<SqlType>) {
     if let Expr::Parameter(BoundParameter::Prepare { logical_type, .. }) = expression {
         if logical_type.is_none() {
             *logical_type = ty;
@@ -99,7 +99,7 @@ fn constrain_parameter(expression: &mut Expr, ty: Option<LogicalType>) {
     }
 }
 
-fn comparison_input_type(expression: &Expr) -> Option<LogicalType> {
+fn comparison_input_type(expression: &Expr) -> Option<SqlType> {
     // Native HAVING aliases are output slots. Defer their parameter
     // constraints until grouping has resolved the referenced expression.
     if matches!(expression, Expr::OutputRef { .. } | Expr::OuterOutput { .. }) {
@@ -111,7 +111,7 @@ fn comparison_input_type(expression: &Expr) -> Option<LogicalType> {
 pub(crate) fn bind_assignment(
     catalog: &impl crate::catalog::CatalogSnapshot,
     column: crate::CatalogColumnId,
-    target_type: LogicalType,
+    target_type: SqlType,
     mut value: AssignmentValue,
 ) -> error::Result<Assignment> {
     if let AssignmentValue::Scalar(expression) = &mut value {
@@ -131,10 +131,10 @@ pub(crate) fn bind_assignment(
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
-    constrain_parameter(expression, Some(LogicalType::I64));
+    constrain_parameter(expression, Some(SqlType::I64));
 }
 
-pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<LogicalType> {
+pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<SqlType> {
     crate::types::string(
         crate::types::StringShape::Varying,
         i32::from(u16::MAX),

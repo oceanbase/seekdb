@@ -17,7 +17,7 @@
 
 use crate::{DataChunk, Error, ScalarValue, ScalarValueView};
 use arrow_buffer::NullBuffer;
-use types::LogicalType;
+use types::SqlType;
 
 #[derive(Debug)]
 pub(crate) enum RecordData {
@@ -29,7 +29,7 @@ pub(crate) enum RecordData {
 }
 
 impl RecordData {
-    pub(crate) fn values(t: &LogicalType, mut values: Vec<ScalarValue>) -> Result<Self, Error> {
+    pub(crate) fn values(t: &SqlType, mut values: Vec<ScalarValue>) -> Result<Self, Error> {
         let fields = t.fields().ok_or(Error::TypeMismatch)?;
         if fields.len() != values.len() || !t.has_value_layout() {
             return Err(Error::TypeMismatch);
@@ -45,7 +45,7 @@ impl RecordData {
     }
 
     pub(crate) fn columns(
-        t: &LogicalType,
+        t: &SqlType,
         fields: DataChunk,
         validity: Option<NullBuffer>,
     ) -> Result<Self, Error> {
@@ -73,7 +73,7 @@ impl RecordData {
 
     pub(crate) fn view<'a>(
         &'a self,
-        declaration: &'a LogicalType,
+        declaration: &'a SqlType,
         row: usize,
     ) -> ScalarValueView<'a> {
         if self.is_null(row) {

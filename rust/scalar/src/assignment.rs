@@ -16,7 +16,7 @@ use crate::{
     assign_character, cast_integer, CharacterAssignment, Error, EvalContext, ScalarValue,
     ScalarValueView, Warning,
 };
-use types::LogicalType;
+use types::SqlType;
 use values::OverflowPolicy;
 
 #[derive(Clone, Copy)]
@@ -52,7 +52,7 @@ pub struct AssignmentDiagnostic {
 
 pub(super) fn apply(
     value: ScalarValue,
-    target_type: &LogicalType,
+    target_type: &SqlType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
     match value.view() {
@@ -99,7 +99,7 @@ pub(super) fn apply(
             )
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
-        ScalarValueView::Binary { .. } if target_type == &LogicalType::BYTEA => Ok(value),
+        ScalarValueView::Binary { .. } if target_type == &SqlType::BYTEA => Ok(value),
         ScalarValueView::Binary { bytes, .. } if target_type.is_varbinary() => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {

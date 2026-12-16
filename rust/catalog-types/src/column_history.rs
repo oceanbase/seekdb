@@ -30,18 +30,18 @@ pub enum ColumnKind {
 
 impl ColumnKind {
     /// Combine the column storage constraints with its SQL type identity.
-    pub fn declared_type(self, size: u32) -> Option<::types::LogicalType> {
-        use ::types::{LogicalType, Oid};
+    pub fn declared_type(self, size: u32) -> Option<::types::SqlType> {
+        use ::types::{SqlType, Oid};
         match self {
-            Self::Boolean => Some(LogicalType::BOOL),
-            Self::Signed(width) => LogicalType::integer(width),
-            Self::Float4 => Some(LogicalType::F32),
-            Self::Varbinary => Some(LogicalType::varbinary(size)),
-            Self::Blob(tier) => Some(LogicalType::blob(tier)),
+            Self::Boolean => Some(SqlType::BOOL),
+            Self::Signed(width) => SqlType::integer(width),
+            Self::Float4 => Some(SqlType::F32),
+            Self::Varbinary => Some(SqlType::varbinary(size)),
+            Self::Blob(tier) => Some(SqlType::blob(tier)),
             Self::Varchar(_) => Oid::VARCHAR.declared(size),
             Self::Char(_) => Oid::BPCHAR.declared(size),
             Self::Text(tier, rule) => {
-                LogicalType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
+                SqlType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
             }
             _ => None,
         }
@@ -50,7 +50,7 @@ impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
         match self {
             Self::Boolean => true,
-            Self::Signed(width) => types::LogicalType::integer(width).is_some(),
+            Self::Signed(width) => types::SqlType::integer(width).is_some(),
             _ => false,
         }
     }
@@ -90,7 +90,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<types::IntegerWidth> {
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
-    pub logical_type: Option<::types::LogicalType>,
+    pub logical_type: Option<::types::SqlType>,
     pub data_type: ColumnKind,
     pub size: u32,
     pub key_position: i64,

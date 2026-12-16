@@ -19,7 +19,7 @@ mod identity;
 use query::{Function, ArithmeticOperator, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
-use ::types::{ColumnDesc, LogicalType};
+use ::types::{ColumnDesc, SqlType};
 use ::types::postgres::routines::{CallName, Coercion, Implementation, Routine};
 use ::types::postgres::Oid;
 
@@ -156,7 +156,7 @@ fn select(
     Err(Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into())
 }
 
-fn call(function: Function, operands: Vec<Expr>, return_type: LogicalType) -> Expr {
+fn call(function: Function, operands: Vec<Expr>, return_type: SqlType) -> Expr {
     let nullable = matches!(function, Function::NullIf(_)) || operands.iter().any(Expr::nullable);
     Expr::Call {
         function,
@@ -182,7 +182,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
     };
     let oid = catalog.collation_oid(name)?.ok_or_else(sql_error::unsupported)?;
     if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
-        value = coerce(catalog, value, &LogicalType::TEXT, Coercion::Implicit)?;
+        value = coerce(catalog, value, &SqlType::TEXT, Coercion::Implicit)?;
     }
     let target = value.logical_type().and_then(|ty| ty.with_collation_oid(oid))
         .ok_or_else(|| Diagnostic::error(
@@ -198,9 +198,9 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
 /// A collatable result inherits its inputs' collation. Explicit COLLATE wins,
 /// and a nondefault column collation takes precedence over the database default.
 fn result_collation<'a>(
-    result: LogicalType,
+    result: SqlType,
     inputs: impl Iterator<Item = &'a Expr> + Clone,
-) -> error::Result<LogicalType> {
+) -> error::Result<SqlType> {
     if result.collation_oid() == Oid::INVALID {
         return Ok(result);
     }
@@ -287,7 +287,7 @@ pub(crate) fn common<'a>(
 pub(crate) fn coerce(
     catalog: &dyn Builtins,
     mut value: Expr,
-    target: &LogicalType,
+    target: &SqlType,
     context: Coercion,
 ) -> error::Result<Expr> {
     let to = target.builtin().ok_or_else(sql_error::unsupported)?;
@@ -380,7 +380,7 @@ pub(crate) fn explicit(
         (Oid::NUMERIC, [p] | [p, _]) => {
             let precision = u16::try_from(*p).map_err(|_| invalid())?;
             let scale = i16::try_from(sizes.get(1).copied().unwrap_or(0)).map_err(|_| invalid())?;
-            LogicalType::numeric(precision, scale)
+            SqlType::numeric(precision, scale)
         }
         _ => None,
     }.ok_or_else(invalid)?;
@@ -508,7 +508,7 @@ fn bind(
             Some(schema) => Expr::Literal(Box::new(query::Literal {
                 bytes: schema.as_bytes().into(),
                 form: LiteralForm::Text,
-                return_type: LogicalType::TEXT,
+                return_type: SqlType::TEXT,
             })),
             None => Expr::Null,
         };

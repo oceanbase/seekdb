@@ -15,17 +15,17 @@
 //! Definitions shared by declarations within a catalog snapshot.
 //! The catalog owns database isolation and invalidation, not the type.
 
-use super::{LogicalType, Repr};
+use super::{SqlType, Repr};
 use crate::Oid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordField {
     pub name: Box<str>,
-    pub logical_type: LogicalType,
+    pub logical_type: SqlType,
 }
 
 impl RecordField {
-    pub fn new(name: impl Into<Box<str>>, logical_type: LogicalType) -> Self {
+    pub fn new(name: impl Into<Box<str>>, logical_type: SqlType) -> Self {
         Self {
             name: name.into(),
             logical_type,
@@ -148,7 +148,7 @@ pub(super) fn user_defined(oid: Oid) -> bool {
     !matches!(oid, Oid::INVALID | Oid::RECORD) && !oid.is_builtin()
 }
 
-impl LogicalType {
+impl SqlType {
     pub(super) fn shared(info: TypeInfo) -> Self {
         Self(Repr::shared(info))
     }

@@ -13,7 +13,7 @@
 // limitations under the License.
 mod record;
 
-use ::types::{LogicalType, Oid};
+use ::types::{SqlType, Oid};
 use charset::{CharacterSet, TextCollation};
 use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
@@ -51,7 +51,7 @@ fn wire_type(ty: Oid) -> error::Result<Type> {
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
 }
 
-pub(super) fn parameter_type(ty: Option<&LogicalType>) -> PgWireResult<Type> {
+pub(super) fn parameter_type(ty: Option<&SqlType>) -> PgWireResult<Type> {
     let Some(ty) = ty else {
         return Ok(Type::TEXT);
     };
@@ -108,7 +108,7 @@ pub(super) fn encode(
 // Top-level columns and composite fields use the same PostgreSQL codecs.
 fn encode_value(
     encoder: &mut impl record::FieldWriter,
-    ty: &LogicalType,
+    ty: &SqlType,
     value: ScalarValueView<'_>,
 ) -> error::Result<()> {
     let oid = ty.oid();
@@ -188,7 +188,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
     }
     // Parse has already combined supplied and inferred declarations.
     // Use the same declaration for ParameterDescription, NULL and data.
-    let text_type = LogicalType::TEXT;
+    let text_type = SqlType::TEXT;
     expected
         .iter()
         .enumerate()

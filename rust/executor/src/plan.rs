@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, LogicalType, ScalarValue};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -76,7 +76,7 @@ pub enum AggregateExpr {
     Count(InputSlot),
     Sum {
         slot: InputSlot,
-        result_type: LogicalType,
+        result_type: SqlType,
     },
 }
 
@@ -96,19 +96,19 @@ pub struct IndexNestedLoopJoin<T, I> {
 pub enum Projection {
     Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
     /// Assemble ROW constructors from the preceding projection's field vectors.
-    AssembleRecords(Vec<LogicalType>),
+    AssembleRecords(Vec<SqlType>),
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
 
 #[derive(Debug)]
 pub enum ProjectionItem {
-    Forward { slot: InputSlot, result_type: LogicalType },
-    Collate { slot: InputSlot, result_type: LogicalType },
+    Forward { slot: InputSlot, result_type: SqlType },
+    Collate { slot: InputSlot, result_type: SqlType },
     Constant(ScalarValue),
     Compute {
         expr: Arc<PhysicalExpr>,
-        result_type: LogicalType,
+        result_type: SqlType,
     },
 }
 
@@ -203,7 +203,7 @@ pub enum SubqueryTest {
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
-    ScalarSubquery { input: Box<Self>, result_type: LogicalType },
+    ScalarSubquery { input: Box<Self>, result_type: SqlType },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },

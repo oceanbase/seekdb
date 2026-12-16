@@ -22,7 +22,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
 use crate::catalog::Parameters;
-use types::{LogicalType, Oid};
+use types::{SqlType, Oid};
 use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
@@ -98,7 +98,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 /// Literal point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
-    pub parameters: Vec<Option<LogicalType>>,
+    pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 
@@ -242,7 +242,7 @@ impl Session {
     }
 
     pub fn describe_prepared(
-        &mut self, source: &[u8], supplied: &[Option<LogicalType>],
+        &mut self, source: &[u8], supplied: &[Option<SqlType>],
     ) -> error::Result<PreparedMetadata> {
         self.reset_wait_limits();
         let parsed = parse(source, self.compile_settings())?;

@@ -87,7 +87,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         else {
             panic!("expected ROUND expression");
         };
-        assert_eq!(column_type, &::types::LogicalType::F64);
+        assert_eq!(column_type, &::types::SqlType::F64);
         assert_eq!((*precision, column_type.typmod()), (25, -1));
     }
 }
@@ -130,7 +130,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                     body.id = 21;
                     body.name = b"body".to_vec();
                     body.column_type = ::types::ColumnDesc::new(
-                        ::types::LogicalType::varchar(4, charset::TextCollation::DEFAULT),
+                        ::types::SqlType::varchar(4, charset::TextCollation::DEFAULT),
                         true,
                     );
                     table.columns.push(body);
@@ -253,20 +253,20 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use ::types::{CollationCoercibility, LogicalType};
+    use ::types::{CollationCoercibility, SqlType};
     use charset::TextCollation;
     let text = TextCollation::C;
-    let varchar = LogicalType::varchar(20, text);
-    let binary = LogicalType::varbinary(20);
+    let varchar = SqlType::varchar(20, text);
+    let binary = SqlType::varbinary(20);
     assert_eq!(varchar.max_chars().unwrap(), 20);
     assert_eq!(varchar.text_collation().unwrap(), text);
     assert_eq!(binary.max_bytes().unwrap(), 20);
     assert!(binary.text_collation().is_none());
-    let decimal = LogicalType::decimal(14, 3).unwrap();
+    let decimal = SqlType::decimal(14, 3).unwrap();
     let mut columns = vec![
-        LogicalType::I64,
+        SqlType::I64,
         decimal,
-        LogicalType::blob(::types::LobSize::Normal),
+        SqlType::blob(::types::LobSize::Normal),
     ];
     columns.extend([varchar, binary]);
     for logical_type in columns {
@@ -290,14 +290,14 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
 
 #[test]
 fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
-    use ::types::{LogicalType, Oid};
+    use ::types::{SqlType, Oid};
     let bind = |parameter_type| {
         Expr::Parameter(BoundParameter::Value {
             index: 0,
             parameter_type,
         })
     };
-    let domain = |oid| LogicalType::named_enum(
+    let domain = |oid| SqlType::named_enum(
         oid, [(Oid(16401), "大".into()), (Oid(16402), "ok".into())],
     ).unwrap();
     let first = bind(domain(Oid(16400)));
@@ -311,8 +311,8 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         first.return_type(),
         first.return_type()
     ));
-    let null = bind(LogicalType::NULL);
-    assert_eq!(null.return_type(), &LogicalType::NULL);
+    let null = bind(SqlType::NULL);
+    assert_eq!(null.return_type(), &SqlType::NULL);
     assert!(null.nullable());
     let unbound = Expr::Parameter(BoundParameter::Prepare {
         logical_type: None,
@@ -1326,7 +1326,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     auto_increment: false,
                     generated: false,
                     column_type: ::types::ColumnDesc::new(
-                        ::types::LogicalType::integer(integer).unwrap(),
+                        ::types::SqlType::integer(integer).unwrap(),
                         nullable,
                     ),
                     width: catalog_types::ColumnWidth::declared(precision, precision.into()),
@@ -1361,7 +1361,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: ::types::ColumnDesc::new(::types::LogicalType::I32, true),
+                    column_type: ::types::ColumnDesc::new(::types::SqlType::I32, true),
                     width: catalog_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
@@ -1371,7 +1371,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: ::types::ColumnDesc::new(::types::LogicalType::I64, false),
+                    column_type: ::types::ColumnDesc::new(::types::SqlType::I64, false),
                     width: catalog_types::ColumnWidth::declared(20, 8),
                 },
             ],
@@ -2297,7 +2297,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: Expr::Null,
                 negated: false
             },
-        ] if expected == &::types::LogicalType::I32
+        ] if expected == &::types::SqlType::I32
     ));
 }
 
@@ -2325,7 +2325,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
                     logical_type: Some(expected),
-                }) if *index == slot && expected == &::types::LogicalType::I32
+                }) if *index == slot && expected == &::types::SqlType::I32
             ));
         }
     }
@@ -3092,12 +3092,12 @@ fn keeps_row_width_for_compared_subquery_results() {
 
 #[test]
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
-    use ::types::LogicalType;
+    use ::types::SqlType;
     let prepared = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(LogicalType::I32),
+        logical_type: Some(SqlType::I32),
         index: 0,
     });
-    assert_eq!(prepared.try_return_type(), Some(&LogicalType::I32));
+    assert_eq!(prepared.try_return_type(), Some(&SqlType::I32));
     assert!(prepared.nullable());
     let tuple = Expr::Row(vec![Expr::Null, Expr::Boolean(true)]);
     assert!(tuple.try_return_type().is_none());
@@ -3108,10 +3108,10 @@ fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
         .unwrap();
     let at = |index: usize| &query.projection[index].expression;
     for index in 0..2 {
-        assert_eq!(at(index).return_type(), &LogicalType::NULL);
+        assert_eq!(at(index).return_type(), &SqlType::NULL);
         assert!(at(index).nullable());
     }
-    assert_eq!(at(2).return_type(), &LogicalType::I32);
+    assert_eq!(at(2).return_type(), &SqlType::I32);
     assert_eq!(at(3).return_type(), at(4).return_type());
     assert_eq!((at(3).length(), at(4).length()), (3, 1));
 }
@@ -3124,7 +3124,7 @@ fn identical_predicate_types_have_distinct_nullability() {
         .unwrap()
         .unwrap();
     for (field, nullable) in query.projection.iter().zip([true, false, false]) {
-        assert_eq!(field.expression.return_type(), &::types::LogicalType::BOOL);
+        assert_eq!(field.expression.return_type(), &::types::SqlType::BOOL);
         assert_eq!(field.expression.nullable(), nullable);
     }
 }
@@ -3214,18 +3214,18 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
-    use ::types::{ColumnDesc, LogicalType};
+    use ::types::{ColumnDesc, SqlType};
     let prepare = |logical_type| Expr::Parameter(BoundParameter::Prepare { logical_type, index: 0 });
     assert!(prepare(None).projection_column().is_none());
-    let parameter = prepare(Some(LogicalType::I32));
-    assert_eq!(parameter.try_return_type(), Some(&LogicalType::I32));
+    let parameter = prepare(Some(SqlType::I32));
+    assert_eq!(parameter.try_return_type(), Some(&SqlType::I32));
     assert_eq!(
         parameter.projection_column(),
-        Some(ColumnDesc::new(LogicalType::I32, true))
+        Some(ColumnDesc::new(SqlType::I32, true))
     );
     assert_eq!(
         Expr::Null.projection_column(),
-        Some(ColumnDesc::new(LogicalType::NULL, true))
+        Some(ColumnDesc::new(SqlType::NULL, true))
     );
     assert!(Expr::Row(vec![Expr::Null, Expr::Null])
         .projection_column()
@@ -3247,7 +3247,7 @@ fn identifier_lookup_preserves_non_ascii_aliases_and_column_names() {
 
 #[test]
 fn encoded_result_widths_use_the_input_declaration() {
-    use ::types::LogicalType;
+    use ::types::SqlType;
     use charset::TextCollation::C;
     for (input, sizes) in [
         ("CAST(id AS CHAR(4))", Some([32, 12, 64])),
@@ -3264,8 +3264,8 @@ fn encoded_result_widths_use_the_input_declaration() {
             let result = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
                 .ok().flatten().map(|q| q.projection[0].expression.return_type().clone());
             assert_eq!(result, sizes.map(|w| match i {
-                0 => LogicalType::varchar(w[i], C),
-                _ => LogicalType::varbinary(w[i]),
+                0 => SqlType::varchar(w[i], C),
+                _ => SqlType::varbinary(w[i]),
             }), "{text}");
         }
     }
@@ -3275,7 +3275,7 @@ fn encoded_result_widths_use_the_input_declaration() {
     assert_eq!(encoding_unit_width(&parameter), None);
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(4));
-    let binary = LogicalType::varbinary(4);
+    let binary = SqlType::varbinary(4);
     let mut parameter = Expr::Parameter(BoundParameter::Prepare {
         logical_type: Some(binary.clone()),
         index: 0,

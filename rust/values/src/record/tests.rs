@@ -27,8 +27,8 @@ fn column_batch(column: Vector) -> DataChunk {
 fn record_layout_belongs_to_fields_even_for_a_null_parent() {
     use types::PhysicalType;
 
-    let row = LogicalType::row([LogicalType::I32, LogicalType::row([])]);
-    let empty = ScalarValue::record(&LogicalType::row([]), vec![]).unwrap();
+    let row = SqlType::row([SqlType::I32, SqlType::row([])]);
+    let empty = ScalarValue::record(&SqlType::row([]), vec![]).unwrap();
     let record = ScalarValue::record(&row, vec![ScalarValue::integer(42), empty]).unwrap();
     let absent = ScalarValue::null(row);
     assert_eq!(record.physical_type(), None);
@@ -51,9 +51,9 @@ fn record_layout_belongs_to_fields_even_for_a_null_parent() {
 
 #[test]
 fn opaque_fields_cannot_be_hidden_inside_a_present_record() {
-    let opaque = LogicalType::opaque(Oid(16001), -1, Oid::INVALID).unwrap();
-    let inner = LogicalType::row([opaque]);
-    let outer = LogicalType::row([inner.clone()]);
+    let opaque = SqlType::opaque(Oid(16001), -1, Oid::INVALID).unwrap();
+    let inner = SqlType::row([opaque]);
+    let outer = SqlType::row([inner.clone()]);
     let child = ScalarValue::null(inner);
     assert_eq!(
         ScalarValue::record(&outer, vec![child.clone()]),
@@ -68,7 +68,7 @@ fn opaque_fields_cannot_be_hidden_inside_a_present_record() {
 
 #[test]
 fn present_null_fields_and_null_parents_are_distinct_after_selection() {
-    let t = LogicalType::row([LogicalType::I32]);
+    let t = SqlType::row([SqlType::I32]);
     let fields = DataChunk::from_rows(
         [Some(99), None, Some(77), Some(5)]
             .map(|n| vec![n.map_or(ScalarValue::NULL, ScalarValue::integer)])
@@ -118,16 +118,16 @@ fn present_null_fields_and_null_parents_are_distinct_after_selection() {
 
 #[test]
 fn nested_record_carries_numeric_text_and_enum_declarations() {
-    let amount = LogicalType::numeric(9, 2).unwrap();
+    let amount = SqlType::numeric(9, 2).unwrap();
     let label = Oid::VARCHAR
         .declared(20)
         .unwrap()
         .with_collation_oid(Oid::C_COLLATION)
         .unwrap();
-    let state = LogicalType::named_enum(Oid(13070), [(Oid(13075), "running".into())]).unwrap();
-    let item = LogicalType::row([amount.clone(), label.clone(), state.clone()]);
-    let total = LogicalType::numeric(10, 2).unwrap();
-    let outer = LogicalType::record([
+    let state = SqlType::named_enum(Oid(13070), [(Oid(13075), "running".into())]).unwrap();
+    let item = SqlType::row([amount.clone(), label.clone(), state.clone()]);
+    let total = SqlType::numeric(10, 2).unwrap();
+    let outer = SqlType::record([
         RecordField::new("item", item.clone()),
         RecordField::new("total", total.clone()),
     ]);
@@ -188,7 +188,7 @@ fn nested_record_carries_numeric_text_and_enum_declarations() {
 
 #[test]
 fn empty_record_shape_and_child_validation_are_explicit() {
-    let empty = LogicalType::row([]);
+    let empty = SqlType::row([]);
     for n in [0, 3] {
         let fields = DataChunk::empty_columns(n);
         let column = Vector::record(&empty, fields, None).unwrap();
@@ -206,12 +206,12 @@ fn empty_record_shape_and_child_validation_are_explicit() {
     }
     let empty_fields = DataChunk::empty_columns(1);
     assert!(Vector::record(&empty, empty_fields.clone(), Some(NullBuffer::new_null(2))).is_err());
-    let one = LogicalType::row([LogicalType::I32]);
+    let one = SqlType::row([SqlType::I32]);
     assert!(Vector::record(&one, empty_fields, None).is_err());
     let wrong_type = DataChunk::from_rows(vec![vec![ScalarValue::bigint(1)]]).unwrap();
     assert!(Vector::record(&one, wrong_type, None).is_err());
     assert!(ScalarValue::record(&one, vec![ScalarValue::bigint(1)]).is_err());
-    let nested = LogicalType::row([one.clone()]);
+    let nested = SqlType::row([one.clone()]);
     let wrong_shape = ScalarValue::record(&empty, vec![]).unwrap();
     assert!(ScalarValue::record(&nested, vec![wrong_shape]).is_err());
     let present = ScalarValue::record(&one, vec![ScalarValue::NULL]).unwrap();

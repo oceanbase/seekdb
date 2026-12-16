@@ -19,14 +19,14 @@ use executor::plan::{
 use query::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, ScalarValue};
 use std::sync::Arc;
-use types::LogicalType;
+use types::SqlType;
 
 use super::{Lowering, LoweringError};
 
 pub struct WriteColumn {
     pub primary: bool,
     pub id: u64,
-    pub logical_type: LogicalType,
+    pub logical_type: SqlType,
     pub default: ColumnDefault,
 }
 
@@ -37,7 +37,7 @@ pub enum ColumnDefault {
 }
 
 pub struct LoweredWrite {
-    pub parameter_types: std::collections::BTreeMap<usize, LogicalType>,
+    pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
     pub operation: WriteOperation,
 }
 

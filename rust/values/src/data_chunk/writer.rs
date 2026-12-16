@@ -19,7 +19,7 @@ use arrow_array::types::{Decimal128Type, Decimal256Type, Decimal32Type, Decimal6
 use arrow_array::{ArrayRef, Float32Array, Float64Array, Int64Array, PrimitiveArray, UInt32Array};
 use arrow_buffer::{i256, BooleanBufferBuilder, NullBuffer};
 use std::sync::Arc;
-use types::{LogicalType, PhysicalType, RecordField};
+use types::{SqlType, PhysicalType, RecordField};
 
 // Allocate validity bits only after the first NULL.
 #[derive(Default)]
@@ -63,7 +63,7 @@ enum Output {
 
 pub struct VectorWriter {
     row_count: usize,
-    declaration: Option<LogicalType>,
+    declaration: Option<SqlType>,
     values: ColumnBuffer,
 }
 
@@ -127,7 +127,7 @@ impl RecordWriter {
         Ok(())
     }
 
-    fn finish(self, declaration: &LogicalType) -> Result<Vector, Error> {
+    fn finish(self, declaration: &SqlType) -> Result<Vector, Error> {
         let fields = self.fields.finish_rows(self.rows)?;
         Vector::record(declaration, fields, self.validity.build())
     }
@@ -135,7 +135,7 @@ impl RecordWriter {
 
 impl ColumnBuffer {
     fn start(
-        declaration: &LogicalType,
+        declaration: &SqlType,
         row_count: usize,
         nulls: usize,
         capacity: usize,
@@ -174,7 +174,7 @@ impl ColumnBuffer {
     fn append(
         &mut self,
         row_count: usize,
-        declaration: &LogicalType,
+        declaration: &SqlType,
         value: ScalarValueView<'_>,
     ) -> Result<(), Error> {
         if let Self::Nulls(nulls) = self {
@@ -190,7 +190,7 @@ impl ColumnBuffer {
 
     fn append_value(
         &mut self,
-        declaration: &LogicalType,
+        declaration: &SqlType,
         value: ScalarValueView<'_>,
     ) -> Result<(), Error> {
         use ScalarValueView as View;
@@ -339,7 +339,7 @@ impl DataChunkWriter {
     /// constant and all-null columns never allocate a payload buffer.
     pub fn with_types<'a>(
         row_count: usize,
-        types: impl Iterator<Item = Option<&'a LogicalType>>,
+        types: impl Iterator<Item = Option<&'a SqlType>>,
     ) -> Self {
         let columns = types
             .map(|logical_type| {
@@ -426,8 +426,8 @@ macro_rules! numeric_output {
                 return None;
             }
             // Narrow integers and catalog domains need checked writes.
-            let declaration = self.declaration.get_or_insert(LogicalType::$kind);
-            if declaration != &LogicalType::$kind {
+            let declaration = self.declaration.get_or_insert(SqlType::$kind);
+            if declaration != &SqlType::$kind {
                 return None;
             }
             self.values = ColumnBuffer::$kind(
@@ -459,7 +459,7 @@ impl VectorWriter {
         }
     }
 
-    pub fn logical_type(&self) -> Option<&LogicalType> {
+    pub fn logical_type(&self) -> Option<&SqlType> {
         self.declaration.as_ref()
     }
 
@@ -557,7 +557,7 @@ impl VectorWriter {
 
     fn finish(self) -> Result<Vector, Error> {
         let row_count = self.written();
-        let declaration = self.declaration.unwrap_or(LogicalType::NULL);
+        let declaration = self.declaration.unwrap_or(SqlType::NULL);
         let decimal = declaration.decimal_parts();
         macro_rules! decimal_array {
             ($array:ty, $data:ident, $mask:ident) => {{

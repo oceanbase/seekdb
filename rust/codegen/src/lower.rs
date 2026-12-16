@@ -30,12 +30,12 @@ use query::{
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
-use types::LogicalType;
+use types::SqlType;
 use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
-    pub parameter_types: BTreeMap<usize, LogicalType>,
+    pub parameter_types: BTreeMap<usize, SqlType>,
     pub output_columns: Vec<query::TargetEntry<'sql>>,
 }
 
@@ -167,7 +167,7 @@ pub(super) fn project_query<'sql, T, I>(
                     }
                     (AggregateFunction::Sum, [argument])
                         if output_column(argument)?.logical_type.is_integer()
-                            && (descriptor.logical_type == LogicalType::I64
+                            && (descriptor.logical_type == SqlType::I64
                                 || descriptor.logical_type.is_decimal()) =>
                     {
                         aggregates.push(AggregateExpr::Sum {
@@ -330,7 +330,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 
 // A catalog declaration can be valid before its scalar kernel is installed.
 // Reject it when constructing an executable plan, even for LIMIT 0.
-fn check_declaration(declaration: &LogicalType) -> Result<(), LoweringError> {
+fn check_declaration(declaration: &SqlType) -> Result<(), LoweringError> {
     if declaration.physical_type().is_none()
         || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
     {
@@ -370,10 +370,10 @@ mod tests {
     #[test]
     fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
         use query::{BoundParameter, Function};
-        use types::LogicalType;
+        use types::SqlType;
         use values::decimal::{Decimal, DecimalError};
 
-        let parameter = LogicalType::NUMERIC;
+        let parameter = SqlType::NUMERIC;
         let cast = |return_type| Expr::Call {
             function: Function::Cast,
             operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
@@ -386,7 +386,7 @@ mod tests {
         let mut compiler = Lowering::new(&[]);
         let source = ScalarValue::decimal(Decimal::from_sql_text(b"1.235").unwrap()).unwrap();
         for (scale, expected) in [(2, "1.24"), (3, "1.235")] {
-            let target = LogicalType::numeric(9, scale).unwrap();
+            let target = SqlType::numeric(9, scale).unwrap();
             let expr = compiler.expression(&cast(target.clone())).unwrap();
             let eval = |value| expr.evaluate_without_row(&[value], Default::default());
             let result = eval(source.clone()).unwrap();
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
     }
 
-    fn target(expression: Expr, ty: types::LogicalType) -> query::TargetEntry<'static> {
+    fn target(expression: Expr, ty: types::SqlType) -> query::TargetEntry<'static> {
         query::TargetEntry {
             logical_type: Some(ty),
             expression,
@@ -422,14 +422,14 @@ mod tests {
     fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::PhysicalNode;
-        use types::{Oid, LogicalType};
+        use types::{Oid, SqlType};
 
         let targets = [
-            LogicalType::BOOL,
+            SqlType::BOOL,
             Oid::OID.logical_type(),
             Oid::VARCHAR.declared(20).unwrap(),
-            LogicalType::numeric(9, 2).unwrap(),
-            LogicalType::NUMERIC,
+            SqlType::numeric(9, 2).unwrap(),
+            SqlType::NUMERIC,
         ];
         let projection = targets
             .iter()
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
-        use types::LogicalType;
+        use types::SqlType;
         let eval = |expr| {
             let value = Lowering::new(&[])
                 .expression(&expr)
@@ -486,7 +486,7 @@ mod tests {
             (negate(unsigned(boundary + 1)), "-9223372036854775809"),
         ] {
             let result = eval(expr);
-            assert_eq!(result.to_logical_type(), LogicalType::NUMERIC);
+            assert_eq!(result.to_logical_type(), SqlType::NUMERIC);
             assert_eq!(
                 result.as_decimal().unwrap().unwrap().to_sql_text(),
                 expected
@@ -498,7 +498,7 @@ mod tests {
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::LogicalType;
+        use types::SqlType;
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -506,7 +506,7 @@ mod tests {
             precision: 20,
         };
         let spec = ProjectionSpec {
-            projection: vec![target(number.clone(), LogicalType::NUMERIC)],
+            projection: vec![target(number.clone(), SqlType::NUMERIC)],
             group_keys: vec![query::SortKey {
                 expression: number,
                 descending: false,
@@ -538,7 +538,7 @@ mod tests {
             result.to_logical_type(),
             plan.output.column(0).unwrap().logical_type
         );
-        assert_eq!(result.to_logical_type(), LogicalType::NUMERIC);
+        assert_eq!(result.to_logical_type(), SqlType::NUMERIC);
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()
@@ -549,14 +549,14 @@ mod tests {
     fn row_constructors_preserve_field_declarations_and_reject_untyped_layouts() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::{Oid, LogicalType};
+        use types::{Oid, SqlType};
 
         let fields = vec![Expr::Row(vec![Expr::Null]), Expr::Row(vec![]), Expr::Null];
-        let amount = LogicalType::numeric(9, 2).unwrap();
+        let amount = SqlType::numeric(9, 2).unwrap();
         let unknown = Oid::UNKNOWN.logical_type();
-        let row = LogicalType::row([
-            LogicalType::row([amount.clone()]),
-            LogicalType::row([]),
+        let row = SqlType::row([
+            SqlType::row([amount.clone()]),
+            SqlType::row([]),
             unknown.clone(),
         ]);
         let prepare = |ty| {
@@ -566,8 +566,8 @@ mod tests {
             };
             project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
         };
-        assert!(prepare(LogicalType::row([])).is_err());
-        assert!(prepare(LogicalType::I64).is_err());
+        assert!(prepare(SqlType::row([])).is_err());
+        assert!(prepare(SqlType::I64).is_err());
         let plan = prepare(row.clone()).unwrap().plan;
         let column = plan.output.column(0).unwrap();
         assert_eq!(column.logical_type, row);
@@ -598,14 +598,14 @@ mod tests {
     #[test]
     fn unsupported_declarations_are_rejected_before_execution() {
         use query::BoundParameter;
-        use types::{LogicalType, Oid};
+        use types::{SqlType, Oid};
 
         for ty in [
-            LogicalType::numeric(300, 2).unwrap(),
-            LogicalType::numeric(9, -1).unwrap(),
-            LogicalType::numeric(3, 5).unwrap(),
-            LogicalType::opaque(Oid(13071), 13, Oid::INVALID).unwrap(),
-            LogicalType::row([LogicalType::I64]),
+            SqlType::numeric(300, 2).unwrap(),
+            SqlType::numeric(9, -1).unwrap(),
+            SqlType::numeric(3, 5).unwrap(),
+            SqlType::opaque(Oid(13071), 13, Oid::INVALID).unwrap(),
+            SqlType::row([SqlType::I64]),
         ] {
             let param = Expr::Parameter(BoundParameter::Prepare {
                 index: 0,

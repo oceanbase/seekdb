@@ -28,7 +28,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Literal {
     pub bytes: Box<[u8]>,
-    pub return_type: ::types::LogicalType,
+    pub return_type: ::types::SqlType,
     pub form: LiteralForm,
 }
 
@@ -182,8 +182,8 @@ pub mod codec;
 mod select;
 pub use select::*;
 
-mod logical_type;
-pub use logical_type::common as common_result_type;
+mod sql_type;
+pub use sql_type::common as common_result_type;
 
 mod function;
 pub use function::{Function, ProcedureRef};

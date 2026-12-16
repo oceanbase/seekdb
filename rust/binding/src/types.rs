@@ -14,7 +14,7 @@
 
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
-use ::types::LogicalType;
+use ::types::SqlType;
 pub use ::types::ColumnDesc;
 use ::types::LobSize;
 pub use catalog_types::{integer_display_precision, ColumnWidth};
@@ -22,11 +22,11 @@ use charset::TextCollation;
 
 pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet::Utf8mb4;
 
-pub(crate) fn number(base: LogicalType, precision: i16, scale: i16) -> Option<LogicalType> {
+pub(crate) fn number(base: SqlType, precision: i16, scale: i16) -> Option<SqlType> {
     if base.is_decimal() && scale == -1 {
-        Some(LogicalType::NUMERIC)
+        Some(SqlType::NUMERIC)
     } else if base.is_decimal() {
-        LogicalType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok()
+        SqlType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok()
     } else {
         (base.is_integer() || base.is_floating()).then_some(base)
     }
@@ -45,14 +45,14 @@ pub(crate) fn string(
     shape: StringShape,
     length: i32,
     collation: Option<TextCollation>,
-) -> Option<LogicalType> {
+) -> Option<SqlType> {
     use StringShape::*;
     Some(match (shape, collation) {
         (Fixed, None) => return None,
-        (Varying, None) => LogicalType::varbinary(length.try_into().ok()?),
-        (Fixed, Some(rule)) => LogicalType::char(length.try_into().ok()?, rule),
-        (Varying, Some(rule)) => LogicalType::varchar(length.try_into().ok()?, rule),
-        (Lob(size), None) => LogicalType::blob(size),
-        (Lob(size), Some(rule)) => LogicalType::text(size, rule),
+        (Varying, None) => SqlType::varbinary(length.try_into().ok()?),
+        (Fixed, Some(rule)) => SqlType::char(length.try_into().ok()?, rule),
+        (Varying, Some(rule)) => SqlType::varchar(length.try_into().ok()?, rule),
+        (Lob(size), None) => SqlType::blob(size),
+        (Lob(size), Some(rule)) => SqlType::text(size, rule),
     })
 }

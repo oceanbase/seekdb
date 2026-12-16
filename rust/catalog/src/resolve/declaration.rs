@@ -15,7 +15,7 @@
 //! Recover an immutable declaration from records visible to the binder.
 
 use super::*;
-use ::types::LogicalType;
+use ::types::SqlType;
 
 impl Resolver<'_, '_> {
     /// The visible pg_type row, including definitions without a local codec.
@@ -32,7 +32,7 @@ impl Resolver<'_, '_> {
 
     /// A complete declaration supplies the actual collation. In particular
     /// an indeterminate expression collation (0) must stay indeterminate.
-    pub fn resolve_type(self, oid: Oid, typmod: i32, collation: Oid) -> Result<LogicalType> {
+    pub fn resolve_type(self, oid: Oid, typmod: i32, collation: Oid) -> Result<SqlType> {
         let row = self.type_definition(oid)?.ok_or(Error::InvalidCatalog)?;
         if collation != Oid::INVALID {
             if row.typcollation == Oid::INVALID {
@@ -41,19 +41,19 @@ impl Resolver<'_, '_> {
             self.reader.require::<Collation>(collation)?.validate()?;
         }
         let ty = if oid.is_builtin() {
-            LogicalType::from_catalog(oid, typmod, collation)
+            SqlType::from_catalog(oid, typmod, collation)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
             }
             return self.reader.named_enum(oid);
         } else {
-            LogicalType::opaque(oid, typmod, collation)
+            SqlType::opaque(oid, typmod, collation)
         };
         ty.ok_or(Error::InvalidCatalog)
     }
 
-    pub fn with_collation(self, source: &LogicalType, oid: Oid) -> Result<LogicalType> {
+    pub fn with_collation(self, source: &SqlType, oid: Oid) -> Result<SqlType> {
         if oid == Oid::INVALID {
             return Err(Error::InvalidCatalog);
         }
@@ -132,10 +132,10 @@ impl Collation {
 }
 
 impl Reader<'_> {
-    fn named_enum(self, oid: Oid) -> Result<LogicalType> {
+    fn named_enum(self, oid: Oid) -> Result<SqlType> {
         let load = || {
             let members = self.enum_members(oid)?;
-            LogicalType::named_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel)))
+            SqlType::named_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel)))
                 .ok_or(Error::InvalidCatalog)
         };
         let Some(cache) = self.cache else {

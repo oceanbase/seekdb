@@ -77,7 +77,7 @@ impl CastDeclaration {
     pub fn bind(self) -> Option<CastSyntax> {
         let target = match self {
             Self::Integer(kind) => {
-                crate::LogicalType::integer(kind)?;
+                crate::SqlType::integer(kind)?;
                 CastSyntax::Integer(kind)
             }
             Self::Decimal { precision, scale } => {
@@ -88,7 +88,7 @@ impl CastDeclaration {
                 }
                 let zero_precision = precision == 0;
                 let precision = if zero_precision { 10 } else { precision };
-                let (precision, scale) = crate::LogicalType::declare_decimal(precision, scale)
+                let (precision, scale) = crate::SqlType::declare_decimal(precision, scale)
                     .ok()?
                     .decimal_parts()?;
                 CastSyntax::Decimal {

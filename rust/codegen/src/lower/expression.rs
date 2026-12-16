@@ -21,7 +21,7 @@ use charset::TextCollation;
 use scalar::{
     BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
 };
-use types::{IntegerWidth, LogicalType, Oid};
+use types::{IntegerWidth, SqlType, Oid};
 
 use query::{
     ArithmeticOperator, Literal, BoundParameter,
@@ -55,7 +55,7 @@ pub struct Lowering<'a> {
     inputs: Vec<&'a [u64]>,
     inner_scope: bool,
     inline_width: Option<usize>,
-    parameter_types: BTreeMap<usize, LogicalType>,
+    parameter_types: BTreeMap<usize, SqlType>,
 }
 
 impl<'a> Lowering<'a> {
@@ -101,7 +101,7 @@ impl<'a> Lowering<'a> {
         Ok((predicates, test))
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, LogicalType> {
+    pub fn parameter_types(self) -> BTreeMap<usize, SqlType> {
         self.parameter_types
     }
 
@@ -258,7 +258,7 @@ impl<'a> Lowering<'a> {
                 let input = self.expression(value)?;
                 let target = resolved_type(expression)?;
                 let collation = target.text_collation().ok_or(LoweringError::Unsupported)?;
-                if value.try_return_type().and_then(LogicalType::text_collation)
+                if value.try_return_type().and_then(SqlType::text_collation)
                     .is_some_and(|source| source.charset() != collation.charset()) {
                     return Err(LoweringError::Unsupported);
                 }
@@ -273,7 +273,7 @@ impl<'a> Lowering<'a> {
                 let [arg] = operands.as_ref() else {
                     return Err(LoweringError::Unsupported);
                 };
-                let collation = arg.try_return_type().and_then(LogicalType::text_collation);
+                let collation = arg.try_return_type().and_then(SqlType::text_collation);
                 let name = match (collation, *function) {
                     (None, StringEditFunction::Charset) => None,
                     (None, _) => Some("binary"),
@@ -324,14 +324,14 @@ impl<'a> Lowering<'a> {
                 for [condition, value] in &case.arms {
                     super::check_projection(value)?;
                     let condition = self.expression(condition)?;
-                    let value = if target == LogicalType::NULL || target.is_decimal() {
+                    let value = if target == SqlType::NULL || target.is_decimal() {
                         self.expression(value)?
                     } else {
                         self.assignment(value, target.clone())?
                     };
                     arms.push((condition, value));
                 }
-                let otherwise = if target == LogicalType::NULL {
+                let otherwise = if target == SqlType::NULL {
                     None
                 } else if target.is_decimal() {
                     Some(self.expression(&case.otherwise)?)
@@ -385,7 +385,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.assignment(operand, LogicalType::I64)
+        self.assignment(operand, SqlType::I64)
     }
 
     fn string_operand(
@@ -464,7 +464,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn project_fields(
         &mut self,
         expression: &Expr,
-        declaration: &LogicalType,
+        declaration: &SqlType,
         slots: &mut Vec<Arc<PhysicalExpr>>,
         columns: &mut Vec<types::ColumnDesc>,
     ) -> Result<(), LoweringError> {
@@ -487,7 +487,7 @@ impl<'a> Lowering<'a> {
     pub fn assignment(
         &mut self,
         expression: &Expr,
-        target: LogicalType,
+        target: SqlType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(expression)?;
         self.assign_input(input, target)
@@ -496,13 +496,13 @@ impl<'a> Lowering<'a> {
     pub(crate) fn constant_assignment(
         &mut self,
         value: ScalarValue,
-        target: LogicalType,
+        target: SqlType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = PhysicalExpr::constant(value);
         self.assign_input(input, target)
     }
 
-    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: LogicalType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
         if target.is_varbinary() {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
@@ -543,16 +543,16 @@ fn arithmetic(
 }
 
 // ABS and ROUND use exact arithmetic for these expression forms.
-fn numeric_function_result(expression: &Expr) -> Result<LogicalType, LoweringError> {
+fn numeric_function_result(expression: &Expr) -> Result<SqlType, LoweringError> {
     let result = resolved_type(expression)?;
-    if result.is_integer() || result.decimal_parts().is_some() || result == LogicalType::NULL {
+    if result.is_integer() || result.decimal_parts().is_some() || result == SqlType::NULL {
         Ok(result)
     } else {
         Err(LoweringError::Unsupported)
     }
 }
 
-fn resolved_type(expression: &Expr) -> Result<LogicalType, LoweringError> {
+fn resolved_type(expression: &Expr) -> Result<SqlType, LoweringError> {
     expression
         .try_return_type()
         .cloned()

@@ -37,7 +37,7 @@ impl CacheValue for Relation {
     }
 }
 
-impl CacheValue for ::types::LogicalType {
+impl CacheValue for ::types::SqlType {
     fn heap_bytes(&self) -> usize {
         // Only named enums are cached by catalog index prefix.
         self.named_enum_heap_bytes().unwrap_or(SLOT_BYTES)

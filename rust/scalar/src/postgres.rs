@@ -17,15 +17,15 @@ use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
 use types::postgres::routines::{Arithmetic, Implementation};
 use types::postgres::Oid;
-use types::LogicalType;
+use types::SqlType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
 fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
-fn decimal_type(precision: u8, scale: u8) -> Result<LogicalType, Error> {
-    LogicalType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
+fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
+    SqlType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
 }
 
 fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
@@ -73,7 +73,7 @@ fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
 fn convert(
     value: ScalarValue,
     source: Oid,
-    result: &LogicalType,
+    result: &SqlType,
 ) -> Result<ScalarValue, Error> {
     let target = result.builtin().ok_or(Error::InvalidProgram)?;
     match target {
@@ -259,7 +259,7 @@ pub(super) fn quantize(op: Implementation, n: &Decimal, places: i64) -> Result<S
 pub(super) fn unary(
     function: Implementation,
     source: Oid,
-    result: &LogicalType,
+    result: &SqlType,
     value: ScalarValue,
 ) -> Result<ScalarValue, Error> {
     if let Implementation::TypeOfValue(ty) = function {
@@ -363,7 +363,7 @@ pub(super) fn numeric(
         return Err(Error::DivisionByZero);
     }
     let target = match op {
-        Add | Subtract | Multiply => LogicalType::NUMERIC,
+        Add | Subtract | Multiply => SqlType::NUMERIC,
         Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of

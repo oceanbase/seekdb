@@ -16,9 +16,9 @@ use super::*;
 
 #[test]
 fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
-    let cents = &LogicalType::decimal(16, 2).unwrap();
-    let wide = &LogicalType::decimal(32, 5).unwrap();
-    let scale30 = &LogicalType::decimal(65, 30).unwrap();
+    let cents = &SqlType::decimal(16, 2).unwrap();
+    let wide = &SqlType::decimal(32, 5).unwrap();
+    let scale30 = &SqlType::decimal(65, 30).unwrap();
     for (value, target, expected) in [
         (1.005, cents, "1.01"),
         (-2.675, cents, "-2.68"),
@@ -46,7 +46,7 @@ fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
 
 #[test]
 fn real_assignment_distinguishes_source_overflow_from_target_range() {
-    let target = &LogicalType::decimal(4, 2).unwrap();
+    let target = &SqlType::decimal(4, 2).unwrap();
     assert_eq!(
         assign_floating_decimal(99.995, target, AssignmentMode::Strict),
         Err(DecimalError::OutOfRange),
@@ -67,7 +67,7 @@ fn real_assignment_distinguishes_source_overflow_from_target_range() {
 
 #[test]
 fn converts_nullable_decimal_assignments() {
-    let target = &LogicalType::declare_decimal(5, 2).unwrap();
+    let target = &SqlType::declare_decimal(5, 2).unwrap();
     let strict = AssignmentContext {
         mode: AssignmentMode::Strict,
         warn_on_truncation: false,
@@ -102,7 +102,7 @@ fn converts_nullable_decimal_assignments() {
 
 #[test]
 fn column_truncation_is_reported_independently_of_range_failure() {
-    let target = &LogicalType::declare_decimal(5, 2).unwrap();
+    let target = &SqlType::declare_decimal(5, 2).unwrap();
     let context = AssignmentContext {
         mode: AssignmentMode::Strict,
         warn_on_truncation: true,
@@ -144,8 +144,8 @@ fn column_truncation_is_reported_independently_of_range_failure() {
 #[test]
 fn decimal_operations_require_decimal_targets() {
     let x = Decimal::from_integer(12);
-    assert_eq!(x.cast(&LogicalType::I32), Err(DecimalError::InvalidType));
-    assert_eq!(x.add(&x, &LogicalType::I32), Err(DecimalError::InvalidType));
+    assert_eq!(x.cast(&SqlType::I32), Err(DecimalError::InvalidType));
+    assert_eq!(x.add(&x, &SqlType::I32), Err(DecimalError::InvalidType));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
     let numeric = types::postgres::Oid::NUMERIC.logical_type();
     let parse = |s: &str| Decimal::parse_literal(s.as_bytes(), &numeric).unwrap();
     let n = parse("-1.2350");
-    let cents = LogicalType::numeric(9, 2).unwrap();
+    let cents = SqlType::numeric(9, 2).unwrap();
     assert_eq!(n.cast(&numeric).unwrap(), n);
     assert_eq!(n.cast(&cents).unwrap().to_sql_text(), "-1.24");
     assert_eq!(n.absolute(&numeric).unwrap().to_sql_text(), "1.2350");

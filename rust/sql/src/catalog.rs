@@ -18,14 +18,14 @@ use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, Project
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use types::postgres::routines::{CallName, Coercion, Routine};
-use types::{LogicalType, Oid};
+use types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
 #[derive(Clone, Copy)]
 pub(crate) enum Parameters<'a> {
     Simple,
-    Prepared(&'a [Option<LogicalType>]),
+    Prepared(&'a [Option<SqlType>]),
 }
 
 pub(crate) struct Snapshot<'a, F> {
@@ -33,7 +33,7 @@ pub(crate) struct Snapshot<'a, F> {
     lookup: RefCell<F>,
     // Set once per unknown parameter during Parse. Later occurrences
     // bind against the first use, even across projections and predicates.
-    inferred: RefCell<std::collections::BTreeMap<usize, LogicalType>>,
+    inferred: RefCell<std::collections::BTreeMap<usize, SqlType>>,
     parameters: Parameters<'a>,
 }
 
@@ -53,7 +53,7 @@ impl<'a, F> Snapshot<'a, F> {
 }
 
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
-    fn infer_parameter(&self, slot: usize, ty: &LogicalType) -> error::Result<()> {
+    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
         if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::AMBIGUOUS_PARAMETER,

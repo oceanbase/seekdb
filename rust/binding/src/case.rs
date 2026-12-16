@@ -17,7 +17,7 @@ use parser::Node;
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
-use ::types::LogicalType;
+use ::types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::CaseExpr;
@@ -161,7 +161,7 @@ impl<'sql> CaseInput<'sql> {
                 .iter()
                 .all(|[_, value]| matches!(value, Expr::Null))
         {
-            bound.return_type = Some(LogicalType::NULL);
+            bound.return_type = Some(SqlType::NULL);
         }
         Ok(Some(Expr::Case(Box::new(bound))))
     }
@@ -169,8 +169,8 @@ impl<'sql> CaseInput<'sql> {
 
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a Expr> + Clone,
-) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
-    let mut merged: Option<(LogicalType, ColumnWidth)> = None;
+) -> Option<Option<(SqlType, ColumnWidth, bool)>> {
+    let mut merged: Option<(SqlType, ColumnWidth)> = None;
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
@@ -183,7 +183,7 @@ pub(crate) fn result_type<'a>(
         let mut arm_type = value.operand_type()?.clone();
         if let Some(collation) = collation {
             if arm_type.is_varchar() && arm_type.collation() != Some(collation) {
-                arm_type = LogicalType::varchar(arm_type.max_chars()?, collation);
+                arm_type = SqlType::varchar(arm_type.max_chars()?, collation);
             }
         }
         let exact = arm_type.is_integer() || arm_type.is_decimal();

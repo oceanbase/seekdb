@@ -20,7 +20,7 @@ use ::types::expression::{
     StringLengthKind, TrimFunction,
 };
 use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use ::types::{CollationCoercibility, LogicalType};
+use ::types::{CollationCoercibility, SqlType};
 use charset::TextCollation;
 
 use super::{Literal, Var, ColumnRef};
@@ -42,7 +42,7 @@ pub enum Expr {
     #[serde(skip)]
     InsertSelectColumn {
         index: usize,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
         inserted_value: bool,
@@ -54,14 +54,14 @@ pub enum Expr {
     OuterOutput {
         levels: usize,
         index: super::OutputOrdinal,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
     Subquery {
         index: usize,
         width: usize,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
         set: bool,
@@ -86,34 +86,34 @@ pub enum Expr {
         function: NumericFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
     Round {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
     Truncate {
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
     Power {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
     Logarithm {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
@@ -121,7 +121,7 @@ pub enum Expr {
         function: StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         length: i32,
     },
@@ -130,7 +130,7 @@ pub enum Expr {
         function: TrimFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         length: i32,
     },
@@ -138,7 +138,7 @@ pub enum Expr {
         kind: StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
@@ -147,7 +147,7 @@ pub enum Expr {
         function: StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         precision: i16,
     },
@@ -162,34 +162,34 @@ pub enum Expr {
         uppercase: bool,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         length: i32,
     },
     Concat {
         syntax: ConcatSyntax<Box<[u8]>>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         length: i32,
     },
     IfNull {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
     Coalesce {
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
@@ -210,13 +210,13 @@ pub enum Expr {
     Bitwise {
         operator: BitwiseOperator,
         operands: Box<[Expr]>,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
     },
     Call {
         function: crate::Function,
         operands: Box<[Expr]>,
-        return_type: LogicalType,
+        return_type: SqlType,
         nullable: bool,
     },
     #[serde(skip)]
@@ -235,7 +235,7 @@ pub enum Expr {
     Row(Vec<Expr>),
     OutputRef {
         index: super::OutputOrdinal,
-        return_type: Option<LogicalType>,
+        return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
@@ -261,7 +261,7 @@ pub enum BitwiseOperator {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
-    pub logical_type: Option<LogicalType>,
+    pub logical_type: Option<SqlType>,
     pub expression: Expr,
     pub source_name: Cow<'sql, [u8]>,
     pub original_name: Option<Cow<'sql, [u8]>>,
@@ -314,7 +314,7 @@ pub struct Aggregate {
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
-    pub return_type: Option<LogicalType>,
+    pub return_type: Option<SqlType>,
     pub nullable: bool,
     pub display_width: catalog_types::ColumnWidth,
 }
@@ -335,7 +335,7 @@ pub struct Arithmetic {
     pub left: Expr,
     pub right: Expr,
     /// File-driven SET arithmetic gets its operand types during execution setup.
-    pub return_type: Option<LogicalType>,
+    pub return_type: Option<SqlType>,
     pub nullable: bool,
     pub precision: i16,
 }
@@ -345,7 +345,7 @@ pub struct CaseExpr {
     pub operand: Option<Expr>,
     pub arms: Vec<[Expr; 2]>,
     pub otherwise: Expr,
-    pub return_type: Option<LogicalType>,
+    pub return_type: Option<SqlType>,
     pub nullable: bool,
     pub display_width: catalog_types::ColumnWidth,
 }
@@ -354,11 +354,11 @@ pub struct CaseExpr {
 pub enum BoundParameter {
     Prepare {
         index: usize,
-        logical_type: Option<LogicalType>,
+        logical_type: Option<SqlType>,
     },
     Value {
         index: usize,
-        parameter_type: LogicalType,
+        parameter_type: SqlType,
     },
 }
 
@@ -444,7 +444,7 @@ pub enum Predicate {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CollationTarget {
-    Known(LogicalType),
+    Known(SqlType),
     /// File variables do not have an input declaration until import.
     Deferred(charset::TextCollation),
 }
@@ -453,7 +453,7 @@ pub enum CollationTarget {
 pub enum CastOutput {
     Known {
         target: CastTarget,
-        return_type: LogicalType,
+        return_type: SqlType,
         nullable: bool,
         width: catalog_types::ColumnWidth,
     },
@@ -503,7 +503,7 @@ pub struct Window {
     pub function: WindowFunction,
     pub arguments: Vec<Expr>,
     pub distinct: bool,
-    pub return_type: Option<LogicalType>,
+    pub return_type: Option<SqlType>,
     pub nullable: bool,
     pub display_width: catalog_types::ColumnWidth,
     pub specification: WindowSpec,
@@ -592,7 +592,7 @@ impl Expr {
     pub fn is_null_literal(&self) -> bool {
         matches!(self, Self::Null)
             || matches!(self, Self::Parameter(BoundParameter::Value { parameter_type, .. })
-                if *parameter_type == LogicalType::NULL)
+                if *parameter_type == SqlType::NULL)
     }
 
     pub fn collation_coercibility(&self) -> CollationCoercibility {
@@ -671,19 +671,19 @@ impl Expr {
 
     /// Return the declaration of an already resolved scalar. Use
     /// try_return_type during binding, including for row-valued expressions.
-    pub fn return_type(&self) -> &LogicalType {
+    pub fn return_type(&self) -> &SqlType {
         self.try_return_type().expect("resolved scalar")
     }
 
     /// SQL NULL has a declaration. Only an unresolved result, an unbound
     /// parameter or a non-scalar expression lacks one.
-    pub fn try_return_type(&self) -> Option<&LogicalType> {
-        static NULL: LogicalType = LogicalType::NULL;
-        static BOOL: LogicalType = LogicalType::BOOL;
-        static I32: LogicalType = LogicalType::I32;
-        static I64: LogicalType = LogicalType::I64;
-        static NUMERIC: LogicalType = LogicalType::NUMERIC;
-        static F64: LogicalType = LogicalType::F64;
+    pub fn try_return_type(&self) -> Option<&SqlType> {
+        static NULL: SqlType = SqlType::NULL;
+        static BOOL: SqlType = SqlType::BOOL;
+        static I32: SqlType = SqlType::I32;
+        static I64: SqlType = SqlType::I64;
+        static NUMERIC: SqlType = SqlType::NUMERIC;
+        static F64: SqlType = SqlType::F64;
         Some(match self {
             Self::Null => &NULL,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
@@ -875,7 +875,7 @@ impl Expr {
 
     /// Types eligible for implicit coercion. A bare NULL contributes no
     /// constraint. Unary minus is handled by rules that support signed input.
-    pub fn operand_type(&self) -> Option<&LogicalType> {
+    pub fn operand_type(&self) -> Option<&SqlType> {
         if matches!(self, Self::Negate(_)) {
             return None;
         }

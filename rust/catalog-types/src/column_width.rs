@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{IntegerWidth, LogicalType};
+use types::{IntegerWidth, SqlType};
 
 /// Display information that survives column aliases. Never copied to an
 /// execution slot or used to determine the storage or arithmetic range.
@@ -40,7 +40,7 @@ impl ColumnWidth {
 }
 
 impl ColumnWidth {
-    pub fn precision(self, declaration: &LogicalType) -> i16 {
+    pub fn precision(self, declaration: &SqlType) -> i16 {
         if let Some(precision) = declaration.decimal_precision() {
             return i16::from(precision);
         }
@@ -53,7 +53,7 @@ impl ColumnWidth {
         }
     }
 
-    pub fn length(self, declaration: &LogicalType) -> i32 {
+    pub fn length(self, declaration: &SqlType) -> i32 {
         if let Some(limit) = declaration
             .max_chars()
             .or_else(|| declaration.binary_width())
@@ -71,7 +71,7 @@ impl ColumnWidth {
     }
 
     /// Merge only display attributes. String bounds belong to the declaration.
-    pub fn widest(self, other: Self, declaration: &LogicalType) -> Self {
+    pub fn widest(self, other: Self, declaration: &SqlType) -> Self {
         Self::declared(
             self.precision(declaration)
                 .max(other.precision(declaration)),

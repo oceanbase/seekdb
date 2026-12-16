@@ -16,7 +16,7 @@
 //! are borrowed during encoding. Decoding validates the combination before
 //! allocating a shared definition. Inline bits and pointers never cross this boundary.
 
-use super::{info, EnumMembers, LobSize, LogicalType, Oid, RecordField, Repr, TypeInfo};
+use super::{info, EnumMembers, LobSize, SqlType, Oid, RecordField, Repr, TypeInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -38,7 +38,7 @@ struct StoredType<Fields, Members> {
     opaque: Option<bool>,
 }
 
-impl LogicalType {
+impl SqlType {
     fn stored(&self) -> StoredType<&[RecordField], &EnumMembers> {
         StoredType {
             oid: self.oid(),
@@ -53,20 +53,20 @@ impl LogicalType {
     }
 }
 
-impl Serialize for LogicalType {
+impl Serialize for SqlType {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.stored().serialize(serializer)
     }
 }
 
-impl fmt::Debug for LogicalType {
+impl fmt::Debug for SqlType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.stored().fmt(f)
     }
 }
 
 impl StoredType<Box<[RecordField]>, EnumMembers> {
-    fn resolve(self) -> Option<LogicalType> {
+    fn resolve(self) -> Option<SqlType> {
         let Self {
             oid,
             typmod,
@@ -81,24 +81,24 @@ impl StoredType<Box<[RecordField]>, EnumMembers> {
         match (fields, members, opaque, width, lob_size) {
             (None, None, None, None, None) => {
                 if oid == Oid::INVALID && plain {
-                    Some(LogicalType::NULL)
+                    Some(SqlType::NULL)
                 } else {
-                    LogicalType::from_catalog(oid, typmod, collation)
+                    SqlType::from_catalog(oid, typmod, collation)
                 }
             }
             (Some(fields), None, None, None, None) if oid == Oid::RECORD && plain => {
-                Some(LogicalType::shared(TypeInfo::Record { fields }))
+                Some(SqlType::shared(TypeInfo::Record { fields }))
             }
             (None, Some(members), None, None, None) if info::user_defined(oid) && plain => {
-                Some(LogicalType::shared(TypeInfo::NamedEnum { oid, members }))
+                Some(SqlType::shared(TypeInfo::NamedEnum { oid, members }))
             }
-            (None, None, Some(true), None, None) => LogicalType::opaque(oid, typmod, collation),
+            (None, None, Some(true), None, None) => SqlType::opaque(oid, typmod, collation),
             (None, None, None, Some(width), None) if typmod == -1 => {
-                LogicalType::from_catalog(oid, typmod, collation)?;
+                SqlType::from_catalog(oid, typmod, collation)?;
                 match oid {
-                    Oid::BYTEA => Some(LogicalType::varbinary(width)),
+                    Oid::BYTEA => Some(SqlType::varbinary(width)),
                     Oid::VARCHAR | Oid::BPCHAR if oid.declared(width).is_none() => {
-                        Some(LogicalType(Repr::bounded(oid, collation, width)))
+                        Some(SqlType(Repr::bounded(oid, collation, width)))
                     }
                     _ => None,
                 }
@@ -106,15 +106,15 @@ impl StoredType<Box<[RecordField]>, EnumMembers> {
             (None, None, None, None, Some(size))
                 if typmod == -1 && matches!(oid, Oid::TEXT | Oid::BYTEA) =>
             {
-                LogicalType::from_catalog(oid, typmod, collation)?;
-                Some(LogicalType(Repr::lob(oid, collation, size)))
+                SqlType::from_catalog(oid, typmod, collation)?;
+                Some(SqlType(Repr::lob(oid, collation, size)))
             }
             _ => None,
         }
     }
 }
 
-impl<'de> Deserialize<'de> for LogicalType {
+impl<'de> Deserialize<'de> for SqlType {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         StoredType::deserialize(deserializer)?
             .resolve()

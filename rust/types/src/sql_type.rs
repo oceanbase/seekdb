@@ -29,7 +29,7 @@ use repr::Repr;
 /// A SQL declaration. Copies of variable-size definitions share ownership.
 #[derive(Clone, Eq, PartialEq, Hash)]
 #[repr(transparent)]
-pub struct LogicalType(Repr);
+pub struct SqlType(Repr);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecimalDeclarationError {
@@ -39,7 +39,7 @@ pub enum DecimalDeclarationError {
     ScaleExceedsPrecision,
 }
 
-impl LogicalType {
+impl SqlType {
     pub const MAX_DECIMAL_PRECISION: u8 = 65;
     pub const MAX_DECIMAL_SCALE: u8 = 30;
 

@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::LogicalType;
+use crate::SqlType;
 
 /// A catalog column or execution slot, independent of the value buffer.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnDesc {
-    pub logical_type: LogicalType,
+    pub logical_type: SqlType,
     pub nullable: bool,
 }
 
 impl ColumnDesc {
-    pub const fn new(logical_type: LogicalType, nullable: bool) -> Self {
+    pub const fn new(logical_type: SqlType, nullable: bool) -> Self {
         Self {
             logical_type,
             nullable,

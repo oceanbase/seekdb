@@ -30,7 +30,7 @@ pub use diagnostics::overflow_details;
 mod control;
 pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use types::{CollationCoercibility, IntegerWidth, LogicalType, PhysicalType};
+pub use types::{CollationCoercibility, IntegerWidth, SqlType, PhysicalType};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
@@ -147,7 +147,7 @@ pub fn cast_integer(
     value: &ScalarValue,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    let declaration = LogicalType::integer(target).ok_or(Error::TypeMismatch)?;
+    let declaration = SqlType::integer(target).ok_or(Error::TypeMismatch)?;
     match &value.view() {
         ScalarValueView::Null(_) => Ok(ScalarValue::null(declaration)),
         ScalarValueView::Text { bytes, .. } => {
@@ -264,7 +264,7 @@ pub enum BinaryOp {
     TruncateDecimal,
     NullIf(Comparison),
     Numeric(types::postgres::routines::Arithmetic),
-    Decimal(DecimalOp, LogicalType),
+    Decimal(DecimalOp, SqlType),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
 }
@@ -476,7 +476,7 @@ fn checked_floating_range(
 
 fn assign_floating(
     value: ScalarValue,
-    target: &LogicalType,
+    target: &SqlType,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     if value.is_null() {
@@ -498,7 +498,7 @@ fn assign_floating(
     Ok(result.with_type(target)?)
 }
 
-fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64>) -> Result<ScalarValue, Error> {
+fn numeric_function(value: ScalarValue, result: &SqlType, places: Option<i64>) -> Result<ScalarValue, Error> {
     let rounded = |magnitude: u64| -> Result<u64, Error> {
         let places = places.unwrap_or(0);
         if places >= 0 {
@@ -549,7 +549,7 @@ fn numeric_function(value: ScalarValue, result: &LogicalType, places: Option<i64
 
 fn assign_character(
     bytes: Arc<[u8]>,
-    target: &LogicalType,
+    target: &SqlType,
     overflow: OverflowPolicy,
     assignment: CharacterAssignment,
 ) -> Result<ScalarValue, Error> {
@@ -586,7 +586,7 @@ fn assign_character(
 
 fn assign_text(
     bytes: &[u8],
-    target: &LogicalType,
+    target: &SqlType,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
@@ -700,12 +700,12 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         function: types::postgres::routines::Implementation,
         source: Oid,
-        result: LogicalType,
+        result: SqlType,
     },
-    Absolute { input: T, result: LogicalType },
+    Absolute { input: T, result: SqlType },
     /// COLLATE preserves the source type and typmod, changing only its collation.
-    Collate { input: T, target: LogicalType },
-    Round { input: T, places: Option<T>, result: LogicalType },
+    Collate { input: T, target: SqlType },
+    Round { input: T, places: Option<T>, result: SqlType },
     ByteLength(T),
     CharacterLength(T),
     /// CHARSET/COLLATION evaluate the input, then return its bound type's name (also for NULL).
@@ -720,7 +720,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     AssignFloating {
         input: T,
-        target: LogicalType,
+        target: SqlType,
         overflow: OverflowPolicy,
     },
     NegateDouble(T),
@@ -738,13 +738,13 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     AssignCharacter {
         input: T,
-        target: LogicalType,
+        target: SqlType,
         overflow: OverflowPolicy,
         assignment: CharacterAssignment,
     },
     AssignText {
         input: T,
-        target: LogicalType,
+        target: SqlType,
         overflow: OverflowPolicy,
     },
     AssignBinary {
@@ -766,13 +766,13 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         target: IntegerWidth,
         overflow: OverflowPolicy,
     },
-    AssignSqlValue { input: T, target: LogicalType },
+    AssignSqlValue { input: T, target: SqlType },
     TryInteger(T),
     NegateInteger(T),
     IntegerToDecimal(T),
     AssignDecimal {
         input: T,
-        target: LogicalType,
+        target: SqlType,
         overflow: OverflowPolicy,
     },
     Case {
@@ -997,7 +997,7 @@ impl<T> PhysicalExprKind<T> {
         }
     }
 
-    pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
+    pub fn assignment(input: T, target: &SqlType, overflow: OverflowPolicy) -> Option<Self> {
         Some(match target.oid() {
             Oid::INT2 | Oid::INT4 | Oid::INT8 => Self::CastInteger {
                 input,
@@ -1447,7 +1447,7 @@ impl PhysicalExpr {
                 value => Ok(ScalarValue::double(value.to_double()?)),
             },
             PhysicalExprKind::ToFloat { input, overflow } => {
-                assign_floating(child(input)?, &LogicalType::F32, *overflow)
+                assign_floating(child(input)?, &SqlType::F32, *overflow)
             }
             PhysicalExprKind::AssignFloating {
                 input,

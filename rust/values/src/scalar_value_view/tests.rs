@@ -20,14 +20,14 @@ use std::sync::Arc;
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];
-        let declaration = LogicalType::varbinary(2);
+        let declaration = SqlType::varbinary(2);
         let view = ScalarValueView::try_bytes(&declaration, &row_bytes).unwrap();
         assert_eq!(
-            view.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::First),
+            view.compare_for_ordering(ScalarValueView::Null(&SqlType::NULL), NullOrder::First),
             Ok(Ordering::Greater)
         );
         assert_eq!(
-            view.compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::Last),
+            view.compare_for_ordering(ScalarValueView::Null(&SqlType::NULL), NullOrder::Last),
             Ok(Ordering::Less)
         );
         let other = ScalarValueView::try_bytes(&declaration, &[0, 254]).unwrap();
@@ -37,8 +37,8 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 
     assert_eq!(owned, ScalarValue::binary(Arc::from([0, 255])));
     assert_eq!(
-        ScalarValueView::Null(&LogicalType::NULL)
-            .compare_for_ordering(ScalarValueView::Null(&LogicalType::NULL), NullOrder::Last),
+        ScalarValueView::Null(&SqlType::NULL)
+            .compare_for_ordering(ScalarValueView::Null(&SqlType::NULL), NullOrder::Last),
         Ok(Ordering::Equal)
     );
 }
@@ -46,7 +46,7 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 #[test]
 fn sql_ordering_preserves_case_and_varchar_padding() {
     let text_type = TextCollation::C;
-    let t = LogicalType::varchar(2, text_type);
+    let t = SqlType::varchar(2, text_type);
     let left = ScalarValueView::try_bytes(&t, b"A ").unwrap();
     let right = ScalarValueView::try_bytes(&t, b"a").unwrap();
     assert_eq!(
@@ -82,12 +82,12 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 fn truth_preserves_boolean_identity_and_rejects_other_i8_values() {
     for truth in [Truth::True, Truth::False, Truth::Unknown] {
         let value = ScalarValue::from(truth);
-        assert_eq!(value.to_logical_type(), LogicalType::BOOL);
+        assert_eq!(value.to_logical_type(), SqlType::BOOL);
         assert_eq!(value.truth(), Ok(truth));
     }
     for n in [-1, 2, 127] {
         assert_eq!(
-            ScalarValueView::signed_with_type(&LogicalType::BOOL, n),
+            ScalarValueView::signed_with_type(&SqlType::BOOL, n),
             Err(Error::TypeMismatch)
         );
     }

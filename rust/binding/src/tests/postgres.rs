@@ -18,12 +18,12 @@ use ::types::postgres::{
     routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
     Oid,
 };
-use ::types::LogicalType;
+use ::types::SqlType;
 use std::cell::OnceCell;
 
 #[derive(Default)]
 struct Catalog {
-    parameter: OnceCell<LogicalType>,
+    parameter: OnceCell<SqlType>,
 }
 
 impl ParameterFacts for Catalog {
@@ -52,7 +52,7 @@ impl CatalogSnapshot for Catalog {
 }
 
 impl Builtins for Catalog {
-    fn infer_parameter(&self, slot: usize, ty: &LogicalType) -> error::Result<()> {
+    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
         assert_eq!(slot, 0);
         if self.parameter.get_or_init(|| ty.clone()) != ty {
             return Err(
@@ -137,7 +137,7 @@ impl Builtins for Catalog {
     }
 }
 
-fn declarations(sql: &str) -> error::Result<Vec<LogicalType>> {
+fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
     let input = sql.as_bytes();
     let parsed = parse(
         input,
@@ -173,7 +173,7 @@ fn a_shared_numeric_parameter_has_independent_cast_modifiers() {
     )
     .unwrap();
     assert_eq!(result[0].typmod(), 589_830);
-    assert_eq!(result[1], LogicalType::numeric(10, 3).unwrap());
+    assert_eq!(result[1], SqlType::numeric(10, 3).unwrap());
     assert_eq!(result[2], result[0]);
     assert_eq!(result[3], Oid::NUMERIC.logical_type());
 }
@@ -219,7 +219,7 @@ fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
 
 #[test]
 fn subquery_and_union_preserve_only_shared_modifiers() {
-    let expected = [LogicalType::numeric(9, 2).unwrap()];
+    let expected = [SqlType::numeric(9, 2).unwrap()];
     assert_eq!(
         declarations("SELECT (SELECT NULL::numeric(9,2))").unwrap(),
         expected
@@ -334,10 +334,10 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
     assert_eq!(
         types,
         [
-            LogicalType::I64,
-            LogicalType::I64,
-            LogicalType::BOOL,
-            LogicalType::NUMERIC
+            SqlType::I64,
+            SqlType::I64,
+            SqlType::BOOL,
+            SqlType::NUMERIC
         ]
     );
 }

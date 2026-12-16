@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Expr, Predicate};
-use ::types::LogicalType;
+use ::types::SqlType;
 
 pub enum AssignmentValue {
     Default,
@@ -22,7 +22,7 @@ pub enum AssignmentValue {
 
 pub struct Assignment {
     pub column: super::CatalogColumnId,
-    pub target_type: LogicalType,
+    pub target_type: SqlType,
     pub value: AssignmentValue,
 }
 

@@ -168,10 +168,10 @@ impl<'a> BindingContext<'a> {
         }
     }
 
-    fn projection_type(self, expression: &Expr) -> Option<::types::LogicalType> {
+    fn projection_type(self, expression: &Expr) -> Option<::types::SqlType> {
         if self.catalog_types {
             expression.logical_type().or_else(|| {
-                set::is_null_output(expression).then(|| ::types::LogicalType::TEXT)
+                set::is_null_output(expression).then(|| ::types::SqlType::TEXT)
             })
         } else {
             expression.projection_column().map(|column| column.logical_type)
@@ -334,7 +334,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
             if logical_type.is_none() {
                 // A bare output contributes text at its own use site. A later
                 // cast to another type must report the conflicting inference.
-                let text = ::types::LogicalType::TEXT;
+                let text = ::types::SqlType::TEXT;
                 if let Some(builtins) = catalog.builtins() {
                     builtins.infer_parameter(*index, &text)?;
                 }
@@ -590,7 +590,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(TargetEntry {
-                    logical_type: Some(::types::LogicalType::I32),
+                    logical_type: Some(::types::SqlType::I32),
                     expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,

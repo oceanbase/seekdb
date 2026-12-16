@@ -18,7 +18,7 @@ use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
 use storage_row::{Encoder, Layout, Selection};
 use types::{ColumnDesc, RowLayout};
-use types::{IntegerWidth, LogicalType, PhysicalType};
+use types::{IntegerWidth, SqlType, PhysicalType};
 use values::{Row, ScalarValue, ScalarValueView};
 
 use super::Error;
@@ -554,7 +554,7 @@ impl RowCodec {
     }
 }
 
-fn stored_text<'a>(declaration: &LogicalType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
+fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
     let rule = declaration.text_collation().ok_or(Error::InvalidRow)?;
     ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
     Ok(if declaration.is_char() {

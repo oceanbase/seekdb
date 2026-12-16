@@ -19,7 +19,7 @@ use crate::{DecimalRef, Error, ScalarValue};
 use charset::TextCollation;
 use std::cmp::Ordering;
 use types::postgres::Oid;
-use types::{IntegerWidth, LobSize, LogicalType, PhysicalType};
+use types::{IntegerWidth, LobSize, SqlType, PhysicalType};
 
 /// Inline attributes shared by short and long byte payloads. The enclosing
 /// view distinguishes text from binary and carries the declared length.
@@ -31,7 +31,7 @@ pub enum ByteFormat {
 }
 
 impl ByteFormat {
-    pub(crate) fn of(declaration: &LogicalType) -> Self {
+    pub(crate) fn of(declaration: &SqlType) -> Self {
         if let Some(size) = declaration.lob_size() {
             Self::Lob(size)
         } else if declaration.is_char() {
@@ -54,15 +54,15 @@ impl ByteFormat {
 /// Only checked constructors can create a constrained payload.
 /// ```compile_fail,E0639
 /// use values::ScalarValueView;
-/// let invalid = ScalarValueView::Signed { value: 0, declaration: &types::LogicalType::I32 };
+/// let invalid = ScalarValueView::Signed { value: 0, declaration: &types::SqlType::I32 };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarValueView<'a> {
-    Null(&'a LogicalType),
+    Null(&'a SqlType),
     #[non_exhaustive]
     Signed {
         value: i64,
-        declaration: &'a LogicalType,
+        declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Float32 {
@@ -75,24 +75,24 @@ pub enum ScalarValueView<'a> {
     #[non_exhaustive]
     Decimal {
         value: DecimalRef<'a>,
-        declaration: &'a LogicalType,
+        declaration: &'a SqlType,
     },
     #[non_exhaustive]
     NamedEnum {
         member: Oid,
-        declaration: &'a LogicalType,
+        declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Record {
         value: crate::RecordView<'a>,
-        declaration: &'a LogicalType,
+        declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Binary {
         bytes: &'a [u8],
         format: ByteFormat,
         width: u32,
-        declaration: Option<&'a LogicalType>,
+        declaration: Option<&'a SqlType>,
     },
     #[non_exhaustive]
     Text {
@@ -100,7 +100,7 @@ pub enum ScalarValueView<'a> {
         collation: TextCollation,
         format: ByteFormat,
         width: u32,
-        declaration: Option<&'a LogicalType>,
+        declaration: Option<&'a SqlType>,
     },
 }
 
@@ -111,7 +111,7 @@ pub enum NullOrder {
 }
 
 impl<'a> ScalarValueView<'a> {
-    pub fn try_bytes(declaration: &'a LogicalType, bytes: &'a [u8]) -> Result<Self, Error> {
+    pub fn try_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
         ScalarValue::validate_bytes(declaration, bytes)?;
         Ok(Self::from_bytes(declaration, bytes))
     }
@@ -121,9 +121,9 @@ impl<'a> ScalarValueView<'a> {
     }
 
     pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
-        static INT2: LogicalType = LogicalType::I16;
-        static INT4: LogicalType = LogicalType::I32;
-        static INT8: LogicalType = LogicalType::I64;
+        static INT2: SqlType = SqlType::I16;
+        static INT4: SqlType = SqlType::I32;
+        static INT8: SqlType = SqlType::I64;
         let declaration = match width {
             IntegerWidth::I16 => &INT2,
             IntegerWidth::I32 => &INT4,
@@ -135,7 +135,7 @@ impl<'a> ScalarValueView<'a> {
 
     /// The signed carrier also holds booleans and catalog object numbers.
     /// Check their domains before publishing a borrowed value.
-    pub fn signed_with_type(declaration: &'a LogicalType, value: i64) -> Result<Self, Error> {
+    pub fn signed_with_type(declaration: &'a SqlType, value: i64) -> Result<Self, Error> {
         let valid = match declaration.oid() {
             Oid::BOOL => matches!(value, 0 | 1),
             Oid::OID | Oid::REGPROC | Oid::REGTYPE => u32::try_from(value).is_ok(),
@@ -150,7 +150,7 @@ impl<'a> ScalarValueView<'a> {
         Ok(Self::Signed { value, declaration })
     }
 
-    pub fn named_enum(declaration: &'a LogicalType, member: Oid) -> Result<Self, Error> {
+    pub fn named_enum(declaration: &'a SqlType, member: Oid) -> Result<Self, Error> {
         declaration
             .enum_members()
             .and_then(|members| members.rank(member))
@@ -195,7 +195,7 @@ impl<'a> ScalarValueView<'a> {
     }
 
     #[inline]
-    pub(crate) fn from_bytes(t: &'a LogicalType, bytes: &'a [u8]) -> Self {
+    pub(crate) fn from_bytes(t: &'a SqlType, bytes: &'a [u8]) -> Self {
         Self::from_byte_parts(
             ByteFormat::of(t),
             t.max_chars().or(t.binary_width()).unwrap_or(0),
@@ -213,7 +213,7 @@ impl<'a> ScalarValueView<'a> {
         width: u32,
         collation: Option<TextCollation>,
         bytes: &'a [u8],
-        declaration: Option<&'a LogicalType>,
+        declaration: Option<&'a SqlType>,
     ) -> Self {
         match collation {
             Some(collation) => Self::Text {
@@ -233,7 +233,7 @@ impl<'a> ScalarValueView<'a> {
     }
 
     /// Return an independent declaration, rebuilding inline metadata if needed.
-    pub fn to_logical_type(self) -> LogicalType {
+    pub fn to_logical_type(self) -> SqlType {
         match self {
             Self::Null(t)
             | Self::Signed { declaration: t, .. }
@@ -248,22 +248,22 @@ impl<'a> ScalarValueView<'a> {
             | Self::Decimal { declaration: t, .. }
             | Self::NamedEnum { declaration: t, .. }
             | Self::Record { declaration: t, .. } => t.clone(),
-            Self::Float32 { .. } => LogicalType::F32,
-            Self::Float64 { .. } => LogicalType::F64,
+            Self::Float32 { .. } => SqlType::F32,
+            Self::Float64 { .. } => SqlType::F64,
             Self::Text {
                 format,
                 collation,
                 width,
                 ..
             } => match format {
-                ByteFormat::Fixed => LogicalType::char(width, collation),
-                ByteFormat::Varying => LogicalType::varchar(width, collation),
-                ByteFormat::Lob(size) => LogicalType::text(size, collation),
+                ByteFormat::Fixed => SqlType::char(width, collation),
+                ByteFormat::Varying => SqlType::varchar(width, collation),
+                ByteFormat::Lob(size) => SqlType::text(size, collation),
             },
             Self::Binary { format, width, .. } => match format {
                 ByteFormat::Fixed => unreachable!("fixed width is only valid for text"),
-                ByteFormat::Varying => LogicalType::varbinary(width),
-                ByteFormat::Lob(size) => LogicalType::blob(size),
+                ByteFormat::Varying => SqlType::varbinary(width),
+                ByteFormat::Lob(size) => SqlType::blob(size),
             },
         }
     }
@@ -472,7 +472,7 @@ impl From<Truth> for ScalarValue {
         match truth {
             Truth::False => Self::boolean(false),
             Truth::True => Self::boolean(true),
-            Truth::Unknown => Self::null(LogicalType::BOOL),
+            Truth::Unknown => Self::null(SqlType::BOOL),
         }
     }
 }

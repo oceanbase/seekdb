@@ -18,7 +18,7 @@ use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
 use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView, ScalarValue};
-use scalar::{Decimal, Error, InputSlot, LogicalType};
+use scalar::{Decimal, Error, InputSlot, SqlType};
 use std::cmp::Ordering;
 
 fn same_group(
@@ -202,7 +202,7 @@ impl Group {
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
                 ),
                 AggregateExpr::Sum { result_type, .. } => match state {
-                    Some(n) if result_type == &LogicalType::I64 => ScalarValue::bigint(
+                    Some(n) if result_type == &SqlType::I64 => ScalarValue::bigint(
                         i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
                     ),
                     Some(n) => {
@@ -290,11 +290,11 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ])
     .unwrap();
-    let numeric = LogicalType::NUMERIC;
+    let numeric = SqlType::NUMERIC;
     let expressions = [
         AggregateExpr::Sum {
             slot: InputSlot(0),
-            result_type: LogicalType::I64,
+            result_type: SqlType::I64,
         },
         AggregateExpr::Sum {
             slot: InputSlot(1),

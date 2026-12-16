@@ -17,7 +17,7 @@
 
 use crate::*;
 use catalog_types::Oid;
-use ::types::LogicalType;
+use ::types::SqlType;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -32,7 +32,7 @@ pub struct Relation {
     pub schema: Vec<u8>,
     pub name: Vec<u8>,
     pub version: NonZeroU64,
-    pub attributes: BTreeMap<i16, (CatalogColumnId, LogicalType)>,
+    pub attributes: BTreeMap<i16, (CatalogColumnId, SqlType)>,
 }
 
 pub trait Catalog {

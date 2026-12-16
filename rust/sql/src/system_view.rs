@@ -24,7 +24,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use values::{Row, RowAccess, ScalarValue};
-use types::{ColumnDesc, LogicalType, Oid, RowLayout};
+use types::{ColumnDesc, SqlType, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 
@@ -70,9 +70,9 @@ impl Relation {
 
     fn field_type(self, slot: usize) -> ColumnDesc {
         let ty = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => LogicalType::BOOL,
-            b"sourceline" | b"seqno" => LogicalType::I32,
-            _ => LogicalType::TEXT,
+            b"pending_restart" | b"applied" => SqlType::BOOL,
+            b"sourceline" | b"seqno" => SqlType::I32,
+            _ => SqlType::TEXT,
         };
         let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
         ColumnDesc::new(ty, nullable)
@@ -389,9 +389,9 @@ mod tests {
         let layout = Relation::FileSettings.layout();
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
-        assert_eq!(setting.logical_type, LogicalType::TEXT);
-        assert_eq!(layout.column(1).unwrap().logical_type, LogicalType::I32);
-        assert_eq!(layout.column(5).unwrap().logical_type, LogicalType::BOOL);
+        assert_eq!(setting.logical_type, SqlType::TEXT);
+        assert_eq!(layout.column(1).unwrap().logical_type, SqlType::I32);
+        assert_eq!(layout.column(5).unwrap().logical_type, SqlType::BOOL);
         let mut writer = values::DataChunkWriter::with_types(3, std::iter::once(Some(&setting.logical_type)));
         let output = writer.column(0).unwrap();
         for (index, value) in [text("x"), text("a longer string"), ScalarValue::NULL].into_iter().enumerate() {

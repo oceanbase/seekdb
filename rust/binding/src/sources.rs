@@ -626,7 +626,7 @@ impl<'sql> SourceInput<'sql> {
                             not_null_for_read: false,
                             auto_increment: false,
                             column_type: ::types::ColumnDesc::new(
-                                ::types::LogicalType::I64,
+                                ::types::SqlType::I64,
                                 true,
                             ),
                             width: catalog_types::ColumnWidth::declared(20, 0),
@@ -1010,10 +1010,10 @@ fn json_table_column_type(
     kind: parser::JsonColumnKind,
     node: &Node,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
-    use ::types::{IntegerWidth, LogicalType};
+    use ::types::{IntegerWidth, SqlType};
     let (logical_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
         (
-            LogicalType::I64,
+            SqlType::I64,
             crate::types::integer_display_precision(IntegerWidth::I32),
         )
     } else {

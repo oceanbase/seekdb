@@ -123,7 +123,7 @@ impl Session {
                 let logical_type = syntax
                     .integer_logical_type()
                     .ok_or_else(sql_error::unsupported)?;
-                let kind = if logical_type == types::LogicalType::BOOL {
+                let kind = if logical_type == types::SqlType::BOOL {
                     ColumnKind::Boolean
                 } else {
                     ColumnKind::Signed(ty.integer_type)

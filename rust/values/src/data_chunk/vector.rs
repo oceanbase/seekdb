@@ -20,7 +20,7 @@ use arrow_array::{
     UInt32Array,
 };
 use arrow_buffer::NullBuffer;
-use types::{LogicalType, PhysicalType};
+use types::{SqlType, PhysicalType};
 
 use super::{DataChunk, DecimalRef};
 use crate::record::RecordData;
@@ -31,7 +31,7 @@ use crate::{Error, ScalarValue, ScalarValueView};
 /// follow an Arrow array directly, or select positions in that array.
 #[derive(Clone, Debug)]
 pub struct Vector {
-    logical_type: LogicalType,
+    logical_type: SqlType,
     row_count: usize,
     repr: VectorRepr,
 }
@@ -92,7 +92,7 @@ impl Vector {
     /// Check structure once before publication. The writer checks each append
     /// and the exchange boundary validates any untrusted array contents.
     pub(super) fn flat(
-        logical_type: LogicalType,
+        logical_type: SqlType,
         array: ArrayRef,
         row_count: usize,
     ) -> Result<Self, Error> {
@@ -140,7 +140,7 @@ impl Vector {
     /// Reuse typed child vectors and map selections once at the parent.
     /// The child batch carries the cardinality even for ROW().
     pub fn record(
-        declaration: &LogicalType,
+        declaration: &SqlType,
         fields: DataChunk,
         validity: Option<NullBuffer>,
     ) -> Result<Self, Error> {
@@ -196,7 +196,7 @@ impl Vector {
         }
     }
 
-    pub fn logical_type(&self) -> &LogicalType {
+    pub fn logical_type(&self) -> &SqlType {
         &self.logical_type
     }
 
@@ -207,7 +207,7 @@ impl Vector {
 
     /// COLLATE may change comparison identity while retaining the encoding,
     /// type and modifiers. Keep the source declaration and selection intact.
-    pub fn with_collation(&self, target: &LogicalType) -> Result<Self, Error> {
+    pub fn with_collation(&self, target: &SqlType) -> Result<Self, Error> {
         if target.text_collation().is_none()
             || self.logical_type.text_collation() != target.text_collation()
             || self
@@ -324,10 +324,10 @@ impl Vector {
         i64,
         Signed,
         Int64Array,
-        LogicalType::is_signed_integer
+        SqlType::is_signed_integer
     );
-    numeric_reader!(f32_view, f32, Float32, Float32Array, LogicalType::is_f32);
-    numeric_reader!(f64_view, f64, Float64, Float64Array, LogicalType::is_f64);
+    numeric_reader!(f32_view, f32, Float32, Float32Array, SqlType::is_f32);
+    numeric_reader!(f64_view, f64, Float64, Float64Array, SqlType::is_f64);
 
     #[inline]
     pub fn get_value(&self, row_index: usize) -> Result<ScalarValue, Error> {
@@ -405,7 +405,7 @@ impl Vector {
 /// Scalar access only. Numeric kernels downcast once when borrowing a view.
 fn read_array_value<'a>(
     array: &'a ArrayRef,
-    declaration: &'a LogicalType,
+    declaration: &'a SqlType,
     index: usize,
 ) -> Result<ScalarValueView<'a>, Error> {
     macro_rules! data {

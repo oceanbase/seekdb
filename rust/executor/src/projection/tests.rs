@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use scalar::{ColumnDesc, InputSlot, IntegerOperation, LogicalType};
+use scalar::{ColumnDesc, InputSlot, IntegerOperation, SqlType};
 
 fn double(reversed: bool) -> Projection {
     let number = PhysicalExpr::input(InputSlot(0));
@@ -27,7 +27,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            logical_type: LogicalType::I64,
+            logical_type: SqlType::I64,
             nullable: true,
         }],
         0,
@@ -37,11 +37,11 @@ fn double(reversed: bool) -> Projection {
 
 #[test]
 fn record_projection_preserves_selected_fields_and_present_null_rows() {
-    let amount = LogicalType::numeric(9, 2).unwrap();
-    let inner = LogicalType::row([amount.clone()]);
-    let empty = LogicalType::row([]);
-    let record = LogicalType::row([LogicalType::I32, inner.clone(), empty.clone()]);
-    let projection = Projection::AssembleRecords(vec![record.clone(), LogicalType::I64]);
+    let amount = SqlType::numeric(9, 2).unwrap();
+    let inner = SqlType::row([amount.clone()]);
+    let empty = SqlType::row([]);
+    let record = SqlType::row([SqlType::I32, inner.clone(), empty.clone()]);
+    let projection = Projection::AssembleRecords(vec![record.clone(), SqlType::I64]);
     let rows = (0..3)
         .map(|i| {
             vec![
@@ -85,9 +85,9 @@ fn record_projection_preserves_selected_fields_and_present_null_rows() {
 
 #[test]
 fn record_projection_rejects_mismatched_nested_declarations() {
-    let record = LogicalType::row([LogicalType::row([LogicalType::numeric(9, 2).unwrap()])]);
+    let record = SqlType::row([SqlType::row([SqlType::numeric(9, 2).unwrap()])]);
     let projection = Projection::AssembleRecords(vec![record]);
-    let value = ScalarValue::null(LogicalType::numeric(9, 3).unwrap());
+    let value = ScalarValue::null(SqlType::numeric(9, 3).unwrap());
     let input = DataChunk::from_rows(vec![vec![value]]).unwrap();
     assert!(matches!(
         Project::new(&projection).apply(input, &[], Default::default()),
@@ -103,8 +103,8 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
         Oid,
     };
 
-    let numeric = LogicalType::NUMERIC;
-    let total = LogicalType::numeric(10, 2).unwrap();
+    let numeric = SqlType::NUMERIC;
+    let total = SqlType::numeric(10, 2).unwrap();
     let number = |text: &str| {
         ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
     };
@@ -245,7 +245,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
                 .into_rows(),
             [
                 vec![ScalarValue::bigint(-6)],
-                vec![ScalarValue::null(scalar::LogicalType::I64)]
+                vec![ScalarValue::null(scalar::SqlType::I64)]
             ]
         );
     }
@@ -256,7 +256,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
     let input = DataChunk::from_rows(vec![
         vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
         vec![ScalarValue::bigint(2), ScalarValue::bigint(i64::MAX)],
-        vec![ScalarValue::bigint(3), ScalarValue::null(LogicalType::I64)],
+        vec![ScalarValue::bigint(3), ScalarValue::null(SqlType::I64)],
         vec![ScalarValue::bigint(4), ScalarValue::bigint(30)],
     ])
     .unwrap();
@@ -273,7 +273,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
             PhysicalExpr::constant(ScalarValue::bigint(100)),
         ],
         &[false, true, false].map(|nullable| ColumnDesc {
-            logical_type: LogicalType::I64,
+            logical_type: SqlType::I64,
             nullable,
         }),
         0,
@@ -308,7 +308,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
     for column in 0..3 {
         assert_eq!(
             empty.column(column).unwrap().logical_type(),
-            &LogicalType::I64
+            &SqlType::I64
         );
     }
 }

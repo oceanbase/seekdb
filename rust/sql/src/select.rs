@@ -19,7 +19,7 @@ use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
-use types::{ColumnDesc, LogicalType};
+use types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -79,7 +79,7 @@ pub struct SelectColumn {
 
 pub struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    parameter_types: BTreeMap<usize, LogicalType>,
+    parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
@@ -99,11 +99,11 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
-    pub(crate) fn parameter_type(&self, slot: usize) -> Option<&LogicalType> {
+    pub(crate) fn parameter_type(&self, slot: usize) -> Option<&SqlType> {
         self.parameter_types.get(&slot)
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<LogicalType>> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 

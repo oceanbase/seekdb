@@ -16,7 +16,7 @@ use super::*;
 use crate::{ScalarValue, ScalarValueView};
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use types::{IntegerWidth, LobSize, LogicalType, Oid};
+use types::{IntegerWidth, LobSize, SqlType, Oid};
 
 fn schema(names: &[&str]) -> Arc<Schema> {
     Arc::new(Schema::new(
@@ -77,7 +77,7 @@ fn compose_selections_and_align_a_new_dense_column_by_logical_row() {
     assert_eq!(
         restored,
         [
-            vec![ScalarValue::null(LogicalType::I64), ScalarValue::bigint(1)],
+            vec![ScalarValue::null(SqlType::I64), ScalarValue::bigint(1)],
             vec![ScalarValue::bigint(30), ScalarValue::bigint(2)],
             vec![ScalarValue::bigint(30), ScalarValue::bigint(3)]
         ]
@@ -114,9 +114,9 @@ fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let value = ScalarValue::bigint(-7);
-    assert_eq!(value.to_logical_type(), LogicalType::I64);
+    assert_eq!(value.to_logical_type(), SqlType::I64);
     assert_eq!(value.as_i64(), Ok(Some(-7)));
-    let null = ScalarValue::null(LogicalType::I64);
+    let null = ScalarValue::null(SqlType::I64);
     assert_eq!(null.to_logical_type(), value.to_logical_type());
     assert_eq!(null.as_i64(), Ok(None));
     #[cfg(target_pointer_width = "64")]
@@ -143,11 +143,11 @@ fn arrow_schema_preserves_integer_and_float_widths() {
         )
     };
     for (logical_type, expected) in [
-        (LogicalType::I16, DataType::Int16),
-        (LogicalType::I32, DataType::Int32),
-        (LogicalType::I64, DataType::Int64),
-        (LogicalType::F32, DataType::Float32),
-        (LogicalType::F64, DataType::Float64),
+        (SqlType::I16, DataType::Int16),
+        (SqlType::I32, DataType::Int32),
+        (SqlType::I64, DataType::Int64),
+        (SqlType::F32, DataType::Float32),
+        (SqlType::F64, DataType::Float64),
     ] {
         let schema = field(logical_type).unwrap();
         let column = schema.field(0);
@@ -162,7 +162,7 @@ fn arrow_text_metadata_accepts_charset_aliases_and_requires_canonical_collation(
     use types::{ColumnDesc, RowLayout};
 
     let text = TextCollation::C;
-    let logical_type = LogicalType::varchar(8, text);
+    let logical_type = SqlType::varchar(8, text);
     let schema = arrow::schema(
         &RowLayout::new(vec![ColumnDesc {
             logical_type,
@@ -193,7 +193,7 @@ fn arrow_text_metadata_accepts_charset_aliases_and_requires_canonical_collation(
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarValueView::try_bytes(&LogicalType::varchar(8, text), "猫😀".as_bytes()).unwrap()
+        ScalarValueView::try_bytes(&SqlType::varchar(8, text), "猫😀".as_bytes()).unwrap()
     );
     assert!(import("latin1", "C").is_err());
     assert!(import("binary", "C").is_err());
@@ -218,7 +218,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
     use types::{ColumnDesc, RowLayout};
     let bytes = 2;
     let layout = RowLayout::new(vec![ColumnDesc {
-        logical_type: LogicalType::varbinary(bytes),
+        logical_type: SqlType::varbinary(bytes),
         nullable: false,
     }]);
     let schema = arrow::schema(&layout, &["raw"]).unwrap();
@@ -242,7 +242,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarValueView::try_bytes(&LogicalType::varbinary(bytes), &[0xff, 0x20]).unwrap()
+        ScalarValueView::try_bytes(&SqlType::varbinary(bytes), &[0xff, 0x20]).unwrap()
     );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
@@ -270,7 +270,7 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     use charset::TextCollation;
     use types::{ColumnDesc, RowLayout};
     let text = TextCollation::C;
-    let logical_type = LogicalType::varchar(2, text);
+    let logical_type = SqlType::varchar(2, text);
     let schema = arrow::schema(
         &RowLayout::new(vec![ColumnDesc {
             logical_type,
@@ -281,7 +281,7 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     .unwrap();
     assert_eq!(schema.field(0).metadata()["seekdb.sql.max_chars"], "2");
     let input = DataChunk::from_rows(vec![
-        vec![ScalarValue::from_bytes(&LogicalType::varchar(2, text), "你好".as_bytes()).unwrap()],
+        vec![ScalarValue::from_bytes(&SqlType::varchar(2, text), "你好".as_bytes()).unwrap()],
         vec![ScalarValue::NULL],
     ])
     .unwrap();
@@ -343,7 +343,7 @@ fn integer_and_floating_kernels_share_buffers_and_write_validity() {
 
 #[test]
 fn failed_boolean_write_preserves_the_prefix_and_the_declared_domain() {
-    let mut writer = DataChunkWriter::with_types(1024, [Some(&LogicalType::BOOL)].into_iter());
+    let mut writer = DataChunkWriter::with_types(1024, [Some(&SqlType::BOOL)].into_iter());
     let column = writer.column(0).unwrap();
     assert!(column.i64_output().is_none());
     for i in 0..1023 {
@@ -359,7 +359,7 @@ fn failed_boolean_write_preserves_the_prefix_and_the_declared_domain() {
     assert_eq!(
         batch.into_rows(),
         [
-            vec![ScalarValue::null(LogicalType::BOOL)],
+            vec![ScalarValue::null(SqlType::BOOL)],
             vec![ScalarValue::boolean(false)],
             vec![ScalarValue::boolean(true)],
             vec![ScalarValue::boolean(false)],
@@ -372,7 +372,7 @@ fn decimal_value(text: &str) -> ScalarValue {
 }
 
 fn decimal_column(precision: u8, scale: u8, values: &[ScalarValue]) -> DataChunk {
-    let declaration = LogicalType::decimal(precision, scale).unwrap();
+    let declaration = SqlType::decimal(precision, scale).unwrap();
     let mut output =
         DataChunkWriter::with_types(values.len(), [Some(&declaration)].into_iter());
     let column = output.column(0).unwrap();
@@ -492,7 +492,7 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
             ScalarValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err()
         );
     }
-    let declaration = LogicalType::decimal(9, 2).unwrap();
+    let declaration = SqlType::decimal(9, 2).unwrap();
     let valid = decimal_value("3.50").with_type(&declaration).unwrap();
     for invalid in [
         decimal_value("10000000.00"),
@@ -565,10 +565,10 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
     use types::{ColumnDesc, RowLayout};
     let text = TextCollation::C;
     let types = [
-        LogicalType::char(2, text),
-        LogicalType::varbinary(2),
-        LogicalType::text(LobSize::Normal, text),
-        LogicalType::blob(LobSize::Normal),
+        SqlType::char(2, text),
+        SqlType::varbinary(2),
+        SqlType::text(LobSize::Normal, text),
+        SqlType::blob(LobSize::Normal),
     ];
     let text_value = ScalarValue::text("中 ".as_bytes().into(), text).unwrap();
     let binary = ScalarValue::binary(Arc::from([0xff, 0]));
@@ -644,7 +644,7 @@ fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
     use charset::TextCollation;
     use types::{ColumnDesc, RowLayout};
     let text = TextCollation::C;
-    let logical_type = LogicalType::varchar(1, text);
+    let logical_type = SqlType::varchar(1, text);
     let schema = arrow::schema(
         &RowLayout::new(vec![ColumnDesc {
             logical_type: logical_type.clone(),
@@ -690,15 +690,15 @@ fn declarations_and_cells_survive_the_original_batch() {
     use charset::TextCollation;
     let text = TextCollation::C;
     let row = {
-        let domain = LogicalType::named_enum(
+        let domain = SqlType::named_enum(
             Oid(16000),
             [(Oid(16001), "first".into()), (Oid(16002), "second".into())],
         )
         .unwrap();
-        let varchar = LogicalType::varchar(20, text);
+        let varchar = SqlType::varchar(20, text);
         let mut out = DataChunkWriter::with_types(
             2,
-            [&LogicalType::I32, &varchar, &domain, &varchar]
+            [&SqlType::I32, &varchar, &domain, &varchar]
                 .into_iter()
                 .map(Some),
         );
@@ -737,7 +737,7 @@ fn declarations_and_cells_survive_the_original_batch() {
         values[1].as_bytes(),
         Ok(Some(b"longer than inline".as_slice()))
     );
-    assert_eq!(values[1].to_logical_type(), LogicalType::varchar(20, text));
+    assert_eq!(values[1].to_logical_type(), SqlType::varchar(20, text));
     assert_eq!(values[2].view().named_enum_label(), Ok("second"));
     assert!(values[3].is_null());
     assert_eq!(values[3].to_logical_type(), values[1].to_logical_type());
@@ -745,17 +745,17 @@ fn declarations_and_cells_survive_the_original_batch() {
 
 #[test]
 fn empty_and_null_vectors_check_their_declared_types() {
-    let empty = |t: &LogicalType| {
+    let empty = |t: &SqlType| {
         DataChunkWriter::with_types(0, std::iter::once(Some(t)))
             .finish()
             .unwrap()
     };
-    let ints = empty(&LogicalType::I32);
-    assert_eq!(ints.column(0).unwrap().logical_type(), &LogicalType::I32);
-    assert!(DataChunk::concat(vec![ints, empty(&LogicalType::I64)]).is_err());
-    let mut out = DataChunkWriter::with_types(1, std::iter::once(Some(&LogicalType::I16)));
+    let ints = empty(&SqlType::I32);
+    assert_eq!(ints.column(0).unwrap().logical_type(), &SqlType::I32);
+    assert!(DataChunk::concat(vec![ints, empty(&SqlType::I64)]).is_err());
+    let mut out = DataChunkWriter::with_types(1, std::iter::once(Some(&SqlType::I16)));
     assert!(out
-        .attach(0, Vector::constant(ScalarValue::null(LogicalType::I64), 1))
+        .attach(0, Vector::constant(ScalarValue::null(SqlType::I64), 1))
         .is_err());
     assert_eq!(
         out.column(0).unwrap().set_i64(0, 32768),
@@ -768,7 +768,7 @@ fn empty_and_null_vectors_check_their_declared_types() {
     assert_eq!(column.read_bytes(0), Err(Error::TypeMismatch));
     assert_eq!(
         column.get_value(0).unwrap().to_logical_type(),
-        LogicalType::I16
+        SqlType::I16
     );
 }
 
@@ -828,7 +828,7 @@ fn checked_construction_rejects_out_of_range_values_and_unregistered_widths() {
     assert!(ScalarValue::signed_integer(IntegerWidth::I32, i64::MIN).is_err());
     assert_eq!(ScalarValue::bigint(-1).view().integer_bits(), Ok(u64::MAX));
     assert_ne!(ScalarValue::integer(7), ScalarValue::bigint(7));
-    let mut out = DataChunkWriter::with_types(1, std::iter::once(Some(&LogicalType::I16)));
+    let mut out = DataChunkWriter::with_types(1, std::iter::once(Some(&SqlType::I16)));
     assert!(out.column(0).unwrap().i64_output().is_none());
 }
 
@@ -837,9 +837,9 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
     use charset::TextCollation;
     let text = TextCollation::C;
     for (t, limit) in [
-        (LogicalType::varchar(20, text), 8),
-        (LogicalType::varbinary(32), 10),
-        (LogicalType::blob(LobSize::Normal), 12),
+        (SqlType::varchar(20, text), 8),
+        (SqlType::varbinary(32), 10),
+        (SqlType::blob(LobSize::Normal), 12),
     ] {
         for len in [limit - 1, limit, limit + 1] {
             let bytes = vec![b'x'; len];
@@ -858,7 +858,7 @@ fn arrow_collation_ranks_follow_projected_fields_not_values() {
     use charset::TextCollation;
     use types::CollationCoercibility::{Coercible, Explicit, Implicit};
     use types::{ColumnDesc, RowLayout};
-    let t = LogicalType::varchar(20, TextCollation::DEFAULT);
+    let t = SqlType::varchar(20, TextCollation::DEFAULT);
     let col = ColumnDesc {
         logical_type: t.clone(),
         nullable: true,
@@ -904,7 +904,7 @@ fn arrow_collation_ranks_follow_projected_fields_not_values() {
 fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
     use charset::TextCollation;
 
-    fn check(declared: LogicalType, value: ScalarValue) {
+    fn check(declared: SqlType, value: ScalarValue) {
         for sample in [value, ScalarValue::null(declared.clone())] {
             assert_eq!(sample.to_logical_type(), declared);
             assert_eq!(sample.physical_type(), declared.physical_type());
@@ -925,28 +925,28 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
         }
     }
 
-    check(LogicalType::NULL, ScalarValue::NULL);
-    check(LogicalType::BOOL, ScalarValue::boolean(true));
+    check(SqlType::NULL, ScalarValue::NULL);
+    check(SqlType::BOOL, ScalarValue::boolean(true));
     for id in [IntegerWidth::I16, IntegerWidth::I32, IntegerWidth::I64] {
         check(
-            LogicalType::integer(id).unwrap(),
+            SqlType::integer(id).unwrap(),
             ScalarValue::signed_integer(id, -1).unwrap(),
         );
     }
     for (declaration, value) in [
-        (LogicalType::F32, ScalarValue::float(-1.0)),
-        (LogicalType::F64, ScalarValue::double(-1.0)),
+        (SqlType::F32, ScalarValue::float(-1.0)),
+        (SqlType::F64, ScalarValue::double(-1.0)),
     ] {
         let value = value.with_type(&declaration).unwrap();
         check(declaration, value);
     }
     let rule = TextCollation::DEFAULT;
     for declaration in [
-        LogicalType::char(1, rule),
-        LogicalType::varchar(20, rule),
-        LogicalType::BYTEA,
-        LogicalType::TEXT,
-        LogicalType::varbinary(32),
+        SqlType::char(1, rule),
+        SqlType::varchar(20, rule),
+        SqlType::BYTEA,
+        SqlType::TEXT,
+        SqlType::varbinary(32),
     ]
     .into_iter()
     .chain(
@@ -956,7 +956,7 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
             LobSize::Medium,
             LobSize::Long,
         ]
-        .map(LogicalType::blob),
+        .map(SqlType::blob),
     )
     .chain(
         [
@@ -965,23 +965,23 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
             LobSize::Medium,
             LobSize::Long,
         ]
-        .map(|id| LogicalType::text(id, rule)),
+        .map(|id| SqlType::text(id, rule)),
     ) {
         let value = ScalarValue::from_bytes(&declaration, b"x").unwrap();
         check(declaration, value);
     }
     for precision in [9, 10, 18, 19, 38, 39, 65] {
-        let declaration = LogicalType::decimal(precision, 2).unwrap();
+        let declaration = SqlType::decimal(precision, 2).unwrap();
         let amount = ScalarValue::decimal_with_type(
             &declaration,
             crate::decimal::Decimal::from_sql_text(b"1.23").unwrap(),
         )
         .unwrap();
-        let other = LogicalType::decimal(precision - 1, 2).unwrap();
+        let other = SqlType::decimal(precision - 1, 2).unwrap();
         assert!(!amount.view().matches_declaration(&other));
         check(declaration, amount);
     }
-    let domain = LogicalType::named_enum(Oid(16001), [(Oid(16002), "x".into())]).unwrap();
+    let domain = SqlType::named_enum(Oid(16001), [(Oid(16002), "x".into())]).unwrap();
     let label = ScalarValue::named_enum(&domain, Oid(16002)).unwrap();
     check(domain, label);
 }
@@ -990,14 +990,14 @@ fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
 fn failed_row_assignments_preserve_the_original_value_and_declared_limit() {
     use crate::Row;
     use types::{ColumnDesc, RowLayout};
-    let text = LogicalType::varchar(20, charset::TextCollation::DEFAULT);
+    let text = SqlType::varchar(20, charset::TextCollation::DEFAULT);
     let layout = RowLayout::new(vec![ColumnDesc::new(text.clone(), true)]);
-    let wider = LogicalType::varchar(80, charset::TextCollation::DEFAULT);
+    let wider = SqlType::varchar(80, charset::TextCollation::DEFAULT);
     let short = ScalarValue::from_bytes(&wider, b"ok").unwrap();
     assert!(!short.view().matches_declaration(&text));
     assert!(!short
         .view()
-        .matches_declaration(&LogicalType::varbinary(80)));
+        .matches_declaration(&SqlType::varbinary(80)));
     let mut row = Row::nulls(&layout);
     row.set_with_layout(&layout, 0, short).unwrap();
     let original = row.clone();
@@ -1023,7 +1023,7 @@ fn c_keys_and_nulls_survive_arrow_and_selection() {
     use types::{ColumnDesc, RowLayout};
 
     let ordered = ["A", "Z", "a", "a ", "e\u{301}", "é", "中", "😀"];
-    let declaration = LogicalType::varchar(8, TextCollation::C);
+    let declaration = SqlType::varchar(8, TextCollation::C);
     let layout = RowLayout::new(vec![ColumnDesc::new(declaration.clone(), true)]);
     let schema = arrow::schema(&layout, &["label"]).unwrap();
     let mut writer = DataChunkWriter::with_types(17, [Some(&declaration)].into_iter());
@@ -1096,9 +1096,9 @@ fn forward_and_finish_rows_slice_without_expanding_constants() {
 #[test]
 fn a_flat_array_must_match_the_declared_physical_payload() {
     let data = Arc::new(Int64Array::from(vec![1, 2]));
-    assert!(Vector::flat(LogicalType::I64, data.clone(), 1).is_err());
-    assert!(Vector::flat(LogicalType::decimal(18, 2).unwrap(), data.clone(), 2).is_err());
-    assert!(Vector::flat(LogicalType::F64, data, 2).is_err());
+    assert!(Vector::flat(SqlType::I64, data.clone(), 1).is_err());
+    assert!(Vector::flat(SqlType::decimal(18, 2).unwrap(), data.clone(), 2).is_err());
+    assert!(Vector::flat(SqlType::F64, data, 2).is_err());
 }
 
 #[test]
@@ -1106,7 +1106,7 @@ fn decimal_repacking_checks_scale_and_precision_across_widths() {
     for source in [9, 18, 38, 65] {
         let input = decimal_column(source, 2, &[decimal_value("3.50"), decimal_value("-1.23")]);
         for target in [9, 18, 38, 65] {
-            let t = LogicalType::decimal(target, 2).unwrap();
+            let t = SqlType::decimal(target, 2).unwrap();
             let mut batch = DataChunkWriter::with_types(2, std::iter::once(Some(&t)));
             for i in 0..2 {
                 batch
@@ -1131,12 +1131,12 @@ fn long_values_retain_their_sql_attributes_and_share_only_the_bytes() {
     let payload: Arc<[u8]> = Arc::from("A中🙂 repeated   ".as_bytes());
     let len = payload.len() as u32;
     for declaration in [
-        LogicalType::char(30, TextCollation::C),
-        LogicalType::varchar(40, TextCollation::C),
-        LogicalType::text(LobSize::Long, TextCollation::C),
-        LogicalType::varbinary(len),
-        LogicalType::varbinary(u32::MAX),
-        LogicalType::blob(LobSize::Medium),
+        SqlType::char(30, TextCollation::C),
+        SqlType::varchar(40, TextCollation::C),
+        SqlType::text(LobSize::Long, TextCollation::C),
+        SqlType::varbinary(len),
+        SqlType::varbinary(u32::MAX),
+        SqlType::blob(LobSize::Medium),
     ] {
         let value = ScalarValue::bytes(&declaration, payload.clone()).unwrap();
         assert_eq!(value.view().to_logical_type(), declaration);
@@ -1189,7 +1189,7 @@ fn unmodified_numeric_keeps_each_rows_scale_across_selection_and_concat() {
             }
         }
     }
-    let fixed = LogicalType::numeric(9, 2).unwrap();
+    let fixed = SqlType::numeric(9, 2).unwrap();
     let source = decimal_column(9, 2, &[decimal_value("123.45")]);
     let mut output = DataChunkWriter::with_types(1, [Some(&numeric)].into_iter());
     output
@@ -1301,12 +1301,12 @@ fn collation_forwarding_shares_selected_bytes_without_relabeling_the_input() {
 #[test]
 fn typed_nulls_are_allowed_when_a_payload_is_unsupported_or_mismatched() {
     for t in [
-        LogicalType::opaque(Oid(16001), 0, Oid::INVALID).unwrap(),
-        LogicalType::row([LogicalType::I32]),
-        LogicalType::named_enum(Oid(16002), [(Oid(16003), "done".into())]).unwrap(),
-        LogicalType::numeric(100, 2).unwrap(),
-        LogicalType::numeric(5, -2).unwrap(),
-        LogicalType::numeric(3, 5).unwrap(),
+        SqlType::opaque(Oid(16001), 0, Oid::INVALID).unwrap(),
+        SqlType::row([SqlType::I32]),
+        SqlType::named_enum(Oid(16002), [(Oid(16003), "done".into())]).unwrap(),
+        SqlType::numeric(100, 2).unwrap(),
+        SqlType::numeric(5, -2).unwrap(),
+        SqlType::numeric(3, 5).unwrap(),
     ] {
         let mut out = DataChunkWriter::with_types(1, [Some(&t)].into_iter());
         let writer = out.column(0).unwrap();
@@ -1330,7 +1330,7 @@ fn changing_a_text_collation_keeps_the_lob_byte_limit() {
         LobSize::Medium,
         LobSize::Long,
     ] {
-        let c = LogicalType::text(tier, charset::TextCollation::C);
+        let c = SqlType::text(tier, charset::TextCollation::C);
         let default = c.with_collation_oid(Oid::DEFAULT_COLLATION).unwrap();
         for bytes in [b"x".as_slice(), b"longer than inline"] {
             let original = ScalarValue::from_bytes(&c, bytes).unwrap();
@@ -1359,7 +1359,7 @@ fn named_enums_compare_by_rank_and_hash_by_member_identity() {
     use std::hash::{Hash, Hasher};
 
     let declaration = |oid| {
-        LogicalType::named_enum(
+        SqlType::named_enum(
             oid,
             [
                 (Oid(13072), "queued".into()),
@@ -1443,11 +1443,11 @@ fn named_enums_compare_by_rank_and_hash_by_member_identity() {
 
 #[test]
 fn integer_access_rejects_non_integer_i64_columns() {
-    let declaration = LogicalType::decimal(18, 2).unwrap();
+    let declaration = SqlType::decimal(18, 2).unwrap();
     let value = decimal_value("1234.56").with_type(&declaration).unwrap();
     assert_eq!(
         declaration.physical_type(),
-        LogicalType::I64.physical_type()
+        SqlType::I64.physical_type()
     );
     let constant = Vector::constant(value.clone(), 3);
     let flat = DataChunk::from_rows(vec![vec![value.clone()], vec![value]]).unwrap();
