@@ -19,6 +19,7 @@ use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
 mod json;
+mod privilege;
 mod sequence;
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
@@ -495,7 +496,10 @@ Ok(self.access.resolver()?.constraint_definition(
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (TablePrivilege | SequencePrivilege | FunctionPrivilege | TypePrivilege | SchemaPrivilege | DatabasePrivilege | SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+            (TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+                | TypePrivilege | SchemaPrivilege | DatabasePrivilege | ObjectAcl, args) =>
+                self.privilege_function(function, args),
+            (SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;

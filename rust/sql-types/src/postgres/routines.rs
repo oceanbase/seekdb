@@ -273,6 +273,9 @@ pub enum SessionFunction {
     FunctionPrivilege,
     TypePrivilege,
     TablePrivilege,
+    ColumnPrivilege,
+    AnyColumnPrivilege,
+    ObjectAcl,
     SequencePrivilege,
     SequenceParameters,
     SequenceData,
@@ -539,6 +542,25 @@ routines! {
     3778: pg_tablespace_location(OID) -> TEXT, Session(TablespaceLocation);
     2322: pg_tablespace_size(OID) -> INT8, Session(TablespaceSize);
     2168: pg_database_size(NAME) -> INT8, Session(DatabaseSize);
+    3012: has_column_privilege(NAME,TEXT,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3013: has_column_privilege(NAME,TEXT,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3014: has_column_privilege(NAME,OID,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3015: has_column_privilege(NAME,OID,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3016: has_column_privilege(OID,TEXT,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3017: has_column_privilege(OID,TEXT,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3018: has_column_privilege(OID,OID,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3019: has_column_privilege(OID,OID,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3020: has_column_privilege(TEXT,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3021: has_column_privilege(TEXT,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3022: has_column_privilege(OID,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3023: has_column_privilege(OID,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
+    3024: has_any_column_privilege(NAME,TEXT,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    3025: has_any_column_privilege(NAME,OID,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    3026: has_any_column_privilege(OID,TEXT,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    3027: has_any_column_privilege(OID,OID,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    3028: has_any_column_privilege(TEXT,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    3029: has_any_column_privilege(OID,TEXT) -> BOOL, Session(AnyColumnPrivilege);
+    6385: pg_get_acl(OID,OID,INT4) -> ACLITEM_ARRAY, Session(ObjectAcl);
     1922: has_table_privilege(NAME,TEXT,TEXT) -> BOOL, Session(TablePrivilege);
     1923: has_table_privilege(NAME,OID,TEXT) -> BOOL, Session(TablePrivilege);
     1924: has_table_privilege(OID,TEXT,TEXT) -> BOOL, Session(TablePrivilege);

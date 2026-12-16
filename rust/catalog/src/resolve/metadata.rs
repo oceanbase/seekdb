@@ -21,6 +21,32 @@ fn text(input: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 impl Resolver<'_, '_> {
+    pub fn object_acl(self, class: Oid, id: Oid, sub: i32) -> Result<Option<String>> {
+        let read = self.reader;
+        Ok(match class {
+            c if c == Class::DEF.oid && sub != 0 => {
+                let Ok(number) = i16::try_from(sub) else { return Ok(None) };
+                let key = (i64::from(id) << 16) | i64::from(number as u16);
+                read.get::<Attribute>(key)?.and_then(|a| a.attacl)
+            }
+            c if c == Class::DEF.oid => read.get::<Class>(id)?.and_then(|r| r.relacl),
+            c if c == Proc::DEF.oid => read.get::<Proc>(id)?.and_then(|r| r.proacl),
+            c if c == TypeDefinition::DEF.oid => read.get::<TypeDefinition>(id)?.and_then(|r| r.typacl),
+            c if c == Database::DEF.oid => read.get::<Database>(id)?.and_then(|r| r.datacl),
+            c if c == Namespace::DEF.oid => read.get::<Namespace>(id)?.and_then(|r| r.nspacl),
+            _ => None,
+        })
+    }
+
+    pub fn has_column_privilege(
+        self, oid: Oid, column: Option<crate::AttributeColumn<'_>>, role: Oid,
+        modes: sql_types::postgres::acl::Privileges, options: sql_types::postgres::acl::Privileges,
+    ) -> Result<Option<bool>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        let role = if self.reader.get::<Role>(role)?.is_some() { role } else { Oid::INVALID };
+        self.reader.has_column_grant(&class, column, role, modes, options)
+    }
+
     pub fn has_object_privilege(
         self, oid: Oid, role: Oid, modes: sql_types::postgres::acl::Privileges,
         options: sql_types::postgres::acl::Privileges, kind: AclKind,
