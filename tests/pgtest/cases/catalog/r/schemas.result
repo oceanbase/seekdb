@@ -1,3 +1,5 @@
+Warnings:
+NOTICE	42P06	schema "sales" already exists, skipping
 id	n
 1	42
 id

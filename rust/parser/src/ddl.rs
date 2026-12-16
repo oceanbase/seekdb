@@ -496,6 +496,14 @@ impl ColumnTail {
                 offset,
             }
         });
+        // Regular columns bind COLLATE alongside the other attributes.
+        // Generated columns carry the prefix on their declared type.
+        let collation = if generation.is_none() {
+            if let Some(clause) = collation { attributes.insert(0, clause); }
+            None
+        } else {
+            collation
+        };
         Self { attributes, generation, position, collation }
     }
 }
