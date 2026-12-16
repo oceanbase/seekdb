@@ -51,3 +51,61 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     assert_eq!(tablet.detach_decided(20).len(), 1);
     assert!(tablet.prune());
 }
+
+#[test]
+fn scan_runs_stop_at_shared_keys_in_both_directions() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    let mut tablet = Tablet::<usize>::default();
+    let sources: &[&[u8]] = &[
+        &[0, 1, 2, 3, 4, 8, 12, 16, 20],
+        &[4, 5, 6, 7, 8, 12, 17],
+        &[8, 9, 10, 11, 12, 15, 18],
+        &[12, 13, 14, 16, 19],
+    ];
+    let mut expected = std::collections::BTreeMap::<u8, Vec<usize>>::new();
+    for (generation, keys) in sources.iter().enumerate() {
+        {
+            let mut rows = tablet.active().write().unwrap();
+            for (slot, &key) in keys.iter().enumerate() {
+                assert!(rows.reserve(&[key], true).1);
+                *rows.slot_mut(slot).1 = generation;
+                expected.entry(key).or_default().push(generation);
+            }
+        }
+        drop(tablet.freeze(None).unwrap());
+    }
+    let all = expected.into_iter().collect::<Vec<_>>();
+    let read = tablet.read();
+    for reverse in [false, true] {
+        for (bounds, selected) in [
+            ((Unbounded, Unbounded), &all[..]),
+            ((Excluded(&[2][..]), Included(&[16][..])), &all[3..=16]),
+            ((Included(&[4][..]), Excluded(&[12][..])), &all[4..12]),
+            ((Included(&[12][..]), Included(&[12][..])), &all[12..=12]),
+            ((Excluded(&[17][..]), Excluded(&[18][..])), &all[0..0]),
+        ] {
+            let mut wanted = selected.to_vec();
+            if reverse {
+                wanted.reverse();
+            }
+            let actual = read
+                .range(bounds, reverse)
+                .map(|(key, chains)| (key[0], chains.into_iter().copied().collect::<Vec<_>>()))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, wanted);
+        }
+    }
+    drop(read);
+    for limit in [1, 4, 6, 12, 24] {
+        let mut cursor = tablet.pin().unwrap();
+        let mut actual = Vec::new();
+        while let Some(page) = cursor.page(limit) {
+            actual.extend(
+                page.into_iter()
+                    .map(|(key, chains)| (key[0], chains.into_vec())),
+            );
+        }
+        assert_eq!(actual, all);
+    }
+}
