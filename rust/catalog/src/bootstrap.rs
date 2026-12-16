@@ -541,7 +541,7 @@ fn procedure(p: Routine) -> Proc {
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         prolang: Oid(12),
         prosrc: p.name.into(),
-        proargnames: None,
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
         _body: Vec::new(),
         pronamespace: Oid(11),
         prorettype: p.result,
@@ -572,7 +572,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
     ].into_iter().map(|(id, name, args, result, language)| Proc {
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
-        proargnames: None, _body: Vec::new(), pronamespace: Oid(11), prorettype: Oid(result),
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: Oid(11), prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(),
         proisstrict: 1, proretset: 0, provolatile: "i".into(), prokind: "f".into(),
     }))

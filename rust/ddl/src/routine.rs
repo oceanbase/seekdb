@@ -53,7 +53,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         def: FunctionDefinition,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_function(name, def)?))
+        self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
     }
 
     pub fn set_function_strict(&self, oid: Oid, strict: bool) -> error::Result<()> {

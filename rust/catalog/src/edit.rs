@@ -127,6 +127,7 @@ impl<'storage> DatabaseCatalog<'storage> {
     {
         CatalogEdit {
             actor: Oid(10),
+            path: crate::SearchPath::empty(),
             reserved_constraints: Default::default(),
             catalog: *self,
             tx,
@@ -137,6 +138,7 @@ impl<'storage> DatabaseCatalog<'storage> {
 
 pub struct CatalogEdit<'a> {
     actor: Oid,
+    path: crate::SearchPath<'a>,
     reserved_constraints: std::collections::BTreeSet<String>,
     catalog: DatabaseCatalog<'a>,
     tx: &'a dyn Edit,
@@ -196,6 +198,13 @@ impl ClusterEdit<'_> {
             read: self.catalog.shared(self.snapshot),
             tx: self.tx,
         }
+    }
+}
+
+impl<'a> CatalogEdit<'a> {
+    pub fn with_search_path(mut self, path: crate::SearchPath<'a>) -> Self {
+        self.path = path;
+        self
     }
 }
 

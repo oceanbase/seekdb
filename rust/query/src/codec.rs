@@ -83,6 +83,16 @@ pub struct References {
     pub row_types: BTreeSet<Oid>,
 }
 
+impl References {
+    pub fn merge(&mut self, extra: Self) {
+        self.row_types.extend(extra.row_types);
+        self.procedures.extend(extra.procedures);
+        for (rel, columns) in extra.relations {
+            self.relations.entry(rel).or_default().extend(columns);
+        }
+    }
+}
+
 pub fn encode<C: Catalog>(query: Query<'_>, catalog: &C) -> Result<Vec<u8>, Error<C::Error>> {
     encode_definition(query, catalog).map(|(bytes, _)| bytes)
 }
@@ -335,10 +345,43 @@ pub fn decode_domain_check<C: Catalog>(
     Ok(value)
 }
 
+const ARGUMENT_DEFAULTS: &[u8] = b"A1\n";
+
+fn argument_defaults<C: Catalog>(
+    values: &mut [Expr], catalog: &C, direction: Direction,
+) -> Result<References, Error<C::Error>> {
+    let mut refs = References::default();
+    for value in values {
+        // Defaults have neither a row nor a parameter namespace. Reuse the
+        // closed expression graph enforced for user routine bodies.
+        refs.merge(Context::new(catalog, direction).body(value, &[])?);
+    }
+    Ok(refs)
+}
+
+pub fn encode_argument_defaults<C: Catalog>(
+    mut values: Vec<Expr>, catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let refs = argument_defaults(&mut values, catalog, Direction::Store)?;
+    let mut bytes = ARGUMENT_DEFAULTS.to_vec();
+    format::write(&mut bytes, &values).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, refs))
+}
+
+pub fn decode_argument_defaults<C: Catalog>(
+    data: &[u8], catalog: &C,
+) -> Result<(Vec<Expr>, References), Error<C::Error>> {
+    let data = data.strip_prefix(ARGUMENT_DEFAULTS).ok_or(Error::UnknownFormat)?;
+    let mut values: Vec<Expr> = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let references = argument_defaults(&mut values, catalog, Direction::Load)?;
+    Ok((values, references))
+}
+
 const BODY: &[u8] = b"F2\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {
+    pub atomic: bool,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
 }

@@ -2604,7 +2604,7 @@ peg::parser! {
             }
 
         rule sql_argument() -> Node
-            = name:ident() ty:data_type() &("," / ")") { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
+            = name:ident() ty:data_type() &("," / ")" / "=" / kw("default")) { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
             / ty:data_type() { Node::new(Kind::FunctionArgument, vec![ty]) }
 
         rule composite_action() -> Node
@@ -2624,6 +2624,26 @@ peg::parser! {
                 }
             ) behavior:drop_behavior() {
                 Node::new(Kind::CompositeAction, vec![action]).value(behavior)
+            }
+
+        rule input_parameter() -> Node
+            = arg:sql_argument() default:((kw("default") / "=" _) value:expr(0) { value })? {
+                let mut arg = arg;
+                if let Some(value) = default {
+                    if arg.children.len() == 1 { arg.children.push(Node::missing()); }
+                    arg.children.push(value);
+                }
+                arg
+            }
+
+        // SQL routines currently support a single result projection. Capture
+        // it separately so $n belongs to the routine, not the outer command.
+        rule standard_sql_body() -> Node
+            = kw("begin") kw("atomic") source:$(select(0)) ";" _ kw("end") {
+                Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2)
+            }
+            / kw("return") value:$(expr(0)) {
+                Node::new(Kind::String, vec![]).bytes([b"SELECT ".as_slice(),value].concat()).value(1)
             }
 
         rule sql_body() -> Node = string()
@@ -2898,8 +2918,8 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((kw("out") name:ident() ty:data_type() {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / sql_argument()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
-                options:sql_function_option()+ {?
+                } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
@@ -2912,8 +2932,12 @@ peg::parser! {
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
-                let plpgsql = language.ok_or("LANGUAGE")? == 5;
-                let body = body.ok_or("function body")?;
+                let plpgsql = language == Some(5);
+                let body = match (body, standard) {
+                    (Some(source), None) if language.is_some() => source.value(0),
+                    (None, Some(source)) if !plpgsql => source,
+                    _ => return Err("function body"),
+                };
                 let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
             }
@@ -3670,7 +3694,7 @@ peg::parser! {
                 Node::new(Kind::DataAccess,vec![]).value(value)
             }
             / kw("sql") kw("security") value:(kw("definer") { 0 } / kw("invoker") { 2 }) { Node::new(Kind::InvokeRights,vec![]).value(value) }
-        rule routine_definition(internal: bool, level: usize) -> Node = start:position!() function:(kw("procedure") { false } / kw("function") { true })
+        rule routine_definition(internal: bool, level: usize) -> Node = start:position!() function:(kw("procedure") { false } / enabled(internal || !mode.postgres) kw("function") { true })
             absent:if_not_exists()? name:routine_name() params:routine_parameters(function,internal)
             result:(enabled(function) kw("returns") value:routine_data_type() { value })? enabled(!function || result.is_some())
             clauses:routine_characteristic(false)* body:pl_statement(level) end:position!() {?

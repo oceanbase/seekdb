@@ -219,7 +219,7 @@ impl<C: Catalog> Context<'_, C> {
                     self.references.relations.entry(oid).or_default();
                 }
             }
-            Function::Sql(oid) => {
+            Function::Sql { oid, supplied } => {
                 // Scalar SQL bodies currently have a closed, builtin-only
                 // call graph. Check before loading to prevent cycles.
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
@@ -232,16 +232,32 @@ impl<C: Catalog> Context<'_, C> {
                 if self.direction == Direction::Store && sql.as_ref().is_some_and(|bound| bound != &def) {
                     return Err(Error::StaleDefinition);
                 }
+                let defaults = def.omitted_arguments(supplied).ok_or(Error::InvalidDefinition)?;
+                let expected = match self.direction {
+                    Direction::Store => def.args.len(),
+                    Direction::Load => supplied,
+                };
                 if def.returns_set || def.result.oid() != result.oid()
-                    || def.args.len() != operands.len()
+                    || expected != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
                         v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
                     })
                 {
                     return Err(Error::InvalidDefinition);
                 }
+                // Persist only explicit arguments. A view must follow a
+                // replacement's defaults and depend on the procedure itself.
+                if !defaults.is_empty() && self.column_map.is_none() {
+                    let mut args = std::mem::take(operands).into_vec();
+                    match self.direction {
+                        Direction::Store => args.truncate(supplied),
+                        Direction::Load => args.extend_from_slice(defaults),
+                    }
+                    *operands = args.into();
+                }
                 *sql = Some(def);
                 self.references.procedures.insert(oid);
+                return Ok(&mut operands[..supplied]);
             }
             Function::Procedure(proc) => {
                 self.catalog.check_procedure(proc).map_err(Error::Catalog)?;

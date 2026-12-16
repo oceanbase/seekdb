@@ -253,6 +253,7 @@ impl Session {
     fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
             .with_pending_triggers(&self.deferred)
+            .with_search_path(self.search_path())
             .as_role(catalog::Oid(self.settings.current_role())))
     }
 

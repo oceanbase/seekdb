@@ -188,13 +188,24 @@ impl Resolver<'_, '_> {
             _ => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
-        let body = if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
-            format!("'{}'", p.prosrc.replace('\'', "''"))
+        let body = if p.prosqlbody.is_some() {
+            let function = self.load_function(p.clone())?;
+            let query::FunctionBody::Expression(expr) = &function.body else {
+                return Err(Error::InvalidCatalog);
+            };
+            let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+            if function.atomic {
+                format!("BEGIN ATOMIC\n SELECT {value};\nEND")
+            } else {
+                format!("RETURN {value}")
+            }
+        } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
+            format!("AS '{}'", p.prosrc.replace('\'', "''"))
         } else {
-            format!("$${0}$$", p.prosrc)
+            format!("AS $${0}$$", p.prosrc)
         };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\nAS {body}\n",
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\n{body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
             identifier::quote(lang.lanname),
         )))
@@ -221,6 +232,11 @@ impl Resolver<'_, '_> {
                 Some(n) => format!("{} {ty}", identifier::quote(n.clone())),
                 None => ty,
             });
+        }
+        let (defaults, _) = self.parameter_defaults(&p)?;
+        for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
+            arg.push_str(" DEFAULT ");
+            arg.push_str(&self.render_function_expression(value, &[], 0)?);
         }
         for (name, ty) in fields {
             args.push(format!("OUT {name} {}", ty.display_name()));
@@ -391,6 +407,11 @@ impl Resolver<'_, '_> {
             if class.relpartbound.as_deref() == Some(node) {
                 return self.partition_bound(&class).map(Some);
             }
+        }
+        if let Ok((defaults, _)) = query::codec::decode_argument_defaults(node.as_bytes(), &self) {
+            let values = defaults.iter().map(|expr| self.render_function_expression(expr, &[], 0))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Some(values.join(", ")));
         }
         if let Ok(expr) = query::codec::decode_default(node.as_bytes(), &self) {
             return self.render_expression(relation, &expr, pretty).map(Some);

@@ -63,14 +63,6 @@ pub fn compile_parts(
         .collect()
 }
 
-pub(crate) fn merge_references(target: &mut codec::References, extra: codec::References) {
-    target.row_types.extend(extra.row_types);
-    target.procedures.extend(extra.procedures);
-    for (rel, columns) in extra.relations {
-        target.relations.entry(rel).or_default().extend(columns);
-    }
-}
-
 // Index keys and statistics retain the result, even if its type is only
 // implied by a function signature. Restore exactly the same edges on load.
 fn reference_results(refs: &mut codec::References, values: &[Expr]) {
@@ -105,7 +97,7 @@ pub(crate) fn store_expressions(
             codec::Error::Catalog(err) => err,
             _ => Error::UnsupportedConstraint,
         })?;
-    merge_references(refs, dependencies);
+    refs.merge(dependencies);
     Ok(Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?))
 }
 
@@ -211,7 +203,7 @@ impl Reader<'_> {
             if !values.is_empty() || predicate.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
                 return Err(Error::InvalidCatalog);
             }
-            merge_references(&mut refs, dependencies);
+            refs.merge(dependencies);
             Some(Box::new(predicate))
         } else {
             None

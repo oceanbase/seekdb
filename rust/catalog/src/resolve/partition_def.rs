@@ -82,7 +82,7 @@ impl Resolver<'_, '_> {
                                 function: query::Function::Procedure(p),
                                 ..
                             } => p.operator.is_some(),
-                            query::Expr::Call { function: query::Function::Sql(_), .. }
+                            query::Expr::Call { function: query::Function::Sql { .. }, .. }
                             | query::Expr::StringEdit { .. }
                             | query::Expr::StringLength { .. }
                             | query::Expr::CaseConversion { .. } => false,

@@ -578,7 +578,7 @@ pub(crate) fn bind_at(
             let mut candidates = catalog.function_candidates(schema, name, &inputs)?;
             for candidate in &candidates {
                 let valid = match candidate {
-                    Candidate::Sql(f) => f.args.len() == values.len(),
+                    Candidate::Sql(f) => f.omitted_arguments(values.len()).is_some(),
                     Candidate::Builtin(p) => {
                         p.args.len() == values.len()
                             && p.result.is_builtin()
@@ -634,16 +634,18 @@ pub(crate) fn bind_at(
         Candidate::Builtin(p) => p,
         Candidate::Sql(def) => {
             catalog.require_execute(def.oid)?;
-            let operands = values
+            let supplied = values.len();
+            let mut operands = values
                 .into_iter()
                 .zip(&def.args)
                 .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
-                .collect::<error::Result<_>>()?;
+                .collect::<error::Result<Vec<_>>>()?;
+            operands.extend_from_slice(def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?);
             let result = def.result.clone();
             return Ok(Expr::Call {
-                function: Function::Sql(def.oid),
+                function: Function::Sql { oid: def.oid, supplied },
                 return_type: result,
-                operands,
+                operands: operands.into(),
                 nullable: true,
                 sql: Some(def),
             });

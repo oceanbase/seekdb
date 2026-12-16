@@ -27,6 +27,7 @@ impl Proc {
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
         if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
+            || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
         }
@@ -57,8 +58,34 @@ impl Resolver<'_, '_> {
         Ok(self.function_definition(p)?.0)
     }
 
+    pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
+        match &p.proargdefaults {
+            None if p.pronargdefaults == 0 => Ok(Default::default()),
+            Some(data) if p.pronargdefaults > 0 && p.pronargdefaults <= p.pronargs => {
+                let (values, refs) = query::codec::decode_argument_defaults(data.as_bytes(), &self)
+                    .map_err(|_| Error::InvalidCatalog)?;
+                if values.len() as i64 != p.pronargdefaults {
+                    return Err(Error::InvalidCatalog);
+                }
+                Ok((values, refs))
+            }
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+
     pub(crate) fn function_definition(self, p: Proc) -> Result<(Arc<SqlFunction>, query::codec::References)> {
-        if !p.user_defined() || p.prokind != "f" || p.prosrc.is_empty() {
+        let (function, mut refs, defaults) = self.function_program(&p)?;
+        refs.merge(defaults);
+        refs.row_types.extend(function.args.iter().chain([&function.result])
+            .filter(|ty| ty.oid() >= Oid(crate::FIRST)).map(|ty| ty.oid()));
+        Ok((function, refs))
+    }
+
+    /// Keep signature dependencies separate from analyzed expressions until
+    /// ALTER has determined which uses require a stable record layout.
+    pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
+        if !p.user_defined() || p.prokind != "f" || p.prosrc.is_empty() != p.prosqlbody.is_some()
+            || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
         p.argument_names()?;
@@ -73,8 +100,13 @@ impl Resolver<'_, '_> {
                 Ok(SqlType::composite(oid).ok_or(Error::InvalidCatalog)?)
             })
             .collect::<Result<Vec<_>>>()?;
-        let (query::codec::RoutineBody { result: body, notices }, mut refs) =
-            query::codec::decode_body(&p._body, &args, &self).map_err(|err| match err {
+        let (defaults, default_refs) = self.parameter_defaults(p)?;
+        if !SqlFunction::valid_defaults(&args, &defaults) {
+            return Err(Error::InvalidCatalog);
+        }
+        let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
+        let (query::codec::RoutineBody { result: body, notices, atomic }, refs) =
+            query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
@@ -93,10 +125,8 @@ impl Resolver<'_, '_> {
             "v" => Volatility::Volatile,
             _ => return Err(Error::InvalidCatalog),
         };
-        refs.row_types.extend(args.iter().chain([&result])
-            .filter(|ty| ty.oid() >= Oid(crate::FIRST)).map(|ty| ty.oid()));
         Ok((Arc::new(SqlFunction {
-            notices,
+            notices, defaults, atomic,
             strict: p.proisstrict != 0,
             volatility,
             oid: p.oid,
@@ -104,7 +134,7 @@ impl Resolver<'_, '_> {
             result,
             returns_set: p.proretset != 0,
             body,
-        }), refs))
+        }), refs, default_refs))
     }
 
     fn signature(self, schema: Option<&str>, name: &str, args: &str) -> Result<Option<Oid>> {
@@ -241,10 +271,16 @@ impl Resolver<'_, '_> {
                 continue;
             };
             if !self.searchable(ns, namespace, schema.is_some())? { continue; }
-            if let Some(signature) = known {
-                let key = procedure_key(name, signature, ns);
-                if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
-                    return Ok(vec![row]);
+            // Even an exact match can be ambiguous with a defaulted
+            // overload. Only the pinned builtin registry has no defaults.
+            if path.is_empty() && ns == PG_CATALOG {
+                if let Some(signature) = known {
+                    let key = procedure_key(name, signature, ns);
+                    if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
+                        if !row.user_defined() {
+                            return Ok(vec![row]);
+                        }
+                    }
                 }
             }
             path.push(ns);
@@ -253,11 +289,16 @@ impl Resolver<'_, '_> {
         // signature. Other overloads stay eligible for implicit coercion.
         let mut rows = self.reader.named::<Proc>(Oid(2691), name)?;
         rows.retain(|p| {
-            arity.is_none_or(|n| p.pronargs == n as i64) && path.contains(&p.pronamespace)
+            arity.is_none_or(|n| (p.pronargs - p.pronargdefaults..=p.pronargs).contains(&(n as i64)))
+                && path.contains(&p.pronamespace)
         });
         rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));
-        let mut seen = std::collections::BTreeSet::new();
-        rows.retain(|p| seen.insert(p.proargtypes.clone()));
+        let mut seen = std::collections::BTreeMap::new();
+        rows.retain(|p| {
+            let signature = p.proargtypes.split_ascii_whitespace()
+                .take(arity.unwrap_or(usize::MAX)).collect::<Vec<_>>().join(" ");
+            *seen.entry(signature).or_insert(p.pronamespace) == p.pronamespace
+        });
         Ok(rows)
     }
 

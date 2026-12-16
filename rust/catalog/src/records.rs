@@ -779,7 +779,8 @@ relations! {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR, prokind: CHAR,
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
-        prolang: OID, prosrc: TEXT, proargnames: OptionalArray, _body: HiddenBytes,
+        prolang: OID, prosrc: TEXT, proargnames: OptionalArray, pronargdefaults: INT2,
+        proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;

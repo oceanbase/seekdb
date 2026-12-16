@@ -147,6 +147,19 @@ impl<'s> Resolver<'s, '_> {
         })
     }
 
+    pub(super) fn render_function_expression(
+        self, expr: &Expr, names: &[String], arity: usize,
+    ) -> Result<String> {
+        let fields = (0..arity).map(|i| {
+            let name = match names.get(i).filter(|s| !s.is_empty()) {
+                Some(name) => super::identifier::quote(name.clone()),
+                None => format!("${}", i + 1),
+            };
+            (i as u64 + 1, name)
+        }).collect();
+        Definition::new(self, Some(&fields)).expr(expr)
+    }
+
     pub(super) fn render_domain_check(self, expr: &Expr) -> Result<String> {
         let fields = BTreeMap::from([(1, "VALUE".into())]);
         Definition::new(self, Some(&fields)).expr(expr)
@@ -618,7 +631,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
-                Function::Sql(oid) => format!("{}({})", self.resolver.function_label(*oid)?, self.args(operands)?),
+                Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
+                    self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
@@ -699,7 +713,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     match input {
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
-                        Expr::Call { function: Function::Sql(_), .. } => format!("{text}::{ty}"),
+                        Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() && (self.pretty || !self.show_operators) => format!("{text}::{ty}"),
                         _ => format!("({text})::{ty}"),
                     }

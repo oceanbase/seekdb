@@ -136,6 +136,26 @@ impl Session {
                 result
             }
         };
+        // Parameter defaults are analyzed without the routine's argument
+        // namespace. Only the body can refer to other input parameters.
+        let mut defaults = Vec::new();
+        for (node, ty) in body.defaults.iter().zip(&args) {
+            if let Some(node) = node {
+                let scope = catalog_types::Table {
+                    id: Oid::INVALID,
+                    schema: name.schema.as_bytes().to_vec(),
+                    version: std::num::NonZeroU64::MIN,
+                    has_triggers: false,
+                    columns: Vec::new(),
+                };
+                defaults.push(self.bind_row_expression(
+                    name, resolver, scope, node, ddl::ExpressionUse::Assignment(ty.clone()),
+                )?);
+            } else if !defaults.is_empty() {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "input parameters after one with a default value must also have defaults").into());
+            }
+        }
         let mut columns = Vec::new();
         let mut names = Vec::new();
         let mut aliases = Vec::new();
@@ -305,6 +325,9 @@ impl Session {
             name,
             FunctionDefinition {
                 replace: body.replace,
+                defaults,
+                standard: body.standard,
+                atomic: body.atomic,
                 plpgsql: body.plpgsql,
                 strict: body.strict,
                 notices,

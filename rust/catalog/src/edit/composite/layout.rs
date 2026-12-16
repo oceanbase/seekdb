@@ -26,6 +26,35 @@ use query::codec::{self, RecordFields};
 pub struct RecordIndexes(BTreeMap<Oid, BTreeSet<Oid>>);
 
 impl RecordIndexes {
+    pub(in crate::edit) fn include_index(
+        &mut self,
+        read: Reader<'_>,
+        dep: &Dependency,
+        rewriting: Option<Oid>,
+    ) -> Result<bool, Error> {
+        if dep.classid != Class::DEF.oid || dep.objsubid != 0 {
+            return Ok(false);
+        }
+        let Some(index) = read.get::<IndexEntry>(dep.objid)? else {
+            return Ok(false);
+        };
+        if Some(index.indrelid) == rewriting || index.indisexclusion != 0
+            || (index.indexprs.is_none() && index.indpred.is_none())
+        {
+            return Ok(false);
+        }
+        self.0.entry(index.indrelid).or_default().insert(dep.objid);
+        Ok(true)
+    }
+
+    pub(in crate::edit) fn lock_owners(&self, edit: &CatalogEdit<'_>) -> Result<(), Error> {
+        let r = edit.writer().read;
+        for &owner in self.0.keys() {
+            edit.lock_relation_path(r.require::<Class>(owner)?, AccessExclusive)?;
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -140,44 +169,40 @@ impl CatalogEdit<'_> {
             // new consumer. Reloading a program cannot repair an old index key
             // or revalidate values already accepted by a CHECK constraint.
             self.lock_procedure(oid, AccessExclusive)?;
+            let proc = r.require::<Proc>(oid)?;
+            let resolver = r.resolver().with_search_path(self.path);
+            let (_, body, mut stored) = resolver.function_program(&proc)?;
+            if proc.prosqlbody.is_some() {
+                stored.merge(body);
+            }
+            // Defaults and SQL-standard bodies store analyzed expressions.
+            // Only their own references pin a layout, not the signature.
+            let conflict = || -> Result<Error, Error> {
+                let label = resolver.object_name(Oid::REGPROCEDURE, oid)?;
+                Ok(record_in_use(class, format!("function {label}")))
+            };
+            if !stored.row_types.is_disjoint(&seen)
+                || stored.relations.get(&class.oid).is_some_and(|numbers|
+                    numbers.iter().any(|&n| changed.contains(&i64::from(n))))
+            {
+                return Err(conflict()?);
+            }
             for dep in r.incoming(ObjectAddress::procedure(oid))? {
-                if dep.classid == Class::DEF.oid && dep.objsubid == 0 {
-                    if let Some(index) = r.get::<IndexEntry>(dep.objid)? {
-                        // The local table rewrite owns its own indexes. Avoid
-                        // competing with it or publishing an obsolete program.
-                        if index.indrelid != class.oid
-                            && index.indisexclusion == 0
-                            && (index.indexprs.is_some() || index.indpred.is_some())
-                        {
-                            indexes
-                                .0
-                                .entry(index.indrelid)
-                                .or_default()
-                                .insert(dep.objid);
-                            continue;
-                        }
-                    }
+                if indexes.include_index(r, &dep, Some(class.oid))? {
+                    continue;
                 }
                 if let Some(object) = r.record_user(&dep)? {
                     return Err(record_in_use(class, object));
                 }
             }
-            let proc = r.require::<Proc>(oid)?;
-            // Check the stored body as written before interpreting a failure
-            // against the proposed layout as a dependency conflict.
-            r.resolver().load_function(proc.clone())?;
             match projected.load_function(proc) {
                 Ok(_) => {}
-                Err(Error::InvalidCatalog) => {
-                    let label = r.resolver().object_name(Oid::REGPROCEDURE, oid)?;
-                    return Err(record_in_use(class, format!("function {label}")));
-                }
+                Err(Error::InvalidCatalog) => return Err(conflict()?),
                 Err(err) => return Err(err),
             }
         }
+        indexes.lock_owners(self)?;
         for (&owner, ids) in &indexes.0 {
-            let table = r.require::<Class>(owner)?;
-            self.lock_relation_path(table, AccessExclusive)?;
             for &id in ids {
                 let index = r.require::<IndexEntry>(id)?;
                 for data in [index.indexprs, index.indpred].into_iter().flatten() {

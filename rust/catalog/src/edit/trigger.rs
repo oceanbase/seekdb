@@ -52,7 +52,7 @@ impl CatalogEdit<'_> {
             prorettype: Oid::TRIGGER,
             pronargs: 0,
             proargtypes: String::new(),
-            proargnames: None,
+            proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
             proisstrict: 0,
             proretset: 0,
             provolatile: "v".into(),

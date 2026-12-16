@@ -58,6 +58,7 @@ pub struct Ddl<'a, S> {
     storage: S,
     catalog: DatabaseCatalog<'a>,
     actor: catalog::Oid,
+    path: catalog::SearchPath<'a>,
     active: Option<catalog::Oid>,
 }
 
@@ -70,6 +71,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
             pending: None,
             notice: None,
             actor: catalog::Oid(10),
+            path: catalog::SearchPath::new(&[], ""),
         }
     }
 
@@ -92,6 +94,11 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
         self.notice = Some(notice);
+        self
+    }
+
+    pub fn with_search_path(mut self, path: catalog::SearchPath<'a>) -> Self {
+        self.path = path;
         self
     }
 
@@ -143,7 +150,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         // removable roles. Pin the grant sources before taking the snapshot.
         self.catalog.pin_roles(&self.storage)?;
         let snapshot = self.storage.view()?;
-        stage(self.catalog.edit(&self.storage, snapshot.as_ref()).as_role(self.actor)?)
+        stage(self.catalog.edit(&self.storage, snapshot.as_ref()).with_search_path(self.path).as_role(self.actor)?)
     }
 
     /// Root order matches the catalog definition. The base table is first.

@@ -19,6 +19,9 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
     pub replace: bool,
+    pub defaults: Vec<query::Expr>,
+    pub standard: bool,
+    pub atomic: bool,
     pub args: Vec<SqlType>,
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
@@ -32,7 +35,7 @@ pub struct FunctionDefinition {
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(), Error> {
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
@@ -47,6 +50,9 @@ impl CatalogEdit<'_> {
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
                 return Err(Error::NotOwner("function", old.proname.clone()));
             }
+            if old.pronargdefaults > def.defaults.len() as i64 {
+                return Err(Error::RemoveFunctionDefaults);
+            }
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
@@ -54,6 +60,8 @@ impl CatalogEdit<'_> {
         if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
                 !def.plpgsql || def.returns_set == outputs.is_empty() || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
             || def.args.len() != def.names.len()
+            || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
+            || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
             || def
                 .body
                 .sql_type()
@@ -62,9 +70,28 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices },
+            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
+        let immutable_defaults = def.defaults.iter()
+            .all(|value| !value.exceeds_volatility(Volatility::Immutable));
+        let pronargdefaults = def.defaults.len().try_into()?;
+        let proargdefaults = if def.defaults.is_empty() {
+            None
+        } else {
+            let (encoded, dependencies) = query::codec::encode_argument_defaults(
+                def.defaults, &w.read.resolver(),
+            ).map_err(|_| Error::UnsupportedConstraint)?;
+            refs.merge(dependencies);
+            Some(String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?)
+        };
+        // SQL-standard bodies are stored once as analyzed trees. Quoted
+        // functions retain prosrc and the engine's compiled representation.
+        let (prosrc, prosqlbody, body) = if def.standard {
+            (String::new(), Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?), Vec::new())
+        } else {
+            (def.source, None, body)
+        };
         refs.row_types.extend(def.args.iter().chain([&def.result])
             .filter(|ty| ty.oid() >= Oid(FIRST)).map(|ty| ty.oid()));
         self.lock_references(&refs)?;
@@ -90,12 +117,37 @@ impl CatalogEdit<'_> {
             proretset: def.returns_set.into(),
             provolatile: def.volatility.code().into(),
             prokind: "f".into(),
-            prosrc: def.source,
+            prosrc, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
+        let mut indexes = RecordIndexes::default();
         if let Some(old) = previous {
             if old.proargnames.is_some() && old.proargnames != row.proargnames {
                 return Err(Error::InvalidFunctionReplacement("name of input parameter"));
+            }
+            // Calls stored with omitted arguments load the new defaults.
+            // Refresh physical keys before publishing that change. Views
+            // and ordinary column defaults are evaluated on demand.
+            if old.proargdefaults != row.proargdefaults {
+                for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+                    if indexes.include_index(w.read, &dep, None)? {
+                        continue;
+                    }
+                    if dep.classid == DefaultExpr::DEF.oid {
+                        let expr = w.read.require::<DefaultExpr>(dep.objid)?;
+                        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
+                        if w.read.require::<Attribute>(key)?.attgenerated.is_empty() {
+                            continue;
+                        }
+                    }
+                    if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid].contains(&dep.classid) {
+                        return Err(Error::DependentObjects);
+                    }
+                }
+                if !indexes.is_empty() && (!immutable_defaults || def.volatility != Volatility::Immutable) {
+                    return Err(Error::DependentObjects);
+                }
+                indexes.lock_owners(self)?;
             }
             row.proowner = old.proowner;
             row.proacl.clone_from(&old.proacl);
@@ -116,7 +168,8 @@ impl CatalogEdit<'_> {
             ObjectAddress::procedure(oid),
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
-        )
+        )?;
+        Ok(indexes)
     }
 
     pub(super) fn lock_procedure(&self, oid: Oid, mode: ObjectLockMode) -> Result<(), Error> {

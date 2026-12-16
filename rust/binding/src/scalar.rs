@@ -1037,7 +1037,7 @@ impl<'sql> OperandInput<'sql> {
                                     if let Some(def) = catalog.operator_function((!schema.is_empty()).then_some(*schema),symbol,l.oid(),r.oid())? {
                                         let result = def.result.clone();
                                         return Ok(Some(query::Expr::Call {
-                                            function: query::Function::Sql(def.oid),return_type:result,
+                                            function: query::Function::Sql { oid: def.oid, supplied: values.len() },return_type:result,
                                             operands: values.into_boxed_slice(),
                                             nullable:true, sql: Some(def),
                                         }));

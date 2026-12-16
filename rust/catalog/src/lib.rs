@@ -99,6 +99,8 @@ pub enum Error {
     FunctionExists(String),
     #[error("cannot change {0} of existing function")]
     InvalidFunctionReplacement(&'static str),
+    #[error("cannot remove parameter defaults from existing function")]
+    RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
     #[error("function {0} must return type trigger")]

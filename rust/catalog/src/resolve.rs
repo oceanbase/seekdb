@@ -194,6 +194,7 @@ fn function_row(row: Proc) -> Result<Routine> {
         || row.prorettype != p.result
         || row.proargtypes != argument_vector(p.args)
         || row.pronargs != p.args.len() as i64
+        || row.pronargdefaults != 0 || row.proargdefaults.is_some() || row.prosqlbody.is_some()
         || row.proisstrict != i64::from(p.implementation.strict())
         || row.provolatile != p.implementation.volatility().code()
         || row.pronamespace != PG_CATALOG

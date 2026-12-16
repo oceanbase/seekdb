@@ -243,7 +243,7 @@ impl<'a> Lowering<'a> {
             Expr::Subquery { index, width: 1, .. } if *index < self.scalar_count => PhysicalExprKind::Input(
                 scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + index),
             ),
-            Expr::Call { function: query::Function::Sql(_), sql: Some(def), operands, .. } => {
+            Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
                 if let Some(inlined) = def.inline(operands) {
                     return self.expression(&inlined);
                 }

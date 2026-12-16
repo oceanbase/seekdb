@@ -23,7 +23,8 @@ use ::sql_types::postgres::{
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Function {
     Procedure(ProcedureRef),
-    Sql(Oid),
+    /// Store the supplied arity even though execution sees all arguments.
+    Sql { oid: Oid, supplied: usize },
     Field(usize),
     ArrayElement,
     ArrayMember,
@@ -51,10 +52,12 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub atomic: bool,
     pub strict: bool,
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,
     pub args: Vec<sql_types::SqlType>,
+    pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
     pub returns_set: bool,
     pub volatility: sql_types::postgres::routines::Volatility,
@@ -84,6 +87,20 @@ pub struct FunctionNotice {
 }
 
 impl SqlFunction {
+    /// Compare SQL types, as for explicit call operands. For example, the
+    /// physical representation of a text literal carries a varchar width.
+    pub fn valid_defaults(args: &[sql_types::SqlType], defaults: &[crate::Expr]) -> bool {
+        defaults.len() <= args.len()
+            && defaults.iter().rev().zip(args.iter().rev()).all(|(expr, ty)| {
+                expr.sql_type().is_some_and(|actual| actual.oid() == ty.oid())
+            })
+    }
+
+    pub fn omitted_arguments(&self, supplied: usize) -> Option<&[crate::Expr]> {
+        let count = self.args.len().checked_sub(supplied)?;
+        self.defaults.get(self.defaults.len().checked_sub(count)?..)
+    }
+
     /// Inline only scalar SQL expressions. Keep a separate evaluation
     /// scope for repeated nontrivial arguments, particularly volatile ones.
     /// The original call remains in the catalog for dependency tracking.
@@ -164,7 +181,7 @@ impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         Some(match self {
             Self::ArrayConstructor | Self::ArrayComparison { .. }
-            | Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
+            | Self::ArrayElement | Self::ArrayMember | Self::Sql { .. } | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
             Self::RecordInput(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::RecordInput(oid)),
             Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
