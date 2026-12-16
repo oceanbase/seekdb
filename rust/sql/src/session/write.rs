@@ -85,7 +85,7 @@ impl WritePlan {
         if let Some((keys, insert)) = write.node.conflict_target() {
             let mut plan = Self::compile(access, crate::WriteSource { node: &insert, ..write }, types)?;
             let table = access.resolve(&plan.target.table)?;
-            plan.conflict = Some(Conflict::compile(access, write, &table, keys)?);
+            plan.conflict = Some(Conflict::compile(access, write, &table, keys, &plan, types)?);
             return Ok(plan);
         }
         if let Some(target) = write.node.joined_write_target() {
@@ -146,10 +146,16 @@ impl WritePlan {
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
-        match &self.source {
+        let mut types = match &self.source {
             Some(source) => source.parameter_types(count),
             None => self.target.parameter_types(count),
+        };
+        if let Some(conflict) = &self.conflict {
+            for (slot, inferred) in types.iter_mut().zip(&conflict.parameters) {
+                if slot.is_none() { slot.clone_from(inferred); }
+            }
         }
+        types
     }
 
     fn execute(
@@ -162,13 +168,14 @@ impl WritePlan {
         control: ExecContext<'_>,
     ) -> error::Result<u64> {
         let mut affected = std::collections::HashSet::new();
+        let external = parameters;
         let mut apply = |parameters: &[ScalarValue]| {
             if let Some(conflict) = &self.conflict {
                 let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
                 return executor::execute_insert(rows, parameters, writer, table, eval, control,
-                    |writer, row| conflict.apply(writer, table, row, eval, control, &mut affected));
+                    |writer, row| conflict.apply(writer, table, row, external, eval, control, &mut affected));
             }
             self.target.execute(writer, table, parameters, eval, control)
         };

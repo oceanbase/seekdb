@@ -23,6 +23,7 @@ pub(super) struct Conflict {
     keys: Vec<usize>,
     nulls_not_distinct: bool,
     update: Option<crate::CompiledWrite<BindingId>>,
+    pub(super) parameters: Vec<Option<sql_types::SqlType>>,
 }
 
 impl Conflict {
@@ -31,6 +32,8 @@ impl Conflict {
         write: crate::WriteSource<'_>,
         table: &Relation,
         target: parser::query::ConflictTarget<'_>,
+        insert: &super::WritePlan,
+        types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
@@ -135,20 +138,35 @@ impl Conflict {
             .node
             .conflict_action(&names, &keys, nulls_not_distinct)
             .ok_or_else(sql_error::unsupported)?;
+        let mut parameters = Vec::new();
         let update = action
-            .map(|node| {
-                let params = columns
+            .map(|(node, count)| {
+                let mut params = columns
                     .iter()
                     .map(|c| Some(c.column_type.sql_type.clone()))
                     .collect::<Vec<_>>();
-                compile_write(
+                if count > 0 {
+                    let crate::catalog::Parameters::Prepared(hints) = types else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let mut external = insert.parameter_types(count);
+                    for (slot, hint) in external.iter_mut().zip(hints) {
+                        if hint.is_some() { slot.clone_from(hint); }
+                    }
+                    params.extend(external);
+                }
+                let update = compile_write(
                     access,
                     crate::WriteSource {
                         node: &node,
                         ..write
                     },
                     crate::catalog::Parameters::Prepared(&params),
-                )
+                )?;
+                if count > 0 {
+                    parameters = update.parameter_types(params.len()).split_off(columns.len());
+                }
+                Ok(update)
             })
             .transpose()?;
         Ok(Self {
@@ -156,6 +174,7 @@ impl Conflict {
             keys,
             nulls_not_distinct,
             update,
+            parameters,
         })
     }
 
@@ -164,6 +183,7 @@ impl Conflict {
         writer: &mut Writer<'_>,
         table: &Relation,
         row: &[ScalarValue],
+        external: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
         affected: &mut std::collections::HashSet<Vec<u8>>,
@@ -190,7 +210,15 @@ impl Conflict {
             }
         }
         if !inserted {
-            let (matched, _) = update.execute(writer, table, row, eval, control)?;
+            let combined;
+            let values = if self.parameters.is_empty() {
+                row
+            } else {
+                let args = external.get(..self.parameters.len()).ok_or_else(sql_error::unsupported)?;
+                combined = [row, args].concat();
+                &combined
+            };
+            let (matched, _) = update.execute(writer, table, values, eval, control)?;
             if matched == 0 {
                 // A concurrent transaction committed after the statement snapshot.
                 return Err(engine::TransactionError::Outcome(

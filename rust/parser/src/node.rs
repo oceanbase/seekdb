@@ -575,7 +575,7 @@ impl Node {
 
     /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
     /// The target row keeps its regular UPDATE namespace.
-    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool) -> Option<Option<Self>> {
+    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool) -> Option<Option<(Self, usize)>> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
             return Some(None);
@@ -583,9 +583,18 @@ impl Node {
         let mut assignments = list.copy_subtree();
         let parameter = |slot: usize| Self::new(Kind::Parameter, vec![])
             .text(format!("${}", slot + 1)).value(slot as u64);
+        // The generated UPDATE binds EXCLUDED first. Keep the original
+        // command parameters in a disjoint suffix in their original order.
+        let mut external = 0;
         let mut todo = vec![&mut assignments];
         while let Some(node) = todo.pop() {
-            if matches!(node.kind, Kind::Parameter | Kind::Select) { return None; }
+            if node.kind == Kind::Select { return None; }
+            if node.kind == Kind::Parameter {
+                let slot = node.value as usize;
+                external = external.max(slot + 1);
+                *node = parameter(columns.len() + slot);
+                continue;
+            }
             if let Some([qualifier, field]) = node.column_path() {
                 if qualifier.as_text() == b"excluded" {
                     *node = parameter(columns.iter().position(|&name| name == field.as_text())?);
@@ -609,9 +618,9 @@ impl Node {
                 Some(left) => Self::binary("and".into(), left, test).ok()?,
             });
         }
-        Some(Some(Self::new(Kind::Update, vec![
+        Some(Some((Self::new(Kind::Update, vec![
             Self::new(Kind::FromList, vec![table]), assignments, Self::new(Kind::Where, vec![predicate?]),
-        ])))
+        ]), external)))
     }
 
     /// Reuse the VALUES assignment path for one row produced by a SELECT.
