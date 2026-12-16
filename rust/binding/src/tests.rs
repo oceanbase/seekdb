@@ -2568,7 +2568,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     assert!(matches!(
         query.projection[1].expression,
         Expr::Aggregate(ref aggregate)
-            if aggregate.function.aggregate() == Some(AggregateFunction::Count) && aggregate.arguments.is_empty()
+            if aggregate.function == query::BoundFunction::Native(AggregateFunction::Count) && aggregate.arguments.is_empty()
     ));
 }
 

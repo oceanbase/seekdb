@@ -176,10 +176,13 @@ impl<'sql> AggregateInput<'sql> {
                 _ => return Err(sql_error::unsupported()),
             };
             let routine = crate::overload::grouped_function(catalog, name, &mut arguments)?;
-            let width = match routine.implementation {
-                Implementation::Count => ColumnWidth::declared(20, 20),
-                Implementation::Sum => ColumnWidth::Default,
-                _ => return Err(sql_error::unsupported()),
+            if routine.implementation != Implementation::Aggregate {
+                return Err(sql_error::unsupported());
+            }
+            let width = if self.function == AggregateFunction::Count {
+                ColumnWidth::declared(20, 20)
+            } else {
+                ColumnWidth::Default
             };
             (query::BoundFunction::Catalog(routine.into()), Some(routine.result.sql_type()), width)
         } else {

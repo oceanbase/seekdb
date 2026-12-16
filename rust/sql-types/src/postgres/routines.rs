@@ -34,6 +34,17 @@ impl Coercion {
     }
 }
 
+/// Ordinary aggregate support resolved at plan construction. The query tree
+/// stores only the aggregate procedure, so a saved view cannot pin old calls.
+#[derive(Debug)]
+pub struct AggregateDefinition {
+    pub state_type: Oid,
+    pub transition_function: Oid,
+    pub final_function: Oid,
+    /// Only int8 has a non-NULL initial value in the installed ordinary aggregates.
+    pub initial_value: Option<i64>,
+}
+
 /// A selected pg_cast edge. Zero castfunc denotes a binary coercion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
@@ -162,8 +173,7 @@ impl Arithmetic {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Implementation {
-    Count,
-    Sum,
+    Aggregate,
     RowNumber,
     NullIf(super::Comparison),
     Concat,
@@ -202,7 +212,7 @@ impl Implementation {
     /// pg_proc.prokind for registered procedures.
     pub fn kind(self) -> &'static str {
         match self {
-            Self::Count | Self::Sum => "a",
+            Self::Aggregate => "a",
             Self::RowNumber => "w",
             _ => "f",
         }
@@ -219,14 +229,14 @@ macro_rules! routines {
 }
 
 routines! {
-    2803: count() -> INT8, Count;
-    2147: count(ANY) -> INT8, Count;
-    2109: sum(INT2) -> INT8, Sum;
-    2108: sum(INT4) -> INT8, Sum;
-    2107: sum(INT8) -> NUMERIC, Sum;
-    2110: sum(FLOAT4) -> FLOAT4, Sum;
-    2111: sum(FLOAT8) -> FLOAT8, Sum;
-    2114: sum(NUMERIC) -> NUMERIC, Sum;
+    2803: count() -> INT8, Aggregate;
+    2147: count(ANY) -> INT8, Aggregate;
+    2109: sum(INT2) -> INT8, Aggregate;
+    2108: sum(INT4) -> INT8, Aggregate;
+    2107: sum(INT8) -> NUMERIC, Aggregate;
+    2110: sum(FLOAT4) -> FLOAT4, Aggregate;
+    2111: sum(FLOAT8) -> FLOAT8, Aggregate;
+    2114: sum(NUMERIC) -> NUMERIC, Aggregate;
     3100: row_number() -> INT8, RowNumber;
     1402: current_schema() -> NAME, CurrentSchema;
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;

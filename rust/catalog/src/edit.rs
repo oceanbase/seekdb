@@ -177,6 +177,22 @@ impl CatalogEdit<'_> {
         writer.change(Some(&old), Some(&new))
     }
 
+    pub fn replace_aggregate_transition_for_test(
+        &self,
+        aggregate: Oid,
+        transition: Oid,
+        initial_value: Option<&str>,
+    ) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Aggregate>(aggregate)?;
+        let changed = Aggregate {
+            aggtransfn: transition,
+            agginitval: initial_value.map(str::to_owned),
+            ..old.clone()
+        };
+        writer.change(Some(&old), Some(&changed))
+    }
+
     pub fn remove_index_strategy_for_test(&self, oid: Oid) -> Result<(), Error> {
         let writer = self.writer();
         writer.remove(&writer.read.require::<AccessMethodOperator>(oid)?)

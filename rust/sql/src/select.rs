@@ -328,6 +328,20 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
+    fn aggregate(
+        &self,
+        call: &query::Aggregate,
+    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+        match (self.resolver, call.function) {
+            (Some(resolver), query::BoundFunction::Catalog(function)) if function.operator.is_none() => {
+                Ok(resolver.aggregate(function.oid)?)
+            }
+            #[cfg(test)]
+            (None, query::BoundFunction::Native(function)) => crate::tests::aggregate_fixture(function, call),
+            _ => Err(sql_error::unsupported()),
+        }
+    }
+
     fn btree_strategy(
         &self, operator: query::ComparisonOperator,
     ) -> error::Result<Option<query::Comparison>> {

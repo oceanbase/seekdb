@@ -33,6 +33,22 @@ use sql_types::SqlType;
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
+// Only the in-memory mock ReadCatalog has no PostgreSQL resolver.
+pub(super) fn aggregate_fixture(
+    function: query::AggregateFunction,
+    call: &query::Aggregate,
+) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+    use query::AggregateFunction::{Count, Sum};
+    use sql_types::postgres::routines::AggregateDefinition;
+    let (state_type, transition_function, final_function, initial_value) = match (function, call.arguments.as_slice()) {
+        (Count, []) => (Oid::INT8, Oid(1219), Oid::INVALID, Some(0)),
+        (Count, [_]) => (Oid::INT8, Oid(2804), Oid::INVALID, Some(0)),
+        (Sum, [_]) => (Oid::INTERNAL, Oid(2746), Oid(3388), None),
+        _ => return Err(sql_error::unsupported()),
+    };
+    Ok(AggregateDefinition { state_type, transition_function, final_function, initial_value })
+}
+
 fn prepare_select<C: ReadCatalog>(
     schema: &[u8], query: crate::QuerySource<'_>, parameters: bool,
     catalog: impl FnOnce() -> error::Result<C>,

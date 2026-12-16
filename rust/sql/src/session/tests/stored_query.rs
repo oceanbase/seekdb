@@ -177,6 +177,55 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
 }
 
 #[test]
+fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
+    use catalog::Oid;
+    use values::ScalarValue;
+
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE items(id INT PRIMARY KEY, g INT)").unwrap();
+    query(&mut session, "INSERT INTO items VALUES(1,1),(2,1),(3,2)").unwrap();
+    let grouped = "SELECT g,count(*) FROM items GROUP BY g ORDER BY g";
+    let expected = |first, second| [
+        vec![ScalarValue::integer(1), ScalarValue::bigint(first)],
+        vec![ScalarValue::integer(2), ScalarValue::bigint(second)],
+    ];
+    let stored = store(&instance, grouped.as_bytes()).unwrap();
+    assert_eq!(query(&mut session, grouped).unwrap(), expected(2, 1));
+
+    let engine = instance.main.engine();
+    let database = database(engine);
+    query(&mut session, "BEGIN").unwrap();
+    let replace = |session: &Session, transition, initial| {
+        let transaction = session.active.as_ref().unwrap();
+        let snapshot = engine.catalog_snapshot(transaction).unwrap();
+        database.edit(&engine.catalog_transaction(transaction), &snapshot)
+            .replace_aggregate_transition_for_test(Oid(2803), Oid(transition), initial).unwrap();
+    };
+    // Same pg_proc aggregate OID, same SQL. Only pg_aggregate changes.
+    replace(&session, 1219, Some("10"));
+    assert_eq!(query(&mut session, grouped).unwrap(), expected(12, 11));
+    replace(&session, 3546, Some("10")); // int8dec instead of int8inc
+    assert_eq!(query(&mut session, grouped).unwrap(), expected(8, 9));
+    assert_eq!(query(&mut session, "SELECT count(*) FROM items WHERE id=0").unwrap(),
+               [vec![ScalarValue::bigint(10)]]);
+    // Reject an invalid int8 seed or a transition that needs an extra argument.
+    for (transition, seed) in [(1219, None), (1219, Some("")), (1219, Some("9223372036854775808")),
+                               (1841, Some("10"))] {
+        replace(&session, transition, seed);
+        let snapshot = engine.catalog_snapshot(session.active.as_ref().unwrap()).unwrap();
+        assert!(matches!(codec::decode(&stored, &database.resolver(&snapshot)),
+            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))));
+    }
+    assert!(query(&mut session, grouped).is_err());
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, grouped).unwrap(), expected(2, 1));
+    load(&instance, &stored).unwrap();
+}
+
+#[test]
 fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     use ::query::BoundFunction;
     use catalog::Oid;

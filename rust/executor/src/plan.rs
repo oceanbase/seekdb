@@ -88,15 +88,13 @@ impl SortKey {
     }
 }
 
+mod aggregate;
+pub use aggregate::AggregateCall;
+
 #[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
-    CountAll,
-    Count(InputSlot),
-    Sum {
-        slot: InputSlot,
-        result_type: SqlType,
-    },
+    Call(AggregateCall),
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key

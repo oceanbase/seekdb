@@ -24,6 +24,7 @@ pub struct Resolver<'s, 'p> {
     path: SearchPath<'p>,
 }
 
+mod aggregate;
 pub(crate) mod btree;
 mod declaration;
 mod definition;

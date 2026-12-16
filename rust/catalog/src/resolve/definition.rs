@@ -58,7 +58,12 @@ impl codec::Catalog for Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
         } else {
-            self.function_row(self.reader.require::<Proc>(procedure.oid)?)?;
+            let row = self.reader.require::<Proc>(procedure.oid)?;
+            if row.prokind == "a" {
+                self.aggregate_row(row)?;
+            } else {
+                self.function_row(row)?;
+            }
         }
         Ok(())
     }

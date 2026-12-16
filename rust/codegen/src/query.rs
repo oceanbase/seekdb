@@ -60,6 +60,10 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn aggregate(
+        &self,
+        call: &query::Aggregate,
+    ) -> Result<sql_types::postgres::routines::AggregateDefinition, Self::Error>;
     fn btree_strategy(
         &self, operator: query::ComparisonOperator,
     ) -> Result<Option<query::Comparison>, Self::Error>;
@@ -151,7 +155,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                 access: lower::scan_access(access),
             };
             Ok((
-                lower::project_query(spec, lowering, root, count)?,
+                lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, count)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -172,7 +176,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                 }),
                 inner: inner.handle, predicates, test,
             };
-            Ok((lower::project_query(spec, lowering, root, count)?, ColumnOrigins::SingleTable(outer.origin)))
+            Ok((lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, count)?, ColumnOrigins::SingleTable(outer.origin)))
         }
         LogicalPlan::Join { .. } => {
             if access::match_predicate(&spec.filter).is_some() {
@@ -262,12 +266,12 @@ pub fn generate<'sql, C: PlanCatalog>(
             }
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             Ok((
-                lower::project_query(spec, lowering, root, count)?,
+                lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, count)?,
                 ColumnOrigins::Relations(origins),
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
+            lower::project_query(|call| catalog.aggregate(call), spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
@@ -277,6 +281,7 @@ pub fn generate<'sql, C: PlanCatalog>(
         LogicalPlan::Inline { input, alias, name } => {
             let (child, _) = generate(*input, catalog, false)?;
             let mut plan = lower::project_query(
+                |call| catalog.aggregate(call),
                 spec,
                 Lowering::inline(child.plan.output.len()),
                 child.plan.root,

@@ -13,13 +13,13 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
-use sql_types::{Oid, RowLayout};
+use sql_types::RowLayout;
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::MemoryLimit;
 use values::{NullOrder, ScalarValue};
-use scalar::{Decimal, Error, InputSlot};
+use scalar::{Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
@@ -127,7 +127,10 @@ impl Group {
         let key = group_keys(row, keys)?;
         Ok(Self {
             key,
-            states: vec![None; expressions.len()],
+            states: expressions.iter().map(|expr| match expr {
+                AggregateExpr::GroupKey(_) => None,
+                AggregateExpr::Call(call) => call.initial(),
+            }).collect(),
         })
     }
 
@@ -145,28 +148,9 @@ impl Group {
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
-            let value = match expr {
-                AggregateExpr::GroupKey(_) => continue,
-                AggregateExpr::CountAll => 1,
-                AggregateExpr::Count(slot) => {
-                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
-                        continue;
-                    }
-                    1
-                }
-                AggregateExpr::Sum { slot, .. } => {
-                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64()? else {
-                        continue;
-                    };
-                    i128::from(value)
-                }
-            };
-            *state = Some(
-                state
-                    .unwrap_or_default()
-                    .checked_add(value)
-                    .ok_or(Error::IntegerDomainOutOfRange)?,
-            );
+            if let AggregateExpr::Call(call) = expr {
+                *state = call.advance(*state, row)?;
+            }
         }
         Ok(())
     }
@@ -187,20 +171,7 @@ impl Group {
                         .ok_or(Error::InvalidRow)?;
                     self.key[index].clone()
                 }
-                AggregateExpr::CountAll | AggregateExpr::Count(_) => ScalarValue::bigint(
-                    i64::try_from(state.unwrap_or_default())
-                        .map_err(|_| Error::IntegerDomainOutOfRange)?,
-                ),
-                AggregateExpr::Sum { result_type, .. } => match state {
-                    Some(n) if result_type == &Oid::INT8.sql_type() => ScalarValue::bigint(
-                        i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
-                    ),
-                    Some(n) => {
-                        let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
-                        ScalarValue::decimal_with_type(result_type, value)?
-                    }
-                    None => ScalarValue::NULL,
-                },
+                AggregateExpr::Call(call) => call.finish(state)?,
             };
             row.push(value);
         }
@@ -236,10 +207,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 }
                 end = true;
                 if group.is_none() && keys.is_empty() {
-                    group = Some(Group {
-                        key: Vec::new(),
-                        states: vec![None; exprs.len()],
-                    });
+                    group = Some(Group::new(&[], keys, exprs)?);
                 }
                 if let Some(last) = group.take() {
                     out.push(last.emit(keys, exprs)?);
@@ -271,16 +239,21 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(2), ScalarValue::bigint(i64::MAX)],
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ];
+    use crate::plan::AggregateCall;
+    use sql_types::{postgres::routines::AggregateDefinition, Oid};
     let numeric = Oid::NUMERIC.sql_type();
+    let call = |slot, state_type, transition_function, final_function, result| {
+        let definition = AggregateDefinition {
+            state_type,
+            transition_function,
+            final_function,
+            initial_value: None,
+        };
+        AggregateExpr::Call(AggregateCall::resolve(&definition, Some(InputSlot(slot)), result).unwrap())
+    };
     let expressions = [
-        AggregateExpr::Sum {
-            slot: InputSlot(0),
-            result_type: Oid::INT8.sql_type(),
-        },
-        AggregateExpr::Sum {
-            slot: InputSlot(1),
-            result_type: numeric.clone(),
-        },
+        call(0, Oid::INT8, Oid(1841), Oid::INVALID, Oid::INT8),
+        call(1, Oid::INTERNAL, Oid(2746), Oid(3388), Oid::NUMERIC),
     ];
     let mut group = Group::new(&input[0], &[], &expressions).unwrap();
     for row in &input {

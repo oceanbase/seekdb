@@ -121,19 +121,6 @@ impl ComparisonOperator {
     }
 }
 
-impl BoundFunction<super::AggregateFunction> {
-    pub fn aggregate(self) -> Option<super::AggregateFunction> {
-        match self {
-            Self::Catalog(procedure) => Some(match procedure.implementation()? {
-                Implementation::Count => super::AggregateFunction::Count,
-                Implementation::Sum => super::AggregateFunction::Sum,
-                _ => return None,
-            }),
-            Self::Native(function) => Some(function),
-        }
-    }
-}
-
 impl BoundFunction<super::WindowFunction> {
     pub fn window(self) -> Option<super::WindowFunction> {
         match self {

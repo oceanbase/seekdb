@@ -21,12 +21,12 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use executor::plan::{
-    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
+    AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
-use sql_types::{ColumnDesc, Oid, RowLayout};
+use sql_types::{ColumnDesc, RowLayout};
 use query::{
-    AggregateFunction, Expr, SortKey, Predicate, TargetEntry, WindowFunction,
+    Expr, SortKey, Predicate, TargetEntry, WindowFunction,
 };
 use super::access::AccessStrategy;
 mod projection;
@@ -84,12 +84,13 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
-pub(super) fn project_query<'sql, T, I>(
+pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
+    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<sql_types::postgres::routines::AggregateDefinition, E>,
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
     count: u64,
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+) -> Result<LoweredQuery<'sql, T, I>, E> {
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -129,7 +130,7 @@ pub(super) fn project_query<'sql, T, I>(
                     || !expression.arguments.is_empty() || expression.frame_written
                     || expression.distinct || expression.ignore_nulls
                 {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
@@ -143,31 +144,18 @@ pub(super) fn project_query<'sql, T, I>(
             }
             Expr::Aggregate(aggregate) => {
                 if aggregate.distinct || !aggregate.order.is_empty() {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
-                let slot = scalar::InputSlot(slots.len());
-                let argument = match (aggregate.function.aggregate().ok_or(LoweringError::Unsupported)?, aggregate.arguments.as_slice()) {
-                    (AggregateFunction::Count, []) => {
-                        aggregates.push(AggregateExpr::CountAll);
-                        continue;
-                    }
-                    (AggregateFunction::Count, [argument]) => {
-                        aggregates.push(AggregateExpr::Count(slot));
-                        argument
-                    }
-                    (AggregateFunction::Sum, [argument])
-                        if output_column(argument)?.sql_type.is_integer()
-                            && (descriptor.sql_type == Oid::INT8.sql_type()
-                                || descriptor.sql_type.is_decimal()) =>
-                    {
-                        aggregates.push(AggregateExpr::Sum {
-                            slot,
-                            result_type: descriptor.sql_type,
-                        });
-                        argument
-                    }
-                    _ => return Err(LoweringError::Unsupported),
+                let input = match aggregate.arguments.as_slice() {
+                    [] => None,
+                    [_] => Some(scalar::InputSlot(slots.len())),
+                    _ => return Err(LoweringError::Unsupported.into()),
                 };
+                let definition = resolve_aggregate(aggregate)?;
+                let call = AggregateCall::resolve(&definition, input, descriptor.sql_type.oid())
+                    .ok_or(LoweringError::Unsupported)?;
+                aggregates.push(AggregateExpr::Call(call));
+                let Some(argument) = aggregate.arguments.first() else { continue };
                 (argument, output_column(argument)?)
             }
             expression if !group_keys.is_empty() => {
@@ -184,7 +172,7 @@ pub(super) fn project_query<'sql, T, I>(
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
-        return Err(LoweringError::Unsupported);
+        return Err(LoweringError::Unsupported.into());
     }
     let mut has_hidden_columns = false;
     let visible_width = output.len();
@@ -199,7 +187,7 @@ pub(super) fn project_query<'sql, T, I>(
                 slot
             } else {
                 if query.distinct || !aggregates.is_empty() {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 let slot = slots.len();
                 let expression = &order.expression;
@@ -223,7 +211,7 @@ pub(super) fn project_query<'sql, T, I>(
     }
     let window_plan = if let Some((output, spec)) = window {
         if !group_keys.is_empty() {
-            return Err(LoweringError::Unsupported);
+            return Err(LoweringError::Unsupported.into());
         }
         let columns_before = slots.len();
         let mut compile_key = |expression: &Expr, descending, nulls_first| {
@@ -252,7 +240,7 @@ pub(super) fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots, &columns)?;
+    let projection = share_projection(slots, &columns).map_err(LoweringError::from)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
@@ -437,7 +425,7 @@ mod tests {
             ..Default::default()
         };
         let lowered =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, 0).unwrap();
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, 0).unwrap();
         for (index, expected) in targets.iter().enumerate() {
             let column = lowered.plan.output.column(index).unwrap();
             assert_eq!(&column.sql_type, expected);
@@ -505,7 +493,7 @@ mod tests {
             ..Default::default()
         };
         let plan =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
                 .unwrap()
                 .plan;
         let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {
