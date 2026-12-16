@@ -28,6 +28,8 @@ fn identifier(text: &str, mode: SqlMode) -> String {
 pub enum BlockStatement {
     Declare { name: String, schema: Option<String>, ty: String, initial: Option<Vec<u8>> },
     RowCount(String),
+    Exception { body: Vec<BlockStatement>, handler: Vec<BlockStatement> },
+    Rethrow,
     Perform(Vec<u8>),
     Read { name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
@@ -2846,8 +2848,14 @@ peg::parser! {
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
         rule block_body(level: usize) -> Vec<BlockStatement>
             = body:(value:block_statement(level) ";" _ { value })* { body }
+        rule handler(level: usize) -> Vec<BlockStatement>
+            = kw("exception") kw("when") kw("others") kw("then") body:block_body(level+1) { body }
         rule block_statement(level: usize) -> BlockStatement
-            = depth(level) kw("if") condition:$(expr(level+1)) kw("then")
+            = depth(level) kw("begin") body:block_body(level+1) handler:handler(level+1) kw("end") {
+                BlockStatement::Exception { body, handler }
+            }
+            / kw("raise") &";" { BlockStatement::Rethrow }
+            / depth(level) kw("if") condition:$(expr(level+1)) kw("then")
               yes:block_body(level+1) no:(kw("else") body:block_body(level+1) { body })?
               kw("end") kw("if") {
                 BlockStatement::If {
@@ -2897,9 +2905,13 @@ peg::parser! {
             / value:$(ddl()) { BlockStatement::Utility(value.to_vec()) }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
-              body:block_body(0) kw("end") (";" _)? {
+              body:block_body(0) handler:handler(0)? kw("end") (";" _)? {
                 let mut result = declarations.unwrap_or_default();
-                result.extend(body);
+                if let Some(handler) = handler {
+                    result.push(BlockStatement::Exception { body, handler });
+                } else {
+                    result.extend(body);
+                }
                 result
             }
         pub rule scalar_body() -> ScalarBody

@@ -227,11 +227,12 @@ impl Session {
                 if result.oid() == Oid::RECORD {
                     return matches!(program.as_slice(), [parser::BlockStatement::ReturnQuery(_)]);
                 }
-                matches!(program.last(), Some(parser::BlockStatement::Return(_)))
+                matches!(program.last(), Some(parser::BlockStatement::Return(_) | parser::BlockStatement::Exception { .. }))
                     && program.iter().any(|s| {
                         matches!(
                             s,
                             parser::BlockStatement::Declare { .. }
+                                | parser::BlockStatement::Exception { .. }
                                 | parser::BlockStatement::Perform(_)
                                 | parser::BlockStatement::RowCount(_)
                                 | parser::BlockStatement::Execute(_)
