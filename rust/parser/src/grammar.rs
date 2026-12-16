@@ -590,6 +590,13 @@ peg::parser! {
                 let end=window.end;
                 Node::new(Kind::WindowFunction,vec![function,window]).expression(start,end)
             }
+            / enabled(mode.postgres) depth(level) start:position!() kw("string_agg") "(" _
+                value:expr(level+1) "," _ delimiter:expr(level+1)
+                kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) ")" end:position!() _ {?
+                    let mut result = Node::callable(Kind::StringAgg, vec![value, delimiter]);
+                    result.children.push(Node::new(Kind::Order, keys));
+                    result.expression(start, end)
+                }
             / depth(level) start:position!() listagg:(kw("group_concat") { false } / kw("listagg") { true }) "(" _
                 modifier:(distinct_keyword() { Node::new(Kind::Distinct,vec![]) })?
                 arguments:expr_list(level+1) order:(kw("order") kw("by") values:(order_item(level+1) ++ ("," _)) { values })?

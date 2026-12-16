@@ -177,6 +177,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
+    let mut aggregate_order: &[SortKey] = &[];
     for (idx,target) in targets.into_iter().enumerate() {
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let (expression,column) = match target {
@@ -199,12 +200,16 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                use sql_types::postgres::builtins::procedure::{
-                    ARRAY_AGG_FINALFN, ARRAY_AGG_TRANSFN, STRING_AGG_FINALFN, STRING_AGG_TRANSFN,
-                };
-                let definition = resolve_aggregate(aggregate)?;
-                if aggregate.distinct || (!aggregate.order.is_empty() && definition.transition != ARRAY_AGG_TRANSFN) {
-                    return Err(LoweringError::Unsupported.into());
+                if aggregate.distinct {
+                    return Err(LoweringError::Unsupported);
+                }
+                if !aggregate.order.is_empty() {
+                    // One input sort can serve aggregates requiring the same
+                    // order. Conflicting orders need per-aggregate sorting.
+                    if !aggregate_order.is_empty() && aggregate_order != aggregate.order.as_slice() {
+                        return Err(LoweringError::Unsupported);
+                    }
+                    aggregate_order = &aggregate.order;
                 }
                 let slot = scalar::InputSlot(slots.len());
                 let extremum = sql_types::postgres::builtins::procedure::extremum(definition.transition);
@@ -346,6 +351,18 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     } else {
         None
     };
+    let mut group_order = group_keys.clone();
+    for key in aggregate_order {
+        let slot = if let Some(i) = slot_expressions.iter().position(|e| **e == key.expression) {
+            scalar::InputSlot(i)
+        } else {
+            let slot = scalar::InputSlot(slots.len());
+            slots.push(lowering.expression(&key.expression)?);
+            columns.push(output_column(&key.expression)?);
+            slot
+        };
+        group_order.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+    }
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
@@ -366,11 +383,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if grouped || window_plan.is_some() || ordering.is_some() {
         let input_layout = Arc::new(RowLayout::new(columns));
         if grouped {
-            if !group_keys.is_empty() {
+            if !group_order.is_empty() {
                 root = PhysicalNode::Sort {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
-                    keys: group_keys.clone(),
+                    keys: group_order,
                 };
             }
             root = PhysicalNode::Aggregate {

@@ -1,0 +1,9 @@
+n	names
+5	a, a, b, z
+grp	names
+1	a-a-z
+2	b
+sorted
+{4,1,2,3,5}
+n	names
+0	NULL

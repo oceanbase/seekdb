@@ -196,6 +196,7 @@ pub enum NodeKind {
     ArrayMembership,
     MapLiteral,
     ArrayAgg,
+    StringAgg,
     ArrayMap,
     ArrayFilter,
     ArrayFirst,
