@@ -26,7 +26,7 @@ pub use catalog_types::change::DropBehavior;
 /// objects that disappear automatically with their owning relation.
 fn relation_dependents(
     read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
-    roots: &[ObjectAddress], dropping: impl Fn(ObjectAddress) -> bool,
+    dropping: impl Fn(ObjectAddress) -> bool,
 ) -> Result<Vec<String>, Error> {
     if root.class_id != Class::DEF.oid || root.sub_id != 0 {
         return Ok(Vec::new());
@@ -36,10 +36,15 @@ fn relation_dependents(
     let mut objects = Vec::new();
     for dep in read.incoming(root)? {
         let edge = dep.edge()?;
-        if edge.kind != DependencyKind::Normal || edge.referenced != root {
+        if edge.kind != DependencyKind::Normal {
             continue;
         }
         let object = edge.dependent;
+        // A SELECT rule records a column edge instead of a redundant table
+        // edge. A whole-table DROP covers every such edge of the same rule.
+        if edge.referenced != root && object.class_id != Rewrite::DEF.oid {
+            continue;
+        }
         let id = object.object_id;
         let label = match object.class_id {
             oid if oid == DefaultExpr::DEF.oid => {
@@ -54,7 +59,7 @@ fn relation_dependents(
             }
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
-                if rule.ev_type != "1" || roots.contains(&ObjectAddress::relation(rule.ev_class)) { continue; }
+                if rule.ev_type != "1" || dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
                 format!("view {}", name(rule.ev_class)?)
             }
             oid if oid == Class::DEF.oid && object.sub_id == 0 => {
@@ -67,6 +72,7 @@ fn relation_dependents(
         objects.push((id, label));
     }
     objects.sort_by_key(|(id, _)| *id);
+    objects.dedup();
     Ok(objects.into_iter().map(|(_, name)| name).collect())
 }
 
@@ -105,7 +111,7 @@ impl CatalogEdit<'_> {
         let resolver = read.resolver().with_search_path(path);
         let mut blockers = Vec::new();
         for &root in roots {
-            let dependents = relation_dependents(read, root, path, roots, |id| roots.contains(&id))?;
+            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
             if !dependents.is_empty() {
                 let class = read.require::<Class>(root.object_id)?;
                 let kind = match class.relkind.as_str() {
@@ -424,7 +430,7 @@ impl DependencyClosure<'_> {
         let read = self.writer.read;
         let resolver = read.resolver().with_search_path(path);
         for &root in roots {
-            for label in relation_dependents(read, root, path, roots, |id| self.selected.contains(&id))? {
+            for label in relation_dependents(read, root, path, |id| self.selected.contains(&id))? {
                 if !tables.contains(&label) {
                     tables.push(label);
                 }
@@ -497,7 +503,9 @@ impl DependencyClosure<'_> {
             let row = self.writer.read.require::<Class>(object.object_id)?;
             let kind = match row.relkind.as_str() {
                 "r" | "p" if row.relispartition == 0 => "table",
-                "v" if dropping_schema => "view",
+                // Include indirect views as well as the first layer. The
+                // closure contains each relation once, even for joins.
+                "v" => "view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {

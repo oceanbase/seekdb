@@ -7,3 +7,5 @@ _RETURN
 rulename
 _RETURN
 rulename
+Warnings:
+NOTICE	00000	drop cascades to view pending

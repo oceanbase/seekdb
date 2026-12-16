@@ -10,6 +10,10 @@ Warnings:
 NOTICE	00000	drop cascades to 2 other objects
 Warnings:
 NOTICE	00000	drop cascades to 2 other objects
+Warnings:
+NOTICE	00000	drop cascades to view readings
+Warnings:
+NOTICE	00000	drop cascades to view readings
 id	v
 1	33
 2	44

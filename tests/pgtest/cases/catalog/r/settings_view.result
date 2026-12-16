@@ -49,3 +49,5 @@ application_name	restarted	pg_catalog
 k	amount
 1	11
 2	21
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

@@ -6,6 +6,8 @@ id
 2
 3
 id	next_id
+Warnings:
+NOTICE	00000	drop cascades to view items
 k	next_id
 2	3
 3	4

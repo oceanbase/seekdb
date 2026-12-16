@@ -6,6 +6,8 @@ can_read	member_path
 t	t
 can_read	member_path
 t	t
+Warnings:
+NOTICE	00000	drop cascades to view external_view
 remaining
 0
 received	granted_path
