@@ -257,6 +257,11 @@ impl Alteration<'_> {
                 ConstraintDrop::Metadata
             }
             ConstraintTarget::ForeignKey(address, parent) => {
+                // The root owns the FK and its action triggers. Deletion
+                // follows dependencies once, never a child's local name.
+                if table.target.oid() != table.root.oid() {
+                    return Ok(ConstraintDrop::Metadata);
+                }
                 if parent != table.root.oid() {
                     self.relation.dropped_foreign_parents.insert(parent);
                 }
