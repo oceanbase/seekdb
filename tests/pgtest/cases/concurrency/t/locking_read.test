@@ -1,0 +1,59 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE jobs(id int PRIMARY KEY, n int);
+INSERT INTO jobs VALUES(1,30),(2,10),(3,20);
+BEGIN;
+SELECT n FROM jobs ORDER BY n LIMIT 1 FOR UPDATE;
+--switch waiter
+SET lock_timeout='5s';
+SELECT n FROM jobs ORDER BY n LIMIT 1 FOR UPDATE SKIP LOCKED;
+--error 55P03
+SELECT n FROM jobs WHERE id=2 FOR UPDATE NOWAIT;
+SELECT n FROM jobs WHERE id=3 FOR UPDATE NOWAIT;
+SELECT n FROM jobs WHERE id=2;
+--send
+SELECT id,n FROM jobs WHERE n<25 ORDER BY id FOR UPDATE;
+--source include/wait_for_ddl_lock.inc
+UPDATE jobs SET n=50 WHERE id=2;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+UPDATE jobs SET n=4 WHERE id=3;
+--switch waiter
+--send
+SELECT n FROM jobs WHERE id=3 FOR UPDATE;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+SELECT n FROM jobs WHERE id=1 FOR UPDATE;
+--switch waiter
+SET lock_timeout='150ms';
+--error 55P03
+UPDATE jobs SET n=99 WHERE id=1;
+--switch default
+ROLLBACK;
+--switch waiter
+UPDATE jobs SET n=99 WHERE id=1;
+--switch default
+BEGIN READ ONLY;
+--error 25006
+SELECT n FROM jobs LIMIT 0 FOR UPDATE;
+ROLLBACK;
+BEGIN;
+SELECT n FROM jobs LIMIT 0 FOR UPDATE;
+--switch waiter
+BEGIN;
+--error 55P03
+LOCK TABLE jobs IN EXCLUSIVE MODE NOWAIT;
+ROLLBACK;
+--switch default
+COMMIT;
+--disconnect observer
+--disconnect waiter
+SELECT id,n FROM jobs ORDER BY id;
+DROP TABLE jobs;

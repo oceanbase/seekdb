@@ -340,6 +340,15 @@ impl Node {
             ))
     }
 
+    pub fn contains_query_lock(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::QueryLock { return true; }
+            pending.extend(&node.children);
+        }
+        false
+    }
+
     pub fn contains_subquery(&self) -> bool {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {

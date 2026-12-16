@@ -213,6 +213,31 @@ impl ScanReader for Access<'_> {
     where
         Self: 'a;
 
+    fn prepare_row_lock(&self, table: &BindingId) -> error::Result<()> {
+        let tx = self.owner.ok_or_else(sql_error::unsupported)?;
+        if tx.is_read_only() { return Err(error::transaction::Failure::ReadOnly.into()); }
+        let relation = self.resolve(table)?;
+        self.instance.catalog()?.lock_relation(
+            &self.instance.engine().catalog_transaction(tx), relation.oid(), engine::ObjectLockMode::RowShare, false,
+        )?;
+        Ok(())
+    }
+
+    fn lock_row(&self, table: &BindingId, key: i64, policy: executor::plan::LockPolicy) -> error::Result<bool> {
+        use executor::plan::LockPolicy;
+        let tx = self.owner.ok_or_else(sql_error::unsupported)?;
+        let statement = self.statement.ok_or_else(sql_error::unsupported)?;
+        let target = self.resolve(table)?.leaf()?.base;
+        let locked = self.instance.engine().lock_row(
+            tx, statement, target, &row_store::key(key), policy == LockPolicy::Wait,
+        )?;
+        if !locked && policy == LockPolicy::NoWait {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::LOCK_NOT_AVAILABLE,
+                "could not obtain lock on row in relation").into());
+        }
+        Ok(locked)
+    }
+
     fn prepare(&self, table: &BindingId) -> error::Result<BaseRead> {
         self.open_base(table, None)
     }

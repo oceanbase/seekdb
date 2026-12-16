@@ -642,6 +642,22 @@ fn instantiate<R: StatementReader>(
                 crate::groups::row_number(child, partition, input_layout, *output, memory, run)
             })
         }
+        PhysicalNode::LockRows { input, slot, policy } => {
+            let table = locking_table(input)?;
+            reader.prepare_row_lock(table)?;
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| loop {
+                    let Some(batch) = child(max)? else { return Ok(None) };
+                    let mut locked = Vec::with_capacity(batch.len());
+                    for row in batch {
+                        let key = row.get(*slot).ok_or(Error::MissingInput)?
+                            .as_i64().map_err(Error::from)?.ok_or(Error::MissingInput)?;
+                        if reader.lock_row(table, key, *policy)? { locked.push(row); }
+                    }
+                    if !locked.is_empty() { return Ok(Some(locked)); }
+                })
+            })
+        }
         PhysicalNode::ParameterLimit { input, slot } => {
             let mut remaining = match params.get(*slot).ok_or(Error::MissingInput)?
                 .as_i64().map_err(Error::from)? {
@@ -673,12 +689,23 @@ fn instantiate<R: StatementReader>(
     }
 }
 
+fn locking_table<T, I>(mut node: &PhysicalNode<T, I>) -> Result<&T, Error> {
+    while let Some(input) = node.unary_input() { node = input; }
+    match node {
+        PhysicalNode::Scan { table, .. } => Ok(table),
+        _ => Err(Error::MissingInput),
+    }
+}
+
 // LIMIT 0 validates tables without opening a cursor or worker.
 fn validate_tables<R: StatementReader>(
     mut node: &PhysicalNode<R::Table, R::Index>,
     reader: &R,
 ) -> Result<(), R::Error> {
     while let Some(input) = node.unary_input() {
+        if matches!(node, PhysicalNode::LockRows { .. }) {
+            reader.prepare_row_lock(locking_table(input)?)?;
+        }
         node = input;
     }
     match node {

@@ -234,6 +234,7 @@ impl Session {
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            statement: None,
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),

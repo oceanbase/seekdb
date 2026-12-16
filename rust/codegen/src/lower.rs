@@ -51,6 +51,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub distinct_on: usize,
+    pub lock: Option<(usize, executor::plan::LockPolicy)>,
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
@@ -385,13 +386,15 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let final_projection = if !query.final_outputs.is_empty() {
-        Some(projection::defer_outputs(&mut slots, &mut columns, &output, query.final_outputs)
-            .map_err(LoweringError::from)?)
-    } else {
-        has_hidden_columns.then_some(Projection::Prefix(visible_width))
-    };
-    let projection = share_projection(slots, &columns).map_err(LoweringError::from)?;
+    // Preserve physical identity through ORDER BY, even for a hidden row key.
+    let lock = query.lock.map(|(key, policy)| {
+        let slot = slots.len();
+        slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(key), Oid::INT8.sql_type()));
+        columns.push(ColumnDesc::new(Oid::INT8.sql_type(), false));
+        has_hidden_columns = true;
+        (slot, policy)
+    });
+    let projection = share_projection(slots, &columns)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
@@ -443,9 +446,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             }
         }
     }
-    root = apply_limit(root, limit);
-    if output.columns().len() > visible_width {
-        output = RowLayout::new(output.columns()[..visible_width].to_vec());
+    if let Some((slot, policy)) = lock {
+        root = PhysicalNode::LockRows { input: Box::new(root), slot, policy };
+    }
+    if count != u64::MAX {
+        root = PhysicalNode::Limit { input: Box::new(root), count };
     }
     if let Some(expressions) = final_projection {
         root = PhysicalNode::Projection { input: Box::new(root), expressions };

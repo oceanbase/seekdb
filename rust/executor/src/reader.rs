@@ -101,6 +101,13 @@ pub trait ScanReader: ReadTypes {
         Self: 'a;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
+    fn prepare_row_lock(&self, _table: &Self::Table) -> Result<(), Self::Error> {
+        Err(scalar::Error::MissingInput.into())
+    }
+    /// False means a conflicting row was skipped and must not count toward LIMIT.
+    fn lock_row(&self, _table: &Self::Table, _key: i64, _policy: crate::plan::LockPolicy) -> Result<bool, Self::Error> {
+        Err(scalar::Error::MissingInput.into())
+    }
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)

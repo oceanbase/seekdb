@@ -105,6 +105,7 @@ pub(crate) struct Access<'a> {
     pub path: catalog::SearchPath<'a>,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
+    pub statement: Option<&'a engine::Statement>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
     pub snapshot: Snapshot,
@@ -124,6 +125,7 @@ impl Access<'_> {
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
+            statement: self.statement,
             common, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),

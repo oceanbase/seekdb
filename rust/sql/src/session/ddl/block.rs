@@ -613,6 +613,7 @@ impl Session {
         while let Some(step) = stack.pop() {
             let control = self.block_control(tx, started)?;
             let access = Access {
+                statement: None,
                 path: self.search_path(),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 bindings: Default::default(),

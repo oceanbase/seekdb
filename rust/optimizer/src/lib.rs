@@ -26,7 +26,6 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     // already carries the resolved partition, ordering and frame.
     if query.options.calc_found_rows
         || query.options.straight_join
-        || query.lock.is_some()
         || query.output_target.is_some()
         || !query.having.is_empty()
         || query
@@ -65,6 +64,14 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
         }
     };
+    if let Some(policy) = query.lock.take() {
+        let LogicalPlan::Scan { lock, .. } = &mut root else { return Err(Unsupported) };
+        if distinct || query.grouping.is_some() || query.projection.iter().any(|col|
+            col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
+            return Err(Unsupported);
+        }
+        *lock = Some(policy);
+    }
     if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
     }
@@ -469,5 +476,5 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
     if table.snapshot.is_some() || table.sampling.is_some() || table.partitions.is_some() {
         return Err(Unsupported);
     }
-    Ok(LogicalPlan::Scan { relation: id, table })
+    Ok(LogicalPlan::Scan { relation: id, table, lock: None })
 }

@@ -502,7 +502,8 @@ impl Session {
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
-                    settings: Some((self.config.as_ref(), &self.settings)),
+                    statement: Some(&statement),
+                    settings: None,
                     path: self.search_path(),
                     bindings: Default::default(),
                     common: &[],

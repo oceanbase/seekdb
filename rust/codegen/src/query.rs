@@ -411,11 +411,27 @@ fn generate_block<'sql, C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     match node {
-        LogicalPlan::Scan { relation, table } => {
+        LogicalPlan::Scan { relation, table, lock } => {
             let mut input = catalog.take_table(&table)?;
+            if let Some(policy) = lock {
+                use executor::plan::LockPolicy;
+                use query::QueryLock;
+                if parallel || !input.ordinary { return Err(Unsupported.into()); }
+                let pk = input.origin.primary_key.ok_or(Unsupported)?;
+                let slot = input.slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
+                spec.lock = Some((slot, match policy {
+                    QueryLock::DefaultWait => LockPolicy::Wait,
+                    QueryLock::WaitMicros(0) => LockPolicy::NoWait,
+                    QueryLock::SkipLocked => LockPolicy::SkipLocked,
+                    _ => return Err(Unsupported.into()),
+                }));
+            }
             let access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel,
             )?;
+            if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
+                return Err(Unsupported.into());
+            }
             let lookup_column;
             let ids = match &access {
                 AccessStrategy::Fulltext { output, .. } => {

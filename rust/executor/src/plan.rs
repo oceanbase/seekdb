@@ -325,6 +325,13 @@ pub struct ScalarProbe<T, I> {
     pub outer_skip: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockPolicy {
+    Wait,
+    NoWait,
+    SkipLocked,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -351,6 +358,7 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         output: InputSlot,
     },
+    LockRows { input: Box<Self>, slot: usize, policy: LockPolicy },
     ParameterLimit { input: Box<Self>, slot: usize },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {
@@ -372,6 +380,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Sort { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }
+            | Self::LockRows { input, .. }
             | Self::ParameterLimit { input, .. }
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }

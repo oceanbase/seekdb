@@ -332,6 +332,7 @@ impl Session {
         let value = if query_body {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
+                statement: None,
                 path: self.search_path(),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 bindings: Default::default(),

@@ -327,6 +327,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
+        PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
         PhysicalNode::ParameterLimit { slot, .. } => write!(description, "Limit ${}", slot + 1),
         PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
         PhysicalNode::SubqueryFilter { outer, inner, .. } => {

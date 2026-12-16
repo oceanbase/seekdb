@@ -49,6 +49,7 @@ pub enum LogicalPlan<'sql> {
     OneRow,
     FunctionScan { argument: Expr, ordinality: bool },
     Scan {
+        lock: Option<query::QueryLock>,
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },

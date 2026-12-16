@@ -490,6 +490,29 @@ impl StorageEngine {
         result
     }
 
+    /// Reserve one existing key. Nonblocking callers never register a wait
+    /// edge. A watcher must retry with a fresh statement after release.
+    pub fn lock_row(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        target: WriteTarget,
+        key: &[u8],
+        wait: bool,
+    ) -> error::Result<bool> {
+        match self.engine.lock_statement_batch(&tx.0, &statement.0, target, &[key]) {
+            Ok(()) => Ok(true),
+            Err(transaction::Error::Outcome(TxFailure::Conflict)) => {
+                if !wait { return Ok(false); }
+                let release = self.engine
+                    .watch_statement_write_blocker(&tx.0, &statement.0, target, &[key])
+                    .map_err(TransactionError::classify)?;
+                Err(RowConflict(release.map(LockRelease)).into())
+            }
+            Err(error) => Err(TransactionError::classify(error).into()),
+        }
+    }
+
     /// The caller owns the statement boundary and decides whether to retry.
     /// Register interest in a blocker while the exact key and statement are live.
     pub fn write_or_watch(

@@ -473,6 +473,7 @@ impl Session {
         &'s self,
     ) -> error::Result<Access<'s>> {
         Ok(Access {
+            statement: None,
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
             bindings: Default::default(),
@@ -757,6 +758,32 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let (types, parameters) = execution_parameters(prepared);
+        if query.node.contains_query_lock() {
+            self.mode_fixed = true;
+            let implicit = self.active.is_none() && self.autocommit();
+            // Lock waits can restart this statement. Never expose a partial
+            // result or session changes from a discarded snapshot.
+            let (columns, rows, changes) = self.with_statement(implicit, |session, access, _, control, pending| {
+                let plan = compile_read(access, query, types)?;
+                let parameters = crate::relation_names::bind(access, types, parameters)?;
+                let checks = RefCell::new(crate::rows::DeferredChecks::default());
+                let functions = functions::Calls::new(session, access).with_checks(&checks);
+                let limit = output_batch_size(&plan, access)?;
+                let mut rows = Vec::new();
+                functions.evaluate(|eval| {
+                    plan.execute(&parameters, access, control, eval, |mut batches| {
+                        while let Some(batch) = batches.next_batch(limit)? { rows.extend(batch); }
+                        Ok(())
+                    })
+                })?;
+                let changes = functions.changes();
+                pending.append(checks.into_inner());
+                Ok((plan.columns().to_vec(), rows, changes))
+            })?;
+            emit(&columns, rows, ObjectNames(None))?;
+            self.publish_settings(changes);
+            return Ok(Reply::Rows);
+        }
         let settings = self.compile_settings();
         self.execute_read(emit, |access, cache| {
             if let Some(point) = point {
@@ -802,6 +829,7 @@ impl Session {
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                statement: None,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -844,6 +872,7 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                statement: None,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
