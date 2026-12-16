@@ -121,6 +121,8 @@ pub struct JoinCondition {
     pub predicates: Vec<Arc<PhysicalExpr>>,
     /// Number of NULLs to append when a left join finds no matching row.
     pub null_width: Option<usize>,
+    /// Number of NULLs to prepend to each unmatched right row.
+    pub left_nulls: Option<usize>,
 }
 
 pub struct IndexNestedLoopJoin<T, I> {

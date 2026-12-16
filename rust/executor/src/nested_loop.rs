@@ -80,6 +80,78 @@ where
     })
 }
 
+/// RIGHT and FULL need a stable identity for every right row, including
+/// duplicates and NULL keys. Materialize that side once under the query
+/// budget. Only rows passing the complete ON predicate count as matches.
+pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
+    outer: &mut Pull<'_, E>,
+    mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+    left_width: usize,
+    right_width: Option<usize>,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut saved = budget.reserve();
+    let mut inner = Vec::new();
+    while let Some(row) = next()? {
+        saved.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
+        inner.push((row, false));
+    }
+    let mut reservation = budget.reserve();
+    let mut held = None;
+    let mut matched = false;
+    let mut cursor = 0;
+    let mut draining = false;
+    run(&mut |limit| {
+        let mut batch = Vec::new();
+        while batch.len() < limit.get() {
+            if draining {
+                let Some((right, seen)) = inner.get_mut(cursor) else { break };
+                cursor += 1;
+                if !*seen {
+                    let mut row = vec![ScalarValue::NULL; left_width];
+                    row.append(right);
+                    batch.push(row);
+                }
+                continue;
+            }
+            if held.is_none() {
+                let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
+                    draining = true;
+                    cursor = 0;
+                    continue;
+                };
+                if rows.len() != 1 || rows[0].len() != left_width {
+                    return Err(Error::InvalidRow.into());
+                }
+                reservation.resize(row_bytes(&rows[0]))?;
+                held = rows.pop();
+                cursor = 0;
+                matched = false;
+            }
+            if let Some((right, seen)) = inner.get_mut(cursor) {
+                cursor += 1;
+                let mut row = held.as_ref().unwrap().clone();
+                row.extend(right.iter().cloned());
+                if accept(&row)? {
+                    matched = true;
+                    *seen = true;
+                    batch.push(row);
+                }
+            } else {
+                let mut row = held.take().unwrap();
+                reservation.resize(0)?;
+                if let Some(width) = right_width.filter(|_| !matched) {
+                    row.resize(left_width + width, ScalarValue::NULL);
+                    batch.push(row);
+                }
+            }
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

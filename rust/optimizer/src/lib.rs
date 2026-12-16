@@ -337,15 +337,33 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                 let pos = query.sources.nodes.iter().position(|(id,_)| *id == current).ok_or(Unsupported)?;
                 match query.sources.nodes.swap_remove(pos).1 {
                     Source::Table(id) => {
-                        inputs.push((id, false, Vec::new()));
+                        inputs.push((id, JoinKind::Inner, Vec::new()));
                         break;
                     }
                     Source::Join { left, right, kind, conditions, keys } => {
-                        if !matches!(kind, JoinKind::Inner | JoinKind::Straight | JoinKind::Left) || keys.iter().any(|key| key.coalesced.is_some()) {
+                        if start != 0 && matches!(kind, JoinKind::Full | JoinKind::Right) {
                             return Err(Unsupported);
                         }
+                        // USING on a full join returns the surviving side's
+                        // value. Qualified columns still refer to each input.
+                        for key in keys.into_iter().filter_map(|k| k.coalesced) {
+                            for target in &mut query.projection {
+                                if matches!(&target.expression, Expr::Column(query::ColumnRef::Coalesced { index, .. }) if *index == key.index) {
+                                    let ty = &key.column_type.sql_type;
+                                    if [&key.left, &key.right].iter().any(|c| &c.descriptor().sql_type != ty) {
+                                        return Err(Unsupported);
+                                    }
+                                    target.expression = Expr::Coalesce {
+                                        operands: Box::new([Expr::Column(key.left.clone()), Expr::Column(key.right.clone())]),
+                                        return_type: Some(ty.clone()),
+                                        nullable: key.column_type.nullable,
+                                        display_width: key.width,
+                                    };
+                                }
+                            }
+                        }
                         let Some(Source::Table(id)) = query.sources.get(right) else {return Err(Unsupported)};
-                        inputs.push((*id, kind == JoinKind::Left, conditions));
+                        inputs.push((*id, kind, conditions));
                         current = left;
                     }
                 }
@@ -354,14 +372,14 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         }
         if inputs.len() != query.relations.len() { return Err(Unsupported); }
         let mut plan = None;
-        for (n, ((id, preserve_left, conditions), relation)) in inputs.into_iter()
+        for (n, ((id, kind, conditions), relation)) in inputs.into_iter()
             .zip(std::mem::take(&mut query.relations)).enumerate() {
             if id != RelationIndex(n) { return Err(Unsupported); }
             let right = scan(id, relation)?;
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
-                    left: Box::new(left), right: Box::new(right), preserve_left, conditions,
+                    left: Box::new(left), right: Box::new(right), kind, conditions,
                 },
             });
         }

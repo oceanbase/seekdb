@@ -458,6 +458,18 @@ fn instantiate<R: StatementReader>(
                     storage
                 };
                 let layout = storage.layout::<R>();
+                if let Some(width) = condition.left_nulls {
+                    let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                    return crate::nested_loop::preserve_right(child, || {
+                        control.check()?;
+                        cursor.advance()?.map(|row| {
+                            row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                        }).transpose()
+                    }, memory, run, width, condition.null_width, |row| {
+                        control.check()?;
+                        Ok(qualify(row, condition, params, eval)?)
+                    });
+                }
                 crate::nested_loop::join_where(
                     child,
                     *probe,

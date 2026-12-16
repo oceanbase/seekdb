@@ -73,7 +73,7 @@ pub enum LogicalPlan<'sql> {
     Join {
         left: Box<Self>,
         right: Box<Self>,
-        preserve_left: bool,
+        kind: query::JoinKind,
         conditions: Vec<Predicate>,
     },
     Filter {

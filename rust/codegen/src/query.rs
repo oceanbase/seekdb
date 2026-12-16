@@ -163,8 +163,8 @@ fn join_inputs<C: PlanCatalog>(
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let mut inputs = Vec::new();
-    while let LogicalPlan::Join { left, right, preserve_left, conditions } = node {
-        inputs.push((*right, preserve_left, conditions));
+    while let LogicalPlan::Join { left, right, kind, conditions } = node {
+        inputs.push((*right, kind, conditions));
         node = *left;
     }
     let (mut root, mut slots, mut origins) = if let LogicalPlan::FunctionScan { argument, ordinality } = node {
@@ -177,10 +177,14 @@ fn join_inputs<C: PlanCatalog>(
         let outer = input(node, &[], &[], catalog, parameters)?;
         (outer_node(outer.source), vec![outer.slots], vec![outer.origin])
     };
-    for (right, preserve_left, conditions) in inputs.into_iter().rev() {
+    let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
+    let nullable_prefix = inputs.iter().any(|(_, kind, _)| preserve_right(*kind));
+    for (right, kind, conditions) in inputs.into_iter().rev() {
+        let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
+        let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
         // next probe. Never move WHERE into the nullable side's ON clause.
-        let early: Vec<_> = filters.extract_if(.., |p| access::prefix_filter(p, slots.len())).collect();
+        let early: Vec<_> = filters.extract_if(.., |p| !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -189,14 +193,17 @@ fn join_inputs<C: PlanCatalog>(
         }
         let relation = RelationIndex(slots.len());
         let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. });
+        if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
+            return Err(Unsupported.into());
+        }
         let inner = input(right, &slots, outer_slots, catalog, parameters)?;
         let mut probe = None;
         let mut index_probe = None;
         // A WHERE equality can constrain the inner side of an inner join.
         // Never use a post-join filter to decide whether a left join matched.
         // Keep every original predicate as a residual check.
-        let keys = conditions.iter().chain(filters.iter().filter(|_| !preserve_left))
-            .find_map(|p| access::join_keys(p, relation));
+        let keys = conditions.iter().chain(filters.iter().filter(|_| !preserve_left && !nullable_prefix))
+            .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
         let mut lookup = None;
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
@@ -231,7 +238,7 @@ fn join_inputs<C: PlanCatalog>(
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
         let condition = executor::plan::JoinCondition {
-            predicates, null_width, lookup, lateral,
+            predicates, null_width, left_nulls, lookup, lateral,
             parent_width: outer_slots.iter().map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
