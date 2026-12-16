@@ -167,6 +167,7 @@ impl Engine {
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
+            || state.live.lock_waits.advisory.count(tx.id) != 0
             || state
                 .live
                 .tablet_write_reservations
@@ -353,6 +354,7 @@ impl Engine {
                     .locks_by_transaction
                     .get(&tx.id)
                     .map_or(0, Vec::len),
+                advisory_lock_count: state.live.lock_waits.advisory.count(tx.id),
                 object_lock_count: state
                     .live
                     .transient_object_locks
@@ -390,6 +392,7 @@ impl Engine {
             through,
             row_lock_count,
             object_lock_count,
+            advisory_lock_count,
             effect_count,
             next_view_clock,
         ) = {
@@ -416,6 +419,7 @@ impl Engine {
                 entry.current_sequence(),
                 point.row_lock_count,
                 point.object_lock_count,
+                point.advisory_lock_count,
                 point.effect_count,
                 next_view_clock,
             )
@@ -478,6 +482,7 @@ impl Engine {
                             .is_none_or(|first| first < effect_count)
                 });
         }
+        state.live.lock_waits.advisory.rollback(tx.id, advisory_lock_count);
         let released_object_locks =
             if let Some(locks) = state.live.transient_object_locks.get_mut(&tx.id) {
                 let released = locks.len() > object_lock_count;

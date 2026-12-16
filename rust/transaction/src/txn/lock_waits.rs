@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod advisory;
+pub use advisory::{AdvisoryKey, AdvisoryScope};
+
 use error::transaction::Failure as TxFailure;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,6 +112,7 @@ struct ObjectWait {
 // Process-local wait graph and object-lock queue, protected by the transaction State lock.
 #[derive(Default)]
 pub(super) struct LockWaits {
+    pub(super) advisory: advisory::AdvisoryLocks,
     object_lock_waiters: BTreeMap<(u8, u64), ObjectWait>,
     object_lock_ticket: u64,
     object_locks_changed: Arc<LockReleaseSignal>,
@@ -145,6 +149,7 @@ impl LockWaits {
     }
 
     pub(super) fn wake_all(&mut self) {
+        self.advisory.notify();
         self.waits.clear();
         for watch in std::mem::take(&mut self.release_watches).into_values() {
             if let Some(signal) = watch.upgrade() {
@@ -170,6 +175,7 @@ impl LockWaits {
     }
 
     pub(super) fn finish(&mut self, tx: TxId, reason: WaitEnd) {
+        self.advisory.finish(tx);
         let edge = self.waits.remove(&tx);
         if let (WaitEnd::Cancelled, Some(edge)) = (reason, edge.and_then(|edge| edge.upgrade())) {
             // Synchronize cancellation with the transition into Condvar::wait.
@@ -182,6 +188,7 @@ impl LockWaits {
 
     pub(super) fn needs_finish(&self, tx: TxId) -> bool {
         !self.object_lock_waiters.is_empty()
+            || self.advisory.count(tx) != 0
             || self.schema_lock_waiters.contains(&tx)
             || self.release_watches.contains_key(&tx)
             || self.waits.contains_key(&tx)
@@ -240,6 +247,7 @@ impl State {
 
     // Report immediate owners from the same graph used by deadlock detection.
     fn blockers(&self, id: TxId, owners: &mut Vec<TxId>) {
+        self.advisory_blockers(id, owners);
         let waits = &self.live.lock_waits;
         if let Some(child) = self.suspended_child(id) {
             owners.push(child);
@@ -276,7 +284,7 @@ impl State {
     fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
         // Without queued object locks the live wait graph consists of acyclic
         // chains. Follow the single blocker without allocating a traversal set.
-        if self.live.lock_waits.objects_idle() {
+        if self.live.lock_waits.objects_idle() && self.live.lock_waits.advisory.idle() {
             let mut id = first;
             while id != target {
                 if let Some(child) = self.suspended_child(id) {
@@ -361,6 +369,9 @@ impl Engine {
         let mut owners = Vec::new();
         for (&id, entry) in state.transactions.active_entries() {
             if entry.outcome() == Outcome::Active && entry.workspace().client_id == client {
+                if state.live.lock_waits.advisory.blocking_clients(id).any(|holder| candidates.contains(&holder)) {
+                    return true;
+                }
                 state.blockers(id, &mut owners);
             }
         }

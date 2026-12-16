@@ -310,6 +310,22 @@ impl StorageEngine {
             .map_err(TransactionError::classify)
     }
 
+    pub fn advisory_lock(
+        &self, tx: &Transaction, database: u32, key: crate::AdvisoryKey,
+        scope: crate::AdvisoryScope, shared: bool, wait: bool,
+    ) -> Result<bool, TransactionError> {
+        self.engine.advisory_lock(&tx.0, database, key, scope, shared, wait)
+            .map_err(TransactionError::classify)
+    }
+
+    pub fn advisory_unlock(&self, client: u32, database: u32, key: crate::AdvisoryKey, shared: bool) -> bool {
+        self.engine.advisory_unlock(client, database, key, shared)
+    }
+
+    pub fn advisory_unlock_all(&self, client: u32) {
+        self.engine.advisory_unlock_all(client);
+    }
+
     pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
         self.engine.client_is_blocked_by(client, candidates)
     }

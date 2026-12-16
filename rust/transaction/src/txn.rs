@@ -26,7 +26,7 @@ pub(crate) use directory::TransactionDirectory;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
-pub use lock_waits::LockRelease;
+pub use lock_waits::{AdvisoryKey, AdvisoryScope, LockRelease};
 
 mod object_locks;
 pub use object_locks::{
@@ -1094,6 +1094,7 @@ struct SavepointEntry {
     row_lock_count: usize,
     effect_count: usize,
     object_lock_count: usize,
+    advisory_lock_count: usize,
     name: Option<Box<[u8]>>,
 }
 
