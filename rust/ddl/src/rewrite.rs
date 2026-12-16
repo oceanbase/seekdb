@@ -77,13 +77,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 &schema,
                 &transforms,
                 &generated,
-                |id| {
-                    let (_, sequence) = identities
-                        .iter()
-                        .find(|(column, _)| *column == id)
-                        .ok_or(catalog::Error::InvalidCatalog)?;
-                    Ok(sequence.next(&self.storage)?)
-                },
+                &identities,
+                |sequence| Ok(sequence.next(&self.storage)?),
                 |row| {
                     for check in &checks {
                         check.validate_existing(&target.name, row, self.notice)?;

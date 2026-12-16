@@ -523,7 +523,7 @@ pub enum NodeKind {
     IdentityColumn,
     IdentityDrop,
     IdentityMode,
-    IdentityRestart,
+    IdentitySettings,
     CreateSequence,
     DropSequence,
     SequenceType,

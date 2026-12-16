@@ -50,7 +50,9 @@ pub struct Alteration<'a> {
     pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
     pub expressions: super::TableExpressions<'a>,
     pub regenerated: BTreeSet<u64>,
-    pub restarts: BTreeSet<catalog::Oid>,
+    pub identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
+    /// Only a column born with IDENTITY assigns values to existing rows.
+    pub identity_backfill: BTreeSet<u64>,
     pub serials: Vec<(catalog::Oid, i64)>,
     pub schema: VersionedColumns,
     pub not_null: Vec<NotNullName>,
@@ -86,7 +88,8 @@ impl Alteration<'_> {
             transforms: Default::default(),
             expressions: Default::default(),
             regenerated: BTreeSet::new(),
-            restarts: BTreeSet::new(),
+            identity_changes: Default::default(),
+            identity_backfill: BTreeSet::new(),
             serials: Vec::new(),
             not_null: Vec::new(),
             primary_name: None,
@@ -345,7 +348,7 @@ impl Alteration<'_> {
                 continue;
             }
             let def = &column.definition;
-            if prior.is_none() && def.identity.is_some() {
+            if prior.is_none() && def.identity.is_some() && self.identity_backfill.contains(&def.storage.id) {
                 return StorageAction::Rewrite;
             }
             if prior.is_some_and(|p| {
@@ -570,6 +573,25 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     /// Publish the logical layout before the children translate inherited
     /// expressions. The parent has no data to validate or rewrite.
+    fn revise_identities(
+        &self, catalog: &CatalogEdit<'_>, target: catalog::ColumnTarget<'_>, plan: &Alteration<'_>,
+    ) -> error::Result<()> {
+        if target.is_partition() {
+            return Ok(());
+        }
+        let (released, replacements) =
+            catalog.revise_identities(target, &plan.schema, &plan.identity_changes)?;
+        for change in replacements {
+            self.install_counter(change)?;
+        }
+        if !released.is_empty() {
+            self.with_catalog(|catalog| {
+                self.delete_objects(&catalog, &released, DropBehavior::Restrict, &mut [])
+            })?;
+        }
+        Ok(())
+    }
+
     fn apply_parent<'bind>(
         &self,
         parent: &catalog::PartitionEdit,
@@ -582,6 +604,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Option<Vec<NotNullName>>> {
         let affected = if mode == AlterMode::Definition {
             self.with_catalog(|catalog| {
+                self.revise_identities(&catalog, parent.columns(), &plan)?;
                 let affected = if plan.rebind.is_some() {
                     catalog
                         .affected_expressions(parent.columns(), &plan.dependencies)?
@@ -600,6 +623,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     &plan.schema,
                     inherited.unwrap_or(&plan.not_null),
                 )?;
+                if !parent.columns().is_partition() {
+                    let columns = parent.columns();
+                    let name = TableName { schema: namespace, table: columns.name() };
+                    self.create_identities(name, &plan.schema)?;
+                }
                 Ok(affected)
             })?
         } else {
@@ -682,25 +710,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Option<RowWork<'a>>> {
         let layout_changed = plan.schema.generation != edit.table().schema().generation;
         if layout_changed {
-            let mut replacements = std::collections::BTreeMap::new();
-            if !plan.restarts.is_empty() {
-                let tablets = catalog.new_tablets(plan.restarts.len())?;
-                self.storage.stage_roots(&tablets)?;
-                replacements.extend(plan.restarts.iter().copied().zip(tablets));
-            }
-            let (released, retired) =
-                catalog.revise_identities(edit.columns(), &plan.schema, &replacements)?;
-            if retired.len() != replacements.len() {
-                return Err(catalog::Error::InvalidCatalog.into());
-            }
-            if !retired.is_empty() {
-                self.retire(&retired)?;
-            }
-            if !released.is_empty() {
-                self.with_catalog(|catalog| {
-                    self.delete_objects(&catalog, &released, DropBehavior::Restrict, &mut [])
-                })?;
-            }
+            self.revise_identities(catalog, edit.columns(), &plan)?;
             self.project_records(
                 catalog,
                 catalog.table_record_change(edit.columns(), &plan.schema, |name| {
@@ -765,7 +775,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 schema: &edit.namespace,
                 table: target_columns.name(),
             };
-            self.create_identities(name, &plan.schema)?
+            if target_columns.is_partition() {
+                if plan.identity_backfill.is_empty() {
+                    Vec::new()
+                } else {
+                    catalog.partition_identity_counters(target_columns, &plan.schema, &plan.identity_backfill)?
+                }
+            } else {
+                let mut created = self.create_identities(name, &plan.schema)?;
+                created.retain(|(id, _)| plan.identity_backfill.contains(id));
+                created
+            }
         } else {
             Vec::new()
         };

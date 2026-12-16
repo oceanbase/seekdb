@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::{DependencyKind, ObjectAddress};
-use catalog_types::column_history::SequenceOptions;
+use catalog_types::column_history::{ColumnKind, SequenceChanges, SequenceOptions};
 
 pub struct SequenceReplacement {
     pub previous: TabletId,
@@ -78,7 +78,6 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         changes: &catalog_types::column_history::SequenceChanges,
     ) -> Result<PersistenceChange, Error> {
-        use catalog_types::column_history::ColumnKind;
         let w = self.writer();
         let class = self.relation_target(w.read, name)?.ok_or(Error::TableNotFound)?;
         if class.relkind != "S" {
@@ -93,17 +92,36 @@ impl CatalogEdit<'_> {
         if owner.is_some() && width != old_width {
             return Err(Error::UnsupportedConstraint);
         }
-        let mut old = before.specification();
+        let replacement = self.revise_counter(class, before, width, std::slice::from_ref(changes))?;
+        let table = owner.map(|owner| self.publish_table_revision(&owner, &owner.relpersistence)).transpose()?;
+        Ok(PersistenceChange { table, sequences: vec![replacement] })
+    }
+
+    /// Both ALTER SEQUENCE and ALTER COLUMN ... SET operate on the last
+    /// reservation under the counter lock. START alone must not rewind it.
+    fn revise_counter(
+        &self,
+        class: Class,
+        before: Sequence,
+        width: sql_types::IntegerWidth,
+        changes: &[SequenceChanges],
+    ) -> Result<SequenceReplacement, Error> {
+        let w = self.writer();
+        let mut options = before.specification();
         let mut called = false;
-        if changes.restart.is_none() {
-            let root = class.root(w.read.db)?;
-            if let Some(position) = self.tx.sequence_position(root)? {
-                old.first = position.value;
-                called = position.called;
-            }
+        if let Some(position) = self.tx.sequence_position(class.root(w.read.db)?)? {
+            options.first = position.value;
+            called = position.called;
         }
-        let options = changes.apply(ColumnKind::Signed(width), Some((ColumnKind::Signed(old_width), old)))
-            .map_err(Error::SequenceBounds)?;
+        let mut old = ColumnKind::Signed(before.seqtypid.sql_type().integer_width().ok_or(Error::InvalidCatalog)?);
+        let target = ColumnKind::Signed(width);
+        let convert = SequenceChanges::default();
+        let changes = if changes.is_empty() { std::slice::from_ref(&convert) } else { changes };
+        for change in changes {
+            options = change.apply(target, Some((old, options))).map_err(Error::SequenceBounds)?;
+            called &= change.restart.is_none();
+            old = target;
+        }
         let after = Sequence {
             seqtypid: sql_types::SqlType::integer(width).ok_or(Error::InvalidCatalog)?.oid(),
             seqstart: options.start,
@@ -119,10 +137,8 @@ impl CatalogEdit<'_> {
         if after != before {
             w.change(Some(&before), Some(&after))?;
         }
-        let table = owner.map(|owner| self.publish_table_revision(&owner, &owner.relpersistence)).transpose()?;
         let persistence = class.relpersistence.clone();
-        let replacement = self.replace_counter(class, &persistence, called.then_some(options.first))?;
-        Ok(PersistenceChange { table, sequences: vec![replacement] })
+        self.replace_counter(class, &persistence, called.then_some(options.first))
     }
 
     fn lock_sequence_owner(&self, class: &Class) -> Result<Option<Class>, Error> {
@@ -255,10 +271,10 @@ impl CatalogEdit<'_> {
         &self,
         target: ColumnTarget<'_>,
         schema: &VersionedColumns,
-        replacements: &std::collections::BTreeMap<Oid, TabletId>,
-    ) -> Result<(Vec<ObjectAddress>, Vec<TabletId>), Error> {
+        changes: &std::collections::BTreeMap<Oid, Vec<SequenceChanges>>,
+    ) -> Result<(Vec<ObjectAddress>, Vec<SequenceReplacement>), Error> {
         let mut released = Vec::new();
-        let mut retired = Vec::new();
+        let mut replacements = Vec::new();
         let w = self.writer();
         let before = target
             .schema()
@@ -279,39 +295,22 @@ impl CatalogEdit<'_> {
                 .identity
                 .as_ref()
                 .filter(|next| next.sequence == id);
-            let replacement = replacements.get(&id);
+            let settings = changes.get(&id);
             if retained.is_some()
-                && replacement.is_none()
+                && settings.is_none()
                 && old.definition.sql_type == new.definition.sql_type
             {
                 continue;
             }
             let seq = w.read.require::<Class>(id)?;
             self.lock_counter_relation(&seq)?;
-            if let Some(next) = retained {
+            if retained.is_some() {
                 let before = w.read.require::<Sequence>(id)?;
-                let mut after = before.clone();
-                after.seqtypid = new
-                    .definition
-                    .sql_type.clone()
-                    .ok_or(Error::InvalidCatalog)?
-                    .oid();
-                after.seqmin = next.options.min;
-                after.seqmax = next.options.max;
-                after._first = next.options.first;
-                if replacement.is_some() {
-                    after._reset_called = 0;
-                }
-                if before != after {
-                    w.change(Some(&before), Some(&after))?;
-                }
-                let mut revised = seq.clone();
-                revised._revision = seq._revision.checked_add(1).ok_or(Error::IdExhausted)?;
-                if let Some(&tablet) = replacement {
-                    retired.push(seq.root(w.read.db)?);
-                    revised.relfilenode = w.read.db.local_tablet(tablet)?;
-                }
-                w.change(Some(&seq), Some(&revised))?;
+                let width = new.definition.sql_type.as_ref()
+                    .and_then(|ty| ty.integer_width()).ok_or(Error::InvalidCatalog)?;
+                replacements.push(self.revise_counter(
+                    seq, before, width, settings.map_or(&[], Vec::as_slice),
+                )?);
                 continue;
             }
             // Release the internal edge before asking the dependency planner
@@ -326,7 +325,31 @@ impl CatalogEdit<'_> {
             w.remove(&dep)?;
             released.push(ObjectAddress::relation(id));
         }
-        Ok((released, retired))
+        Ok((released, replacements))
+    }
+
+    /// The parent catalog records have been staged before the leaf rewrite.
+    /// Match by name because attached partitions can have a different order.
+    pub fn partition_identity_counters(
+        &self, target: ColumnTarget<'_>, schema: &VersionedColumns, backfill: &std::collections::BTreeSet<u64>,
+    ) -> Result<Vec<(u64, crate::SequenceCounter)>, Error> {
+        let read = self.writer().read;
+        let parents = read.partition_parents(target.class)?;
+        let root = parents.last().ok_or(Error::InvalidCatalog)?;
+        let attrs = read.attributes(root.oid)?;
+        let mut counters = Vec::new();
+        for column in &schema.columns {
+            let def = &column.definition;
+            if def.identity.is_none() || !backfill.contains(&def.storage.id)
+                || !column.lifetime.contains(schema.generation) {
+                continue;
+            }
+            let attr = attrs.iter().find(|a| a.attisdropped == 0 && a.attname.as_bytes() == def.name)
+                .ok_or(Error::InvalidCatalog)?;
+            let identity = read.identity(attr, def.data_type)?;
+            counters.push((def.storage.id, read.identity_sequence(identity)?));
+        }
+        Ok(counters)
     }
 
     pub fn stage_identity_sequences(
@@ -441,7 +464,8 @@ impl CatalogEdit<'_> {
             .find(|d| d.refclassid == Class::DEF.oid && d.refobjsubid > 0 && matches!(d.deptype.as_str(), "a" | "i"));
         if let Some(edge) = &old {
             if edge.deptype == "i" {
-                return Err(Error::UnsupportedConstraint);
+                let table = w.read.require::<Class>(edge.refobjid)?;
+                return Err(Error::IdentitySequenceOwner { sequence: seq.relname, table: table.relname });
             }
         }
         let dest = if let Some((class, column)) = target {

@@ -266,6 +266,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::SequenceBounds(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::IdentitySequenceOwner { sequence, table } => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(format!(r#"Sequence "{sequence}" is linked to table "{table}"."#));
+                return Ok(report);
+            }
             Catalog::SequenceOwnership | Catalog::SequenceNamespace => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TruncateOnlyParent => {
                 let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());

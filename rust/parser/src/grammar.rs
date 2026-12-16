@@ -1920,6 +1920,13 @@ peg::parser! {
             / kw("no") kw("minvalue") { Node::new(Kind::SequenceNoMinimum,vec![]) }
             / kw("no") kw("maxvalue") { Node::new(Kind::SequenceNoMaximum,vec![]) }
             / kw("cache") size:sequence_number() { Node::new(Kind::SequenceCache,vec![]).value(size) }
+        rule sequence_restart() -> Node
+            = kw("restart") value:(kw("with")? n:sequence_number() {n})? {
+                match value {
+                    Some(n) => Node::new(Kind::SequenceRestartWith,vec![]).value(n),
+                    None => Node::new(Kind::SequenceRestart,vec![]),
+                }
+            }
         rule sequence_type() -> Node
             = kw("as") ty:data_type() { Node::new(Kind::SequenceType, vec![ty]) }
         rule identity_mode() -> bool
@@ -2335,9 +2342,10 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("alter") kw("column")? name:column() expr:(
                 kw("add") identity:identity_definition() { identity }
-                / kw("set") kw("generated") always:identity_mode() { Node::new(Kind::IdentityMode,vec![]).value(always as u64) }
-                / kw("restart") value:(kw("with")? value:sequence_number() { Node::new(Kind::SequenceStart,vec![]).value(value) })? {
-                    Node::new(Kind::IdentityRestart,value.into_iter().collect())
+                / options:(kw("set") option:(kw("generated") always:identity_mode() {
+                        Node::new(Kind::IdentityMode, vec![]).value(always.into())
+                    } / sequence_option()) { option } / sequence_restart())+ {
+                    Node::new(Kind::IdentitySettings, options)
                 }
                 / kw("drop") kw("identity") present:if_exists()? { Node::new(Kind::IdentityDrop,vec![]).value(present.is_some() as u64) }
                 / kw("set") kw("expression") kw("as") "(" _ value:expr(0) ")" _ { Node::new(Kind::GeneratedColumn, vec![value]) }
@@ -2773,13 +2781,7 @@ peg::parser! {
                 Ok(Node::new(Kind::DropStatementTrigger,args).value(behavior))
             }
             / enabled(mode.postgres) kw("alter") kw("sequence") exists:if_exists()? name:relation_name()
-                options:(sequence_type() / sequence_owner() / sequence_option()
-                  / kw("restart") value:(kw("with")? n:sequence_number() {n})? {
-                      match value {
-                          Some(n) => Node::new(Kind::SequenceRestartWith,vec![]).value(n),
-                          None => Node::new(Kind::SequenceRestart,vec![]),
-                      }
-                  })+ {?
+                options:(sequence_type() / sequence_owner() / sequence_option() / sequence_restart())+ {?
                     let mut args = vec![Node::relation(name)?];
                     args.extend(options);
                     Ok(Node::new(Kind::AlterSequence,args).value(exists.is_some().into()))

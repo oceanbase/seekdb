@@ -204,11 +204,6 @@ impl<'bind> PreparedAlter<'bind> {
                 if index < parents.len()
                     && (!plan.expressions.generated.is_empty()
                         || !plan.serials.is_empty()
-                        || plan
-                            .schema
-                            .columns
-                            .iter()
-                            .any(|c| c.definition.identity.is_some())
                         || !plan.unique.is_empty()
                         || plan.schema.primary_key().is_some())
                 {

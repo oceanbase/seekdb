@@ -146,6 +146,25 @@ impl Session {
                             }
                         }
                         Cmd::Column(action) => {
+                            if let (true, ColumnChange::Identity { change, .. }) = (root, action) {
+                                let only_parent = actions.only && relation.is_partitioned_table() && locked.has_descendants;
+                                if locked.target.is_partition() || only_parent {
+                                    let operation = match change {
+                                        parser::IdentityChange::Add(_) => "add identity to a column",
+                                        parser::IdentityChange::Set(_) => "change identity column",
+                                        parser::IdentityChange::Drop { .. } => "drop identity from a column",
+                                    };
+                                    let target = if only_parent { "only the partitioned table" } else { "a partition" };
+                                    let mut report = sql_error::Diagnostic::error(
+                                        sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                                        format!("cannot {operation} of {target}"),
+                                    );
+                                    if only_parent {
+                                        report.hint = Some("Do not specify the ONLY keyword.".into());
+                                    }
+                                    return Err(report.into());
+                                }
+                            }
                             if root && locked.target.is_partition() {
                                 use sql_error::{Diagnostic, SqlState};
                                 match action {
@@ -158,6 +177,10 @@ impl Session {
                                         format!(r#"cannot alter inherited column "{}""#, std::str::from_utf8(name)?),
                                     ).at_offset(column.span().start).into()),
                                     ColumnChange::NotNull(name, false) if locked.inherited_requirement(name)? => {
+                                        if plan.schema.columns.iter().any(|c| c.definition.name == name
+                                            && c.lifetime.contains(plan.schema.generation) && c.definition.identity.is_some()) {
+                                            return Err(identity_error(relname, name, false));
+                                        }
                                         return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
                                             format!(r#"column "{}" is marked NOT NULL in parent table"#,
                                                 std::str::from_utf8(name)?)).into());
@@ -504,7 +527,17 @@ fn apply_column<'a, 'eval>(
         } else {
             generation
         };
+        let identity = column.identity.is_some();
+        if identity && locked.target.ordinary() && locked.has_descendants && !locked.target.inherited() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                "cannot recursively add identity column to table that has child tables",
+            ).into());
+        }
         let id = append_column(&mut plan.schema, column, added)?;
+        if identity {
+            plan.identity_backfill.insert(id);
+        }
         if let Some(program) = per_row {
             plan.transforms.insert(id, program);
         }
@@ -548,7 +581,7 @@ fn apply_column<'a, 'eval>(
                 change,
                 relname,
                 notices,
-                &mut plan.restarts,
+                &mut plan.identity_changes,
             );
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
@@ -703,7 +736,7 @@ fn alter_identity(
     change: parser::IdentityChange<'_>,
     table: &str,
     notices: &mut super::Notices,
-    restarts: &mut BTreeSet<catalog::Oid>,
+    changes: &mut std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
 ) -> error::Result<bool> {
     use parser::IdentityChange;
     let describe = |reason: &str| {
@@ -743,36 +776,30 @@ fn alter_identity(
             return Ok(false);
         }
         _ if column.identity.is_none() => return Err(invalid("is not an identity column").into()),
-        IdentityChange::Restart(value) => {
-            let spec = column
-                .identity
-                .as_mut()
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            let next = value.unwrap_or(spec.options.start);
-            if !(spec.options.min..=spec.options.max).contains(&next) {
-                let reason = if next < spec.options.min {
-                    format!("less than MINVALUE ({})", spec.options.min)
-                } else {
-                    format!("greater than MAXVALUE ({})", spec.options.max)
-                };
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    format!("RESTART value ({next}) cannot be {reason}"),
-                )
-                .into());
-            }
-            spec.options.first = next;
-            if spec.sequence != catalog::Oid::INVALID {
-                restarts.insert(spec.sequence);
-            }
-        }
         IdentityChange::Drop { .. } => column.identity = None,
-        IdentityChange::SetGenerated { always } => {
-            column
-                .identity
-                .as_mut()
-                .ok_or(catalog::Error::InvalidCatalog)?
-                .always = always;
+        IdentityChange::Set(node) => {
+            use binding::ddl::ColumnError;
+            let identity = column.identity.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
+            let mut mode = node.identity_settings().filter(|(kind, _)| *kind == parser::NodeKind::IdentityMode);
+            if let Some((_, always)) = mode.next() {
+                if mode.next().is_some() {
+                    return Err(crate::ddl::column_error(ColumnError::ConflictingAttributes));
+                }
+                identity.always = always != 0;
+            }
+            let mut settings = node.identity_settings()
+                .filter(|(kind, _)| *kind != parser::NodeKind::IdentityMode).peekable();
+            if settings.peek().is_some() {
+                let delta = binding::ddl::sequence_changes(settings).map_err(crate::ddl::column_error)?;
+                if identity.sequence == catalog::Oid::INVALID {
+                    // A sequence created by an earlier subcommand has no counter yet.
+                    let kind = column.data_type;
+                    identity.options = delta.apply(kind, Some((kind, identity.options)))
+                        .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
+                } else {
+                    changes.entry(identity.sequence).or_default().push(delta);
+                }
+            }
         }
     }
     Ok(true)

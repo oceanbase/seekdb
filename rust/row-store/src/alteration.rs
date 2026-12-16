@@ -18,14 +18,15 @@ use values::ScalarValue;
 
 /// Visit each source row once in target column order. A rewrite and a
 /// validation-only scan must see the same values, including fast defaults.
-pub fn visit_altered_rows(
+pub fn visit_altered_rows<T>(
     source: &RowCodec,
     read: &impl storage_row::RowRead,
     target: &RowCodec,
     schema: &VersionedColumns,
     transforms: &std::collections::BTreeMap<u64, RowTransform<'_>>,
     generated: &[(usize, crate::RowExpression)],
-    mut next_identity: impl FnMut(u64) -> error::Result<i64>,
+    counters: &[(u64, T)],
+    mut next_identity: impl FnMut(&T) -> error::Result<i64>,
     mut visit: impl FnMut(&[ScalarValue]) -> error::Result<()>,
 ) -> error::Result<()> {
     let mut values = vec![ScalarValue::NULL; target.columns().len()];
@@ -53,8 +54,8 @@ pub fn visit_altered_rows(
             computed.push((slot, expression));
         } else if let Some(&old) = old_slots.get(&column.id) {
             copies.push((slot, old));
-        } else if definition.definition.identity.is_some() {
-            identities.push((slot, column.id));
+        } else if let Some((_, counter)) = counters.iter().find(|(id, _)| *id == column.id) {
+            identities.push((slot, counter));
         } else {
             let storage = &definition.definition.storage;
             if storage.has_original_default {
@@ -87,8 +88,8 @@ pub fn visit_altered_rows(
             for &(to, expression) in &computed {
                 values[to] = expression(row.values())?;
             }
-            for &(slot, id) in &identities {
-                values[slot] = ScalarValue::bigint(next_identity(id)?);
+            for &(slot, counter) in &identities {
+                values[slot] = ScalarValue::bigint(next_identity(counter)?);
             }
             // Generated columns see the completed destination tuple.
             for &(slot, ref program) in generated {

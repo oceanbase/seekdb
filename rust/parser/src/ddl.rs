@@ -577,9 +577,13 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
     }
 }
 impl Node {
+    pub fn identity_settings(&self) -> impl Iterator<Item = (Kind, i64)> + '_ {
+        self.children.iter().map(|option| (option.kind, option.value as i64))
+    }
+
     pub fn identity_definition(&self) -> Option<(bool, impl Iterator<Item = (Kind, i64)> + '_)> {
         (self.kind == Kind::IdentityColumn).then(|| {
-            (self.value != 0, self.children.iter().map(|option| (option.kind, option.value as i64)))
+            (self.value != 0, self.identity_settings())
         })
     }
 
@@ -1939,8 +1943,7 @@ impl Node {
 #[derive(Clone, Copy)]
 pub enum IdentityChange<'a> {
     Add(&'a Node),
-    SetGenerated { always: bool },
-    Restart(Option<i64>),
+    Set(&'a Node),
     Drop { if_exists: bool },
 }
 
@@ -1969,10 +1972,8 @@ impl Node {
             }
             (Kind::ColumnAlter, [column, value]) if value.kind == Kind::IdentityColumn =>
                 Some(Identity { column, change: IdentityChange::Add(value) }),
-            (Kind::ColumnAlter, [column, value]) if value.kind == Kind::IdentityMode =>
-                Some(Identity { column, change: IdentityChange::SetGenerated { always: value.value != 0 } }),
-            (Kind::ColumnAlter, [column, value]) if value.kind == Kind::IdentityRestart =>
-                Some(Identity { column, change: IdentityChange::Restart(value.children.first().map(|v| v.value as i64)) }),
+            (Kind::ColumnAlter, [column, value]) if value.kind == Kind::IdentitySettings =>
+                Some(Identity { column, change: IdentityChange::Set(value) }),
             (Kind::ColumnAlter, [column, value]) if value.kind == Kind::IdentityDrop =>
                 Some(Identity { column, change: IdentityChange::Drop { if_exists: value.value != 0 } }),
             (Kind::ColumnAlter, [column, value]) if value.kind == Kind::GeneratedColumn =>
