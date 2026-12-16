@@ -482,6 +482,11 @@ impl<'a> Lowering<'a> {
                             self.expression(b)?,
                         )
                     }
+                    (Implementation::ArrayPush { prepend }, [a, b]) => PhysicalExprKind::Binary(
+                        BinaryOp::ArrayPush(return_type.builtin().ok_or(LoweringError::Unsupported)?, prepend),
+                        self.expression(a)?,
+                        self.expression(b)?,
+                    ),
                     (Implementation::ArrayConcat, [a, b]) => PhysicalExprKind::Binary(
                         BinaryOp::ArrayConcat(return_type.builtin().ok_or(LoweringError::Unsupported)?),
                         self.expression(a)?,

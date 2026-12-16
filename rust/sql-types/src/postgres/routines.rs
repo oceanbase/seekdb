@@ -335,7 +335,7 @@ pub enum SessionFunction {
 impl Implementation {
     pub fn strict(self) -> bool {
         match self {
-            Self::ArrayConcat | Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::ArrayConcat | Self::ArrayPush { .. } | Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
             Self::Session(function) => function.strict(),
             _ => true,
         }
@@ -417,7 +417,8 @@ pub enum Implementation {
     Builtin,
     ReferentialTrigger,
     ArrayConcat,
-    ArrayRemove,
+    ArrayPush { prepend: bool },
+    Cardinality,
     ArrayPredicate(ArrayPredicate),
     JsonTypeOf,
     JsonArrayLength,
@@ -665,6 +666,7 @@ routines! {
     3424: pg_partition_root(REGCLASS) -> REGCLASS, Session(PartitionRoot);
     6121: pg_relation_is_publishable(REGCLASS) -> BOOL, Session(Publishable);
     395: array_to_string(ANYARRAY,TEXT) -> TEXT, ArrayToString;
+    3179: cardinality(ANYARRAY) -> INT4, Cardinality;
     2176: array_length(ANYARRAY,INT4) -> INT4, ArrayLength;
     2081: pg_function_is_visible(OID) -> BOOL, Session(FunctionVisible);
     2162: pg_get_function_arguments(OID) -> TEXT, Session(FunctionArguments);
@@ -1023,6 +1025,55 @@ const fn array_predicate(oid: u32, name: &'static str, op: ArrayPredicate) -> Ro
     })
 }
 
+const ARRAY_CONCAT: Routine = Routine {
+    operator: None,
+    oid: Oid(383),
+    name: "array_cat",
+    args: &[Oid::ANYCOMPATIBLEARRAY, Oid::ANYCOMPATIBLEARRAY],
+    result: Oid::ANYCOMPATIBLEARRAY,
+    implementation: Implementation::ArrayConcat,
+};
+
+const ARRAY_APPEND: Routine = Routine {
+    oid: Oid(378),
+    name: "array_append",
+    args: &[Oid::ANYCOMPATIBLEARRAY, Oid::ANYCOMPATIBLE],
+    implementation: Implementation::ArrayPush { prepend: false },
+    ..ARRAY_CONCAT
+};
+
+const ARRAY_PREPEND: Routine = Routine {
+    oid: Oid(379),
+    name: "array_prepend",
+    args: &[Oid::ANYCOMPATIBLE, Oid::ANYCOMPATIBLEARRAY],
+    implementation: Implementation::ArrayPush { prepend: true },
+    ..ARRAY_CONCAT
+};
+
+const TEXT_ANY_CAT: Routine = Routine {
+    oid: Oid(2003),
+    name: "textanycat",
+    args: &[Oid::TEXT, Oid::ANYNONARRAY],
+    implementation: Implementation::ConcatWithCast,
+    ..CONCAT
+};
+const ANY_TEXT_CAT: Routine = Routine {
+    oid: Oid(2004),
+    name: "anytextcat",
+    args: &[Oid::ANYNONARRAY, Oid::TEXT],
+    implementation: Implementation::ConcatWithCast,
+    ..CONCAT
+};
+
+pub const CONCAT: Routine = Routine {
+    operator: None,
+    oid: Oid(1258),
+    name: "textcat",
+    args: &[Oid::TEXT, Oid::TEXT],
+    result: Oid::TEXT,
+    implementation: Implementation::Concat,
+};
+
 /// regproc output is qualified for overloaded PostgreSQL names. A numeric
 /// OID remains printable even when there is no corresponding pg_proc row.
 pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
@@ -1054,6 +1105,7 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
     super::OPERATORS.iter().map(|op| (op.oid, op.operation.symbol(), Routine::from(op)))
         .chain(ARITHMETIC.iter().map(|(oid,op,p)| (*oid,op.symbol(),*p)))
         .chain([(Oid(654), "||", CONCAT), (Oid(375), "||", ARRAY_CONCAT),
+            (Oid(349), "||", ARRAY_APPEND), (Oid(374), "||", ARRAY_PREPEND),
             (Oid(2779), "||", TEXT_ANY_CAT), (Oid(2780), "||", ANY_TEXT_CAT)])
         .chain([
             (Oid(2750), "&&", array_predicate(2747, "arrayoverlap", ArrayPredicate::Overlap)),

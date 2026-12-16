@@ -596,6 +596,12 @@ pub(super) fn unary(
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::Cardinality => {
+            let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?;
+            let array = Array::parse(input, source).ok_or(Error::InvalidText)?;
+            Ok(ScalarValue::bigint(array.elements.len() as i64))
+        }
         Implementation::JsonArrayLength => {
             let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
                 .map_err(|_| Error::InvalidText)?.trim_start();
@@ -967,13 +973,22 @@ pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array { lower: 1, elements }.to_string())
 }
 
-/// Apply ordered writes to a one-dimensional array. Find the entire range
-/// before allocating the result so extending both ends moves old values once.
-pub fn assign_array(
-    base: &ScalarValue,
-    ty: Oid,
-    max_bytes: usize,
-    changes: impl Iterator<Item = Result<(ScalarValue, ScalarValue), Error>>,
+pub(super) fn array_push(
+    ty: Oid, prepend: bool, left: &ScalarValue, right: &ScalarValue,
+) -> Result<ScalarValue, Error> {
+    let (input, item) = if prepend { (right, left) } else { (left, right) };
+    let raw = std::str::from_utf8(input.as_bytes()?.unwrap_or(b"{}")).map_err(|_| Error::InvalidText)?;
+    let mut array = Array::parse(raw, ty).ok_or(Error::InvalidText)?;
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    let value = if item.is_null() { None } else { Some(render(item, element)?) };
+    if prepend { array.elements.insert(0, value); } else { array.elements.push(value); }
+    Ok(text(array.to_string()))
+}
+
+pub(super) fn array(
+    op: super::BinaryOp,
+    left: &ScalarValue,
+    right: &ScalarValue,
 ) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;

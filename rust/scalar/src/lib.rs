@@ -351,6 +351,7 @@ pub enum BinaryOp {
     LikePattern,
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
+    ArrayPush(sql_types::Oid, bool),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
     DateTrunc { zoned: bool },
     TimeZone { to_local: bool },
@@ -522,9 +523,10 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
+                    ArrayPush(ty, prepend)=>postgres::array_push(ty,prepend,&left,&right),
                     ArrayConcat(_) if left.is_null()=>Ok(right),
                     ArrayConcat(_) if right.is_null()=>Ok(left),
                     ArrayMember(_) if !left.is_null()=>postgres::array(self.clone(),&left,&right),

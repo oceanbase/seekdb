@@ -89,14 +89,110 @@ fn resolution_error(
     error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
-) -> error::Error {
-    let (state, reason) = match error {
-        ResolutionError::Catalog(error) => return error,
-        ResolutionError::Unsupported => return sql_error::unsupported(),
-        ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
-        ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
-    };
-    if let (CallName::Operator(symbol), [left, right], true) = (name, inputs, state == SqlState::UNDEFINED_FUNCTION) {
+    candidates: Vec<Candidate>,
+) -> error::Result<Candidate> {
+    // The numeric subset alone cannot disambiguate two unknown operands.
+    if matches!(name, CallName::Operator("+" | "-" | "*" | "/")) && inputs == [None, None] {
+        return Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION, "operator is not unique").into());
+    }
+    let mut best = (0, 0);
+    let mut matches = Vec::new();
+    'candidate: for proc in candidates {
+        let mut array_type = None;
+        let mut score = (0, 0);
+        for (i, &source) in inputs.iter().enumerate() {
+            let target = proc.category_type(i);
+            let Some(source) = source else {
+                // For array || unknown PostgreSQL assumes two arrays.
+                if target == Oid::ANYCOMPATIBLE && matches!(name, CallName::Operator(_)) {
+                    continue 'candidate;
+                }
+                continue;
+            };
+            if target == Oid::ANYCOMPATIBLE {
+                if source.category() == "A" { continue 'candidate; }
+                if let Some(array) = inputs.iter().flatten().find_map(|ty| ty.array_element()) {
+                    if source != array && !allowed(catalog, source, array, Coercion::Implicit)? {
+                        continue 'candidate;
+                    }
+                } else if matches!(name, CallName::Operator(_)) {
+                    continue 'candidate;
+                }
+                continue;
+            }
+            if target == Oid::ANYARRAY {
+                if source.category() != "A" || array_type.is_some_and(|ty| ty != source) {
+                    continue 'candidate;
+                }
+                array_type = Some(source);
+                continue;
+            }
+            if matches!(target, Oid::ANY | Oid::ANYELEMENT)
+                || (target == Oid::ANYNONARRAY && source.category() != "A")
+                || (target == Oid::ANYCOMPATIBLEARRAY && source.category() == "A")
+            {
+                continue;
+            }
+            if source == target {
+                score.0 += 1;
+            } else if !allowed(catalog, source, target, Coercion::Implicit)? {
+                continue 'candidate;
+            } else if catalog.preference(target)? == (catalog.preference(source)?.0, true) {
+                score.1 += 1;
+            }
+        }
+        if score > best {
+            matches.clear();
+            best = score;
+        }
+        if score == best {
+            matches.push(proc);
+        }
+    }
+    // For unknown arguments prefer the string category, otherwise require
+    // agreement. Within that category prefer its preferred type.
+    for (i, input) in inputs.iter().enumerate() {
+        if matches.len() <= 1 || input.is_some() {
+            continue;
+        }
+        let types = matches
+            .iter()
+            .map(|p| catalog.preference(p.category_type(i)))
+            .collect::<error::Result<Vec<_>>>()?;
+        let category = if types.iter().any(|t| t.0 == b'S') {
+            b'S'
+        } else if types.iter().all(|t| t.0 == types[0].0) {
+            types[0].0
+        } else {
+            continue;
+        };
+        let preferred = types.contains(&(category, true));
+        let mut it = types.into_iter();
+        matches.retain(|_| it.next() == Some((category, preferred)));
+    }
+    if matches.len() > 1 && inputs.contains(&None) {
+        if let Some(known) = inputs.iter().flatten().copied().next() {
+            if inputs.iter().flatten().all(|t| *t == known) {
+                let mut viable = Vec::new();
+                'outer: for p in &matches {
+                    for i in 0..inputs.len() {
+                        let arg = p.category_type(i);
+                        if !allowed(catalog, known, arg, Coercion::Implicit)? {
+                            continue 'outer;
+                        }
+                    }
+                    viable.push(p.clone());
+                }
+                if let [only] = viable.as_slice() {
+                    return Ok(only.clone());
+                }
+            }
+        }
+    }
+    if let [only] = matches.as_slice() {
+        return Ok(only.clone());
+    }
+    if let (CallName::Operator(symbol), [left, right], true) = (name, inputs, matches.is_empty()) {
         let label = |ty: &Option<Oid>| ty.map_or("unknown", Oid::display_name);
         let mut report = Diagnostic::error(
             SqlState::UNDEFINED_FUNCTION,
@@ -1023,24 +1119,12 @@ fn apply_signature(
             .ok_or_else(sql_error::unsupported)?,
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => {
-            // Resolve the common element once. Untyped array inputs take
-            // their element type from a typed scalar, or text if all unknown.
-            let mut array = None;
-            let mut scalar = None;
-            for (declared, actual) in proc.args.iter().zip(inputs) {
-                let Some(ty) = *actual else { continue };
-                if *declared == Oid::ANYCOMPATIBLEARRAY {
-                    if array.replace(ty).is_some_and(|old| old != ty) {
-                        return Err(sql_error::unsupported());
-                    }
-                } else if *declared == Oid::ANYCOMPATIBLE {
-                    scalar = Some(ty);
-                }
-            }
-            match array {
-                Some(array) => array,
-                None => scalar.unwrap_or(Oid::TEXT).array_type().ok_or_else(sql_error::unsupported)?,
-            }
+            let mut arrays = proc.args.iter().zip(&inputs)
+                .filter_map(|(arg, ty)| (*arg == Oid::ANYCOMPATIBLEARRAY).then_some(*ty).flatten());
+            let ty = arrays.next().or_else(|| inputs.iter().flatten().find_map(|ty| ty.array_type()))
+                .ok_or_else(sql_error::unsupported)?;
+            if arrays.any(|other| other != ty) { return Err(sql_error::unsupported()); }
+            ty
         }
         ty => ty,
     };
@@ -1059,6 +1143,9 @@ fn apply_signature(
                     Expr::Null => coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Implicit),
                     _ => Ok(value),
                 }
+            } else if *target == Oid::ANYCOMPATIBLE {
+                let element = result.array_element().ok_or_else(sql_error::unsupported)?;
+                coerce(catalog, value, element.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
                 coerce(catalog, value, result.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {

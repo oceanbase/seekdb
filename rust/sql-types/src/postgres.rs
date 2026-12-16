@@ -160,7 +160,17 @@ types! {
     INET = 869, "inet", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
-    INT2_ARRAY = 1005, "_int2", -1;
+    ACLITEM = 1033, "aclitem", 16;
+    ACLITEM_ARRAY = 1034, "_aclitem", -1;
+    RECORD = 2249, "record", -1;
+    VOID = 2278, "void", 4;
+    TRIGGER = 2279, "trigger", 4;
+    ANYELEMENT = 2283, "anyelement", 4;
+    ANYNONARRAY = 2776, "anynonarray", 4;
+    ANYCOMPATIBLE = 5077, "anycompatible", 4;
+    ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
+    CSTRING = 2275, "cstring", -2;
+    ANYARRAY = 2277, "anyarray", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     INT8_ARRAY = 1016, "_int8", -1;
     UUID_ARRAY = 2951, "_uuid", -1;
@@ -342,7 +352,6 @@ impl Oid {
                 | Self::TRIGGER
                 | Self::ANYELEMENT
                 | Self::ANYNONARRAY
-                | Self::ANYENUM
                 | Self::ANYCOMPATIBLE
                 | Self::ANYCOMPATIBLEARRAY
                 | Self::TABLE_AM_HANDLER
@@ -388,9 +397,8 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::UNKNOWN => "X",
-            _ if self.pseudo() => "P",
-            Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLE | Self::ANYCOMPATIBLEARRAY => "P",
+            Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
