@@ -347,6 +347,26 @@ pub(super) fn unary(
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::Reverse => match view {
+            ScalarValueView::Text { bytes, collation, .. } => {
+                let mut reversed = vec![0; bytes.len()];
+                let mut remaining = bytes;
+                for width in collation.charset().char_widths(bytes) {
+                    let width = width.map_err(|_| Error::InvalidText)?;
+                    let (character, rest) = remaining.split_at(width);
+                    // The bytes after this character precede it in the result.
+                    reversed[rest.len()..remaining.len()].copy_from_slice(character);
+                    remaining = rest;
+                }
+                return Ok(ScalarValue::from_bytes(result, &reversed)?);
+            }
+            ScalarValueView::Binary { .. } => {
+                let mut bytes = value.into_bytes()?;
+                std::sync::Arc::make_mut(&mut bytes).reverse();
+                Ok(ScalarValue::binary(bytes))
+            }
+            _ => Err(Error::TypeMismatch),
+        },
         Implementation::Lower | Implementation::Upper => {
             let s = render(view, source)?;
             Ok(text(if function == Implementation::Lower {

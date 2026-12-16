@@ -1,0 +1,20 @@
+--disable_query_log
+SELECT reverse('Aé中🙂Zß文🌱') AS mixed_widths;
+SELECT reverse('abcde') AS plain, pg_catalog.reverse('A中🙂') AS mixed, reverse('') AS empty_text, reverse(NULL) AS null_text;
+SELECT reverse('中'::bytea) AS raw, reverse(255::int2::bytea) AS bytes, reverse(''::bytea) AS empty_bytes, reverse(NULL::bytea) AS null_bytes;
+SELECT pg_typeof(reverse('abc')) AS text_type, pg_typeof(reverse('abc'::bytea)) AS binary_type;
+SELECT oid, proargtypes, prorettype FROM pg_proc WHERE proname='reverse' ORDER BY oid;
+--error 42883
+SELECT reverse(123);
+--error 42883
+SELECT reverse('a', 'b');
+CREATE TABLE reverse_input (id int PRIMARY KEY, label varchar(12));
+INSERT INTO reverse_input VALUES (1,'你好Rust'), (2,'a b '), (3,NULL);
+SELECT id, reverse(label) AS flipped FROM reverse_input ORDER BY id;
+CREATE VIEW reversed AS SELECT reverse(label) AS flipped FROM reverse_input;
+--kill
+--start
+SELECT a.attname, a.atttypid FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='reversed' AND a.attnum>0;
+SELECT id, reverse(reverse(label)) || '|' AS original FROM reverse_input WHERE label IS NOT NULL ORDER BY id;
+DROP VIEW reversed;
+DROP TABLE reverse_input;

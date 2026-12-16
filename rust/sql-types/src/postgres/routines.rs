@@ -179,6 +179,7 @@ pub enum Implementation {
     Octets,
     Lower,
     Upper,
+    Reverse,
     Convert,
 }
 
@@ -264,6 +265,8 @@ routines! {
     720: octet_length(BYTEA) -> INT4, Octets;
     870: lower(TEXT) -> TEXT, Lower;
     871: upper(TEXT) -> TEXT, Upper;
+    3062: reverse(TEXT) -> TEXT, Reverse;
+    6382: reverse(BYTEA) -> BYTEA, Reverse;
     1317: length(TEXT) -> INT4, Length;
     1318: length(BPCHAR) -> INT4, Length;
     1372: char_length(BPCHAR) -> INT4, Length;

@@ -1,0 +1,20 @@
+mixed_widths
+🌱文ßZ🙂中éA
+plain	mixed	empty_text	null_text
+edcba	🙂中A		NULL
+raw	bytes	empty_bytes	null_bytes
+\xadb8e4	\xff00	\x	NULL
+text_type	binary_type
+text	bytea
+oid	proargtypes	prorettype
+3062	25	25
+6382	17	17
+id	flipped
+1	tsuR好你
+2	 b a
+3	NULL
+attname	atttypid
+flipped	25
+id	original
+1	你好Rust|
+2	a b |
