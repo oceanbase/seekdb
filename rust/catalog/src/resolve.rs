@@ -23,6 +23,8 @@ pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
     date_style: DateStyle,
+    // Used only while checking stored programs against a proposed ALTER.
+    projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }
 
 use sql_types::postgres::DateStyle;
@@ -66,6 +68,7 @@ impl<'s> Reader<'s> {
             reader: self,
             path: SearchPath::empty(),
             date_style: DateStyle::Iso,
+            projected: None,
         }
     }
 }

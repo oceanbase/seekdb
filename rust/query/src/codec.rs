@@ -36,6 +36,7 @@ pub struct Relation {
     pub attributes: BTreeMap<i16, (CatalogColumnId, SqlType)>,
 }
 
+#[derive(Clone)]
 pub struct RecordFields {
     pub relation: Oid,
     pub slots: Vec<Option<SqlType>>,
@@ -43,6 +44,7 @@ pub struct RecordFields {
 
 pub trait Catalog {
     type Error;
+    fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
@@ -54,6 +56,7 @@ pub trait Catalog {
 #[derive(Debug)]
 pub enum Error<E> {
     Catalog(E),
+    StaleDefinition,
     InvalidDefinition,
     Unsupported,
     InvalidEncoding(serde_json::Error),

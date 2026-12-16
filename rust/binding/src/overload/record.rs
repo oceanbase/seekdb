@@ -60,7 +60,7 @@ pub(crate) fn whole_row(
     Ok(None)
 }
 
-pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid) -> error::Result<Expr> {
+pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
     let fields = catalog.composite_fields(oid)?;
     if value.sql_type() == Some(named(oid)) {
         return Ok(value);
@@ -118,6 +118,10 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid) -> error::Resu
                 })
                 .collect::<error::Result<_>>()?;
             construct(Function::Record, operands, oid)
+        }
+        value if context == Coercion::Explicit && matches!(value.sql_type().and_then(|t| t.builtin()),
+            Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) => {
+            super::call(Function::RecordInput(oid), vec![value], named(oid))
         }
         _ => Err(sql_error::unsupported()),
     }

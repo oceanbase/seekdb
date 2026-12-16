@@ -15,12 +15,31 @@
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
 use query::{codec, CatalogColumnId, ProcedureRef};
+use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroU64};
+
+impl<'s, 'p> Resolver<'s, 'p> {
+    pub(crate) fn projecting_record(self, oid: Oid, fields: &'s codec::RecordFields) -> Self {
+        Self { projected: Some((oid, fields)), ..self }
+    }
+}
 
 impl codec::Catalog for Resolver<'_, '_> {
     type Error = Error;
 
+    fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool> {
+        let (Some(source), Some(target)) = (from.builtin(), to.builtin()) else {
+            return Ok(false);
+        };
+        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c <= Coercion::Assignment))
+    }
+
     fn record_fields(&self, oid: Oid) -> Result<codec::RecordFields> {
+        if let Some((target, fields)) = self.projected {
+            if target == oid {
+                return Ok(fields.clone());
+            }
+        }
         let ty = self.reader.require::<TypeDefinition>(oid)?;
         if ty.typtype != "c" {
             return Err(Error::WrongObjectType);

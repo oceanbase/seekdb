@@ -226,6 +226,12 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::Unsupported);
                 }
                 let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                // Binding may precede the catalog edit snapshot. Do not
+                // serialize a different program from the one used to build
+                // a physical key, even when both calls have the same OID.
+                if self.direction == Direction::Store && sql.as_ref().is_some_and(|bound| bound != &def) {
+                    return Err(Error::StaleDefinition);
+                }
                 if def.returns_set || def.result.oid() != result.oid()
                     || def.args.len() != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
@@ -311,43 +317,37 @@ impl<C: Catalog> Context<'_, C> {
                         (Direction::Load, None) => { original.next(); continue; }
                         (Direction::Load, Some(_)) => original.next().unwrap_or(Expr::Null),
                     };
+                    let mut value = value;
                     if let (Some(expected), Some(actual)) = (ty, value.sql_type()) {
-                        if expected.oid() != actual.oid() { return Err(Error::InvalidDefinition); }
+                        if expected != actual && self.direction == Direction::Load
+                            && matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_)))
+                        {
+                            // A routine can construct a row from arguments of
+                            // its original declaration after the target changes.
+                            self.adapt_record_value(&mut value, &actual, expected)?;
+                        } else if expected.oid() != actual.oid() {
+                            return Err(Error::InvalidDefinition);
+                        }
                     }
                     mapped.push(value);
                 }
                 if original.next().is_some() { return Err(Error::InvalidDefinition); }
                 *operands = mapped.into();
             }
+            Function::RecordInput(oid) => {
+                let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                if result.oid() != oid || !matches!(input.sql_type().and_then(|ty| ty.builtin()),
+                    Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.catalog.record_fields(oid).map_err(Error::Catalog)?;
+                self.references.row_types.insert(oid);
+            }
             Function::EnumCast(oid) => {
                 if result.oid() != oid || operands.len() != 1 {
                     return Err(Error::InvalidDefinition);
                 }
                 self.references.row_types.insert(oid);
-            }
-            Function::Field(slot) => {
-                let [value] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
-                let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
-                // A runtime record is dense. Persist the original attribute
-                // number so dropping an earlier field cannot change the target.
-                let mut live = record.slots.iter().enumerate()
-                    .filter_map(|(i, ty)| ty.as_ref().map(|ty| (i + 1, ty))).enumerate();
-                let (index, (number, field)) = match self.direction {
-                    Direction::Store => live.nth(slot),
-                    Direction::Load => live.find(|(_, (number, _))| *number == slot),
-                }.ok_or(Error::InvalidDefinition)?;
-                if field != result {
-                    return Err(Error::InvalidDefinition);
-                }
-                self.references.relations.entry(record.relation).or_default()
-                    .insert(number.try_into().map_err(|_| Error::InvalidDefinition)?);
-                if self.column_map.is_none() {
-                    *function = Function::Field(match self.direction {
-                        Direction::Store => number,
-                        Direction::Load => index,
-                    });
-                }
             }
             Function::TypeOf(oid) if sql_types::postgres::Oid::as_builtin(oid).is_none()
                 && !operands.first().and_then(Expr::try_return_type)
@@ -393,6 +393,22 @@ impl<C: Catalog> Context<'_, C> {
         Ok(operands)
     }
 
+    // Recheck the same cast during ALTER and when loading the original
+    // definition after restart. Keep the stored program and its OIDs intact.
+    fn adapt_record_value(
+        &self, value: &mut Expr, from: &SqlType, to: SqlType,
+    ) -> Result<(), Error<C::Error>> {
+        if !self.catalog.record_assignment(from, &to).map_err(Error::Catalog)? {
+            return Err(Error::InvalidDefinition);
+        }
+        let inner = std::mem::replace(value, Expr::Null);
+        *value = Expr::Call {
+            function: Function::AssignmentCast, sql: None, operands: Box::new([inner]),
+            return_type: to, nullable: true,
+        };
+        Ok(())
+    }
+
     pub(super) fn expr(&mut self, expr: &mut Expr) -> Result<(), Error<C::Error>> {
         if self.row_expression
             && matches!(
@@ -413,6 +429,37 @@ impl<C: Catalog> Context<'_, C> {
             Expr::StatementTimestamp { .. } if self.row_expression && self.levels.is_empty() => Ok(()),
             Expr::Column(c) => self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => self.column(value, *levels),
+            Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
+                let [value] = operands.as_mut() else { return Err(Error::InvalidDefinition) };
+                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
+                let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
+                // A runtime record is dense. Persist the original attribute
+                // number so dropping an earlier field cannot change the target.
+                let mut live = record.slots.iter().enumerate()
+                    .filter_map(|(i, ty)| ty.as_ref().map(|ty| (i + 1, ty))).enumerate();
+                let (index, (number, field)) = match self.direction {
+                    Direction::Store => live.nth(*slot),
+                    Direction::Load => live.find(|(_, (number, _))| *number == *slot),
+                }.ok_or(Error::InvalidDefinition)?;
+                if self.direction == Direction::Store && field != return_type {
+                    return Err(Error::StaleDefinition);
+                }
+                self.references.relations.entry(record.relation).or_default()
+                    .insert(number.try_into().map_err(|_| Error::InvalidDefinition)?);
+                if self.column_map.is_none() {
+                    *slot = match self.direction {
+                        Direction::Store => number,
+                        Direction::Load => index,
+                    };
+                }
+                self.expr(value)?;
+                // Preserve the bound consumer's input type after a field change.
+                if field != return_type {
+                    let prior = std::mem::replace(return_type, field.clone());
+                    self.adapt_record_value(expr, field, prior)?;
+                }
+                Ok(())
+            }
             Expr::Call {
                 function,
                 sql,

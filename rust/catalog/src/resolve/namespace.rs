@@ -86,6 +86,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Resolver {
             reader: self.reader,
             date_style: self.date_style,
+            projected: self.projected,
             path,
         }
     }

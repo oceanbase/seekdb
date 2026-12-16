@@ -120,6 +120,8 @@ pub(super) struct Calls<'a> {
     pending: RefCell<Option<Box<SessionSettings>>>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
+    // Scoped to this execution attempt and its catalog snapshot.
+    record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
 
@@ -131,6 +133,7 @@ impl<'a> Calls<'a> {
             pending: RefCell::default(),
             checks: None,
             schema: RefCell::default(),
+            record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
     }
@@ -446,6 +449,20 @@ Ok(self.access.resolver()?.constraint_definition(
                     .map_or(ScalarValue::NULL, system_view::text);
                 self.schema.replace(Some(schema.clone()));
                 Ok(schema)
+            }
+            (RecordInput(oid), [value]) => {
+                if value.is_null() {
+                    return Ok(ScalarValue::NULL);
+                }
+                let mut cache = self.record_fields.borrow_mut();
+                let fields = match cache.entry(oid) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let fields = self.access.resolver()?.composite_fields(oid)?;
+                        entry.insert(fields.into_iter().map(|(_, ty)| ty).collect())
+                    }
+                };
+                Ok(scalar::record::normalize(value, fields)?)
             }
             (EnumInput(oid), [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 

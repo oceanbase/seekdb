@@ -326,7 +326,7 @@ pub(crate) fn coerce(
         return call(Function::EnumCast(target.oid()), vec![value], target);
     }
     let Some(to) = target.builtin() else {
-        return record::cast(catalog, value, target.oid());
+        return record::cast(catalog, value, target.oid(), context);
     };
     if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
@@ -392,7 +392,7 @@ pub(crate) fn explicit(
             let result = catalog.enum_type(oid)?;
             return call(Function::EnumCast(oid), vec![value], result);
         }
-        return record::cast(catalog, value, oid);
+        return record::cast(catalog, value, oid, Coercion::Explicit);
     };
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
@@ -594,7 +594,9 @@ pub(crate) fn bind_at(
                     let actual = v.sql_type().filter(|t| t.base_type().builtin().is_none());
                     match candidate {
                         Candidate::Sql(f) if f.args[i].builtin().is_none() => {
-                            actual.is_some_and(|t| t.oid() == f.args[i].oid()) || matches!(v, Expr::Null)
+                            actual.is_some_and(|t| t.oid() == f.args[i].oid())
+                                || matches!(v, Expr::Null)
+                                || matches!(v, Expr::Literal(lit) if lit.form == LiteralForm::Text)
                         }
                         Candidate::Sql(_) => actual.is_none(),
                         Candidate::Builtin(p) => {

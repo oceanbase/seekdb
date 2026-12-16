@@ -276,6 +276,7 @@ pub enum SessionFunction {
     SetValue,
     LastValue,
     EnumInput(Oid),
+    RecordInput(Oid),
     BackendPid,
     CurrentSetting,
     SetConfig,

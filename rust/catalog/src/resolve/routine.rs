@@ -74,7 +74,10 @@ impl Resolver<'_, '_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let (query::codec::RoutineBody { result: body, notices }, mut refs) =
-            query::codec::decode_body(&p._body, &args, &self).map_err(|_| Error::InvalidCatalog)?;
+            query::codec::decode_body(&p._body, &args, &self).map_err(|err| match err {
+                query::codec::Error::Catalog(err) => err,
+                _ => Error::InvalidCatalog,
+            })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != "v" || !notices.is_empty()))
             || args.len() as i64 != p.pronargs

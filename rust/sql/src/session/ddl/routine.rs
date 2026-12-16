@@ -175,13 +175,13 @@ impl Session {
             columns,
         };
         let mut notices = Vec::new();
-        let stack = parser::StackBounds {
+        let stack = || parser::StackBounds {
             low: 0,
             high: usize::MAX,
         };
         let block = body.plpgsql
             && result.builtin().is_some()
-            && parser::anonymous_block(body.source, stack).is_some_and(|program| {
+            && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
                 if result.oid() == Oid::VOID {
                     return !program.iter().any(|s| matches!(s,
                         parser::BlockStatement::Return(_) | parser::BlockStatement::ReturnQuery(_)));
@@ -201,15 +201,12 @@ impl Session {
                         )
                     })
             });
-        let scalar = if !block && body.plpgsql && result.builtin().is_some() {
-            let program = parser::scalar_body(
-                body.source,
-                parser::StackBounds {
-                    low: 0,
-                    high: usize::MAX,
-                },
-            )
-            .ok_or_else(sql_error::unsupported)?;
+        let program = if !block && body.plpgsql {
+            parser::scalar_body(body.source, stack())
+        } else {
+            None
+        };
+        let scalar = if let Some(program) = program {
             for (format, values) in program.notices {
                 let mut arguments = Vec::new();
                 for value in values {
@@ -233,6 +230,7 @@ impl Session {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
             let expr = if body.plpgsql && scalar.is_none() {
+                if result.builtin().is_some() { return Err(sql_error::unsupported()); }
                 let program = parser::record_body(
                     body.source,
                     parser::StackBounds {
@@ -241,8 +239,7 @@ impl Session {
                     },
                 )
                 .ok_or_else(sql_error::unsupported)?;
-                if result.builtin().is_some()
-                    || body.returns_set
+                if body.returns_set
                     || resolver.type_oid(program.schema.as_deref(), &program.ty)?
                         != Some(result.oid())
                 {
