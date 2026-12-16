@@ -1020,3 +1020,26 @@ fn a_stalled_tablet_bounds_writes_without_blocking_rollback_or_other_tablets() {
     put(&db, id, b"resumed");
     assert_eq!(latest(&db, id).unwrap(), b"resumed");
 }
+
+#[test]
+fn a_decision_without_more_tablet_redo_releases_published_identities() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let baseline = test_support::resident_bytes(&db);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"pending")]);
+    db.checkpoint().unwrap();
+    let covered = test_support::flush_coverage(&db, id).unwrap();
+    let old = db.snapshot(None).unwrap();
+    let version = db.commit(&tx).unwrap();
+    assert!(version > covered);
+    db.maintain(0).unwrap();
+    assert_eq!(read(&db, id, &old), None);
+    drop(old);
+    db.maintain(0).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"pending");
+    assert_eq!(test_support::flush_coverage(&db, id), Some(covered));
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+}

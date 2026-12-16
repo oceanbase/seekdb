@@ -1677,6 +1677,12 @@ impl State {
             .fold(self.latest_version, u64::min)
     }
 
+    fn reclaim_rows(&mut self, snapshots: &SnapshotReservations, budget: usize) -> Vec<crate::mvcc::ResidentImage> {
+        let live_floor = snapshots.oldest().unwrap_or(self.latest_version);
+        let retired_floor = live_floor.min(self.durable_read_floor());
+        self.rows.reclaim_obsolete(&self.retired_tablets, retired_floor, live_floor, budget)
+    }
+
     fn read_floor(&self, snapshots: &SnapshotReservations) -> u64 {
         let durable = self.durable_read_floor();
         snapshots.oldest().map_or(durable, |live| live.min(durable))
@@ -2797,12 +2803,16 @@ impl Engine {
     /// Process one batch using the installed tables' physical transaction pins.
     /// Returns true while this pass has more decisions left to examine.
     pub fn reclaim_outcome_batch(&self) -> Result<bool> {
-        let (more, retired) = {
+        let (more, retired, images) = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
-            state.transactions.reclaim_batch()
+            // Releasing an old snapshot need not dirty the WAL or trigger a
+            // checkpoint. Advance the same bounded row sweep on idle turns.
+            let images = state.reclaim_rows(&self.reader.snapshots, 256);
+            let (more, retired) = state.transactions.reclaim_batch();
+            (more, retired, images)
         };
-        drop(retired);
+        drop((retired, images));
         Ok(more)
     }
 
@@ -2912,9 +2922,7 @@ impl Engine {
         let reclaimed = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
-            let floor = state.read_floor(&self.reader.snapshots);
-            let State { rows, transactions, retired_tablets, .. } = &mut *state;
-            rows.reclaim_invisible(transactions, retired_tablets, floor, RECLAIM_VERSIONS_PER_CHECKPOINT)
+            state.reclaim_rows(&self.reader.snapshots, RECLAIM_VERSIONS_PER_CHECKPOINT)
         };
         drop(reclaimed);
         Ok(frozen)
@@ -4034,7 +4042,7 @@ impl Engine {
         };
         let last_part = part.checked_add((records - 1) as u64).ok_or(Error::Exhausted)?;
         let dml_counts = DmlCounts::for_batch(mutations);
-        let _write_pin;
+        let write_pin;
         if can_buffer {
             self.check_append(self.wal.check_local_append_enabled())?;
         }
@@ -4112,6 +4120,8 @@ impl Engine {
                     drop(busy.lock().unwrap());
                     let mut state = self.reader.state.write().unwrap();
                     for row in mutations { state.rows.cancel_reservation(tablet, row); }
+                    drop(pin);
+                    state.rows.forget_empty_tablet(tablet);
                     drop(state);
                     self.check_deadline_locked(tx)?;
                     continue;
@@ -4179,6 +4189,8 @@ impl Engine {
                     if !installed {
                         for row in mutations { state.rows.cancel_reservation(tablet, row); }
                     }
+                    drop(pin);
+                    state.rows.forget_empty_tablet(tablet);
                     let writer = state.transactions.get_mut(&tx.id).unwrap().workspace_mut().writer.get_mut().unwrap();
                     if buffered.is_some() && dml_counts != DmlCounts::default() {
                         writer.dml_stats.pop();
@@ -4200,7 +4212,7 @@ impl Engine {
                     return Err(error);
                 }
             }
-            _write_pin = pin;
+            write_pin = pin;
             drop(state);
             break;
         }
@@ -4208,6 +4220,8 @@ impl Engine {
             Err(error @ Error::Wal(wal::Error::LocalAppendDisabled)) => {
                 let mut state = self.reader.state.write().unwrap();
                 state.rows.remove_staged(tablet, tx.id, first, mutations);
+                drop(write_pin);
+                state.rows.forget_empty_tablet(tablet);
                 state.live.lock_waits.notify_release(tx.id);
                 return Err(error);
             }

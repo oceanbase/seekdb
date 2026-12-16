@@ -972,13 +972,14 @@ impl Rows {
         }
     }
 
-    /// Reclaim permanently invisible versions. The work limit is rounded up to
-    /// the end of the final key so that its version chain is compacted once.
-    pub(crate) fn reclaim_invisible(
+    /// Retired tablets respect durable history. For an identity backed by a
+    /// published image only live writers need the in-memory conflict check.
+    /// Stop at a key boundary so all its chains are compacted in one turn.
+    pub(crate) fn reclaim_obsolete(
         &mut self,
-        transactions: &mut TransactionDirectory,
         retired: &BTreeMap<TabletId, u64>,
-        read_floor: u64,
+        retired_floor: u64,
+        live_floor: u64,
         version_budget: usize,
     ) -> Vec<ResidentImage> {
         if self.scan_borrows.is_borrowed() {
@@ -1038,15 +1039,16 @@ impl Rows {
         let mut reclaimed = Vec::new();
         for (tablet, key) in keys {
             let table = tablets.get_mut(&tablet).unwrap();
-            let retired = retired.get(&tablet).is_some_and(|&version| version <= read_floor);
+            let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
             for source in table.sources() {
                 let mut rows = source.write().unwrap();
                 let Some(chain) = rows.get(&key) else { continue };
                 let mut chain = chain.lock().unwrap();
                 chain.reclaim(&mut reclaimed, |row| {
-                    let remove = retired || row.visibility.rolled_back(row.sequence);
+                    let remove = retired || row.visibility.rolled_back(row.sequence)
+                        || (row.published_presence.is_some() && committed_at(row).is_some_and(|v| v <= live_floor));
                     if remove {
-                        transactions[&row.visibility.id()].visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
+                        row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                     }
                     remove
                 });

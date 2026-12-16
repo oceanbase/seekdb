@@ -827,3 +827,23 @@ fn overlapping_freezes_keep_their_writer_cut_and_one_ordered_key_stream() {
         assert_eq!(row.value.as_deref().unwrap(), if i % 2 == 0 { b"third" } else { b"first" });
     }
 }
+
+#[test]
+fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
+    let (_dir, engine) = new_engine();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&tx).unwrap();
+    let tablet = TabletId(23);
+    let result = engine.insert_statement_batch(
+        &tx,
+        &statement,
+        tablet,
+        &[Mutation::insert(b"existing", b"fail")],
+        empty_base(&[BaseRow::Present]),
+    );
+    assert_eq!(result, Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 })));
+    engine.end_statement(&tx, &statement, true).unwrap();
+    engine.abort(&tx).unwrap();
+    assert!(engine.tablets_for_publication().unwrap().is_empty());
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
+}
