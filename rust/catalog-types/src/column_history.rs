@@ -193,16 +193,42 @@ pub struct SequenceChanges {
     pub cache: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceError {
+    Type,
+    ZeroIncrement,
+    Cache(i64),
+    Bounds(i64, i64),
+    OutOfRange(&'static str, i64, &'static str),
+    Below(&'static str, i64, i64),
+    Above(&'static str, i64, i64),
+}
+
+impl std::fmt::Display for SequenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Type => write!(f, "sequence type must be smallint, integer, or bigint"),
+            Self::ZeroIncrement => write!(f, "INCREMENT must not be zero"),
+            Self::Cache(n) => write!(f, "CACHE ({n}) must be greater than zero"),
+            Self::Bounds(min, max) => write!(f, "MINVALUE ({min}) must be less than MAXVALUE ({max})"),
+            Self::OutOfRange(option, n, ty) => write!(f, "{option} ({n}) is out of range for sequence data type {ty}"),
+            Self::Below(option, n, min) => write!(f, "{option} value ({n}) cannot be less than MINVALUE ({min})"),
+            Self::Above(option, n, max) => write!(f, "{option} value ({n}) cannot be greater than MAXVALUE ({max})"),
+        }
+    }
+}
+
 impl SequenceChanges {
-    pub fn apply(&self, kind: ColumnKind, previous: Option<(ColumnKind, SequenceOptions)>) -> Option<SequenceOptions> {
-        let (low, high) = SequenceOptions::bounds(kind)?;
-        let mut old = previous.map(|(_, options)| options);
-        if let Some((old_kind, _)) = previous {
-            let (old_low, old_high) = SequenceOptions::bounds(old_kind)?;
-            let spec = old.as_mut()?;
+    pub fn apply(&self, kind: ColumnKind, previous: Option<(ColumnKind, SequenceOptions)>) -> Result<SequenceOptions, SequenceError> {
+        let (low, high) = SequenceOptions::bounds(kind).ok_or(SequenceError::Type)?;
+        let old = if let Some((old_kind, mut spec)) = previous {
+            let (old_low, old_high) = SequenceOptions::bounds(old_kind).ok_or(SequenceError::Type)?;
             if spec.min == old_low { spec.min = low; }
             if spec.max == old_high { spec.max = high; }
-        }
+            Some(spec)
+        } else {
+            None
+        };
         let increment = self.increment.or(old.map(|s| s.increment)).unwrap_or(1);
         let min = self.min.unwrap_or(old.map(|s| s.min)).unwrap_or(if increment > 0 { 1 } else { low });
         let max = self.max.unwrap_or(old.map(|s| s.max)).unwrap_or(if increment > 0 { high } else { -1 });
@@ -211,7 +237,8 @@ impl SequenceChanges {
         let cycle = self.cycle.or(old.map(|s| s.cycle)).unwrap_or(false);
         let cache = self.cache.or(old.map(|s| s.cache)).unwrap_or(1);
         let spec = SequenceOptions { start, first, increment, min, max, cycle, cache };
-        spec.valid(kind).then_some(spec)
+        spec.validate(kind)?;
+        Ok(spec)
     }
 }
 
@@ -226,20 +253,30 @@ impl SequenceOptions {
         }
     }
 
-    pub fn resize(&mut self, old: ColumnKind, new: ColumnKind) -> Option<()> {
-        let (low, high) = Self::bounds(old)?;
-        let (next_low, next_high) = Self::bounds(new)?;
-        if self.min == low { self.min = next_low; }
-        if self.max == high { self.max = next_high; }
-        self.valid(new).then_some(())
+    pub fn valid(&self, kind: ColumnKind) -> bool {
+        self.validate(kind).is_ok()
     }
 
-    pub fn valid(&self, kind: ColumnKind) -> bool {
-        Self::bounds(kind).is_some_and(|(low, high)| {
-            self.cache > 0 && self.increment != 0 && self.min < self.max && self.min >= low && self.max <= high
-                && (self.min..=self.max).contains(&self.start)
-                && (self.min..=self.max).contains(&self.first)
-        })
+    fn validate(&self, kind: ColumnKind) -> Result<(), SequenceError> {
+        use sql_types::IntegerWidth;
+        let (low, high) = Self::bounds(kind).ok_or(SequenceError::Type)?;
+        let ty = match kind {
+            ColumnKind::Signed(IntegerWidth::I16) => "smallint",
+            ColumnKind::Signed(IntegerWidth::I32) => "integer",
+            ColumnKind::Signed(IntegerWidth::I64) => "bigint",
+            _ => return Err(SequenceError::Type),
+        };
+        if self.increment == 0 { return Err(SequenceError::ZeroIncrement); }
+        for (option, n) in [("MAXVALUE", self.max), ("MINVALUE", self.min)] {
+            if !(low..=high).contains(&n) { return Err(SequenceError::OutOfRange(option, n, ty)); }
+        }
+        if self.min >= self.max { return Err(SequenceError::Bounds(self.min, self.max)); }
+        for (option, n) in [("START", self.start), ("RESTART", self.first)] {
+            if n < self.min { return Err(SequenceError::Below(option, n, self.min)); }
+            if n > self.max { return Err(SequenceError::Above(option, n, self.max)); }
+        }
+        if self.cache < 1 { return Err(SequenceError::Cache(self.cache)); }
+        Ok(())
     }
 }
 

@@ -27,7 +27,7 @@ use parser::{
 #[derive(Debug)]
 pub enum ColumnError {
     IdentityType,
-    IdentityOptions,
+    IdentityOptions(catalog_types::column_history::SequenceError),
     Unsupported,
     UnknownColumn,
     DuplicateColumn,
@@ -661,7 +661,7 @@ pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::col
 pub fn bind_sequence(
     options: impl Iterator<Item = (NodeKind, i64)>, kind: ColumnKind,
 ) -> Result<catalog_types::column_history::SequenceOptions, ColumnError> {
-    sequence_changes(options)?.apply(kind, None).ok_or(ColumnError::IdentityOptions)
+    sequence_changes(options)?.apply(kind, None).map_err(ColumnError::IdentityOptions)
 }
 
 pub fn sequence_changes(

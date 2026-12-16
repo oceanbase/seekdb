@@ -258,7 +258,8 @@ impl Session {
         use DdlStatement::*;
         let target = match &command {
             CreateTable(table) => Some(table.target),
-            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. } => Some(*target),
+            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
+            | CreateSequence { target, .. } => Some(*target),
             _ => None,
         };
         if target.is_some_and(|target| target.schema == Some(b"pg_temp")) {

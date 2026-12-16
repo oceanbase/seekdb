@@ -107,7 +107,7 @@ impl CatalogEdit<'_> {
             }
         }
         let options = changes.apply(ColumnKind::Signed(width), Some((ColumnKind::Signed(old_width), old)))
-            .ok_or(Error::SequenceBounds)?;
+            .map_err(Error::SequenceBounds)?;
         let after = Sequence {
             seqtypid: sql_types::SqlType::integer(width).ok_or(Error::InvalidCatalog)?.oid(),
             seqstart: options.start,

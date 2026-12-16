@@ -560,6 +560,10 @@ impl Session {
                 })
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
+            Statement::Session(SessionCommand::DiscardSequences) => {
+                *self.sequences.borrow_mut() = Default::default();
+                Ok(Reply::Command("DISCARD SEQUENCES", None))
+            }
             Statement::Session(SessionCommand::DeallocateAll) => {
                 self.point_reads = PointReads::default();
                 Ok(Reply::DeallocateAll(self.statements.drain().map(|(name, _)| name).collect()))

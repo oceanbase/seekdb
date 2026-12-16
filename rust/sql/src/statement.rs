@@ -237,6 +237,7 @@ pub(crate) enum SavepointCommand<'sql> {
 pub(crate) enum SessionCommand<'sql> {
     LockRelation(parser::RelationLock<'sql>),
     ShowParameter(&'sql [u8]),
+    DiscardSequences,
     ResetParameter(&'sql [u8]),
     SetParameter(&'sql Node),
     AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
@@ -292,6 +293,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         }),
         NodeKind::LockRelation => return root.relation_lock().map(SessionCommand::LockRelation),
         NodeKind::SetParameter | NodeKind::SetLocalParameter => return Some(SessionCommand::SetParameter(root)),
+        NodeKind::DiscardSequences => return Some(SessionCommand::DiscardSequences),
         NodeKind::ResetParameter => return Some(SessionCommand::ResetParameter(root.as_text())),
         NodeKind::ShowParameter => return Some(SessionCommand::ShowParameter(root.as_text())),
         NodeKind::AlterDefaults => {

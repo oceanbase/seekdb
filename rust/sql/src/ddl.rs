@@ -478,8 +478,15 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreateSequence | NodeKind::AlterSequence => {
             use catalog_types::column_history::ColumnKind;
-            let (name, optional, unlogged, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
-            let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            let (name, optional, unlogged, temporary, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
+            let mut target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            if temporary {
+                if target.schema.is_some_and(|name| name != b"pg_temp") {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                        "cannot create temporary relation in non-temporary schema").into());
+                }
+                target.schema = Some(b"pg_temp");
+            }
             let owner = match node.sequence_owner().map_err(|_| {
                 let mut error = sql_error::Diagnostic::error(
                     sql_error::SqlState::SYNTAX_ERROR, "invalid OWNED BY option",
@@ -506,7 +513,7 @@ pub(crate) fn prepare_ddl<'a>(
                     target, if_not_exists: optional, unlogged, owner: owner.flatten(),
                     ty: sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid(),
                     options: changes.apply(kind, None)
-                        .ok_or_else(|| column_error(binding::ddl::ColumnError::IdentityOptions))?,
+                        .map_err(|e| column_error(binding::ddl::ColumnError::IdentityOptions(e)))?,
                 }
             }
         }
@@ -811,9 +818,9 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
             "identity column type must be smallint, integer, or bigint",
         ).into(),
-        ColumnError::IdentityOptions => sql_error::Diagnostic::error(
+        ColumnError::IdentityOptions(e) => sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            "invalid sequence options",
+            e.to_string(),
         ).into(),
         ColumnError::Unsupported => sql_error::unsupported(),
         ColumnError::UnknownColumn => crate::diagnostic::unknown_column(),

@@ -893,9 +893,9 @@ pub(super) fn change_type(
         if catalog_types::column_history::SequenceOptions::bounds(next.data_type).is_none() {
             return Err(crate::ddl::column_error(ColumnError::IdentityType));
         }
-        identity.options
-            .resize(old.data_type, next.data_type)
-            .ok_or_else(|| crate::ddl::column_error(ColumnError::IdentityOptions))?;
+        identity.options = catalog_types::column_history::SequenceChanges::default()
+            .apply(next.data_type, Some((old.data_type, identity.options)))
+            .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
     }
     column.lifetime.added = 0;
     old.storage.original_default.clear();

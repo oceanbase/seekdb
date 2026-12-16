@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP SEQUENCE local_numbers CACHE 4;
+SELECT relpersistence FROM pg_class WHERE oid='local_numbers'::regclass;
+SELECT nextval('local_numbers') AS n;
+DISCARD SEQUENCES;
+--error 55000
+SELECT currval('local_numbers');
+--error 55000
+SELECT lastval();
+SELECT nextval('local_numbers') AS n;
+--error 22023
+ALTER SEQUENCE local_numbers RESTART WITH 0;
+SELECT nextval('local_numbers') AS n;
+DROP SEQUENCE local_numbers;

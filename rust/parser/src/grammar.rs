@@ -1891,7 +1891,7 @@ peg::parser! {
                 i64::try_from(if neg.unwrap_or(false) { -raw } else { raw }).map(|v| v as u64).map_err(|_| "integer")
             }
         rule sequence_owner() -> Node
-            = kw("owned") kw("by") owner:(kw("none") { None } / parts:qualified_name() { Some(parts) }) {?
+            = kw("owned") kw("by") owner:(kw("none") { None } / parts:qualified_name() { Some(parts) } / single:ident() { Some(vec![single]) }) {?
                 let mut args = Vec::new();
                 if let Some(mut parts) = owner {
                     let column = parts.pop().ok_or("missing column")?;
@@ -2927,11 +2927,11 @@ peg::parser! {
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
                 Ok(Node::new(Kind::DropView,vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
-            / enabled(mode.postgres) kw("create") unlogged:kw("unlogged")? kw("sequence")
+            / enabled(mode.postgres) kw("create") persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
                 absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?
                 let mut children=vec![Node::relation(name)?];
                 children.extend(options);
-                Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | ((unlogged.is_some() as u64) << 1)))
+                Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
             / kw("create") kw("schema") absent:if_not_exists()? name:ident() {
                 Node::new(Kind::CreateSchema, vec![Node::name(name)]).value(absent.is_some() as u64)
@@ -3099,7 +3099,8 @@ peg::parser! {
             / kw("set") value:parameter_assignment() { value }
         rule enabled_pg_setting() -> Node = enabled(mode.postgres) action:pg_setting() { action }
         rule pg_setting() -> Node
-            = kw("alter") target:(
+            = kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
+            / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }
                 / (kw("role") / kw("user")) role:qualified_ident() db:(kw("in") kw("database") db:ident() { Node::name(db) })? {
                     (Node::optional(db), Node::name(role))

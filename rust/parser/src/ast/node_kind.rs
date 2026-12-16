@@ -544,6 +544,7 @@ pub enum NodeKind {
     SetParameter,
     SetLocalParameter,
     ResetParameter,
+    DiscardSequences,
     ShowParameter,
     ParameterFromCurrent,
     AlterDefaults,
