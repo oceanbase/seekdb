@@ -155,10 +155,10 @@ impl<'a> Lowering<'a> {
     pub(super) fn group_projection(
         &mut self,
         keys: Vec<Expr>,
-        targets: &[query::TargetEntry<'_>],
+        targets: &[&Expr],
     ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>), LoweringError> {
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
-        let expressions = targets.iter().map(|t| self.expression(&t.expression)).collect::<Result<_, _>>()?;
+        let expressions = targets.iter().map(|t| self.expression(t)).collect::<Result<_, _>>()?;
         let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
         Ok((group.inputs, expressions))
     }

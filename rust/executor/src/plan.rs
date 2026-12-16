@@ -105,7 +105,7 @@ pub enum AggregateExpr {
     GroupKey(InputSlot),
     CountAll,
     Extremum { slot: InputSlot, maximum: bool },
-    ArrayAgg { slot: InputSlot, element: sql_types::Oid },
+    ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey> },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
     Count(InputSlot),
     Sum { slot: InputSlot, result_type: SqlType },

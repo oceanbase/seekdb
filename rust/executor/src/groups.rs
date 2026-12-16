@@ -113,13 +113,15 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-#[derive(Clone, Default)]
+mod array;
+
+#[derive(Default)]
 enum State {
     #[default]
     Empty,
     Number(i128),
     Extremum(ScalarValue),
-    Array(Vec<Option<String>>),
+    Array(array::ArrayState),
     Text(Vec<u8>),
 }
 
@@ -133,7 +135,7 @@ impl Group {
         let key = group_keys(row, keys)?;
         Ok(Self {
             key,
-            states: vec![State::Empty; expressions.len()],
+            states: std::iter::repeat_with(State::default).take(expressions.len()).collect(),
         })
     }
 
@@ -166,11 +168,14 @@ impl Group {
                     memory.grow(value.retained_payload_bytes())?;
                     *state=State::Extremum(value.clone());continue;
                 }
-                AggregateExpr::ArrayAgg{slot,element}=>{
-                    let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    let item=(!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
-                    memory.grow(size_of::<Option<String>>()+item.as_ref().map_or(0,String::capacity))?;
-                    match state {State::Empty=>*state=State::Array(vec![item]),State::Array(items)=>items.push(item),_=>return Err(Error::InvalidProgram.into())}
+                AggregateExpr::ArrayAgg { slot, element, order } => {
+                    let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    let item = (!value.is_null()).then(|| scalar::postgres_text(value, *element)).transpose()?;
+                    if matches!(state, State::Empty) {
+                        *state = State::Array(array::ArrayState::default());
+                    }
+                    let State::Array(array) = state else { return Err(Error::InvalidProgram.into()) };
+                    array.push::<E>(item, row, order, memory)?;
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
@@ -206,13 +211,28 @@ impl Group {
         Ok(())
     }
 
+    fn finish<E: From<Error>>(
+        mut self,
+        keys: &[SortKey],
+        expressions: &[AggregateExpr],
+        layout: &RowLayout,
+        check: &dyn Fn() -> Result<(), E>,
+    ) -> Result<Vec<ScalarValue>, E> {
+        for (expr, state) in expressions.iter().zip(&mut self.states) {
+            if let (AggregateExpr::ArrayAgg { order, .. }, State::Array(array)) = (expr, state) {
+                array.sort(order, layout, check)?;
+            }
+        }
+        Ok(self.emit(keys, expressions)?)
+    }
+
     fn emit(self, keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
             let state=match state {
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value)=>{row.push(value);continue;},
-                State::Array(items)=>{row.push(scalar::text_array(items));continue;},
+                State::Array(array) => { row.push(scalar::text_array(array.items)); continue; }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
@@ -276,11 +296,11 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 if group.is_none() && keys.is_empty() {
                     group = Some(Group {
                         key: Vec::new(),
-                        states: vec![State::Empty; exprs.len()],
+                        states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
                     });
                 }
                 if let Some(last) = group.take() {
-                    out.push(last.emit(keys, exprs)?);
+                    out.push(last.finish(keys, exprs, layout, check)?);
                 }
                 memory.resize(0)?;
                 break;
@@ -292,10 +312,11 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 .unwrap_or(false)
             {
                 let new = Group::new(&row, keys, exprs)?;
-                memory.resize(new.bytes())?;
-                if let Some(old) = group.replace(new) {
-                    out.push(old.emit(keys, exprs)?);
+                if let Some(old) = group.take() {
+                    out.push(old.finish(keys, exprs, layout, check)?);
                 }
+                memory.resize(new.bytes())?;
+                group = Some(new);
             }
             group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&mut memory)?;
         }

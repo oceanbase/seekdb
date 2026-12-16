@@ -1,0 +1,13 @@
+grp	by_rank	by_id	total
+2	{v,u}	{v,u}	2
+1	{NULL,a,b,z}	{z,a,NULL,b}	4
+ids
+{3,5,6,2,1,4}
+empty_array
+t
+grp
+1
+2
+k	n	ord
+2	1	1
+2	2	2

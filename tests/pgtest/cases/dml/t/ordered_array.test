@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE items(id int PRIMARY KEY,grp int,priority int,label text);
+INSERT INTO items VALUES (1,1,2,'b'),(2,2,NULL,'u'),(3,1,1,NULL),(4,1,2,'a'),(5,1,NULL,'z'),(6,2,8,'v');
+SELECT grp,array_agg(label ORDER BY priority ASC NULLS LAST,id DESC) AS by_rank,
+array_agg(label ORDER BY id DESC) AS by_id,count(*) AS total
+FROM items GROUP BY grp ORDER BY grp+1 DESC;
+SELECT array_agg(id ORDER BY label DESC NULLS FIRST) AS ids FROM items;
+SELECT array_agg(label ORDER BY id) IS NULL AS empty_array FROM items WHERE id<0;
+SELECT grp FROM items GROUP BY grp ORDER BY count(*) DESC;
+SELECT k,n,ord FROM (SELECT 2 AS k) AS t CROSS JOIN LATERAL generate_series(1,k) WITH ORDINALITY AS s(n,ord) ORDER BY ord;
+DROP TABLE items;

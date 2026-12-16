@@ -970,7 +970,7 @@ peg::parser! {
         }
         rule table_collection(level: usize) -> Node = source:(
             kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
-            / enabled(mode.postgres) !kw("lateral") &(qualified_ident() ("." _ qualified_ident())? "(") value:atom(level) { (value,true) }
+            / enabled(mode.postgres) kw("lateral")? &(qualified_ident() ("." _ qualified_ident())? "(") value:atom(level) { (value,true) }
         ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
             columns:(enabled(source.1 && alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {
             let mut children=vec![source.0];

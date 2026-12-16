@@ -68,7 +68,7 @@ fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result
     Ok(Ordering::Equal)
 }
 
-fn sort<E: From<Error>>(
+pub(super) fn sort<E: From<Error>>(
     rows: &mut [SortRow],
     keys: &[BoundSortKey<'_>],
     check: Check<'_, E>,
