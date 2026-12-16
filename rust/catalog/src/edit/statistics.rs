@@ -55,8 +55,7 @@ impl Statistics {
         let Some(data) = &self.stxexprs else {
             return Ok(Default::default());
         };
-        codec::decode_expressions(self.stxrelid, data.as_bytes(), &r.resolver())
-            .map_err(|_| Error::InvalidCatalog)
+        crate::index_keys::load_expressions(&r.resolver(), self.stxrelid, data)
     }
 
     pub(crate) fn kinds(&self) -> Vec<&'static str> {

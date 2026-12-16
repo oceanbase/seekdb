@@ -675,6 +675,16 @@ impl Resolver<'_, '_> {
         for row in r.incoming(ObjectAddress::row_type(oid))? {
             let edge = row.edge()?;
             let column = edge.dependent;
+            if column.class_id == Proc::DEF.oid {
+                let function = self.object_name(Oid::REGPROCEDURE, column.object_id)?;
+                objects.push(format!("function {function}"));
+                continue;
+            }
+            if column.class_id == Statistics::DEF.oid {
+                let stats = r.require::<Statistics>(column.object_id)?;
+                objects.push(format!("statistics object {}", sql_types::postgres::identifier::quote(stats.stxname)));
+                continue;
+            }
             if column.class_id == TypeDefinition::DEF.oid && edge.kind == DependencyKind::Normal {
                 objects.push(format!("type {}", self.format_type(column.object_id, None)?));
                 continue;

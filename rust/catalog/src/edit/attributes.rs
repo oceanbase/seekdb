@@ -151,6 +151,25 @@ impl CatalogEdit<'_> {
     pub(super) fn lock_references(&self, refs: &query::codec::References) -> Result<(), Error> {
         let reader = self.writer().read;
         self.lock_column_types(None, refs.row_types.clone())?;
+        // A function's OID and pg_proc row survive a change to its argument
+        // or result layout. Pin those descriptors before the procedure, in
+        // ALTER's lock order. lock_relation_path rechecks pg_class revisions
+        // after waiting so a stale backfill cannot be published.
+        let mut layouts = BTreeSet::new();
+        for &oid in &refs.procedures {
+            for dep in reader.outgoing(ObjectAddress::procedure(oid))? {
+                if dep.refclassid == TypeDefinition::DEF.oid {
+                    let ty = reader.require::<TypeDefinition>(dep.refobjid)?;
+                    if ty.typtype == "c" {
+                        layouts.insert(ty.typrelid);
+                    }
+                }
+            }
+        }
+        for oid in layouts {
+            let owner = reader.require::<Class>(oid)?;
+            self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessShare)?;
+        }
         for &oid in &refs.procedures {
             self.lock_procedure(oid, catalog_storage::ObjectLockMode::AccessShare)?;
         }

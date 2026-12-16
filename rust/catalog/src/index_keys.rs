@@ -71,6 +71,24 @@ pub(crate) fn merge_references(target: &mut codec::References, extra: codec::Ref
     }
 }
 
+// Index keys and statistics retain the result, even if its type is only
+// implied by a function signature. Restore exactly the same edges on load.
+fn reference_results(refs: &mut codec::References, values: &[Expr]) {
+    refs.row_types.extend(values.iter().filter_map(Expr::try_return_type)
+        .map(|ty| ty.oid()).filter(|id| *id >= Oid(FIRST)));
+}
+
+pub(crate) fn load_expressions(
+    resolver: &Resolver<'_, '_>,
+    owner: Oid,
+    data: &str,
+) -> Result<(Vec<Expr>, codec::References)> {
+    let (values, mut refs) = codec::decode_expressions(owner, data.as_bytes(), resolver)
+        .map_err(|_| Error::InvalidCatalog)?;
+    reference_results(&mut refs, &values);
+    Ok((values, refs))
+}
+
 pub(crate) fn store_expressions(
     resolver: &Resolver<'_, '_>,
     owner: Oid,
@@ -80,8 +98,13 @@ pub(crate) fn store_expressions(
     if expressions.is_empty() {
         return Ok(None);
     }
+    reference_results(refs, &expressions);
     let (bytes, dependencies) = codec::encode_expressions(owner, expressions, resolver)
-        .map_err(|_| Error::UnsupportedConstraint)?;
+        .map_err(|err| match err {
+            codec::Error::StaleDefinition => Error::Transaction(error::transaction::Failure::StaleSchema),
+            codec::Error::Catalog(err) => err,
+            _ => Error::UnsupportedConstraint,
+        })?;
     merge_references(refs, dependencies);
     Ok(Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?))
 }
@@ -155,8 +178,7 @@ impl Reader<'_> {
         let rel = entry.indrelid;
         let (exprs, mut refs) = match &entry.indexprs {
             None => Default::default(),
-            Some(data) => codec::decode_expressions(rel, data.as_bytes(), &self.resolver())
-                .map_err(|_| Error::InvalidCatalog)?,
+            Some(data) => load_expressions(&self.resolver(), rel, data)?,
         };
         let mut exprs = exprs.into_iter();
         let mut parts = Vec::new();
@@ -184,8 +206,7 @@ impl Reader<'_> {
             return Err(Error::InvalidCatalog);
         }
         let predicate = if let Some(data) = &entry.indpred {
-            let (mut values, dependencies) = codec::decode_expressions(rel, data.as_bytes(), &self.resolver())
-                .map_err(|_| Error::InvalidCatalog)?;
+            let (mut values, dependencies) = load_expressions(&self.resolver(), rel, data)?;
             let predicate = values.pop().ok_or(Error::InvalidCatalog)?;
             if !values.is_empty() || predicate.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
                 return Err(Error::InvalidCatalog);

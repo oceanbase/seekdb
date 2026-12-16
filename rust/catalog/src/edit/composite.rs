@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+mod layout;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct RecordChange {
@@ -166,6 +167,7 @@ impl CatalogEdit<'_> {
         let attrs = r.attributes(class.oid)?;
         let mut projection = Vec::new();
         let mut requires_value = false;
+        let mut retyped = BTreeSet::new();
         let mut width = 0;
         for (i, c) in schema
             .columns
@@ -179,14 +181,7 @@ impl CatalogEdit<'_> {
                     if !c.definition.sql_type.as_ref().is_some_and(|ty| {
                         ty.oid() == a.atttypid && i64::from(ty.typmod()) == a.atttypmod
                     }) {
-                        // Stored row constructors encode the field types. Changing a
-                        // field under a dependent expression makes it undecodable.
-                        for dep in &deps {
-                            if let Some(object) = r.record_user(dep)? {
-                                return Err(record_in_use(class, object));
-                            }
-                        }
-                        return Err(Error::DependentObjects);
+                        retyped.insert(a.attnum);
                     }
                     // Existing composite values retain stored fields. Replacing their
                     // generation expression requires more than an identity projection.
@@ -201,6 +196,9 @@ impl CatalogEdit<'_> {
                 }
             }
             width += usize::from(old.is_some());
+        }
+        if !retyped.is_empty() {
+            self.validate_record_layout(class, schema, deps, &retyped)?;
         }
         if !requires_value && projection.iter().copied().eq((0..width).map(Some)) {
             return Ok(None);

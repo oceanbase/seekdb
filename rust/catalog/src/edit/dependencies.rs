@@ -34,6 +34,15 @@ fn relation_dependents(
     let resolver = read.resolver().with_search_path(path);
     let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
     let mut objects = Vec::new();
+    let ty = read.require::<Class>(root.object_id)?.reltype;
+    if ty != Oid::INVALID {
+        for dep in read.incoming(ObjectAddress::row_type(ty))? {
+            if dep.classid == Proc::DEF.oid {
+                let function = resolver.object_name(Oid::REGPROCEDURE, dep.objid)?;
+                objects.push((dep.objid, format!("function {function}")));
+            }
+        }
+    }
     for dep in read.incoming(root)? {
         let edge = dep.edge()?;
         if edge.kind != DependencyKind::Normal {
