@@ -110,6 +110,10 @@ pub enum AggregateExpr {
     Extremum { slot: InputSlot, maximum: bool },
     ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey> },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
+    Count(InputSlot),
+    /// Input is ordered by the group keys followed by this slot.
+    CountDistinct(InputSlot),
+    Sum { slot: InputSlot, result_type: SqlType },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key

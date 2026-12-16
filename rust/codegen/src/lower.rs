@@ -179,6 +179,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     };
     let target_count = targets.len();
     let mut aggregate_order: &[SortKey] = &[];
+    let mut count_distinct = None;
     for (idx,target) in targets.into_iter().enumerate() {
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let (expression,column) = match target {
@@ -201,7 +202,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                if aggregate.distinct {
+                if aggregate.distinct && (aggregate.function != AggregateFunction::Count || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
                 }
                 if !aggregate.order.is_empty() {
@@ -213,15 +214,23 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                     aggregate_order = &aggregate.order;
                 }
                 let slot = scalar::InputSlot(slots.len());
-                let extremum = sql_types::postgres::builtins::procedure::extremum(definition.transition);
-                let argument = match (definition.transition, aggregate.arguments.as_slice()) {
-                    (_, [argument]) if extremum.is_some() && definition.transition_strict
-                        && definition.final_function == Oid::INVALID && definition.initial_value.is_none()
-                        && definition.result_type == definition.state_type
-                        && (definition.result_type == descriptor.sql_type.oid()
-                            || (definition.result_type == Oid::ANYENUM
-                                && descriptor.sql_type.is_named_enum()
-                                && argument.try_return_type() == Some(&descriptor.sql_type))) => {
+                let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
+                    (AggregateFunction::Count, []) => {
+                        aggregates.push(AggregateExpr::CountAll);
+                        continue;
+                    }
+                    (AggregateFunction::Count, [argument]) => {
+                        if aggregate.distinct {
+                            if count_distinct.replace(slot).is_some() {
+                                return Err(LoweringError::Unsupported);
+                            }
+                            aggregates.push(AggregateExpr::CountDistinct(slot));
+                        } else {
+                            aggregates.push(AggregateExpr::Count(slot));
+                        }
+                        argument
+                    }
+                    (AggregateFunction::Min | AggregateFunction::Max, [argument]) => {
                         aggregates.push(AggregateExpr::Extremum {
                             slot, maximum: extremum.ok_or(LoweringError::Unsupported)?,
                         });
@@ -353,6 +362,14 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         None
     };
     let mut group_order = group_keys.clone();
+    // Sort within each group so COUNT(DISTINCT) retains only one value,
+    // leaving the full stream intact for ordinary aggregates.
+    if let Some(slot) = count_distinct {
+        if !aggregate_order.is_empty() {
+            return Err(LoweringError::Unsupported);
+        }
+        group_order.push(PhysicalSortKey { slot, descending: false, nulls_first: false });
+    }
     for key in aggregate_order {
         let slot = if let Some(i) = slot_expressions.iter().position(|e| **e == key.expression) {
             scalar::InputSlot(i)

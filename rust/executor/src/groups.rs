@@ -122,7 +122,8 @@ mod array;
 enum State {
     #[default]
     Empty,
-    Call(AggregateState),
+    Number(i128),
+    DistinctCount { last: ScalarValue, count: i64 },
     Extremum(ScalarValue),
     Array(array::ArrayState),
     Text(Vec<u8>),
@@ -197,9 +198,35 @@ impl Group {
                     }continue;
                 }
                 AggregateExpr::GroupKey(_) => continue,
-                AggregateExpr::Call(call) => {
-                    let State::Call(current) = state else { return Err(Error::InvalidProgram.into()) };
-                    *current = call.advance(*current, row)?;
+                AggregateExpr::CountDistinct(slot) => {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    if value.is_null() { continue; }
+                    let previous = match state {
+                        State::Empty => 0,
+                        State::DistinctCount { last, count } => {
+                            let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                            let order = value.view(ty).and_then(|v|
+                                v.compare_for_ordering(last.view(ty)?, NullOrder::Last)
+                            ).map_err(Error::from)?;
+                            if order == Ordering::Equal { continue; }
+                            memory.release(last.retained_payload_bytes());
+                            *count
+                        }
+                        _ => return Err(Error::InvalidProgram.into()),
+                    };
+                    memory.grow(value.retained_payload_bytes())?;
+                    *state = State::DistinctCount {
+                        last: value.clone(),
+                        count: previous.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?,
+                    };
+                    continue;
+                }
+                AggregateExpr::CountAll => 1,
+                AggregateExpr::Count(slot) => {
+                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                        continue;
+                    }
+                    1
                 }
             }
         }
@@ -225,7 +252,8 @@ impl Group {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
             let state=match state {
-                State::Call(current)=>Some(current),State::Empty=>None,
+                State::DistinctCount { count, .. } => Some(i128::from(count)),
+                State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value)=>{row.push(value);continue;},
                 State::Array(array) => { row.push(scalar::text_array(array.items)); continue; }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
@@ -240,7 +268,20 @@ impl Group {
                         .ok_or(Error::InvalidRow)?;
                     self.key[index].clone()
                 }
-                AggregateExpr::Call(call) => call.finish(state.ok_or(Error::InvalidProgram)?)?,
+                AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::CountDistinct(_) => ScalarValue::bigint(
+                    i64::try_from(state.unwrap_or_default())
+                        .map_err(|_| Error::IntegerDomainOutOfRange)?,
+                ),
+                AggregateExpr::Sum { result_type, .. } => match state {
+                    Some(n) if result_type == &Oid::INT8.sql_type() => ScalarValue::bigint(
+                        i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
+                    ),
+                    Some(n) => {
+                        let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
+                        ScalarValue::decimal_with_type(result_type, value)?
+                    }
+                    None => ScalarValue::NULL,
+                },
             };
             row.push(value);
         }
