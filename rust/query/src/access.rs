@@ -24,6 +24,7 @@ impl Expr {
                 Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |
                     sql_types::postgres::routines::SessionFunction::CurrentValue |
                     sql_types::postgres::routines::SessionFunction::SetValue |
+                    sql_types::postgres::routines::SessionFunction::SequenceData |
                     sql_types::postgres::routines::SessionFunction::SequenceLastValue |
                     sql_types::postgres::routines::SessionFunction::LastValue))))
             || self.any_operand(Self::requires_transaction)

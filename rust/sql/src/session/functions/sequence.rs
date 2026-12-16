@@ -16,12 +16,17 @@ use super::{oid_arg, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, 
 use sql_types::postgres::{acl::Privileges, Oid};
 
 impl Calls<'_> {
-    pub(super) fn sequence_parameters(&self, id: &ScalarValue) -> error::Result<Vec<ScalarValue>> {
+    pub(super) fn sequence_record(
+        &self, function: SessionFunction, id: &ScalarValue,
+    ) -> error::Result<Vec<ScalarValue>> {
         let role = Oid(self.session.settings.current_role());
-        Ok(self
-            .access
-            .resolver()?
-            .sequence_parameters(oid_arg(id)?, role)?)
+        let oid = oid_arg(id)?;
+        if function == SessionFunction::SequenceParameters {
+            return Ok(self.access.resolver()?.sequence_parameters(oid, role)?);
+        }
+        let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+        let edit = self.access.instance.engine().catalog_transaction(tx);
+        Ok(self.access.instance.catalog()?.sequence_data(&edit, oid, role, self.access.path)?)
     }
 
     pub(super) fn sequence_function(
@@ -42,14 +47,14 @@ impl Calls<'_> {
                 };
                 self.has_object_privilege(roles, object, text_arg(modes)?, kind)
             }
-            (SequenceParameters, [id]) => {
+            (SequenceParameters | SequenceData, [id]) => {
                 let types = function
                     .output_fields()
                     .iter()
                     .map(|(_, ty)| ty.sql_type())
                     .collect::<Vec<_>>();
                 Ok(scalar::record::construct(
-                    self.sequence_parameters(id)?,
+                    self.sequence_record(function, id)?,
                     &types,
                 )?)
             }

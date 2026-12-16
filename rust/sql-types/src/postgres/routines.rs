@@ -253,6 +253,8 @@ pub enum SessionFunction {
     TablePrivilege,
     SequencePrivilege,
     SequenceParameters,
+    SequenceData,
+    CurrentWalLsn,
     SequenceLastValue,
     HasRole,
     RemoveTextElement,
@@ -302,6 +304,9 @@ impl SessionFunction {
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
+            Self::SequenceData => &[
+                ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
+            ],
             Self::SequenceParameters => &[
                 ("start_value", Oid::INT8), ("minimum_value", Oid::INT8),
                 ("maximum_value", Oid::INT8), ("increment", Oid::INT8),
@@ -329,7 +334,7 @@ impl SessionFunction {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
-            Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            Self::SequenceData | Self::CurrentWalLsn | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
             _ => Volatility::Stable,
         }
     }
@@ -509,6 +514,8 @@ routines! {
     2184: has_sequence_privilege(OID,OID,TEXT) -> BOOL, Session(SequencePrivilege);
     2185: has_sequence_privilege(TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
     2186: has_sequence_privilege(OID,TEXT) -> BOOL, Session(SequencePrivilege);
+    6427: pg_get_sequence_data(REGCLASS) -> RECORD, Session(SequenceData);
+    2849: pg_current_wal_lsn() -> PG_LSN, Session(CurrentWalLsn);
     3078: pg_sequence_parameters(OID) -> RECORD, Session(SequenceParameters);
     4032: pg_sequence_last_value(REGCLASS) -> INT8, Session(SequenceLastValue);
     2250: has_database_privilege(NAME,TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);

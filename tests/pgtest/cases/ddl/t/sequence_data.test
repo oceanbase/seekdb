@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE viewer;
+CREATE TABLE ordinary(id int);
+CREATE SEQUENCE tickets START 500;
+SELECT last_value IS NULL AS no_value, is_called IS NULL AS no_flag, page_lsn IS NULL AS no_lsn
+FROM pg_get_sequence_data('ordinary');
+SELECT last_value IS NULL AS no_value FROM pg_get_sequence_data(999999::regclass);
+GRANT USAGE ON SEQUENCE tickets TO viewer;
+SET ROLE viewer;
+SELECT nextval('tickets');
+SELECT last_value IS NULL AS no_value, is_called IS NULL AS no_flag, page_lsn IS NULL AS no_lsn
+FROM pg_get_sequence_data('tickets');
+RESET ROLE;
+GRANT SELECT ON SEQUENCE tickets TO viewer;
+SET ROLE viewer;
+SELECT last_value,is_called,page_lsn <= pg_current_wal_lsn() AS durable FROM pg_get_sequence_data('tickets');
+RESET ROLE;
+DROP TABLE ordinary;
+DROP SEQUENCE tickets;
+DROP ROLE viewer;

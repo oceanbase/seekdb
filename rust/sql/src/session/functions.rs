@@ -456,7 +456,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
             }
-            (TablePrivilege | SequencePrivilege | FunctionPrivilege | TypePrivilege | SchemaPrivilege | DatabasePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+            (CurrentWalLsn, []) => {
+                let lsn = self.access.instance.engine().current_wal_lsn()?;
+                Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
+            }
+            (TablePrivilege | SequencePrivilege | FunctionPrivilege | TypePrivilege | SchemaPrivilege | DatabasePrivilege | SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
@@ -572,8 +576,8 @@ impl scalar::SessionFunctions for Calls<'_> {
                 });
                 Ok(Box::new(rows))
             }
-            (SessionFunction::SequenceParameters, [id]) => {
-                let row = self.sequence_parameters(id).map_err(function_error)?;
+            (SessionFunction::SequenceParameters | SessionFunction::SequenceData, [id]) => {
+                let row = self.sequence_record(function, id).map_err(function_error)?;
                 Ok(Box::new(std::iter::once(row)))
             }
             (SessionFunction::PartitionTree, [id]) => {

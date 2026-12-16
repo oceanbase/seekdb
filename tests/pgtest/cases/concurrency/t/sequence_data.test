@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE SEQUENCE tickets;
+SELECT nextval('tickets');
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER SEQUENCE tickets RESTART WITH 99;
+--switch waiter
+--send
+SELECT last_value, is_called FROM pg_get_sequence_data('tickets');
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT nextval('tickets');
+--switch default
+BEGIN;
+ALTER SEQUENCE tickets RESTART WITH 500;
+--switch waiter
+--send
+SELECT last_value, is_called FROM pg_get_sequence_data('tickets');
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+--disconnect observer
+--disconnect waiter
+DROP SEQUENCE tickets;
