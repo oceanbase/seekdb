@@ -76,9 +76,18 @@ impl Reader<'_> {
     /// An ordinary nextval default references a sequence without owning it.
     /// Serial and identity use automatic and internal column edges respectively.
     pub(crate) fn owned_sequences(self, owner: ObjectAddress) -> Result<Vec<Class>> {
+        self.owned_sequences_through(owner, i64::MAX)
+    }
+
+    pub(crate) fn owned_sequences_through(
+        self,
+        owner: ObjectAddress,
+        last_attribute: i64,
+    ) -> Result<Vec<Class>> {
         let mut sequences = Vec::new();
         for dep in self.incoming(owner)? {
             if dep.refobjsubid <= 0
+                || dep.refobjsubid > last_attribute
                 || dep.classid != Class::DEF.oid
                 || dep.objsubid != 0
                 || !matches!(dep.deptype.as_str(), "i" | "a")

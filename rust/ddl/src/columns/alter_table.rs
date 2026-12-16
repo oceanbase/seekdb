@@ -40,6 +40,7 @@ pub(super) struct RelationChanges<'a> {
     required_validations: Vec<catalog::Oid>,
     validations: Vec<catalog::Oid>,
     options: Vec<catalog::RelationOption<'a>>,
+    persistence: Option<(bool, i64)>,
 }
 
 impl<'a> Alteration<'a> {
@@ -86,6 +87,16 @@ impl<'a> Alteration<'a> {
 
     pub fn retain_child_column(&mut self, name: &[u8]) {
         self.relation.retained_columns.push(name.to_vec());
+    }
+
+    pub fn set_persistence(&mut self, table: &LockedTable<'_>, unlogged: bool) -> error::Result<()> {
+        if self.relation.persistence.is_some() {
+            return Err(catalog::Error::ConflictingPersistence.into());
+        }
+        if table.target.unlogged() != unlogged {
+            self.relation.persistence = Some((unlogged, table.target.attribute_count()));
+        }
+        Ok(())
     }
 
     pub fn alter_options(&mut self, changes: &[catalog::RelationOption<'a>]) {
@@ -271,6 +282,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     || !plan.relation.timings.is_empty()
                     || !plan.relation.required_validations.is_empty()
                     || !plan.relation.validations.is_empty()
+                    || plan.relation.persistence.is_some()
                     || !plan.relation.options.is_empty()
                 {
                     return Err(catalog::Error::InvalidCatalog.into());
@@ -310,6 +322,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let merged = self.finish_alter(work)?;
             for id in changes.required_validations {
                 self.validate_required(id)?;
+            }
+            // ADD COLUMN acquires sequence ownership after the persistence
+            // change. ADD IDENTITY on an existing column acquires it before.
+            if let Some((unlogged, original_columns)) = changes.persistence {
+                self.with_catalog(|edit| {
+                    self.apply_persistence(edit.stage_persistence(name, unlogged, Some(original_columns))?)
+                })?;
             }
             Ok(merged)
         })

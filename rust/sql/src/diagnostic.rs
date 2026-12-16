@@ -266,6 +266,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::SequenceBounds(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::ConflictingPersistence => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::PartitionIdentity { .. } => {
+                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                report.detail = Some("The new partition may not contain an identity column.".into());
+                return Ok(report);
+            }
             Catalog::IdentitySequenceOwner { sequence, table } => {
                 let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
                 report.detail = Some(format!(r#"Sequence "{sequence}" is linked to table "{table}"."#));

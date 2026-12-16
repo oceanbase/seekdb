@@ -2411,7 +2411,10 @@ peg::parser! {
                     Node::new(Kind::PgRelationOptions, items).value(reset.into())
                 }
         rule alter_action() -> Node
-            = enabled(mode.postgres) kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
+            = enabled(mode.postgres) kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {
+                Node::new(Kind::AlterPersistence, vec![]).value(unlogged.into())
+            }
+            / enabled(mode.postgres) kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
             / enabled(mode.postgres) kw("not") kw("of") { Node::new(Kind::TableOf, vec![]) }
             / enabled(mode.postgres) kw("of") ty:relation_name() {?
                 Ok(Node::new(Kind::TableOf, vec![Node::relation(ty)?]))
@@ -2786,10 +2789,9 @@ peg::parser! {
                     args.extend(options);
                     Ok(Node::new(Kind::AlterSequence,args).value(exists.is_some().into()))
                 }
-            / enabled(mode.postgres) kw("alter") sequence:(kw("table") { false } / kw("sequence") { true })
+            / enabled(mode.postgres) kw("alter") kw("sequence")
                 name:relation_name() kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {?
-                Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?])
-                    .value(unlogged as u64 | ((sequence as u64) << 1)))
+                Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?]).value(unlogged.into()))
             }
             / enabled(mode.postgres) kw("alter") kw("table") parent:relation_name()
                 command:(kw("attach") kw("partition") child:relation_name() bound:pg_partition_bound() { (child,Some(bound),0) }
@@ -2800,8 +2802,11 @@ peg::parser! {
                 nodes.extend(bound);
                 Ok(Node::new(Kind::AlterPartitionMembership,nodes).value(mode))
             }
-            / enabled(mode.postgres) kw("create") kw("table") table:relation_name() kw("of") ty:relation_name() {?
-                Ok(Node::new(Kind::CreateTypedTable, vec![Node::relation(table)?, Node::relation(ty)?]))
+            / enabled(mode.postgres) kw("create") kw("table") table:relation_name() kw("of") ty:relation_name()
+                options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ { elements })? {?
+                let mut nodes = vec![Node::relation(table)?, Node::relation(ty)?];
+                nodes.extend(options.unwrap_or_default());
+                Ok(Node::new(Kind::CreateTypedTable, nodes))
             }
             / enabled(mode.postgres) kw("create") temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?

@@ -1290,15 +1290,15 @@ impl Node {
         }
     }
 
-    pub fn alter_persistence(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
-        (self.kind == Kind::AlterPersistence).then(|| {
-            (
-                TableNameSyntax::from_relation(&self.children[0]),
-                self.value & 1 != 0,
-                self.value & 2 != 0,
-            )
-        })
+    pub fn table_persistence(&self) -> Option<bool> {
+        (self.kind == Kind::AlterPersistence && self.children.is_empty()).then_some(self.value != 0)
     }
+
+    pub fn sequence_persistence(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        let [name] = self.children.as_slice() else { return None };
+        (self.kind == Kind::AlterPersistence).then(|| (TableNameSyntax::from_relation(name), self.value != 0))
+    }
+
     pub fn alter_membership(
         &self,
     ) -> Option<(TableNameSyntax<'_>, TableNameSyntax<'_>, PartitionAction<'_>)> {
@@ -1365,10 +1365,11 @@ impl Node {
         })
     }
 
-    pub fn create_typed_table(&self) -> Option<(TableNameSyntax<'_>, TableNameSyntax<'_>)> {
+    pub fn create_typed_table(&self) -> Option<(TableNameSyntax<'_>, TableNameSyntax<'_>, &[Node])> {
         (self.kind == Kind::CreateTypedTable).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             TableNameSyntax::from_relation(&self.children[1]),
+            &self.children[2..],
         ))
     }
 

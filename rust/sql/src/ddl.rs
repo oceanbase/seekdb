@@ -254,16 +254,12 @@ pub(crate) fn prepare_ddl<'a>(
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
         NodeKind::AlterPersistence => {
-            let (name, unlogged, sequence) = node.alter_persistence().ok_or_else(sql_error::syntax)?;
+            let (name, unlogged) = node.sequence_persistence().ok_or_else(sql_error::syntax)?;
             let target = TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             };
-            if sequence {
-                DdlStatement::AlterSequencePersistence { target, unlogged }
-            } else {
-                alter::AlterTable::single(target, alter::AlterTableCmd::SetPersistence(unlogged))
-            }
+            DdlStatement::AlterSequencePersistence { target, unlogged }
         }
         NodeKind::AlterPartitionMembership => {
             let (parent, child, action) = node.alter_membership().ok_or_else(sql_error::syntax)?;
@@ -279,6 +275,7 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreatePartition => {
             let (child, parent, bound, unlogged, temporary, options) = node.create_partition().ok_or_else(sql_error::syntax)?;
+            check_column_overrides(options, "partitions")?;
             DdlStatement::CreatePartition {
                 storage: options::bind(node.partition_storage(), false, node.partition_by().is_some())?,
                 partition: node.partition_by(),
@@ -341,7 +338,11 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateTypedTable => {
-            let (table, ty) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
+            let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
+            check_column_overrides(options, "typed tables")?;
+            if !options.is_empty() {
+                return Err(sql_error::unsupported());
+            }
             DdlStatement::CreateTyped(
                 TableReference { schema: table.schema.map(Node::as_text), name: table.table.as_text() },
                 TableReference { schema: ty.schema.map(Node::as_text), name: ty.table.as_text() },
@@ -842,6 +843,18 @@ pub(crate) fn check_column_name(name: &[u8]) -> error::Result<()> {
             ),
         )
         .into());
+    }
+    Ok(())
+}
+
+fn check_column_overrides(options: &[Node], kind: &str) -> error::Result<()> {
+    if options.iter().filter_map(Node::partition_column_options)
+        .flatten().any(|attr| attr.kind() == NodeKind::IdentityColumn)
+    {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("identity columns are not supported on {kind}"),
+        ).into());
     }
     Ok(())
 }

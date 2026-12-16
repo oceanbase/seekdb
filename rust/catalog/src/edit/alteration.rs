@@ -60,6 +60,10 @@ impl ColumnTarget<'_> {
         &self.class.relname
     }
 
+    pub fn attribute_count(self) -> i64 {
+        self.class.relnatts
+    }
+
     pub fn unlogged(self) -> bool {
         self.class.relpersistence == "u"
     }
@@ -320,9 +324,6 @@ impl CatalogEdit<'_> {
             .try_into()?;
         if parent.inherited {
             w.reconcile_requirements(class.oid, schema, names, inheritance::Membership::Alter)?;
-        } else if class.relispartition != 0 && schema.generation != parent.schema.generation {
-            // Direct layout changes must not diverge from the owning table.
-            return Err(Error::UnsupportedConstraint);
         }
         // A partitioned index has no physical root. Its own pg_attribute
         // rows must follow the parent layout independently of every leaf.
@@ -330,7 +331,7 @@ impl CatalogEdit<'_> {
             let keys = w.read.index_parts(&entry)?;
             w.refresh_index_attributes(&entry, &keys.parts, schema)?;
         }
-        self.attributes(&class, schema, names)?;
+        self.alter_attributes(&class, schema, names, parent.inherited)?;
         w.change(Some(&before), Some(&class))
     }
 }

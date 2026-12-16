@@ -273,7 +273,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn set_persistence(&self, name: TableName<'_>, unlogged: bool) -> error::Result<()> {
-        self.execute(|catalog| self.apply_persistence(catalog.stage_persistence(name, unlogged)?))
+        self.execute(|catalog| self.apply_persistence(catalog.stage_persistence(name, unlogged, None)?))
     }
 
     pub fn alter_sequence(
@@ -294,7 +294,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    fn apply_persistence(&self, change: catalog::PersistenceChange) -> error::Result<()> {
+    pub(super) fn apply_persistence(&self, change: catalog::PersistenceChange) -> error::Result<()> {
         for sequence in change.sequences {
             self.install_counter(sequence)?;
         }

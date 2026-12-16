@@ -394,6 +394,14 @@ impl CatalogEdit<'_> {
             if before.relkind == "r" && !w.read.children::<Inheritance>(Oid(2187), id)?.is_empty() {
                 return Err(Error::PartitionMembership("cannot attach inheritance parent as partition".into()));
             }
+            if let Some(column) = schema.columns.iter().find(|c|
+                c.lifetime.contains(schema.generation) && c.definition.identity.is_some()
+            ) {
+                return Err(Error::PartitionIdentity {
+                    table: before.relname.clone(),
+                    column: String::from_utf8_lossy(&column.definition.name).into_owned(),
+                });
+            }
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
             parent.map.validate(bound)?;
             if !self.catalog.foreign_keys(self.snapshot, id)?.is_empty() {

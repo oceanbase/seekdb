@@ -38,6 +38,7 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         unlogged: bool,
+        original_columns: Option<i64>,
     ) -> Result<PersistenceChange, Error> {
         let unsupported = |kind| Error::UnsupportedAlter {
             action: if unlogged {
@@ -70,7 +71,9 @@ impl CatalogEdit<'_> {
             return Ok(PersistenceChange::default());
         }
         self.check_foreign_persistence(&before, unlogged)?;
-        let sequences = self.change_owned_persistence(before.oid, persistence)?;
+        let sequences = self.change_owned_persistence(
+            before.oid, persistence, original_columns.unwrap_or(before.relnatts),
+        )?;
         let table = self.publish_table_revision(&before, persistence)?;
         for entry in w.read.children::<IndexEntry>(Oid(2678), class.oid)? {
             let old = w.read.require::<Class>(entry.indexrelid)?;
@@ -121,12 +124,6 @@ impl CatalogEdit<'_> {
             TableChange::Columns { primary_name, .. } => (true, primary_name),
             TableChange::Index { constraint } => (constraint, None),
         };
-        if edit.before.relispartition != 0
-            && !edit.inherited
-            && !matches!(change, TableChange::Storage | TableChange::Index { .. })
-        {
-            return Err(Error::UnsupportedConstraint);
-        }
         let table = &edit.table;
         let w = self.writer();
         let before = w.layout_base(&edit.before)?;
@@ -215,7 +212,7 @@ impl CatalogEdit<'_> {
             if edit.inherited && class.relispartition != 0 {
                 w.reconcile_requirements(edit.before.oid, edit.table.schema(), not_null, inheritance::Membership::Alter)?;
             }
-            self.attributes(&class, &table.schema, not_null)?;
+            self.alter_attributes(&class, &table.schema, not_null, edit.inherited)?;
         }
         class.relhasindex = (declared || !table.indexes.is_empty()).into();
         let rewrite = class.relfilenode != before.relfilenode;

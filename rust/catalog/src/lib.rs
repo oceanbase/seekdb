@@ -376,6 +376,10 @@ pub enum Error {
     TruncateReferenced { referencing: String, referenced: String },
     #[error("sequence must have same owner as table it is linked to")]
     SequenceOwnership,
+    #[error("cannot change persistence setting twice")]
+    ConflictingPersistence,
+    #[error(r#"table "{table}" being attached contains an identity column "{column}""#)]
+    PartitionIdentity { table: String, column: String },
     #[error("cannot change ownership of identity sequence")]
     IdentitySequenceOwner { sequence: String, table: String },
     #[error("sequence must be in same schema as table it is linked to")]

@@ -46,9 +46,12 @@ impl CatalogEdit<'_> {
         &self,
         owner: Oid,
         persistence: &str,
+        original_columns: i64,
     ) -> Result<Vec<SequenceReplacement>, Error> {
         let w = self.writer();
-        let mut sequences = w.read.owned_sequences(ObjectAddress::relation(owner))?;
+        let mut sequences = w.read.owned_sequences_through(
+            ObjectAddress::relation(owner), original_columns,
+        )?;
         sequences.sort_unstable_by_key(|seq| seq.oid);
         let mut replacements = Vec::new();
         for class in sequences {

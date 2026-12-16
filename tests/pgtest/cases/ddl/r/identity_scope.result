@@ -1,0 +1,24 @@
+relname	relpersistence
+jobs	u
+jobs_id_seq	u
+id
+1
+42
+relname	relpersistence
+jobs	u
+jobs_id_seq	u
+relname	relpersistence
+jobs	p
+jobs_id_seq	p
+jobs_num_seq	u
+id	num
+1	1
+2	2
+relname	relpersistence
+jobs	p
+jobs_id_seq	p
+jobs_num_seq	u
+conislocal	coninhcount
+t	0
+count
+2

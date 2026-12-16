@@ -195,6 +195,9 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
 
 fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Result<AlterTableCmd<'a>> {
     use AlterTableCmd::*;
+    if let Some(unlogged) = action.table_persistence() {
+        return Ok(SetPersistence(unlogged));
+    }
     if action.kind() == parser::NodeKind::SetSchema {
         return Ok(SetSchema(std::str::from_utf8(action.as_text())?));
     }

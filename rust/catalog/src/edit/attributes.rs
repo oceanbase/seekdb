@@ -168,6 +168,34 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    pub(super) fn alter_attributes(
+        &self,
+        class: &Class,
+        schema: &VersionedColumns,
+        names: &[NotNullName],
+        inherited: bool,
+    ) -> Result<(), Error> {
+        if class.relispartition == 0 || inherited {
+            return self.attributes(class, schema, names);
+        }
+        // An independent partition ALTER may change local NOT NULL
+        // constraints but must preserve the parent's inherited layout.
+        let previous = self.writer().read.attributes(class.oid)?;
+        let columns = schema.columns.iter().filter(|c| c.definition.visible);
+        if previous.len() != columns.clone().count() {
+            return Err(Error::UnsupportedConstraint);
+        }
+        for (index, (old, column)) in previous.iter().zip(columns).enumerate() {
+            let mut next = Attribute::table_column(class, index + 1, column, Some(old))?;
+            next.attnotnull = old.attnotnull;
+            if &next != old {
+                return Err(Error::UnsupportedConstraint);
+            }
+        }
+        // No new requirement is inherited from the parent in this command.
+        self.write_attributes(class, schema, names, Some(&[]))
+    }
+
     pub(super) fn attributes(
         &self,
         class: &Class,
