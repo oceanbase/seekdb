@@ -99,6 +99,7 @@ impl TypeDefinition {
         } else if self.typtype == "c" {
             let mut expected = reader.require::<Class>(self.typrelid)?.row_type();
             expected.typarray = self.typarray;
+            expected.typacl.clone_from(&self.typacl);
             if expected != *self {
                 return Err(Error::InvalidCatalog);
             }

@@ -142,8 +142,17 @@ impl CatalogEdit<'_> {
 
 impl Writer<'_> {
     pub(super) fn insert_relation(self, class: &Class) -> Result<(), Error> {
-        self.insert_with_defaults(class, class.relnamespace)?;
-        self.insert_type_pair(class.row_type())?;
+        use super::type_name::TypeOrigin;
+        // CREATE TYPE owns a companion pg_class row. Only its type gets
+        // default grants. CREATE TABLE has the opposite arrangement.
+        let origin = if class.relkind == "c" {
+            self.change_owned(None, Some(class))?;
+            TypeOrigin::Declared
+        } else {
+            self.insert_with_defaults(class, class.relnamespace)?;
+            TypeOrigin::RelationRow
+        };
+        self.insert_type_pair(class.row_type(), origin)?;
         let relation = ObjectAddress::relation(class.oid);
         self.record_dependency(
             relation,

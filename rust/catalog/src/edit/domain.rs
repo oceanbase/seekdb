@@ -83,7 +83,7 @@ impl CatalogEdit<'_> {
         }
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
         domain.typowner = self.actor;
-        w.insert_type_pair(domain.clone())?;
+        w.insert_type_pair(domain.clone(), super::type_name::TypeOrigin::Declared)?;
         for (n, expr) in checks.into_iter().enumerate() {
             let oid = w.oid()?;
             let suffix = if n == 0 { "check".into() } else { format!("check{n}") };

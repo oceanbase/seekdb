@@ -104,6 +104,31 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
+    pub fn change_type_privileges(
+        &self, ids: &[Oid], domain: bool, grantees: &[&str],
+        modes: Option<Privileges>, change: PrivilegeChange,
+    ) -> Result<(), Error> {
+        let rights = modes.unwrap_or_else(|| AclKind::Type.modes());
+        AclKind::Type.validate(rights)?;
+        for id in ids.iter().copied().collect::<BTreeSet<_>>() {
+            let row = self.bound_type(id)?;
+            if domain && row.typtype != "d" {
+                return Err(Error::NotDomain(row.typname));
+            }
+            if row.typelem != Oid::INVALID {
+                return Err(Error::ArrayPrivilege);
+            }
+            if id < Oid(crate::FIRST) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            self.lock_scalar_type(&row, ObjectLockMode::ShareRowExclusive)?;
+            if !self.apply_privileges(&row, grantees, rights, change)? {
+                return Err(Error::RelationPermission("type", row.typname));
+            }
+        }
+        Ok(())
+    }
+
     pub fn change_scope_privileges(
         &self,
         kind: AclKind,

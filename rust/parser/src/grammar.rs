@@ -4033,7 +4033,8 @@ peg::parser! {
             op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
             targets:(kind:(kw("schema") { "schema" } / kw("database") { "database" }) names:pg_role_names() {
                 Node::new(Kind::TableList, names).text(kind.into())
-            } / kind:(kw("sequence") { "sequence" } / kw("table") { "table" })?
+            } / kind:(kw("sequence") { "sequence" } / kw("table") { "table" }
+                / kw("type") { "type" } / kw("domain") { "domain" })?
                 names:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) {
                 Node::new(Kind::TableList, names).text(kind.unwrap_or("table").into())
             })

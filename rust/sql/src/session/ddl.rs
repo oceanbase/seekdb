@@ -361,6 +361,19 @@ impl Session {
                         }
                         tag
                     }
+                    parser::GrantTarget::Types { domain, names } => {
+                        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                        let mut ids = Vec::with_capacity(names.len());
+                        for name in names {
+                            let schema = name.schema.map(|s| std::str::from_utf8(s.as_text())).transpose()?;
+                            let label = std::str::from_utf8(name.table.as_text())?;
+                            ids.push(resolver.type_oid(schema, label)?
+                                .ok_or_else(|| catalog::Error::TypeNotFound(label.into()))?);
+                        }
+                        ddl.change_type_privileges(&ids, domain, grantees, rights, change)?;
+                        tag
+                    }
                     parser::GrantTarget::Scope { kind, names } => {
                         ddl.change_scope_privileges(acl_kind(kind)?, &names, grantees, rights, change)?;
                         tag

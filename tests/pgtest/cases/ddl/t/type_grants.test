@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE ROLE consumer;
+CREATE TYPE address AS (street text, number int);
+CREATE DOMAIN zipcode AS int;
+CREATE TYPE state_code AS ENUM ('CA','NY');
+CREATE TABLE people (id int);
+REVOKE USAGE ON TYPE address,zipcode,state_code,people FROM PUBLIC;
+--error 42704
+GRANT USAGE ON TYPE missing_type TO consumer;
+--error 0LP01
+GRANT SELECT ON TYPE address TO consumer;
+--error 0LP01
+GRANT USAGE ON TYPE _address TO consumer;
+--error 42809
+GRANT USAGE ON DOMAIN address TO consumer;
+BEGIN;
+GRANT USAGE ON TYPE public.address,state_code,people TO consumer;
+GRANT USAGE ON DOMAIN zipcode TO consumer;
+SELECT typname,has_type_privilege('consumer',oid,'USAGE') AS access FROM pg_type
+WHERE typname IN ('address','zipcode','state_code','people') ORDER BY typname;
+ROLLBACK;
+SELECT count(*) AS accessible FROM pg_type WHERE typname IN ('address','zipcode','state_code','people')
+AND has_type_privilege('consumer',oid,'USAGE');
+GRANT USAGE ON TYPE address,people TO consumer;
+ALTER TABLE people RENAME TO customers;
+--kill
+--start
+SET ROLE consumer;
+CREATE TABLE local_address(LIKE address);
+INSERT INTO local_address VALUES ('Market', 9);
+SELECT * FROM local_address;
+DROP TABLE local_address;
+RESET ROLE;
+SELECT has_type_privilege('consumer','customers','USAGE') AS after_rename;
+--error 2BP01
+DROP ROLE consumer;
+DROP OWNED BY consumer;
+SELECT has_type_privilege('consumer','address','USAGE') AS after_revoke;
+DROP ROLE consumer;
+DROP TABLE customers;
+DROP TYPE address;
+DROP DOMAIN zipcode;
+DROP TYPE state_code;

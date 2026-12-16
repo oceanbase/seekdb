@@ -337,6 +337,8 @@ impl Reader<'_> {
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
+            self.verify_acl(&row)?;
+            expected.typacl.clone_from(&row.typacl);
             ensure(row == expected && row.typarray >= first)?;
             ensure(edges.remove(&edge(Address::row_type(c.reltype), relation, Internal)))?;
             if c.reloftype != Oid::INVALID {

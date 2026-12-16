@@ -39,7 +39,7 @@ impl CatalogEdit<'_> {
         let oid = writer.oid()?;
         let mut ty = TypeDefinition::enumeration(oid, name, ns.oid);
         ty.typowner = self.actor;
-        writer.insert_type_pair(ty)?;
+        writer.insert_type_pair(ty, super::type_name::TypeOrigin::Declared)?;
         writer.record_dependency(
             ObjectAddress::row_type(oid),
             ObjectAddress::namespace(ns.oid),

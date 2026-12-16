@@ -136,6 +136,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn change_type_privileges(
+        &self, ids: &[catalog::Oid], domain: bool, grantees: &[&str],
+        modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
+    ) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute(|catalog| Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?))
+    }
+
     pub fn change_scope_privileges(
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,

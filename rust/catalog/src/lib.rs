@@ -408,6 +408,10 @@ pub enum Error {
     ConstraintExists,
     #[error(r#"constraint "{0}" for relation "{1}" already exists"#)]
     DuplicateConstraint(String, String),
+    #[error("cannot set privileges of array types")]
+    ArrayPrivilege,
+    #[error(r#""{0}" is not a domain"#)]
+    NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
     #[error("constraint operation is not supported")]

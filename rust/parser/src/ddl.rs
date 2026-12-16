@@ -2451,6 +2451,7 @@ impl Node {
 }
 
 pub enum GrantTarget<'a> {
+    Types { domain: bool, names: Vec<TableNameSyntax<'a>> },
     Relations { sequence: bool, names: Vec<TableNameSyntax<'a>> },
     Scope { kind: &'a str, names: Vec<&'a str> },
     Defaults { kind: &'a str, owners: Vec<RoleSpec<'a>>, schemas: Vec<&'a str> },
@@ -2485,6 +2486,11 @@ impl Node {
             GrantTarget::Defaults { kind, owners, schemas }
         } else if matches!(kind, "schema" | "database") {
             GrantTarget::Scope { kind, names: objects.role_names() }
+        } else if matches!(kind, "type" | "domain") {
+            GrantTarget::Types {
+                domain: kind == "domain",
+                names: objects.children.iter().map(TableNameSyntax::from_relation).collect(),
+            }
         } else {
             GrantTarget::Relations {
                 sequence: kind == "sequence",

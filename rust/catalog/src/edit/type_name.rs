@@ -38,6 +38,11 @@ impl TypeDefinition {
     }
 }
 
+pub(super) enum TypeOrigin {
+    Declared,
+    RelationRow,
+}
+
 impl Writer<'_> {
     fn array_name(self, element: &str, namespace: Oid) -> Result<String, Error> {
         // A previous rename in this statement may have claimed the first name.
@@ -81,11 +86,11 @@ impl Writer<'_> {
         Ok(Some(old.oid))
     }
 
-    pub(super) fn insert_type_pair(self, mut element: TypeDefinition) -> Result<(), Error> {
+    pub(super) fn insert_type_pair(self, mut element: TypeDefinition, origin: TypeOrigin) -> Result<(), Error> {
         self.reserve_type_name(&element.typname, element.typnamespace)?;
         element.typarray = self.oid()?;
         let array = element.array_row(self.array_name(&element.typname, element.typnamespace)?);
-        if matches!(element.typtype.as_str(), "d" | "e") {
+        if matches!(origin, TypeOrigin::Declared) {
             self.insert_with_defaults(&element, element.typnamespace)?;
         } else {
             self.insert(&element)?;
@@ -102,6 +107,7 @@ impl Writer<'_> {
         let old = self.read.require::<TypeDefinition>(class.reltype)?;
         let mut next = class.row_type();
         next.typarray = old.typarray;
+        next.typacl.clone_from(&old.typacl);
         self.update_type_pair(&old, &next)
     }
 

@@ -167,6 +167,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::ArrayPrivilege => {
+                let mut report = Diagnostic::error(SqlState::INVALID_GRANT_OPERATION, catalog.to_string());
+                report.hint = Some("Set the privileges of the element type instead.".into());
+                return Ok(report);
+            }
+            Catalog::NotDomain(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::SchemaDefaultScope | Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::MembershipCycle(..) | Catalog::CircularAdminGrant => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::InvalidRolePrivilege(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
