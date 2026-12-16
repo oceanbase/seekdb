@@ -357,6 +357,7 @@ pub enum BinaryOp {
     TimestampDifference,
     ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool },
+    Encode,
     JsonbExists,
     JsonbContains,
     JsonField { subscript: sql_types::Oid, text: bool, jsonb: bool },
@@ -521,7 +522,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
@@ -538,6 +539,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                     ExtractEpoch => postgres::extract_epoch(&left, &right),
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonbContains => postgres::jsonb_contains(&left, &right),
+                    Encode => postgres::encode(&left, &right),
                     JsonbExists => postgres::jsonb_exists(&left, &right),
                     JsonField { subscript, text, jsonb } => postgres::json_field(&left, &right, subscript, text, jsonb),
                     LikePattern=>postgres::like_pattern(&left,&right),

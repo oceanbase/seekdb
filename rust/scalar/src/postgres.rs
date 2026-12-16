@@ -805,6 +805,44 @@ pub(super) fn shift_timestamp(
     Ok(ScalarValue::bigint(result))
 }
 
+pub(super) fn encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::fmt::Write;
+    let bytes = data.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let format = std::str::from_utf8(format.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)?;
+    let mut output = String::new();
+    if format.eq_ignore_ascii_case("base64") {
+        // PG wraps every 19 complete groups, including a final full line.
+        // Padding on a short final group never introduces a newline.
+        for line in bytes.chunks(57) {
+            STANDARD.encode_string(line, &mut output);
+            if line.len() == 57 {
+                output.push('\n');
+            }
+        }
+    } else if format.eq_ignore_ascii_case("hex") {
+        output.reserve(bytes.len() * 2);
+        for byte in bytes {
+            write!(output, "{byte:02x}").unwrap();
+        }
+    } else if format.eq_ignore_ascii_case("escape") {
+        for &byte in bytes {
+            match byte {
+                0 | 128..=255 => write!(output, "\\{byte:03o}").unwrap(),
+                b'\\' => output.push_str("\\\\"),
+                _ => output.push(char::from(byte)),
+            }
+        }
+    } else {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!(r#"unrecognized encoding: "{format}""#),
+        ))));
+    }
+    Ok(text(output))
+}
+
 pub(super) fn jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
     fn input(value: &ScalarValue) -> Result<&str, Error> {
         std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)

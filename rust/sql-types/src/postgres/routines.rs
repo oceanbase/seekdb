@@ -418,6 +418,7 @@ pub enum Implementation {
     JsonTypeOf,
     ColumnSize,
     StoredColumnSize,
+    Encode,
     JsonbExists,
     JsonbContains,
     JsonbContained,
@@ -603,6 +604,7 @@ routines! {
     2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     2285: regexp_replace(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
+    1946: encode(BYTEA,TEXT) -> TEXT, Encode;
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);
     1067: generate_series(INT4,INT4) -> INT4, Session(GenerateSeries);
     3423: pg_partition_tree(REGCLASS) -> RECORD, Session(PartitionTree);
