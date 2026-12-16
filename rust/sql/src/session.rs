@@ -606,14 +606,30 @@ impl Session {
                 Ok(Reply::Command("LOCK TABLE", None))
             }
             Statement::Session(SessionCommand::SetParameter(action)) => {
-                let key = Self::session_key(action.as_text())?;
-                let value = self.parameter_input(key, action)?;
-                self.apply_setting(key, value, action.kind() == parser::NodeKind::SetLocalParameter)?;
+                let local = action.kind() == parser::NodeKind::SetLocalParameter;
+                if let Some(name) = Self::custom_name(action.as_text())? {
+                    let value = match parser::setting_assignments(action) {
+                        [] => "",
+                        [node] if node.kind() == parser::NodeKind::ParameterFromCurrent => {
+                            self.settings.custom(name).ok_or_else(crate::diagnostic::unknown_variable)?
+                        }
+                        [node] => std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
+                        _ => return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                            format!("SET {name} takes only one argument")).into()),
+                    }.to_owned();
+                    self.settings.assign_custom(name, &value, local, self.active.is_some());
+                } else {
+                    let key = Self::session_key(action.as_text())?;
+                    let value = self.parameter_input(key, action)?;
+                    self.apply_setting(key, value, local)?;
+                }
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::ResetParameter(name)) => {
                 if name.eq_ignore_ascii_case(b"all") {
                     self.settings.reset_all(self.active.is_some());
+                } else if let Some(name) = Self::custom_name(name)? {
+                    self.settings.assign_custom(name, "", false, self.active.is_some());
                 } else {
                     self.apply_setting(Self::session_key(name)?, None, false)?;
                 }

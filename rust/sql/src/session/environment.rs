@@ -20,6 +20,18 @@ impl Session {
         catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
     }
 
+    pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {
+        if !name.contains(&b'.') || Key::named(name).is_some() { return Ok(None); }
+        let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
+        if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
+            c.is_ascii_alphabetic() || c >= 128 || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'$'))
+        )) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!("invalid configuration parameter name \"{name}\"")).into());
+        }
+        Ok(Some(name))
+    }
+
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
         let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
         if !key.session() {
@@ -116,6 +128,10 @@ impl Session {
                     .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
                     .collect(),
             ));
+        }
+        if let Some(label) = std::str::from_utf8(name).ok().and_then(|n| self.settings.custom_label(n)) {
+            let value = self.settings.custom(label).ok_or_else(crate::diagnostic::unknown_variable)?;
+            return Ok((vec![column(label.as_bytes(), Oid::TEXT)], vec![vec![text(value)]]));
         }
         let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
         Ok((

@@ -3494,7 +3494,7 @@ peg::parser! {
         rule parameter_name() -> String
             = kw("time") kw("zone") { "timezone".into() }
             / kw("transaction") kw("isolation") kw("level") { "transaction_isolation".into() }
-            / name:qualified_ident() { name.text }
+            / names:((name:qualified_ident() { name.text }) ++ ("." _)) { names.join(".") }
         rule parameter_values() -> Vec<Node>
             = kw("default") { vec![] }
             / values:((string() / n:syntax_text(<$([b'+'|b'-']? [b'0'..=b'9']+ ("." [b'0'..=b'9']+)?)>) _ {
@@ -3505,8 +3505,8 @@ peg::parser! {
             / name:parameter_name() kw("from") kw("current") {
                 Node::new(Kind::SetParameter,vec![Node::new(Kind::ParameterFromCurrent,vec![])]).text(name)
             }
-            / name:qualified_ident() ("=" _ / kw("to")) values:parameter_values() {
-                Node::new(Kind::SetParameter,values).text(name.text)
+            / name:parameter_name() ("=" _ / kw("to")) values:parameter_values() {
+                Node::new(Kind::SetParameter,values).text(name)
             }
         rule parameter_action() -> Node
             = kw("reset") name:parameter_name() { Node::new(Kind::ResetParameter, vec![]).text(name) }

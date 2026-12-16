@@ -621,6 +621,11 @@ Ok(self.access.resolver()?.constraint_definition(
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let Some(key) = Key::named(name) else {
+                    let pending = self.pending.borrow();
+                    let settings = pending.as_deref().unwrap_or(&self.session.settings);
+                    if let Some(value) = std::str::from_utf8(name).ok().and_then(|n| settings.custom(n)) {
+                        return Ok(text(value));
+                    }
                     if arguments.get(1).is_some_and(|v|v.as_i64()==Ok(Some(1))) {
                         return Ok(ScalarValue::NULL);
                     }
@@ -637,6 +642,14 @@ Ok(self.access.resolver()?.constraint_definition(
             .into()),
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
+                if let Some(name) = Session::custom_name(name)? {
+                    let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
+                    let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
+                    let mut pending = self.pending.borrow_mut();
+                    let settings = pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
+                    settings.assign_custom(name, value, local.as_i64() == Ok(Some(1)), true);
+                    return Ok(text(value));
+                }
                 let key = Session::session_key(name)?;
                 let mut pending = self.pending.borrow_mut();
                 let settings =
