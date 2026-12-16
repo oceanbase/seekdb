@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::ops::Bound;
 use std::sync::Arc;
 
-use transaction::{FrozenRowVersion, TxId, FrozenTabletData, TabletId, TabletPublication};
+use transaction::{FrozenRowVersion, TxId, FrozenTabletData, TabletPublication};
 
 use super::{PinnedTable, Backfill, BackfillAttempt, Error, MajorColumnSum, PhysicalRow, PhysicalTablet, TabletRestorePoint, TabletStore};
 
@@ -57,7 +57,9 @@ impl PhysicalTablet {
         let coverage = self.image_coverage(replay_scn, replay_lsn)?;
         let (through, lsn) = coverage.map_or((0, 0), |root| (root.through, root.replay_lsn));
 
-        let physical = self.tables.iter().any(|table| table.has_pending());
+        // Flattening resolved rows would lose their sequence and truncate
+        // commits beyond the source flush root.
+        let physical = self.tables.iter().any(|table| table.needs_sequence_merge());
         if physical && (coverage != point.coverage || point.attempt.is_some()) {
             return Err(Error::InvalidExport);
         }
@@ -94,6 +96,7 @@ impl PhysicalTablet {
                             writer.write_all(&sequence.to_be_bytes())?;
                         }
                         FrozenRowVersion::Resolved { version, sequence } => {
+                            if version > replay_scn { return Err(Error::InvalidExport); }
                             writer.write_all(&[6 + tag])?;
                             writer.write_all(&version.to_be_bytes())?;
                             writer.write_all(&sequence.to_be_bytes())?;
@@ -127,7 +130,10 @@ impl PhysicalTablet {
 }
 
 impl TabletStore {
-    pub fn read_image(&self, tablet: TabletId, mut reader: impl Read) -> Result<(), Error> {
+    pub fn read_image(
+        &self, source: &PhysicalTablet, replay_scn: u64, mut reader: impl Read,
+    ) -> Result<(), Error> {
+        let tablet = source.id();
         let magic = read_bytes::<8>(&mut reader)?;
         if (magic != MAGIC && magic != PHYSICAL_MAGIC) || read_u64(&mut reader)? != tablet.0 {
             return Err(Error::InvalidExport);
@@ -169,9 +175,10 @@ impl TabletStore {
         }
         let point = TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt };
         if magic == PHYSICAL_MAGIC {
-            if attempt.is_some() { return Err(Error::InvalidExport); }
+            if through == 0 || through > replay_scn || attempt.is_some() { return Err(Error::InvalidExport); }
             return self.restore_tablet_tables(point, sequence, major_baseline, &major_sums, || {
                 let mut tables = Vec::new();
+                let mut required_commit = 0;
                 let mut writer = None;
                 loop {
                     let [tag] = read_bytes(&mut reader)?;
@@ -179,13 +186,17 @@ impl TabletStore {
                         END if writer.is_none() && reader.read(&mut [0])? == 0 => break,
                         TABLE_END => {
                             let builder: storage::sstable::RowWriter<'_> = writer.take().ok_or(Error::InvalidExport)?;
-                            tables.push(PinnedTable::new(builder.finish().map_err(Error::sstable)?.ok_or(Error::InvalidExport)?));
+                            let table = PinnedTable::new(builder.finish().map_err(Error::sstable)?.ok_or(Error::InvalidExport)?);
+                            table.bind_decisions(|id, _| source.tables.iter().find_map(|t| t.decision(id))
+                                .ok_or(transaction::Error::ReplayIncomplete)).map_err(Error::transaction)?;
+                            tables.push(table);
                         }
                         0 | 1 | 4..=7 => {
                             let first = read_u64(&mut reader)?;
                             let version = if tag < 2 && first > 0 && first <= through {
                                 FrozenRowVersion::Committed { version: first }
-                            } else if tag >= 6 && first > 0 && first <= through {
+                            } else if tag >= 6 && first > 0 && first <= replay_scn {
+                                if first > through { required_commit = required_commit.max(first); }
                                 FrozenRowVersion::Resolved { version: first, sequence: read_u64(&mut reader)? }
                             } else if (4..=5).contains(&tag) && first > 0 {
                                 FrozenRowVersion::Pending { transaction: TxId(first), sequence: read_u64(&mut reader)? }
@@ -197,7 +208,7 @@ impl TabletStore {
                         _ => return Err(Error::InvalidExport),
                     }
                 }
-                Ok(tables)
+                Ok((tables, required_commit))
             });
         }
         let rows = std::iter::from_fn(|| read_row(&mut reader).transpose());

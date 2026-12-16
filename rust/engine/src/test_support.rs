@@ -125,8 +125,21 @@ pub fn copy_roots(
         let (through, lsn) = position(root.id());
         let mut image = Vec::new();
         root.write_image(&mut image, through, lsn).unwrap();
-        store.read_image(root.id(), image.as_slice()).unwrap();
+        store.read_image(&root, through, image.as_slice()).unwrap();
     }
+}
+
+/// Read back an installed image using the same transaction snapshot as its source.
+pub fn image_read(
+    db: &StorageEngine, tablet: TabletId, destination: &Path, metadata: kv::Store, snapshot: &Snapshot,
+) -> crate::TabletRead {
+    let store = TabletStore::open_with_store(destination, metadata).unwrap();
+    let root = db.tablets.pin(tablet).unwrap();
+    let (scn, lsn) = wal_position(db);
+    let mut bytes = Vec::new();
+    root.write_image(&mut bytes, scn, lsn).unwrap();
+    store.read_image(&root, scn, bytes.as_slice()).unwrap();
+    store.pin_read(tablet, &snapshot.view).unwrap()
 }
 
 pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {

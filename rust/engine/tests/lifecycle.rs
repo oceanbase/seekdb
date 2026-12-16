@@ -497,6 +497,11 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
             assert_eq!(test_support::flush_coverage(&db, id), Some(through));
             assert_eq!(read(&db, id, &old), None);
             check(&db, &committed, false);
+            let copy = tempdir().unwrap();
+            let metadata = kv_api::Store::new(KVStore::open(copy.path().join("kv")).unwrap());
+            let image = test_support::image_read(&db, id, copy.path(), metadata, &committed);
+            let values = image.get_many(&[b"k"]).unwrap();
+            assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"winner");
             check(&db, &db.snapshot(None).unwrap(), true);
         }
         assert!(test_support::plan_merge(&db, id, false).is_none());
