@@ -17,8 +17,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 const CAPACITY: usize = 2048;
-// Direct mapping bounds the shared payload budget without a global hot
-// counter. Oversized entries bypass admission without displacing a hit.
+// Two entries per bucket let a name lookup and a procedure lookup survive
+// a slot collision without increasing the total payload budget. Keep the
+// invalidation slots independent of the bucket layout.
 const SLOT_BYTES: usize = 32 * 1024;
 
 pub(crate) trait CacheValue: Clone + Send + Sync + 'static {
@@ -59,16 +60,33 @@ struct Entry {
     value: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 }
 
+#[derive(Default)]
+struct Bucket {
+    newest: Option<Entry>,
+    older: Option<Entry>,
+}
+
+impl Bucket {
+    fn insert(&mut self, entry: Entry) {
+        if !self.newest.as_ref().is_some_and(|old| {
+            old.tablet == entry.tablet && old.key == entry.key
+        }) {
+            self.older = self.newest.take();
+        }
+        self.newest = Some(entry);
+    }
+}
+
 /// One bounded set of slots per open store, shared by all connections.
 /// Tuple entries include misses. Relation entries pin derived descriptors.
 pub struct Cache {
-    entries: Box<[Mutex<Option<Entry>>]>,
+    buckets: Box<[Mutex<Bucket>]>,
 }
 
 impl Default for Cache {
     fn default() -> Self {
         Self {
-            entries: (0..CAPACITY).map(|_| Mutex::new(None)).collect(),
+            buckets: (0..CAPACITY / 2).map(|_| Mutex::default()).collect(),
         }
     }
 }
@@ -89,17 +107,18 @@ impl Cache {
         let Some(generation) = snapshot.cache_generation(id) else {
             return read();
         };
-        let cell = &self.entries[usize::from(id)];
-        if let Some(hit) =
-            cell.lock().unwrap().as_ref().filter(|hit| {
-                hit.tablet == tablet && hit.key == key && hit.generation == generation
-            })
+        let cell = &self.buckets[usize::from(id) % self.buckets.len()];
         {
-            return hit
-                .value
-                .downcast_ref::<T>()
-                .cloned()
-                .ok_or(Error::InvalidCatalog);
+            let bucket = cell.lock().unwrap();
+            for hit in bucket.newest.iter().chain(&bucket.older) {
+                if hit.tablet == tablet && hit.key == key && hit.generation == generation {
+                    return hit
+                        .value
+                        .downcast_ref::<T>()
+                        .cloned()
+                        .ok_or(Error::InvalidCatalog);
+                }
+            }
         }
         // Never hold the cache mutex during storage access.
         let value = read()?;
@@ -109,7 +128,7 @@ impl Cache {
         }
         let mut guard = cell.lock().unwrap();
         if snapshot.cache_generation(id) == Some(generation) {
-            *guard = Some(Entry {
+            guard.insert(Entry {
                 tablet,
                 key: key.to_vec(),
                 generation,
@@ -223,10 +242,11 @@ fn colliding_keys_evict_without_cross_database_hits() {
     let cache = Cache::default();
     let local = DatabaseId(5).root(Class::DEF.oid);
     let first = row_store::key(16384);
-    let other = (6..100_000)
+    let mut collisions = (6..100_000)
         .map(|db| DatabaseId(db).root(Class::DEF.oid))
-        .find(|tablet| slot(*tablet, &first) == slot(local, &first))
-        .unwrap();
+        .filter(|tablet| slot(*tablet, &first) == slot(local, &first));
+    let other = collisions.next().unwrap();
+    let third = collisions.next().unwrap();
     let present = Some(Database {
         oid: Oid(5),
         datname: "local".into(),
@@ -250,6 +270,13 @@ fn colliding_keys_evict_without_cross_database_hits() {
         .load(&snapshot, other, &first, || panic!("lost miss"))
         .unwrap();
     assert_eq!(hit, absent);
+    let retained: Option<Database> = cache
+        .load(&snapshot, local, &first, || panic!("colliding lookups evicted each other"))
+        .unwrap();
+    assert_eq!(retained, present);
+    // Insertion of a third key must evict the oldest fill, even across databases.
+    let missing: Option<Database> = cache.load(&snapshot, third, &first, || Ok(None)).unwrap();
+    assert_eq!(missing, absent);
     let mut reloaded = false;
     let value = cache
         .load(&snapshot, local, &first, || {
