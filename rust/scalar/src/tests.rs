@@ -82,7 +82,7 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
         (Oid(987654321), "987654321"),
     ] {
         let value = ScalarValue::bigint(oid.into())
-            .with_type(&Oid::REGTYPE.logical_type())
+            .with_type(&Oid::REGTYPE.sql_type())
             .unwrap();
         let text = cast.evaluate(&[value]).unwrap();
         assert_eq!(text.to_logical_type(), SqlType::TEXT);
@@ -151,7 +151,7 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         absolute(ScalarValue::bigint(-3), SqlType::I32),
         Ok(ScalarValue::integer(3))
     );
-    for target in [SqlType::BOOL, Oid::OID.logical_type()] {
+    for target in [SqlType::BOOL, Oid::OID.sql_type()] {
         assert_eq!(
             absolute(ScalarValue::bigint(-3), target),
             Err(Error::TypeMismatch)

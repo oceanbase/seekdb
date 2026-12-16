@@ -174,7 +174,7 @@ fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
         (Oid::REGPROC, 100),
         (Oid::INT4, -1),
     ] {
-        let t = builtin.logical_type();
+        let t = builtin.sql_type();
         let view = ScalarValueView::signed_with_type(&t, n).unwrap();
         let owned = ScalarValue::bigint(n).with_type(&t).unwrap();
         assert_eq!(view.into_owned(), owned);
@@ -185,14 +185,14 @@ fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
     }
     for (oid, n) in [(Oid::BOOL, 2), (Oid::OID, -1), (Oid::REGPROC, i64::MAX)] {
         assert_eq!(
-            ScalarValueView::signed_with_type(&oid.logical_type(), n),
+            ScalarValueView::signed_with_type(&oid.sql_type(), n),
             Err(Error::TypeMismatch)
         );
     }
     for declaration in [
         SqlType::TEXT,
-        Oid::NAME.logical_type(),
-        Oid::VARCHAR.logical_type(),
+        Oid::NAME.sql_type(),
+        Oid::VARCHAR.sql_type(),
         Oid::BPCHAR.declared(20).unwrap(),
         Oid::VARCHAR.declared(20).unwrap(),
         SqlType::BYTEA,

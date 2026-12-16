@@ -175,7 +175,7 @@ fn a_shared_numeric_parameter_has_independent_cast_modifiers() {
     assert_eq!(result[0].typmod(), 589_830);
     assert_eq!(result[1], SqlType::numeric(10, 3).unwrap());
     assert_eq!(result[2], result[0]);
-    assert_eq!(result[3], Oid::NUMERIC.logical_type());
+    assert_eq!(result[3], Oid::NUMERIC.sql_type());
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn projections_preserve_modifiers_and_apply_collate_only_at_its_use() {
         (label.oid(), label.typmod(), label.collation_oid()),
         (Oid::VARCHAR, 24, Oid::C_COLLATION)
     );
-    assert_eq!(result[3], Oid::NUMERIC.logical_type());
+    assert_eq!(result[3], Oid::NUMERIC.sql_type());
     assert_eq!(result[4].typmod(), 655_366);
 }
 
@@ -226,7 +226,7 @@ fn subquery_and_union_preserve_only_shared_modifiers() {
     );
     assert_eq!(
         declarations("SELECT NULL::numeric(9,2) UNION ALL SELECT NULL::numeric(10,2)").unwrap(),
-        [Oid::NUMERIC.logical_type()]
+        [Oid::NUMERIC.sql_type()]
     );
 }
 
@@ -289,7 +289,7 @@ fn common_length_survives_collation_selection_and_nullif_uses_the_operator_type(
         (result[0].typmod(), result[0].collation_oid()),
         (24, Oid::C_COLLATION)
     );
-    assert_eq!(result[1], Oid::TEXT.logical_type());
+    assert_eq!(result[1], Oid::TEXT.sql_type());
 }
 
 #[test]

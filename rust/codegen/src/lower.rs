@@ -398,7 +398,7 @@ mod tests {
 
         let targets = [
             SqlType::BOOL,
-            Oid::OID.logical_type(),
+            Oid::OID.sql_type(),
             Oid::VARCHAR.declared(20).unwrap(),
             SqlType::numeric(9, 2).unwrap(),
             SqlType::NUMERIC,

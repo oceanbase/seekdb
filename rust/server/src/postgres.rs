@@ -439,7 +439,7 @@ impl QueryParser for QueryHandler {
             .map(|ty| {
                 ty.as_ref()
                     .and_then(|ty| Oid(ty.oid()).as_builtin())
-                    .map(Oid::logical_type)
+                    .map(Oid::sql_type)
             })
             .collect::<Vec<_>>();
         let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;

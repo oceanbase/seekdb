@@ -151,7 +151,7 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
         i64::from(slot == 0),
         false,
     );
-    c.logical_type = type_oid.map(Oid::logical_type);
+    c.logical_type = type_oid.map(Oid::sql_type);
     c.visible = type_oid.is_some();
     c
 }

@@ -331,7 +331,7 @@ mod tests {
         assert!(check_parameter_oids(&[Type::DATE.oid()]).is_err());
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
-        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::logical_type);
+        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::sql_type);
         let prepared = Prepared {
             sql: "SELECT $1, $2, $3, $4".into(),
             metadata: sql::PreparedMetadata {

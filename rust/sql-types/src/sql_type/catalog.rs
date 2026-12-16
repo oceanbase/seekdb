@@ -65,7 +65,7 @@ impl Oid {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
             SqlType::from_catalog(self, typmod, self.default_collation())
         } else {
-            self.as_builtin().map(Self::logical_type)
+            self.as_builtin().map(Self::sql_type)
         }
     }
 }

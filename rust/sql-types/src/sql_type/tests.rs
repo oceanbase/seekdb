@@ -231,7 +231,7 @@ fn invalid_declarations_preserve_diagnostic_priority() {
 #[test]
 fn builtin_identity_does_not_depend_on_the_execution_carrier() {
     for &builtin in Oid::BUILTINS {
-        let declaration = builtin.logical_type();
+        let declaration = builtin.sql_type();
         assert_eq!(declaration.builtin(), Some(builtin));
         assert!(declaration.type_info().is_none());
         assert_eq!(
@@ -243,8 +243,8 @@ fn builtin_identity_does_not_depend_on_the_execution_carrier() {
             Some(declaration)
         );
     }
-    let oid = Oid::OID.logical_type();
-    let regtype = Oid::REGTYPE.logical_type();
+    let oid = Oid::OID.sql_type();
+    let regtype = Oid::REGTYPE.sql_type();
     assert_ne!(oid, regtype);
     assert_eq!(oid.integer_width(), regtype.integer_width());
     assert_eq!(SqlType::I64.oid(), Oid(20));
@@ -283,7 +283,7 @@ fn numeric_modifiers_are_lossless_across_the_catalog_domain() {
     ] {
         assert!(SqlType::from_catalog(Oid(1700), invalid, Oid::INVALID).is_none());
     }
-    let dynamic = Oid::NUMERIC.logical_type();
+    let dynamic = Oid::NUMERIC.sql_type();
     assert!(dynamic.is_dynamic_numeric());
     let fixed = SqlType::numeric(9, 2).unwrap();
     assert_eq!(fixed.typmod(), 589830);
@@ -412,7 +412,7 @@ fn a_catalog_collation_does_not_erase_column_length_limits() {
 fn catalog_and_direct_builtins_normalize_to_the_same_declaration() {
     use std::collections::HashSet;
     for &builtin in Oid::BUILTINS {
-        let original = builtin.logical_type();
+        let original = builtin.sql_type();
         let mut variants = HashSet::from([original.clone()]);
         let restored = SqlType::from_catalog(builtin, -1, builtin.default_collation()).unwrap();
         assert!(!variants.insert(restored));

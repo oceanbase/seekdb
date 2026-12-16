@@ -150,7 +150,7 @@ fn decimal_operations_require_decimal_targets() {
 
 #[test]
 fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
-    let numeric = sql_types::postgres::Oid::NUMERIC.logical_type();
+    let numeric = sql_types::postgres::Oid::NUMERIC.sql_type();
     let parse = |s: &str| Decimal::parse_literal(s.as_bytes(), &numeric).unwrap();
     let n = parse("-1.2350");
     let cents = SqlType::numeric(9, 2).unwrap();

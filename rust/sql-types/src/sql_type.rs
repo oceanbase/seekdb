@@ -45,15 +45,15 @@ impl SqlType {
 
     /// Untyped NULL has no pg_type entry. Typed nulls carry their actual type.
     pub const NULL: Self = Self(Repr::catalog(Oid::INVALID, -1, Oid::INVALID));
-    pub const BOOL: Self = Oid::BOOL.logical_type();
-    pub const NUMERIC: Self = Oid::NUMERIC.logical_type();
-    pub const I16: Self = Oid::INT2.logical_type();
-    pub const I32: Self = Oid::INT4.logical_type();
-    pub const I64: Self = Oid::INT8.logical_type();
-    pub const F32: Self = Oid::FLOAT4.logical_type();
-    pub const F64: Self = Oid::FLOAT8.logical_type();
-    pub const TEXT: Self = Oid::TEXT.logical_type();
-    pub const BYTEA: Self = Oid::BYTEA.logical_type();
+    pub const BOOL: Self = Oid::BOOL.sql_type();
+    pub const NUMERIC: Self = Oid::NUMERIC.sql_type();
+    pub const I16: Self = Oid::INT2.sql_type();
+    pub const I32: Self = Oid::INT4.sql_type();
+    pub const I64: Self = Oid::INT8.sql_type();
+    pub const F32: Self = Oid::FLOAT4.sql_type();
+    pub const F64: Self = Oid::FLOAT8.sql_type();
+    pub const TEXT: Self = Oid::TEXT.sql_type();
+    pub const BYTEA: Self = Oid::BYTEA.sql_type();
 
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {

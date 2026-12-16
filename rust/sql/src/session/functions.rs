@@ -33,7 +33,7 @@ pub(super) fn describe(
     for (arg, ty) in args.iter().zip(procedure.args) {
         if let Some(slot) = parameter(arg) {
             *parameters.get_mut(slot).ok_or_else(sql_error::invalid_parameters)? =
-                Some(ty.logical_type());
+                Some(ty.sql_type());
         }
     }
     Ok((parameters, vec![result_column(procedure, label)]))

@@ -108,7 +108,7 @@ pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
         display_length: None,
         computed: true,
         primary_key: false,
-        descriptor: ColumnDesc::new(ty.logical_type(), false),
+        descriptor: ColumnDesc::new(ty.sql_type(), false),
         schema: Vec::new(),
         table: Vec::new(),
         original_table: Vec::new(),

@@ -160,8 +160,8 @@ mod tests {
             SqlType::I32,
             SqlType::I64,
             SqlType::BOOL,
-            Oid::OID.logical_type(),
-            Oid::REGTYPE.logical_type(),
+            Oid::OID.sql_type(),
+            Oid::REGTYPE.sql_type(),
             SqlType::numeric(18, 0).unwrap(),
         ];
         for left in &domains {

@@ -159,7 +159,7 @@ impl Oid {
 
     /// For known built-in constants. Resolve external OIDs through the
     /// catalog or SqlType::from_catalog before constructing a type.
-    pub const fn logical_type(self) -> SqlType {
+    pub const fn sql_type(self) -> SqlType {
         assert!(self.is_builtin(), "expected a built-in type OID");
         SqlType::unmodified(self)
     }

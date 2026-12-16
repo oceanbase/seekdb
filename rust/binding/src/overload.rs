@@ -266,7 +266,7 @@ pub(crate) fn common<'a>(
             ty.and_then(|ty| ty.with_collation_oid(expected.collation_oid())).as_ref() == Some(expected)
         })
     });
-    let result = first.filter(|_| preserve).unwrap_or_else(|| target.logical_type());
+    let result = first.filter(|_| preserve).unwrap_or_else(|| target.sql_type());
     let result = result_collation(result, values.iter().map(|v| &**v))?;
     for expr in &mut values {
         if let Some(from) = input(expr)? {
@@ -309,7 +309,7 @@ pub(crate) fn coerce(
         if logical_type.is_none() {
             // The slot has a base type. Each occurrence can still have its
             // own cast, e.g. $1::numeric(9,2) and $1::numeric(10,3).
-            let inferred = to.logical_type();
+            let inferred = to.sql_type();
             catalog.infer_parameter(*index, &inferred)?;
             *logical_type = Some(inferred);
         }
@@ -373,7 +373,7 @@ pub(crate) fn explicit(
         .collect::<Result<Vec<_>, _>>()?;
     let target = match (builtin, sizes.as_slice()) {
         (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
-        (_, []) => Some(builtin.logical_type()),
+        (_, []) => Some(builtin.sql_type()),
         (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
             builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
         }
@@ -437,7 +437,7 @@ fn bind_comparison(
             }
         }
         let expr = std::mem::replace(value, Expr::Null);
-        *value = coerce(catalog, expr, &ty.logical_type(), Coercion::Implicit)?;
+        *value = coerce(catalog, expr, &ty.sql_type(), Coercion::Implicit)?;
     }
     Ok(operation)
 }
@@ -492,7 +492,7 @@ fn bind(
         if !exact {
             if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
                 let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
-                let target = result_collation(ty.logical_type(), values.iter())?;
+                let target = result_collation(ty.sql_type(), values.iter())?;
                 return coerce(
                     catalog,
                     values.into_iter().next().unwrap(),
@@ -512,7 +512,7 @@ fn bind(
             })),
             None => Expr::Null,
         };
-        return Ok(call(Function::SessionSchema, vec![value], proc.result.logical_type()));
+        return Ok(call(Function::SessionSchema, vec![value], proc.result.sql_type()));
     }
     if proc.implementation == Implementation::TypeOf {
         let source = inputs[0].unwrap_or(Oid::UNKNOWN);
@@ -526,14 +526,14 @@ fn bind(
         return Ok(call(
             Function::TypeOf(source),
             values,
-            proc.result.logical_type(),
+            proc.result.sql_type(),
         ));
     }
-    let result = result_collation(proc.result.logical_type(), values.iter())?;
+    let result = result_collation(proc.result.sql_type(), values.iter())?;
     let operands = values
         .into_iter()
         .zip(proc.args)
-        .map(|(value, target)| coerce(catalog, value, &target.logical_type(), Coercion::Implicit))
+        .map(|(value, target)| coerce(catalog, value, &target.sql_type(), Coercion::Implicit))
         .collect::<error::Result<_>>()?;
     Ok(call(Function::from(proc), operands, result))
 }

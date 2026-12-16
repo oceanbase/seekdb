@@ -250,7 +250,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
         assert_eq!(query(&mut session, sql).unwrap(),
-            [vec![ScalarValue::bigint(expected).with_type(&ty.logical_type()).unwrap()]]);
+            [vec![ScalarValue::bigint(expected).with_type(&ty.sql_type()).unwrap()]]);
     }
 }
 
@@ -275,7 +275,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     };
     assert_eq!(
         empty_types(b"SELECT * FROM pg_enum LIMIT 0"),
-        [Oid::OID, Oid::OID, Oid::FLOAT4, Oid::NAME].map(Oid::logical_type),
+        [Oid::OID, Oid::OID, Oid::FLOAT4, Oid::NAME].map(Oid::sql_type),
     );
     let label = Oid::VARCHAR.declared(20).unwrap();
     assert_eq!(label.collation_oid(), Oid::DEFAULT_COLLATION);
