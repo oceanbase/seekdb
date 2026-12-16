@@ -161,17 +161,18 @@ impl crate::storage::Reader<'_> {
             if !affected(column.id) {
                 continue;
             }
-            for c in self.children::<crate::records::Constraint>(crate::Oid(2666), ty.oid())? {
-                let expr = self.domain_check(&c)?;
-                let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
-                checks.push(Check {
-                    target: CheckTarget::Domain {
-                        slot,
-                        name: self.require::<crate::records::TypeDefinition>(ty.oid())?.typname,
-                    },
-                    name: c.conname,
-                    program: compile(&expr, &[1])?,
-                });
+            let domain = self.require::<crate::records::TypeDefinition>(ty.oid())?;
+            let name = domain.typname.clone();
+            for parent in self.domain_chain(domain)?.into_iter().rev() {
+                for c in self.children::<crate::records::Constraint>(crate::Oid(2666), parent.oid)? {
+                    let expr = self.domain_check(&c)?;
+                    let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
+                    checks.push(Check {
+                        target: CheckTarget::Domain { slot, name: name.clone() },
+                        name: c.conname,
+                        program: compile(&expr, &[1])?,
+                    });
+                }
             }
         }
         Ok(checks)

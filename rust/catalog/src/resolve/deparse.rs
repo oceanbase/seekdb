@@ -711,6 +711,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let input = operands.first().ok_or(Error::InvalidCatalog)?;
                     let text = self.expr(input)?;
                     match input {
+                        Expr::Null => format!("NULL::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),

@@ -164,8 +164,13 @@ impl SqlType {
     }
 
     pub fn domain(oid: Oid, base: Self) -> Option<Self> {
-        (user_defined(oid) && oid != base.oid()
-            && (base.builtin().is_some() || base.is_composite() || base.record_element().is_some()))
+        // A domain may name an array without a local value codec. Keep
+        // its base identity for catalog lookup and dependency tracking.
+        let valid_base = base.builtin().is_some()
+            || matches!(base.type_info(), Some(
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::Opaque { .. }
+            ));
+        (user_defined(oid) && oid != base.oid() && valid_base)
             .then(|| Self::shared(TypeInfo::Domain { oid, base }))
     }
 

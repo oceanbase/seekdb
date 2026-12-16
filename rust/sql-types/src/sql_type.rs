@@ -51,8 +51,9 @@ impl SqlType {
         self.is_null()
             || self.builtin().is_some_and(|oid| oid != Oid::RECORD)
             || self.is_named_enum()
-            || self.is_composite() || self.record_element().is_some()
-            || self.is_domain()
+            || self.is_composite()
+            || self.record_element().is_some()
+            || (self.is_domain() && self.base_type().supports_value())
     }
 
     /// Width and sign of the integer carrier used by scalar and column

@@ -68,6 +68,9 @@ impl CatalogEdit<'_> {
         mut pending: BTreeSet<Oid>,
     ) -> Result<(), Error> {
         let reader = self.writer().read;
+        // USAGE is checked on the declared types, not all their domain
+        // ancestors. Still lock those ancestors and check for recursion.
+        let declared = pending.clone();
         let mut visited = BTreeSet::new();
         while let Some(oid) = pending.pop_first() {
             if oid < Oid(FIRST) || !visited.insert(oid) {
@@ -77,12 +80,27 @@ impl CatalogEdit<'_> {
                 return Err(Error::RecursiveType(class.relname.clone()));
             }
             let ty = self.bound_type(oid)?;
-            if ty.typacl.is_some() && !reader.has_acl(&ty, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())? {
-                return Err(Error::RelationPermission("type", reader.resolver().with_search_path(self.path).format_type(oid, None)?));
+            if declared.contains(&oid) {
+                // The array and element share the element's privileges.
+                let element;
+                let acl = if ty.typelem == Oid::INVALID {
+                    &ty
+                } else {
+                    element = self.bound_type(ty.typelem)?;
+                    &element
+                };
+                if acl.typacl.is_some()
+                    && !reader.has_acl(acl, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())?
+                {
+                    let label = reader.resolver().with_search_path(self.path).format_type(acl.oid, None)?;
+                    return Err(Error::RelationPermission("type", label));
+                }
             }
             if ty.is_declared_scalar() || ty.typtype == "m" {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
-                if ty.typbasetype != Oid::INVALID { pending.insert(ty.typbasetype); }
+                if ty.typbasetype != Oid::INVALID {
+                    pending.insert(ty.typbasetype);
+                }
                 continue;
             }
             if ty.typelem != Oid::INVALID {
@@ -389,15 +407,6 @@ impl Reader<'_> {
         }))
     }
 
-    fn domain_users(self, oid: Oid, records: &mut Vec<Dependency>) -> Result<(), Error> {
-        for dep in self.incoming(ObjectAddress::row_type(oid))? {
-            if dep.deptype == "n" {
-                records.push(dep);
-            }
-        }
-        Ok(())
-    }
-
     fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
@@ -410,7 +419,7 @@ impl Reader<'_> {
                         if user.classid == TypeDefinition::DEF.oid {
                             let domain = self.require::<TypeDefinition>(user.objid)?;
                             if domain.typtype == "d" && domain.typbasetype == dep.objid {
-                                self.domain_users(domain.oid, &mut records)?;
+                                records.extend(self.domain_users(domain.oid)?);
                                 continue;
                             }
                         }
@@ -423,7 +432,7 @@ impl Reader<'_> {
                     // The domain itself follows its base OID. Walk through
                     // it to concrete columns, and retain the domain only
                     // when its analyzed default pins this descriptor.
-                    self.domain_users(domain.oid, &mut records)?;
+                    records.extend(self.domain_users(domain.oid)?);
                     let Some(node) = domain.typdefaultbin else { continue };
                     let (_, refs) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
                         .map_err(|_| Error::InvalidCatalog)?;

@@ -26,6 +26,7 @@ enum DomainBase {
     Builtin(Oid, i32),
     Composite(Oid),
     RecordArray(Oid, Oid),
+    Opaque(Oid, i32),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +68,8 @@ impl SqlType {
                     DomainBase::Composite(base.oid())
                 } else if let Some(element) = base.record_element() {
                     DomainBase::RecordArray(base.oid(), element)
+                } else if matches!(base.type_info(), Some(TypeInfo::Opaque { .. })) {
+                    DomainBase::Opaque(base.oid(), base.typmod())
                 } else {
                     DomainBase::Builtin(base.oid(), base.typmod())
                 }
@@ -126,6 +129,7 @@ impl StoredType<EnumMembers> {
             }
             let base = match base {
                 DomainBase::Builtin(id, modifier) => SqlType::from_catalog(id, modifier, collation)?,
+                DomainBase::Opaque(id, modifier) => SqlType::opaque(id, modifier, collation)?,
                 DomainBase::Composite(id) if collation == Oid::INVALID => SqlType::composite(id)?,
                 DomainBase::RecordArray(id, elem) if collation == Oid::INVALID => SqlType::record_array(id, elem)?,
                 _ => return None,

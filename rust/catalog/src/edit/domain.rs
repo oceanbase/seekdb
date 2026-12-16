@@ -51,6 +51,9 @@ impl TypeDefinition {
             typtype: "d".into(),
             typbasetype: self.oid,
             typrelid: Oid::INVALID,
+            typacl: None,
+            typdefault: None,
+            typdefaultbin: None,
             typtypmod: modifier,
             typispreferred: 0,
             typelem: Oid::INVALID,
@@ -61,6 +64,53 @@ impl TypeDefinition {
 }
 
 impl Reader<'_> {
+    /// Keep each domain OID in pg_type. Storage uses the final concrete
+    /// declaration, while checks retain the OID of the domain defining them.
+    pub(crate) fn domain_chain(self, mut row: TypeDefinition) -> Result<Vec<TypeDefinition>, Error> {
+        let mut chain = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        while row.typtype == "d" {
+            if !seen.insert(row.oid) {
+                return Err(Error::InvalidCatalog);
+            }
+            let parent = self.require::<TypeDefinition>(row.typbasetype)?;
+            if parent.typtype == "d" && row.typtypmod != -1 {
+                return Err(Error::InvalidCatalog);
+            }
+            chain.push(row);
+            row = parent;
+        }
+        if chain.is_empty() || !matches!(row.typtype.as_str(), "b" | "c") {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(chain)
+    }
+
+    /// Follow declared base links only. An expression referencing another
+    /// domain establishes a dependency, but does not inherit its checks.
+    pub(super) fn domain_users(self, oid: Oid) -> Result<Vec<Dependency>, Error> {
+        let mut pending = vec![oid];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut users = Vec::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                return Err(Error::InvalidCatalog);
+            }
+            for dep in self.incoming(ObjectAddress::row_type(id))? {
+                if dep.deptype != "n" { continue; }
+                if dep.classid == TypeDefinition::DEF.oid {
+                    let child = self.require::<TypeDefinition>(dep.objid)?;
+                    if child.typtype == "d" && child.typbasetype == id {
+                        pending.push(child.oid);
+                        continue;
+                    }
+                }
+                users.push(dep);
+            }
+        }
+        Ok(users)
+    }
+
     pub(crate) fn domain_check(self, c: &Constraint) -> Result<query::Expr, Error> {
         self.domain_check_definition(c).map(|(expr, _)| expr)
     }
@@ -77,7 +127,7 @@ impl Writer<'_> {
     // Both inherited defaults and CHECK programs are compiled into table
     // descriptors. The domain owns the expression, not the column.
     pub(super) fn invalidate_domain_users(self, oid: Oid) -> Result<(), Error> {
-        for dep in self.read.incoming(ObjectAddress::row_type(oid))? {
+        for dep in self.read.domain_users(oid)? {
             if dep.classid == Class::DEF.oid && dep.objsubid > 0 {
                 self.invalidate_relation(dep.objid)?;
             }
@@ -98,13 +148,20 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         let row = self.bound_type(base.oid())?;
-        if !matches!(row.typtype.as_str(), "b" | "c") || row.typcollation != base.collation_oid() {
+        if !matches!(row.typtype.as_str(), "b" | "c" | "d") || row.typcollation != base.collation_oid() {
             return Err(Error::UnsupportedConstraint);
         }
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
         domain.typowner = self.actor;
         let mut refs = query::codec::References::default();
+        let default = match default {
+            None if base.is_domain() => w.read.resolver().domain_default(base.oid())?,
+            other => other,
+        };
         if let Some(value) = default {
+            if !value.sql_type().is_some_and(|ty| ty.oid() == base.base_type().oid()) {
+                return Err(Error::UnsupportedConstraint);
+            }
             let resolver = w.read.resolver().with_search_path(self.path);
             let (encoded, uses) = query::codec::encode_default_definition(value, &resolver)
                 .map_err(|_| Error::UnsupportedConstraint)?;
@@ -121,7 +178,7 @@ impl CatalogEdit<'_> {
         for (n, expr) in checks.into_iter().enumerate() {
             let oid = w.oid()?;
             let suffix = if n == 0 { "check".into() } else { format!("check{n}") };
-            let (bytes, refs) = query::codec::encode_domain_check(expr, base.clone(), &w.read.resolver())
+            let (bytes, refs) = query::codec::encode_domain_check(expr, base.base_type().clone(), &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
             self.lock_references(&refs)?;
             let conname = format!("{}_{}", name.table, suffix);

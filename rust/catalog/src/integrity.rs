@@ -656,11 +656,12 @@ impl Reader<'_> {
                 expected.typacl.clone_from(&ty.typacl);
                 expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
+                let declared = self.resolver().domain_type(ty.oid)?.ok_or(Error::InvalidCatalog)?;
                 let mut refs = query::codec::References::default();
                 if let Some(node) = &ty.typdefaultbin {
                     let (expr, uses) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
                         .map_err(|_| Error::InvalidCatalog)?;
-                    ensure(expr.sql_type().is_some_and(|t| t.oid() == base.oid)
+                    ensure(expr.sql_type().is_some_and(|t| t.oid() == declared.base_type().oid())
                         && ty.typdefault.as_ref().is_some_and(|s| !s.is_empty()))?;
                     refs = uses;
                     // typdefault is the creation-time display text. Object
@@ -668,7 +669,7 @@ impl Reader<'_> {
                     expected.typdefault.clone_from(&ty.typdefault);
                     expected.typdefaultbin.clone_from(&ty.typdefaultbin);
                 }
-                ensure(matches!(base.typtype.as_str(), "b" | "c") && ty == expected)?;
+                ensure(ty == expected)?;
                 if base.oid >= first {
                     refs.row_types.insert(base.oid);
                 }
