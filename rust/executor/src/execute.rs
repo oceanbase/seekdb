@@ -37,8 +37,22 @@ fn qualify(
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
 ) -> Result<bool, Error> {
+    let parent = eval.outer.unwrap_or_default()
+        .get(..condition.parent_width).ok_or(Error::MissingInput)?;
     for expr in &condition.predicates {
-        if expr.evaluate_with_values(row, parameters, eval)?.truth()? != scalar::Truth::True {
+        let value = expr.evaluate_with_borrowed_input(
+            |slot, declaration| {
+                let input = if slot.0 < parent.len() {
+                    &parent[slot.0]
+                } else {
+                    row.get(slot.0 - parent.len()).ok_or(Error::MissingInput)?
+                };
+                Ok(input.view(declaration)?)
+            },
+            parameters,
+            eval,
+        )?;
+        if value.truth()? != scalar::Truth::True {
             return Ok(false);
         }
     }
@@ -409,6 +423,30 @@ fn instantiate<R: StatementReader>(
                     result[0][0].validate_type(result_type).map_err(Error::from)?;
                     Ok(Some(result))
                 })
+            })
+        }
+        PhysicalNode::NestedLoop { outer, inner, condition, .. } if condition.lateral => {
+            instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+                crate::nested_loop::join_where(
+                    child,
+                    None,
+                    |left, _| {
+                        let context = EvalContext { outer: Some(left), ..eval };
+                        let inner::Prepared::Rows { values, _memory, .. } =
+                            inner::prepare(inner, params, reader, control, context, memory)?
+                        else { return Err(R::invalid_row()) };
+                        let mut rows = values.into_iter();
+                        Ok(Scan(move || {
+                            let _hold = &_memory;
+                            control.check()?;
+                            Ok(rows.next())
+                        }))
+                    },
+                    memory,
+                    run,
+                    condition.null_width,
+                    |row| qualify(row, condition, params, eval),
+                )
             })
         }
         PhysicalNode::NestedLoop { outer, inner, probe, condition } => {

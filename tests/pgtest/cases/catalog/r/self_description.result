@@ -1,4 +1,6 @@
 oid	relkind	relispartition	relisshared	relfilenode
+826	r	f	f	826
+1213	r	f	t	1213
 1214	r	f	t	1214
 1247	r	f	f	1247
 1249	r	f	f	1249
@@ -7,7 +9,11 @@ oid	relkind	relispartition	relisshared	relfilenode
 1260	r	f	t	1260
 1261	r	f	t	1261
 1262	r	f	t	1262
+1417	r	f	f	1417
+1418	r	f	f	1418
 2224	r	f	f	2224
+2328	r	f	f	2328
+2396	r	f	t	2396
 2601	r	f	f	2601
 2602	r	f	f	2602
 2603	r	f	f	2603
@@ -19,6 +25,7 @@ oid	relkind	relispartition	relisshared	relfilenode
 2609	r	f	f	2609
 2610	r	f	f	2610
 2611	r	f	f	2611
+2612	r	f	f	2612
 2615	r	f	f	2615
 2616	r	f	f	2616
 2617	r	f	f	2617
@@ -26,19 +33,24 @@ oid	relkind	relispartition	relisshared	relfilenode
 2620	r	f	f	2620
 2753	r	f	f	2753
 2964	r	f	t	2964
+2995	r	f	f	2995
 3079	r	f	f	3079
+3118	r	f	f	3118
 3256	r	f	f	3256
 3350	r	f	f	3350
 3381	r	f	f	3381
 3456	r	f	f	3456
+3466	r	f	f	3466
 3501	r	f	f	3501
 3600	r	f	f	3600
 3601	r	f	f	3601
 3602	r	f	f	3602
 3764	r	f	f	3764
+6100	r	f	t	6100
 6104	r	f	f	6104
 6106	r	f	f	6106
 6237	r	f	f	6237
+6243	r	f	t	6243
 oid
 oid
 2200
@@ -46,7 +58,12 @@ atttypid
 16
 attname
 indexrelid	indrelid	indisprimary	indisunique	indkey
+112	2328	t	t	1
+113	1417	t	t	1
+174	1418	t	t	1
+828	826	t	t	1
 2187	2611	f	f	2
+2397	2396	f	t	1 2
 2651	2601	f	t	2
 2652	2601	t	t	1
 2653	2602	f	t	2 3 4 5
@@ -77,6 +94,8 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2678	2610	f	f	2
 2679	2610	t	t	1
 2680	2611	t	t	1 3
+2681	2612	f	t	2
+2682	2612	t	t	1
 2684	2615	f	t	2
 2685	2615	t	t	1
 2686	2616	f	t	2 3 4
@@ -87,6 +106,8 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2691	1255	f	t	2 6 3
 2692	2618	t	t	1
 2693	2618	f	t	3 2
+2697	1213	t	t	1
+2698	1213	f	t	2
 2699	2620	f	f	11
 2701	2620	f	t	2 4
 2702	2620	t	t	1
@@ -97,9 +118,11 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2756	2602	t	t	1
 2757	2603	t	t	1
 2965	2964	t	t	1 2
+2996	2995	t	t	1
 3080	3079	t	t	1
 3081	3079	f	t	2
 3085	3456	t	t	1
+3119	3118	t	t	1
 3164	3456	f	t	2 6 3
 3257	3256	t	t	1
 3258	3256	f	t	3 2
@@ -107,6 +130,7 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 3379	3381	f	f	2
 3380	3381	t	t	1
 3455	1259	f	f	21 6
+3468	3466	t	t	1
 3502	3501	t	t	1
 3503	3501	f	t	2 4
 3534	3501	f	t	2 3
@@ -125,9 +149,11 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 6111	6104	f	t	2
 6112	6106	t	t	1
 6113	6106	f	t	3 2
+6114	6100	t	t	1
 6116	6106	f	f	2
 6238	6237	t	t	1
 6239	6237	f	t	3 2
+6247	6243	t	t	1
 6303	1261	t	t	1
 attname	attnum	atttypid
 relname	1	19

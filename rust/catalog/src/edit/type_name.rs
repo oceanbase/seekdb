@@ -30,6 +30,7 @@ impl TypeDefinition {
             typispreferred: 0,
             typnotnull: 0,
             typbasetype: Oid::INVALID,
+            typowner: self.typowner, typdefault: None, typacl: None,
             typtypmod: -1,
             typelem: self.oid,
             typarray: Oid::INVALID,

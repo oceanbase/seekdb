@@ -45,6 +45,8 @@ oid	typname	typlen
 1184	timestamptz	8
 1186	interval	16
 1700	numeric	-1
+2202	regprocedure	4
+2204	regoperator	4
 2205	regclass	4
 2206	regtype	4
 4089	regnamespace	4

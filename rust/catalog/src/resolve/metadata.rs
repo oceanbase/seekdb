@@ -75,6 +75,23 @@ impl Resolver<'_, '_> {
         if view == Locks {
             return self.lock_rows();
         }
+        // No column histograms are published to the catalog yet.
+        if view == Stats { return Ok(rows); }
+        if view == UserMappings {
+            for mapping in reader.all::<UserMapping>()? {
+                let server = reader.require::<ForeignServer>(mapping.umserver)?;
+                let user = if mapping.umuser == Oid::INVALID {
+                    "public".to_owned()
+                } else {
+                    self.user_name(mapping.umuser)?
+                };
+                rows.push(vec![
+                    ScalarValue::bigint(mapping.oid.into()), ScalarValue::bigint(server.oid.into()), text(server.srvname),
+                    ScalarValue::bigint(mapping.umuser.into()), text(user), ScalarValue::NULL,
+                ]);
+            }
+            return Ok(rows);
+        }
         if view == Roles {
             for r in reader.all::<Role>()? {
                 rows.push(vec![

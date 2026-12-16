@@ -120,6 +120,13 @@ impl Builtins for Catalog {
             .collect())
     }
 
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid]) -> error::Result<Option<Oid>> {
+        if !self.builtin_namespace(schema)? {
+            return Ok(None);
+        }
+        Ok(FUNCTIONS.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
+    }
+
     fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }

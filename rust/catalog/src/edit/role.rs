@@ -112,6 +112,14 @@ impl CatalogEdit<'_> {
             relowner: owner,
             ..before.clone()
         };
+        if after.reltype != Oid::INVALID {
+            let row = w.read.require::<TypeDefinition>(after.reltype)?;
+            for id in [row.oid, row.typarray] {
+                let old = w.read.require::<TypeDefinition>(id)?;
+                let new = TypeDefinition { typowner: owner, ..old.clone() };
+                w.change(Some(&old), Some(&new))?;
+            }
+        }
         w.sync_toast_owner(&after)?;
         w.change_owner_dependency(Some(&before), Some(&after))?;
         w.change(Some(&before), Some(&after))

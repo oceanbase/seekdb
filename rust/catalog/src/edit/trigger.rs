@@ -46,6 +46,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
+            proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
             prolang: Proc::PLPGSQL,
             prorettype: Oid::TRIGGER,
             pronargs: 0,

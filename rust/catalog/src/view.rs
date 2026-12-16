@@ -108,6 +108,23 @@ system_views! {
         ("tablespace", Oid::NAME, true),
         ("indexdef", Oid::TEXT, false),
     ];
+    Stats 12053 "pg_stats" 12055 11 [
+        ("schemaname", Oid::NAME, false), ("tablename", Oid::NAME, false), ("attname", Oid::NAME, false),
+        ("inherited", Oid::BOOL, false), ("null_frac", Oid::FLOAT4, true), ("avg_width", Oid::INT4, true),
+        ("n_distinct", Oid::FLOAT4, true), ("most_common_vals", Oid::ANYARRAY, true),
+        ("most_common_freqs", Oid::FLOAT4_ARRAY, true), ("histogram_bounds", Oid::ANYARRAY, true),
+        ("correlation", Oid::FLOAT4, true), ("most_common_elems", Oid::ANYARRAY, true),
+        ("most_common_elem_freqs", Oid::FLOAT4_ARRAY, true), ("elem_count_histogram", Oid::FLOAT4_ARRAY, true),
+    ];
+    Activity 12083 "pg_stat_activity" 12085 11 [
+        ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
+        ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false), ("state", Oid::TEXT, true),
+        ("backend_type", Oid::TEXT, false),
+    ];
+    UserMappings 12094 "pg_user_mappings" 12096 11 [
+        ("umid", Oid::OID, false), ("srvid", Oid::OID, false), ("srvname", Oid::NAME, false),
+        ("umuser", Oid::OID, false), ("usename", Oid::NAME, false), ("umoptions", Oid::TEXT_ARRAY, true),
+    ];
     Roles 12000 "pg_roles" 12002 11 [
         ("rolname", Oid::NAME, false),
         ("rolsuper", Oid::BOOL, false),

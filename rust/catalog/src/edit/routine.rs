@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub replace: bool,
     pub args: Vec<SqlType>,
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
@@ -37,8 +38,18 @@ impl CatalogEdit<'_> {
         let ns = self.lock_namespace(w.read, name.schema, false)?;
         let signature = signature_vector(&def.args);
         let key = procedure_key(name.table, &signature, ns.oid);
-        if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
-            return Err(Error::FunctionExists(name.table.into()));
+        let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
+        if let Some(old) = &previous {
+            if !def.replace {
+                return Err(Error::FunctionExists(name.table.into()));
+            }
+            self.lock_procedure(old.oid, ObjectLockMode::AccessExclusive)?;
+            if self.actor != role::SUPERUSER && self.actor != old.proowner {
+                return Err(Error::NotOwner("function", old.proname.clone()));
+            }
+            if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
+                return Err(Error::InvalidFunctionReplacement("return type"));
+            }
         }
         if (matches!(def.body, query::FunctionBody::Block(_)) &&
                 (!def.plpgsql || def.returns_set || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
@@ -57,11 +68,15 @@ impl CatalogEdit<'_> {
         refs.row_types.extend(def.args.iter().chain([&def.result])
             .filter(|ty| ty.oid() >= Oid(FIRST)).map(|ty| ty.oid()));
         self.lock_references(&refs)?;
-        let oid = w.oid()?;
-        w.insert(&Proc {
+        let oid = match &previous {
+            Some(old) => old.oid,
+            None => w.oid()?,
+        };
+        let mut row = Proc {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
+            proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
@@ -77,7 +92,23 @@ impl CatalogEdit<'_> {
             prokind: "f".into(),
             prosrc: def.source,
             _body: body,
-        })?;
+        };
+        if let Some(old) = previous {
+            if old.proargnames.is_some() && old.proargnames != row.proargnames {
+                return Err(Error::InvalidFunctionReplacement("name of input parameter"));
+            }
+            row.proowner = old.proowner;
+            row.proacl.clone_from(&old.proacl);
+            w.change(Some(&old), Some(&row))?;
+            // Keep callers bound to the same OID. Only the new body and
+            // signature determine which objects the function depends on.
+            for dep in w.read.outgoing(ObjectAddress::procedure(oid))? {
+                w.remove(&dep)?;
+            }
+            self.invalidate_function_users(oid)?;
+        } else {
+            w.insert(&row)?;
+        }
         for dep in DependencyEdge::references(ObjectAddress::procedure(oid), &refs, None)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
         }
@@ -108,6 +139,11 @@ impl CatalogEdit<'_> {
         let mut next = old.clone();
         next.proisstrict = strict.into();
         w.change(Some(&old), Some(&next))?;
+        self.invalidate_function_users(oid)
+    }
+
+    fn invalidate_function_users(&self, oid: Oid) -> Result<(), Error> {
+        let w = self.writer();
         // Stored expressions retain the function OID. Descriptors may also
         // hold a compiled program containing the previous invocation policy.
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {

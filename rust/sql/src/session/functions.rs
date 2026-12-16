@@ -20,6 +20,53 @@ use values::ScalarValue;
 
 mod json;
 
+fn text_arg(value: &ScalarValue) -> error::Result<&str> {
+    let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())
+}
+
+fn oid_arg(value: &ScalarValue) -> error::Result<catalog::Oid> {
+    let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    Ok(catalog::Oid(id as u32))
+}
+
+fn quote_value(value: &str) -> String {
+    let escaped = value.replace('\'', "''");
+    if escaped.contains('\\') {
+        format!("E'{}'", escaped.replace('\\', "\\\\"))
+    } else {
+        format!("'{escaped}'")
+    }
+}
+
+fn format_sql(pattern: &str, args: &[Option<String>]) -> error::Result<String> {
+    let mut chars = pattern.chars();
+    let mut args = args.iter();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let kind = chars.next();
+        if kind == Some('%') {
+            out.push('%');
+            continue;
+        }
+        let arg = args.next().ok_or_else(|| Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE, "too few arguments for format()",
+        ))?;
+        match (kind, arg) {
+            (Some('s'), value) => out.push_str(value.as_deref().unwrap_or("")),
+            (Some('I'), Some(name)) => out.push_str(&sql_types::postgres::identifier::quote(name.clone())),
+            (Some('L'), Some(value)) => out.push_str(&quote_value(value)),
+            (Some('L'), None) => out.push_str("NULL"),
+            _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid format argument").into()),
+        }
+    }
+    Ok(out)
+}
+
 fn backend_ids(array: &str) -> error::Result<Vec<u32>> {
     let items = array
         .trim()
@@ -208,13 +255,74 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(text(if from.is_empty() { input.to_owned() } else { input.replace(from, to) }))
 
             }
+            (FunctionDefinition, [id]) => Ok(self.access.resolver()?
+                .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
+            (QuoteLiteral, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
+            (ConcatWs, [separator, values @ ..]) => {
+                let parts = values.iter().filter(|v| !v.is_null()).map(text_arg)
+                    .collect::<error::Result<Vec<_>>>()?;
+                Ok(text(parts.join(text_arg(separator)?)))
+            }
+            (Format, [pattern, values @ ..]) => {
+                let mut args = Vec::new();
+                for value in values {
+                    args.push(if value.is_null() {
+                        None
+                    } else if value.as_i64().is_ok() {
+                        Some(self.access.resolver()?.object_name(Oid::REGCLASS, oid_arg(value)?)?)
+                    } else {
+                        Some(text_arg(value)?.to_owned())
+                    });
+                }
+                Ok(text(format_sql(text_arg(pattern)?, &args)?))
+            }
+            (CatalogVisible(class), [id]) => {
+                let visible = self.access.resolver()?.catalog_visible(class, oid_arg(id)?)?;
+                Ok(visible.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
+            }
+            (SharedDescription, [id, class]) => Ok(self.access.resolver()?
+                .shared_description(oid_arg(id)?, text_arg(class)?)?.map_or(ScalarValue::NULL, text)),
+            (TablespaceLocation, [id]) => Ok(self.access.resolver()?
+                .tablespace_location(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
+            (TablespaceSize, [id]) => Ok(self.access.resolver()?
+                .tablespace_size(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
+            (DatabaseSize, [name]) =>
+                Ok(ScalarValue::bigint(self.access.resolver()?.database_size(text_arg(name)?)? as i64)),
+            (DatabasePrivilege, [name, privilege]) => {
+                let granted = self.access.resolver()?.database_privilege(
+                    self.session.settings.current_user(), text_arg(name)?, text_arg(privilege)?,
+                )?;
+                Ok(ScalarValue::bigint(granted.into()))
+            }
+            (HasRole, [role, privilege]) => {
+                let granted = self.access.resolver()?.has_role(
+                    self.session.settings.current_user(), text_arg(role)?, text_arg(privilege)?,
+                )?;
+                Ok(ScalarValue::bigint(granted.into()))
+            }
+            (DatabaseEncoding, []) => Ok(text("UTF8")),
+            (EncodingId, [name]) => Ok(ScalarValue::bigint(match text_arg(name)?.to_ascii_uppercase().as_str() {
+                "SQL_ASCII" => 0, "UTF8" | "UTF-8" | "UNICODE" => 6, "LATIN1" => 8, _ => -1,
+            })),
+            (RemoveTextElement, [array, _]) if array.is_null() => Ok(ScalarValue::NULL),
+            (RemoveTextElement, [array, item]) => {
+                let item = (!item.is_null()).then(|| text_arg(item)).transpose()?;
+                let mut values = sql_types::postgres::Array::parse(text_arg(array)?, Oid::TEXT_ARRAY)
+                    .ok_or_else(sql_error::invalid_row)?;
+                values.elements.retain(|v| v.as_deref() != item);
+                Ok(text(values.to_string()))
+            }
             (EncodingName, [code]) =>{let code=code.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(match code {
                 0 => "SQL_ASCII", 6 => "UTF8", _ => "",
             }))
             }
-            (SizePretty, [bytes]) =>{let bytes=bytes.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(size_pretty(bytes)))
+            (SizePretty, [bytes]) => {
+                let bytes = bytes.as_i64().ok().flatten().or_else(|| {
+                    bytes.as_decimal().ok().flatten()?.truncated_coefficient_i64(0)
+                }).ok_or_else(sql_error::invalid_row)?;
+                Ok(text(size_pretty(bytes)))
             }
             (RelationFilenode, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?
@@ -427,6 +535,24 @@ impl scalar::SessionFunctions for Calls<'_> {
         match (function, arguments) {
             // This installation has no extension control files or loader.
             (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
+            (SessionFunction::OptionsToTable, [raw]) => {
+                let raw = text_arg(raw).map_err(function_error)?;
+                let options = sql_types::postgres::decode_text_array(raw).ok_or(scalar::Error::InvalidText)?;
+                let rows = options.into_iter().map(|option| {
+                    let (name, value) = option.split_once('=').unwrap_or((&option, ""));
+                    vec![system_view::text(name), system_view::text(value)]
+                });
+                Ok(Box::new(rows))
+            }
+            (SessionFunction::PartitionTree, [id]) => {
+                let id = oid_arg(id).map_err(function_error)?;
+                let rows = self.access.resolver().and_then(|r| Ok(r.partition_tree(id)?))
+                    .map_err(function_error)?;
+                Ok(Box::new(rows.into_iter().map(|(id, parent, leaf, level)| vec![
+                    ScalarValue::bigint(id.into()), parent.map_or(ScalarValue::NULL, |oid| ScalarValue::bigint(oid.into())),
+                    ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
+                ])))
+            }
             (SessionFunction::Unnest(ty), [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
 
                 use sql_types::postgres::{Array, Oid};

@@ -958,7 +958,7 @@ peg::parser! {
         }
         rule table_collection(level: usize) -> Node = source:(
             kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
-            / enabled(mode.postgres) &(qualified_ident() ("." _ qualified_ident())? "(") value:atom(level) { (value,true) }
+            / enabled(mode.postgres) !kw("lateral") &(qualified_ident() ("." _ qualified_ident())? "(") value:atom(level) { (value,true) }
         ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
             columns:(enabled(source.1 && alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {
             let mut children=vec![source.0];
@@ -2772,7 +2772,7 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(kind,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("create") kw("function") name:relation_name()
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
                 options:sql_function_option()+ {?
                 let mut parallel = false;
@@ -2789,7 +2789,7 @@ peg::parser! {
                 }
                 let plpgsql = language.ok_or("LANGUAGE")? == 5;
                 let body = body.ok_or("function body")?;
-                let mode = u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
@@ -3808,10 +3808,17 @@ peg::parser! {
         rule pg_copy() -> Node = enabled(mode.postgres) kw("copy") table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
-                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) }) {?
+                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
+            csv:(kw("with")? header:(
+                kw("csv") flag:kw("header")? { flag.is_some() }
+                / "(" _ kw("format") kw("csv")
+                    flag:("," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
+                    ")" _ { flag.unwrap_or(false) }
+            ) { header })? {?
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1)];
                 children.extend(columns.unwrap_or_default());
-                Ok(Node::new(source.0, children))
+                let format = match csv { None => 0, Some(false) => 1, Some(true) => 2 };
+                Ok(Node::new(source.0, children).value(format))
             }
 
         rule publication_member() -> Node

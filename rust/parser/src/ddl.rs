@@ -317,6 +317,8 @@ impl Node {
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
             columns: &self.children[2..],
+            csv: self.value != 0,
+            header: self.value == 2,
             direction,
         })
     }
@@ -2289,6 +2291,7 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
     pub source: &'a [u8],
@@ -2317,6 +2320,7 @@ impl Node {
                 (arg.children.get(1).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
@@ -2343,6 +2347,8 @@ pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
+    pub csv: bool,
+    pub header: bool,
 }
 
 pub struct SupportSyntax<'a> {

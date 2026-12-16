@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE FUNCTION editable(integer) RETURNS integer LANGUAGE sql AS $$select $1 + 1$$;
+CREATE VIEW caller AS SELECT editable(7) AS result;
+CREATE TABLE original AS SELECT oid AS original_oid FROM pg_proc WHERE proname='editable';
+SELECT * FROM caller;
+--error 42723
+CREATE FUNCTION editable(integer) RETURNS integer LANGUAGE sql AS $$select $1$$;
+--error 42P13
+CREATE OR REPLACE FUNCTION editable(integer) RETURNS text LANGUAGE sql AS $$select 'wrong'::text$$;
+CREATE OR REPLACE FUNCTION public.editable(integer) RETURNS integer LANGUAGE sql AS $$select $1 + 2$$;
+SELECT oid=original_oid AS same_oid FROM pg_proc, original WHERE proname='editable';
+SELECT * FROM caller;
+--error 2BP01
+DROP FUNCTION editable(integer);
+BEGIN;
+CREATE OR REPLACE FUNCTION public.editable(integer) RETURNS integer LANGUAGE sql AS $$select $1 + 3$$;
+SELECT * FROM caller;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM caller;
+DROP VIEW caller;
+DROP TABLE original;
+DROP FUNCTION editable(integer);

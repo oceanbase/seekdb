@@ -278,6 +278,7 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
+                replace: body.replace,
                 plpgsql: body.plpgsql,
                 strict: body.strict,
                 notices,

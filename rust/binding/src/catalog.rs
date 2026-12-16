@@ -33,6 +33,8 @@ pub trait Builtins {
     }
     fn is_enum(&self, _oid: sql_types::postgres::Oid) -> error::Result<bool> { Ok(false) }
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[sql_types::postgres::Oid])
+        -> error::Result<Option<sql_types::postgres::Oid>>;
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>>;

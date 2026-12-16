@@ -35,6 +35,19 @@ def read(db, query):
         return b"".join(stream)
 
 
+def exercise_csv(db):
+    db.execute("CREATE TABLE records (id int PRIMARY KEY, note text)")
+    data = b'id,note\n1,"a,b"\n2,""\n3,\n4,"a""b"\n5,"one\ntwo"\n'
+    assert send(db, "COPY records FROM STDIN WITH (FORMAT csv, HEADER true)",
+                data[:8], data[8:-5], data[-5:]) == 5
+    assert db.execute("SELECT id FROM records WHERE note IS NULL").fetchall() == [(3,)]
+    assert db.execute("SELECT note FROM records WHERE id = 4").fetchone() == ('a"b',)
+    with fails("22P04"):
+        send(db, "COPY records FROM STDIN CSV", b'6,ok\n7,"unterminated\n')
+    assert read(db, "COPY records TO STDOUT CSV HEADER") == data
+    assert read(db, "COPY records(id) TO STDOUT WITH (FORMAT csv, HEADER false)") == b"1\n2\n3\n4\n5\n"
+
+
 def exercise(db, root):
     db.execute("CREATE TABLE events (gone int, id int PRIMARY KEY, note text, active bool DEFAULT true)")
     db.execute("ALTER TABLE events DROP COLUMN gone")
@@ -87,6 +100,7 @@ def main(binary):
         os.environ["SEEKDB_COPY_ROOT"] = str(root)
         with server(binary, work, None, work / "log", signal.SIGTERM) as port, connect(port, None) as db:
             exercise(db, root)
+            exercise_csv(db)
         del os.environ["SEEKDB_COPY_ROOT"]
         with server(binary, work, None, work / "restart", signal.SIGTERM) as port, connect(port, None) as db:
             with fails("42501"):

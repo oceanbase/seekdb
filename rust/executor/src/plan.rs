@@ -112,6 +112,10 @@ pub struct IndexProbe<T, I> {
 }
 
 pub struct JoinCondition {
+    /// A derived right input must be evaluated for each left row.
+    pub lateral: bool,
+    /// Enclosing query columns precede the two local inputs only in ON predicates.
+    pub parent_width: usize,
     /// Direct signed equality slots for a bounded lookup on an unindexed table.
     pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
     pub predicates: Vec<Arc<PhysicalExpr>>,

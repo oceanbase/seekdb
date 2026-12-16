@@ -134,6 +134,8 @@ types! {
     TIMESTAMPTZ = 1184, "timestamptz", 8;
     INTERVAL = 1186, "interval", 16;
     UNKNOWN = 705, "unknown", -2;
+    REGPROCEDURE = 2202, "regprocedure", 4;
+    REGOPERATOR = 2204, "regoperator", 4;
     REGCLASS = 2205, "regclass", 4;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGTYPE = 2206, "regtype", 4;

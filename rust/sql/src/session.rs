@@ -169,6 +169,7 @@ pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
+    backend_active: Option<Arc<std::sync::atomic::AtomicBool>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     deferred: crate::rows::DeferredChecks,
@@ -209,6 +210,7 @@ impl Session {
             instance,
             disconnected: Arc::new(disconnected),
             client_id,
+            backend_active: Default::default(),
             config,
             active: None,
             deferred: Default::default(),
@@ -225,7 +227,19 @@ impl Session {
     }
 
     pub fn register_backend(&mut self, pid: i32) {
+        // Startup can open the database before pgwire assigns its backend PID.
+        // Never publish the temporary session ID as a backend.
         self.client_id = pid as u32;
+        self.backend_active = Some(Arc::default());
+        self.publish_backend();
+    }
+
+    fn publish_backend(&self) {
+        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_active) {
+            self.instance.backends.register(
+                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+            );
+        }
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -258,6 +272,7 @@ impl Session {
                 }
             }
             self.instance.connection = Some(Arc::new(connection));
+            self.publish_backend();
         }
         Ok(())
     }
@@ -424,6 +439,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
+        let _activity = self.backend_active.clone().map(QueryActivity::start);
         self.notices.get_mut().clear();
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries. An implicit read has no tx owner.
@@ -1033,8 +1049,26 @@ impl Session {
     }
 }
 
+struct QueryActivity(Arc<std::sync::atomic::AtomicBool>);
+
+impl QueryActivity {
+    fn start(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        Self(flag)
+    }
+}
+
+impl Drop for QueryActivity {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.backend_active.is_some() {
+            self.instance.backends.remove(self.client_id as i32);
+        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
         }

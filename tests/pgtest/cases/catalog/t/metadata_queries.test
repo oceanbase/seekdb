@@ -17,3 +17,15 @@ SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' ORDER BY nspname;
 SELECT attname, nullif(attidentity,'') AS identity_code FROM pg_attribute WHERE attrelid='pg_type'::regclass AND attnum=1;
 SELECT n.nspname, EXISTS(SELECT 1 FROM pg_class r WHERE r.relnamespace=n.oid) AS populated FROM pg_namespace n WHERE n.nspname='pg_catalog';
 SELECT array(SELECT array_to_string(array(SELECT r.rolname FROM pg_roles r WHERE r.oid = c.relowner),',') FROM pg_class c WHERE c.relnamespace=n.oid AND c.relname='pg_type') AS owner_names FROM pg_namespace n WHERE n.nspname='pg_catalog';
+-- psql 13 describes extended statistics by joining unnest to pg_attribute
+-- on the enclosing relation. Use populated index keys to check the result.
+SELECT c.relname,
+       (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(attname), ', ')
+        FROM pg_catalog.unnest(i.indkey) s(attnum)
+        JOIN pg_catalog.pg_attribute a ON i.indrelid = a.attrelid
+             AND a.attnum = s.attnum AND NOT a.attisdropped) AS key_names
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_index i ON c.oid = i.indexrelid
+WHERE i.indrelid = 'pg_attribute'::regclass ORDER BY 1;
+SELECT relname, relreplident FROM pg_catalog.pg_class
+WHERE oid IN ('pg_catalog.pg_class'::regclass, 'pg_catalog.pg_attribute'::regclass)
+ORDER BY relname;

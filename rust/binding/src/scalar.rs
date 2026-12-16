@@ -1012,6 +1012,9 @@ impl<'sql> OperandInput<'sql> {
                         Self::NullIf(_, _) => {
                             return crate::overload::null_if(catalog, values).map(Some);
                         }
+                        Self::Concat(crate::ConcatSyntax::WithSeparator(name), _) => {
+                            return crate::overload::function(catalog, name, values).map(Some);
+                        }
                         Self::Concat(crate::ConcatSyntax::Operator, _) => {
                             let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
                             return crate::overload::operator(catalog, "||", left, right).map(Some);

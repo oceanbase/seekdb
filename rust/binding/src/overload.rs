@@ -327,7 +327,7 @@ pub(crate) fn coerce(
     let Some(to) = target.builtin() else {
         return record::cast(catalog, value, target.oid());
     };
-    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGCLASS) {
+    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
         }
@@ -469,7 +469,7 @@ fn bind_comparison(
         // Keep direct index operands where the physical representation is identical.
         if predicate {
             match (input(value), ty) {
-                (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGCLASS), Oid::OID) => continue,
+                (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS), Oid::OID) => continue,
                 (None, Oid::NAME | Oid::CHAR | Oid::BPCHAR) if matches!(value, Expr::Literal(_)) => continue,
                 (Some(Oid::INT4 | Oid::INT8), Oid::OID)
                     if matches!(value, Expr::SignedInteger { value, .. }
