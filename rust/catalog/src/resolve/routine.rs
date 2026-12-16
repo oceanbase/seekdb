@@ -63,7 +63,7 @@ impl Resolver<'_, '_> {
         let proc = self.reader.require::<Proc>(oid)?;
         let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
-        if !matches!(function.body, query::FunctionBody::Block { .. }) { return Err(Error::InvalidCatalog); }
+        if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
         Ok((proc.prosrc, names, function))
     }
 
@@ -124,7 +124,9 @@ impl Resolver<'_, '_> {
                 _ => Error::InvalidCatalog,
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
+                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != "v" || !notices.is_empty()))
+            || matches!(&body, query::FunctionBody::SqlQuery { .. } if
+                p.prolang != Proc::SQL || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {

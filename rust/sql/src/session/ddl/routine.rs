@@ -86,6 +86,45 @@ pub(super) fn grant_function(
 }
 
 impl Session {
+    /// SQL string bodies are checked at definition time and resolved again
+    /// under the caller's snapshot and privileges. Coerce before lowering,
+    /// preserving the declared result type even for an empty input.
+    pub(super) fn compile_function_query(
+        &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
+        args: &[SqlType], result: &SqlType,
+    ) -> error::Result<(crate::session::ReadPlan, Vec<usize>)> {
+        use crate::catalog::{Parameters, Snapshot};
+        let mut parsed = crate::session::parse(source, self.compile_settings())?;
+        let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
+        let slots = if count == 0 {
+            let locals = names.iter().map(|name| (name.as_str(), None)).collect::<Vec<_>>();
+            parsed.bind_locals(&locals)?
+        } else if count <= args.len() {
+            (0..count).collect()
+        } else {
+            return Err(sql_error::unsupported());
+        };
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let params = slots.iter().map(|&slot| Some(args[slot].clone())).collect::<Vec<_>>();
+        let resolver = access.resolver()?;
+        let mut analyzed = crate::select::analyze_select(Some(resolver), b"", query,
+            crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
+        let [column] = analyzed.query.projection.as_mut_slice() else {
+            return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                "return type mismatch in function declared to return a scalar").into());
+        };
+        let lookup = Snapshot::new(
+            |_: &catalog_types::TableName<'_>| Err::<(), _>(sql_error::unsupported()),
+            Parameters::Simple,
+            Some(resolver),
+        );
+        column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
+        column.sql_type = Some(result.clone());
+        Ok((crate::select::plan_select(analyzed)?, slots))
+    }
+
     pub(super) fn function_ddl(
         &self,
         ddl: &Ddl<'_>,
@@ -273,7 +312,25 @@ impl Session {
         } else {
             None
         };
-        let value = if block {
+        let query_body = !body.plpgsql && !body.returns_set && result.builtin().is_some()
+            && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
+                parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
+                    p.root().as_query().is_some_and(|query| !query.sources().is_empty())
+                });
+        let value = if query_body {
+            let tx = ddl.storage().transaction();
+            let access = crate::session::Access {
+                path: self.search_path(),
+                settings: Some((self.config.as_ref(), &self.settings)),
+                bindings: Default::default(),
+                owner: Some(tx),
+                reads: None,
+                instance: &self.instance,
+                snapshot: self.instance.engine().catalog_snapshot(tx)?,
+            };
+            self.compile_function_query(&access, body.source, &names, &args, &result)?;
+            query::FunctionBody::SqlQuery { result: result.oid() }
+        } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
             let expr = if body.plpgsql && scalar.is_none() {

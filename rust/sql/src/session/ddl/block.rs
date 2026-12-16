@@ -322,9 +322,6 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let owner = access.owner.ok_or_else(sql_error::unsupported)?;
-        if owner.is_read_only() {
-            return Err(super::TxFailure::ReadOnly.into());
-        }
         let depth = self.block_depth.get();
         if depth >= 16 {
             return Err(sql_error::Diagnostic::error(
@@ -335,6 +332,28 @@ impl Session {
         }
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
+        if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
+            let (plan, slots) = self.compile_function_query(access, source.as_bytes(), &names, &def.args, &def.result)?;
+            let parameters = slots.into_iter().map(|slot| args[slot].clone()).collect::<Vec<_>>();
+            let control = self.block_control(owner, std::time::Instant::now())?;
+            let functions = functions::Calls::new(self, access);
+            self.block_depth.set(depth + 1);
+            let mut value = ScalarValue::NULL;
+            let result = functions.evaluate(|eval| {
+                plan.execute(&parameters, access, control, eval, |mut batches| {
+                    if let Some(rows) = batches.next_batch(NonZeroUsize::MIN)? {
+                        value = rows.into_iter().next().and_then(|mut row| row.pop()).ok_or_else(sql_error::invalid_row)?;
+                    }
+                    Ok(())
+                })
+            });
+            self.block_depth.set(depth);
+            result?;
+            return Ok(value);
+        }
+        if owner.is_read_only() {
+            return Err(super::TxFailure::ReadOnly.into());
+        }
         let variables = block_parameters(resolver, &names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);
