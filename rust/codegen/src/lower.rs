@@ -46,7 +46,7 @@ pub struct LoweredQuery<'sql, T, I> {
 pub(super) struct ProjectionSpec<'sql> {
     pub projection: Vec<TargetEntry<'sql>>,
     pub filter: Vec<Predicate>,
-    pub final_outputs: Vec<usize>,
+    pub having: Vec<Predicate>,
     pub group_keys: Vec<SortKey>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
@@ -145,7 +145,15 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         columns.push(column);
     }
     let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
-    let visible_width = query.projection.len();
+    let needs_projection = has_aggregate && query.projection.iter().any(|t| {
+        !matches!(t.expression, Expr::Aggregate(_)) && !slot_expressions.contains(&&t.expression)
+    });
+    let grouped = if needs_projection || !query.having.is_empty() {
+        let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
+        Some(lowering.group_projection(keys, &query.projection, &query.having)?)
+    } else {
+        None
+    };
     for item in &query.projection {
         output.push(target_column(item)?);
     }
@@ -175,7 +183,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         None
     };
     let targets = match &grouped {
-        Some((inputs, _)) => inputs.iter().collect::<Vec<_>>(),
+        Some((inputs, _, _)) => inputs.iter().collect::<Vec<_>>(),
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
@@ -304,7 +312,13 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if !aggregates.is_empty() && (aggregates.len() != target_count || window.is_some()) {
         return Err(LoweringError::Unsupported.into());
     }
-    let mut has_hidden_columns = output.len() > visible_width;
+    if !query.having.is_empty() && aggregates.is_empty() {
+        // A constant HAVING still forms a single group without GROUP BY,
+        // including when the input is empty.
+        aggregates.push(AggregateExpr::CountAll);
+    }
+    let mut has_hidden_columns = false;
+    let visible_width = output.len();
     if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
@@ -424,8 +438,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 keys: group_keys,
                 expressions: aggregates,
             };
-            if let Some((_,expressions))=post_group {
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?};
+            if let Some((_, expressions, predicates)) = post_group {
+                if !predicates.is_empty() {
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
+                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns())?};
             }
         }
         if let Some((output, partition, keys, function)) = window_plan {

@@ -27,7 +27,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.output_target.is_some()
-        || !query.having.is_empty()
+        || !query.named_window_columns.is_empty()
         || query
             .grouping
             .as_ref()
@@ -70,7 +70,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             other => other,
         };
         let LogicalPlan::Scan { lock, .. } = scan else { return Err(Unsupported) };
-        if distinct || query.grouping.is_some() || query.projection.iter().any(|col|
+        if distinct || !query.having.is_empty() || query.grouping.is_some() || query.projection.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
             return Err(Unsupported);
         }
@@ -87,13 +87,14 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     }
     let input = Box::new(root);
     let columns = query.projection;
-    let mut root = if query.grouping.is_some()
+    let mut root = if query.grouping.is_some() || !query.having.is_empty()
         || columns
             .iter()
             .any(|c| c.expression.contains_aggregate())
     {
         LogicalPlan::Aggregate {
             input,
+            having: query.having,
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
             columns,
         }

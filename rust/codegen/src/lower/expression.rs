@@ -234,12 +234,15 @@ impl<'a> Lowering<'a> {
     pub(super) fn group_projection(
         &mut self,
         keys: Vec<Expr>,
-        targets: &[&Expr],
-    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>), LoweringError> {
+        targets: &[query::TargetEntry<'_>],
+        having: &[Predicate],
+    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), LoweringError> {
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
-        let expressions = targets.iter().map(|t| self.expression(t)).collect::<Result<_, _>>()?;
+        let expressions = targets.iter().map(|t| self.expression(&t.expression)).collect::<Result<_, _>>()?;
+        // HAVING can consume aggregates that are absent from SELECT.
+        let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
         let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
-        Ok((group.inputs, expressions))
+        Ok((group.inputs, expressions, predicates))
     }
 
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {

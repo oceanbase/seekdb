@@ -395,10 +395,12 @@ fn generate_block<'sql, C: PlanCatalog>(
     match node {
         LogicalPlan::Aggregate {
             input,
+            having,
             keys,
             columns,
         } => {
             spec.group_keys = keys;
+            spec.having = having;
             spec.projection = columns;
             node = *input;
         }
