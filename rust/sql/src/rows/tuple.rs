@@ -27,6 +27,29 @@ pub(super) fn choose(
     if table.is_virtual() {
         return Ok(None);
     }
+    if let Some((column, document)) = filter.iter().find_map(path_probe) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column.0) {
+                if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::JsonbPath {
+                    continue;
+                }
+                // Any scalar path is necessary for containment. The executor
+                // rechecks the original predicate, including all other paths.
+                // Empty containers have no such bound and need a full scan.
+                let hash = json::postgres::normalize(document).ok()
+                    .and_then(|value| json::postgres::path_keys(&value).ok())
+                    .and_then(|keys| keys.first().copied());
+                if let Some(hash) = hash {
+                    return Ok(Some((index.oid, TupleSearch {
+                        bound: vec![ScalarValue::integer(hash)],
+                        comparison: Comparison::Eq,
+                        bitmap: true,
+                    })));
+                }
+            }
+        }
+    }
     let row = match filter {
         [Predicate::Compare {
             left:
@@ -158,4 +181,27 @@ pub(super) fn choose(
         }
     }
     Ok(None)
+}
+
+fn path_probe(predicate: &Predicate) -> Option<(CatalogColumnId, &str)> {
+    use sql_types::postgres::routines::Implementation;
+    let Predicate::Truth(Expr::Call { function, operands, .. }) = predicate else {
+        return None;
+    };
+    let (column, query) = match (function.implementation()?, &operands[..]) {
+        (Implementation::JsonbContains, [column, query])
+        | (Implementation::JsonbContained, [query, column]) => (column, query),
+        _ => return None,
+    };
+    let Expr::Column(ColumnRef::Column(var)) = column else { return None };
+    let input = match query {
+        Expr::Call { function: Function::Cast | Function::AssignmentCast, operands, .. }
+            if operands.len() == 1 => &operands[0],
+        value => value,
+    };
+    let Expr::Literal(literal) = input else { return None };
+    if literal.form != query::LiteralForm::Text {
+        return None;
+    }
+    Some((var.catalog_id()?, std::str::from_utf8(&literal.bytes).ok()?))
 }

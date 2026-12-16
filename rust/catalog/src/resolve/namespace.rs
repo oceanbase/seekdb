@@ -262,6 +262,16 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
+    pub fn jsonb_path_class(self, name: TableName<'_>, ty: Oid) -> Result<Option<bool>> {
+        let Some(oid) = self.class_oid(crate::opclass::GIN, name)? else {
+            return Ok(None);
+        };
+        if oid != crate::opclass::JSONB_PATH_OPS {
+            return Err(Error::UnsupportedConstraint);
+        }
+        Ok(Some(self.reader.require::<OperatorClass>(oid)?.accepts(ty)))
+    }
+
     pub fn operator_class(
         self,
         method: crate::IndexMethod,

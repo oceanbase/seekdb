@@ -104,6 +104,9 @@ impl IndexEntry {
 
     pub(crate) fn classes(method: Oid, types: impl IntoIterator<Item = Oid>) -> String {
         let classes = types.into_iter().map(|ty| {
+            if method == crate::opclass::GIN && ty == Oid::INT4 {
+                return crate::opclass::JSONB_PATH_OPS;
+            }
             let input = match ty {
                 Oid::CSTRING => Oid::NAME,
                 Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
@@ -223,7 +226,7 @@ impl Reader<'_> {
         rel: Oid,
         parts: &[IndexPart],
     ) -> Result<Vec<Attribute>> {
-        attributes(id, parts, &self.attributes(rel)?)
+        attributes(id, self.require::<Class>(id)?.relam, parts, &self.attributes(rel)?)
     }
 }
 
@@ -263,7 +266,7 @@ pub(crate) fn distinct_index_field(names: &mut std::collections::BTreeSet<String
     name
 }
 
-fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
+fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
     let mut names = std::collections::BTreeSet::new();
     parts
         .iter()
@@ -282,6 +285,13 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
                     e.sql_type().ok_or(Error::UnsupportedConstraint)?,
                 )?,
             };
+            if method == crate::opclass::GIN {
+                let key = crate::opclass::index_key_type(method, attr.atttypid)
+                    .ok_or(Error::UnsupportedConstraint)?;
+                attr.atttypid = key;
+                attr.attlen = key.len_bytes().into();
+                attr.attstorage = key.storage().into();
+            }
             attr.attname = distinct_index_field(&mut names, &attr.attname);
             attr.into_index(id, slot + 1)
         })
@@ -406,7 +416,8 @@ impl Writer<'_> {
             .map(|(i, c)| Attribute::new(entry.indrelid, i + 1, c))
             .collect::<Result<Vec<_>>>()?;
         let old = self.read.attributes(entry.indexrelid)?;
-        let mut next = attributes(entry.indexrelid, parts, &columns)?;
+        let method = self.read.require::<Class>(entry.indexrelid)?.relam;
+        let mut next = attributes(entry.indexrelid, method, parts, &columns)?;
         if old.len() != next.len() {
             return Err(Error::InvalidCatalog);
         }
@@ -491,7 +502,7 @@ impl Writer<'_> {
             self.link_index(&mut class, rel, parent)?;
         }
         self.insert(&class)?;
-        let attrs = attributes(id, index.parts, &columns)?;
+        let attrs = attributes(id, class.relam, index.parts, &columns)?;
         for attr in &attrs {
             self.insert(attr)?;
         }

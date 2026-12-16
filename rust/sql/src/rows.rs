@@ -629,7 +629,11 @@ impl ReadCatalog for &Access<'_> {
             matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
         });
         for index in relation.indexes().iter().filter(|i| !i.partial && allowed(&i.name)) {
-            let use_range = prefer_index && relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::Signed;
+            let encoding = relation.index_target(index.oid)?.encoding;
+            if encoding == row_store::IndexEncoding::JsonbPath {
+                continue;
+            }
+            let use_range = prefer_index && encoding == row_store::IndexEncoding::Signed;
             if let Some(value) = match_column(index.column, use_range) {
                 return Ok(Some((index.oid, value)));
             }

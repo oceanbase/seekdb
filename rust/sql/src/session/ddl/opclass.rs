@@ -65,6 +65,25 @@ pub(super) fn resolve_class(
     }
 }
 
+pub(super) fn check_jsonb_path_class(
+    resolver: Resolver<'_, '_>,
+    class: &TableNameSyntax<'_>,
+    ty: sql_types::postgres::Oid,
+) -> error::Result<()> {
+    let name = object_name(class)?;
+    match resolver.jsonb_path_class(name, ty)? {
+        Some(true) => Ok(()),
+        Some(false) => Err(Diagnostic::error(
+            SqlState::DATATYPE_MISMATCH,
+            format!(r#"operator class "{}" does not accept data type {}"#, name.table, ty.display_name()),
+        ).into()),
+        None => Err(Diagnostic::error(
+            SqlState::UNDEFINED_OBJECT,
+            format!(r#"operator class "{}" does not exist for access method "gin""#, name.table),
+        ).into()),
+    }
+}
+
 /// The native index encoders implement default ordering only. Resolve the
 /// explicit name through pg_opclass before selecting an encoding.
 pub(super) fn check_index_class(

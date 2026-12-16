@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+json = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
 catalog-types = { workspace = true }

@@ -98,6 +98,23 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
+        if self.encoding == super::IndexEncoding::JsonbPath {
+            let [KeyPart::Column(slot, _)] = self.parts.as_slice() else {
+                return Err(Error::InvalidRow);
+            };
+            let Some(bytes) = row.get(*slot).ok_or(Error::InvalidRow)?.as_bytes()
+                .map_err(|_| Error::InvalidRow)? else {
+                return Ok(Default::default());
+            };
+            let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+            let hashes = json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?;
+            return hashes.into_iter().map(|hash| {
+                let mut key = Vec::with_capacity(9 + primary.len());
+                append(&mut key, &ScalarValue::integer(hash))?;
+                key.extend_from_slice(primary);
+                Ok(storage_row::IndexRow::key_only(key))
+            }).collect();
+        }
         if self.parts.is_empty() {
             return Ok(codec.index_key(self.column, self.unique, primary, row)?
                 .map(storage_row::IndexRow::key_only).into_iter().collect());

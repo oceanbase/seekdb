@@ -18,6 +18,8 @@ use super::*;
 
 pub(crate) const BTREE: Oid = Oid(403);
 const HASH: Oid = Oid(405);
+pub(crate) const GIN: Oid = Oid(2742);
+pub(crate) const JSONB_PATH_OPS: Oid = Oid(10091);
 const GIST: Oid = Oid(783);
 const SPGIST: Oid = Oid(4000);
 
@@ -28,6 +30,7 @@ pub enum IndexAccess {
     Btree,
     Gist,
     Spgist,
+    GinPath,
 }
 
 impl IndexAccess {
@@ -36,6 +39,7 @@ impl IndexAccess {
             Self::Btree => BTREE,
             Self::Gist => GIST,
             Self::Spgist => SPGIST,
+            Self::GinPath => GIN,
         }
     }
 
@@ -44,12 +48,14 @@ impl IndexAccess {
             BTREE => Ok(Self::Btree),
             GIST => Ok(Self::Gist),
             SPGIST => Ok(Self::Spgist),
+            GIN => Ok(Self::GinPath),
             _ => Err(Error::InvalidCatalog),
         }
     }
 }
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
+    (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
     (5000, SPGIST, "box_ops"),
     (397, BTREE, "array_ops"),
@@ -83,6 +89,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 ];
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+    (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
@@ -177,6 +184,7 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
+        (GIN, Oid::JSONB) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,
     }

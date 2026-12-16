@@ -277,7 +277,7 @@ impl<'tx> IndexReader for Access<'tx> {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
         let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
-        let Probe::Secondary(index, IndexEncoding::Tuple, id) = probe else { return Err(sql_error::invalid_row()) };
+        let Probe::Secondary(index, IndexEncoding::Tuple | IndexEncoding::JsonbPath, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
         let rows = row_store::tuple_range(index, lower, upper)?;

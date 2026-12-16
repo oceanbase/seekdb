@@ -20,6 +20,7 @@ use storage_row::TabletId;
 pub enum IndexEncoding {
     Signed,
     Tuple,
+    JsonbPath,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,

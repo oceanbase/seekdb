@@ -77,3 +77,42 @@ pub fn contains(document: &str, query: &str) -> Result<bool, Error> {
         _ => left.contains(&right),
     })
 }
+
+/// Stable per-path fingerprints for an inverted index. Array order, duplicate
+/// values and nesting may collapse to the same key. Every candidate must be
+/// rechecked with contains(), including after a hash collision.
+pub fn path_keys(document: &str) -> Result<Vec<i32>, Error> {
+    fn hash(mut state: u32, bytes: &[u8]) -> u32 {
+        for &byte in bytes {
+            state = (state ^ u32::from(byte)).wrapping_mul(16777619);
+        }
+        state
+    }
+    fn visit(item: &Item<'_>, path: u32, keys: &mut Vec<i32>) {
+        match item {
+            Item::Scalar(text) => keys.push(hash(path, text.as_bytes()) as i32),
+            Item::Array(items) => {
+                for value in items {
+                    visit(value, path, keys);
+                }
+            }
+            Item::Object(fields) => {
+                for (key, value) in fields {
+                    // Decoded jsonb object keys cannot contain NUL.
+                    let child = hash(hash(path, key.as_bytes()), &[0]);
+                    visit(value, child, keys);
+                }
+            }
+        }
+    }
+
+    let mut keys = Vec::new();
+    visit(
+        &Item::parse(serde_json::from_str(document)?, 0)?,
+        2166136261,
+        &mut keys,
+    );
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}

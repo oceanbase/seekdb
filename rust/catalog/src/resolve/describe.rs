@@ -545,6 +545,12 @@ impl Resolver<'_, '_> {
         let base = self.reader.require::<Class>(index.indrelid)?;
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;
+        if class.relam == crate::opclass::GIN {
+            let op = self.reader.require::<OperatorClass>(crate::opclass::JSONB_PATH_OPS)?;
+            let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
+            key.push(' ');
+            key.push_str(&identifier(&op.opcname));
+        }
         let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
         let unique = if index.indisunique != 0 {
             "UNIQUE "

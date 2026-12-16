@@ -232,6 +232,8 @@ impl Table {
         for index in self.indexes {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
+            } else if index.access == crate::IndexAccess::GinPath {
+                (IndexEncoding::JsonbPath, crate::compile_parts(&index.parts, self.compiler, &codec)?)
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {

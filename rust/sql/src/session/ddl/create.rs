@@ -205,12 +205,27 @@ impl Session {
             if let Some(class) = &key.class {
                 let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
                 let ty = def.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
-                super::opclass::check_index_class(access.resolver()?, class, ty)?;
+                if index.method == IndexMethod::Gin {
+                    super::opclass::check_jsonb_path_class(access.resolver()?, class, ty)?;
+                } else {
+                    super::opclass::check_index_class(access.resolver()?, class, ty)?;
+                }
             }
         }
         use parser::IndexMethod;
         let method = match index.method {
             IndexMethod::Default => catalog::IndexAccess::Btree,
+            IndexMethod::Gin if index.include.is_empty() => {
+                let [key] = index.keys.as_slice() else {
+                    return Err(sql_error::unsupported());
+                };
+                if key.class.is_none() || key.descending || key.nulls_first || index.unique
+                    || table.is_partitioned() || kind == ::ddl::IndexKind::Exclusion || index.nulls_not_distinct
+                {
+                    return Err(sql_error::unsupported());
+                }
+                catalog::IndexAccess::GinPath
+            }
             IndexMethod::Hash | IndexMethod::Gin | IndexMethod::Brin => {
                 let method = match index.method {
                     IndexMethod::Hash => "hash",
@@ -310,7 +325,11 @@ impl Session {
                     column,
                     unique: index.unique,
                     nulls_not_distinct: index.nulls_not_distinct,
-                    encoding: row_store::IndexEncoding::Tuple,
+                    encoding: if method == catalog::IndexAccess::GinPath {
+                        row_store::IndexEncoding::JsonbPath
+                    } else {
+                        row_store::IndexEncoding::Tuple
+                    },
                     parts: catalog::compile_parts(
                         &parts,
                         Some(crate::compile_row_expression),

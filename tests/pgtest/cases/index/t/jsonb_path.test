@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE docs(id int PRIMARY KEY, d jsonb);
+INSERT INTO docs VALUES (1,'{"a":[1,1,2],"b":"x"}'), (2,'{"a":[1],"b":"y"}'),
+ (3,'{"a":1}'), (4,NULL), (5,'{}'), (6,'{"a":[[1]]}');
+SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
+--error 42704
+CREATE INDEX bad_idx ON docs USING gin (d no_such_class);
+--error 42804
+CREATE INDEX bad_idx ON docs USING gin (id jsonb_path_ops);
+CREATE INDEX doc_paths ON docs USING gin (d pg_catalog.jsonb_path_ops);
+SELECT pg_get_indexdef('doc_paths'::regclass) AS definition;
+SELECT atttypid FROM pg_attribute WHERE attrelid='doc_paths'::regclass AND attnum=1;
+SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{"a":[1],"b":"y"}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{"a":[]}' ORDER BY id;
+INSERT INTO docs VALUES (7,'[1, 1.0, 1e0]'), (8,'{"a":[1.00],"b":"x"}');
+SELECT id FROM docs WHERE '1'::jsonb <@ d ORDER BY id;
+BEGIN;
+UPDATE docs SET d = '{"a":[2,3],"b":"x"}' WHERE id = 1;
+DELETE FROM docs WHERE id = 2;
+SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
+ROLLBACK;
+SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
+UPDATE docs SET d = '{"a":[2,3],"b":"x"}' WHERE id = 1;
+DELETE FROM docs WHERE id = 2;
+UPDATE docs SET d = NULL WHERE id=6;
+UPDATE docs SET d = '{"a":[3]}' WHERE id=4;
+--kill
+--start
+SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{"a":[2]}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{"a":[3]}' ORDER BY id;
+SELECT id FROM docs WHERE d @> '{"b":"x"}' ORDER BY id;
+DROP TABLE docs;
