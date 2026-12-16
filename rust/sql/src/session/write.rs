@@ -263,7 +263,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<()> {
+    ) -> error::Result<u64> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(txn)?;
@@ -285,10 +285,10 @@ impl Session {
         };
         let result = self.execute_write(access, &mut writer, control, pending, write, params);
         engine.end_statement(txn, &statement, result.is_err())?;
-        if result?.1.is_some() {
+        let (Reply::Command(_, Some(changed)), None) = result? else {
             return Err(sql_error::unsupported());
-        }
-        Ok(())
+        };
+        Ok(changed)
     }
 
     fn execute_write(

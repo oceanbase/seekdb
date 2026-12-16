@@ -231,7 +231,10 @@ impl Session {
                     && program.iter().any(|s| {
                         matches!(
                             s,
-                            parser::BlockStatement::Execute(_)
+                            parser::BlockStatement::Declare { .. }
+                                | parser::BlockStatement::Perform(_)
+                                | parser::BlockStatement::RowCount(_)
+                                | parser::BlockStatement::Execute(_)
                                 | parser::BlockStatement::Read { .. }
                                 | parser::BlockStatement::SelectInto { .. }
                                 | parser::BlockStatement::If { .. }

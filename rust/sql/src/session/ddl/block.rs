@@ -453,6 +453,7 @@ impl Session {
             Rows(&'a str, BlockRows, &'a [BlockStatement]),
         }
         let started = std::time::Instant::now();
+        let mut row_count = 0u64;
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
             let control = self.block_control(tx, started)?;
@@ -479,25 +480,30 @@ impl Session {
                 }
             };
             match statement {
-                BlockStatement::Declare { name, schema, ty } => {
+                BlockStatement::Declare { name, schema, ty, initial } => {
                     let oid = resolver.type_oid(schema.as_deref(), ty)?.ok_or_else(|| {
                         sql_error::Diagnostic::error(
                             sql_error::SqlState::UNDEFINED_OBJECT,
                             format!("type \"{ty}\" does not exist"),
                         )
                     })?;
-                    if variables
-                        .insert(
-                            name.clone(),
-                            Variable {
-                                ty: oid,
-                                value: Datum::Null,
-                            },
-                        )
-                        .is_some()
-                    {
+                    let mut variable = Variable { ty: oid, value: Datum::Null };
+                    if let Some(query) = initial {
+                        variable.assign(self.block_query(&access, query, false, &variables, control)?)?;
+                        variable.bind()?;
+                    }
+                    if variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());
                     }
+                }
+                BlockStatement::RowCount(name) => {
+                    let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+                    target.assign(Datum::Text(row_count.to_string()))?;
+                    target.bind()?;
+                }
+                BlockStatement::Perform(query) => {
+                    let rows = self.read_block_rows(&access, query, false, control, &variables)?;
+                    row_count = rows.rows.len() as u64;
                 }
                 BlockStatement::Write(source) => {
                     let pending = pending.as_deref_mut().ok_or_else(sql_error::unsupported)?;
@@ -506,7 +512,7 @@ impl Session {
                         return Err(sql_error::unsupported());
                     };
                     let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
-                    self.block_write(&access, control, pending, write, (mode, &parameters))?;
+                    row_count = self.block_write(&access, control, pending, write, (mode, &parameters))?;
                 }
                 BlockStatement::ExecuteInto { query, name } => {
                     let Datum::Text(sql) = self.block_query(&access, query, false, &variables, control)? else {
@@ -545,7 +551,10 @@ impl Session {
                     stack.extend(branch.iter().rev().map(Step::Run));
                 }
                 BlockStatement::SelectInto { names, query } => {
-                    let value = self.block_query(&access, query, true, &variables, control)?;
+                    let mut rows = self.read_block_rows(&access, query, true, control, &variables)?;
+                    let first = rows.rows.next();
+                    row_count = u64::from(first.is_some());
+                    let value = rows.record(resolver, first)?;
                     if let [name] = names.as_slice() {
                         let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
                         if target.ty == Oid::RECORD {
@@ -638,6 +647,7 @@ impl Session {
                         return Err(sql_error::unsupported());
                     };
                     self.alter_table(ddl, table, actions, notices, settings)?;
+                    row_count = 0;
                 }
             }
         }

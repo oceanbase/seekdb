@@ -26,7 +26,9 @@ fn identifier(text: &str, mode: SqlMode) -> String {
 /// SQL fragments have already passed the corresponding grammar rule.
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
-    Declare { name: String, schema: Option<String>, ty: String },
+    Declare { name: String, schema: Option<String>, ty: String, initial: Option<Vec<u8>> },
+    RowCount(String),
+    Perform(Vec<u8>),
     Read { name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
     SelectInto { names: Vec<String>, query: Vec<u8> },
@@ -1704,24 +1706,7 @@ peg::parser! {
             values.extend(rest);
             Node::new(Kind::ValueVector,values)
         }
-        rule identity_override() -> u64 = kw("overriding")
-            kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
-        rule merge_insert() -> Node = enabled(mode.postgres) kw("merge") kw("into") name:relation_name()
-            alias:(!kw("using") value:table_alias() { value })? kw("using") source:table(0)
-            kw("on") predicate:expr(0)
-            (kw("when") kw("matched") kw("then") kw("do") kw("nothing"))?
-            kw("when") kw("not") kw("matched") (kw("by") kw("target"))?
-            filter:(kw("and") condition:expr(0) { condition })? kw("then") kw("insert")
-            columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
-            overriding:identity_override()?
-            values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
-                / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {?
-                let target = Node::relation(name)?;
-                let join = crate::query::joined_table(Kind::AntiJoin, source, Node::table(target.copy_subtree(), alias)?,
-                    Node::new(Kind::JoinOn, vec![predicate]))?;
-                Node::merge_insert(target, join, filter, columns.unwrap_or_default(), values, overriding.unwrap_or_default())
-            }
-        rule insert() -> Node = replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
+        rule insert() -> Node = with:(enabled(mode.postgres) cte:with_clause(0) { cte })? replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
             (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
             columns:("(" _ columns:((array_target() / insert_column()) ** ("," _)) ")" _ { columns })?
             overriding:(enabled(mode.postgres && !replace) kind:identity_override() { kind })?
@@ -1735,6 +1720,13 @@ peg::parser! {
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
             skip:(enabled(mode.postgres && !replace) kw("on") kw("conflict") kw("do") kw("nothing"))?
             duplicate:(enabled(!replace && skip.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
+                let mut values = values;
+                if let Some(cte) = with {
+                    if replace || values.kind != Kind::Select || values.children.iter().any(|n| n.kind == Kind::WithClause) {
+                        return Err("WITH requires a single INSERT query source");
+                    }
+                    values.children.push(cte);
+                }
                 let mut children=vec![Node::relation(table)?];children.extend(partition);
                 let table=Node::new(Kind::Table,children);
                 Node::insert(replace, ignore.is_some(), table, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
@@ -2821,8 +2813,9 @@ peg::parser! {
         rule block_declaration() -> BlockStatement
             = !kw("begin") name:ident()
               target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
-                    / ty:pg_type_alias() { (None, ty) }) ";" _ {
-                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1 }
+                    / ty:pg_type_alias() { (None, ty) })
+              initial:((":=" _ / "=" _ / kw("default")) value:$(expr(0)) { [b"SELECT ".as_slice(),value].concat() })? ";" _ {
+                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, initial }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
         rule block_body(level: usize) -> Vec<BlockStatement>
@@ -2848,7 +2841,13 @@ peg::parser! {
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }
-            / value:$(merge_insert() / insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
+            / kw("get") kw("current")? kw("diagnostics") name:ident() (":=" / "=") _ kw("row_count") {
+                BlockStatement::RowCount(name.text)
+            }
+            / kw("perform") value:$((item(0) ++ ("," _)) block_from()?) {
+                BlockStatement::Perform([b"SELECT ".as_slice(),value].concat())
+            }
+            / value:$(insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })
