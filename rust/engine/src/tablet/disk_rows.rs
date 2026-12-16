@@ -15,7 +15,7 @@
 use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
-use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, VisibleVersion};
+use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, TxId, VisibleVersion};
 
 use super::{PinnedTable, Error, PhysicalRow, TabletView};
 
@@ -141,23 +141,25 @@ impl Iterator for MixedRows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.advance().transpose().map(|row| row.map(|(_, row)| row))
+        self.advance(None).transpose().map(|row| row.map(|(_, row)| row))
     }
 }
 
 impl Rows {
     /// Compaction must retain the winning statement number until all siblings
     /// at this commit have been considered. Ordinary reads only need the image.
-    pub(crate) fn sequenced(mut self) -> impl Iterator<Item = Result<(u64, PhysicalRow), Error>> {
+    pub(crate) fn sequenced(
+        mut self, decisions: &BTreeMap<TxId, Outcome>,
+    ) -> impl Iterator<Item = Result<(u64, PhysicalRow), Error>> + '_ {
         std::iter::from_fn(move || match &mut self {
             Self::Committed(rows) => rows.next().map(|row| row.map(|r| (u64::MAX, r))),
-            Self::Mixed(rows) => rows.advance().transpose(),
+            Self::Mixed(rows) => rows.advance(Some(decisions)).transpose(),
         })
     }
 }
 
 impl MixedRows {
-    fn advance(&mut self) -> Result<Option<(u64, PhysicalRow)>, Error> {
+    fn advance(&mut self, decisions: Option<&BTreeMap<TxId, Outcome>>) -> Result<Option<(u64, PhysicalRow)>, Error> {
         loop {
             if let Some(row) = self.buffered.next() {
                 return Ok(Some(row));
@@ -187,6 +189,12 @@ impl MixedRows {
                                     Some(VisibleVersion::OwnWrite) => u64::MAX,
                                     Some(VisibleVersion::Committed { version }) => version,
                                 }
+                            } else if let Some(decisions) = decisions {
+                                // Both streams use the same frozen decision. A later commit
+                                // must appear only in the pending output of this rewrite.
+                                let Outcome::Committed { version } = decisions[&transaction] else { continue };
+                                if table.is_undone(transaction, sequence).map_err(Error::transaction)? { continue; }
+                                version
                             } else {
                                 match table.pending_outcome(transaction, sequence).map_err(Error::transaction)? {
                                     Outcome::Committed { version } => version,

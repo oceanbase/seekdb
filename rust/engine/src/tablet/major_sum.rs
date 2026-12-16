@@ -87,7 +87,7 @@ impl TabletStore {
                 };
             }
         }
-        if physical.published_through() < version {
+        if physical.flushed_through() < version {
             return Err(Error::CutoffPending);
         }
         physical.check_history(version)?;
@@ -182,7 +182,7 @@ impl MajorSumBuild {
         let store = self.store.upgrade().ok_or(Error::StaleRoot)?;
         let _guard = store.lock_publisher(tablet)?;
         let installed = store.pin(tablet)?;
-        if installed.published_through() < self.total.version {
+        if installed.flushed_through() < self.total.version {
             return Err(Error::StaleRoot);
         }
         let key = sum_key(tablet, self.total.version);
@@ -216,7 +216,7 @@ impl PhysicalTablet {
         upper: u64,
     ) -> Result<impl Iterator<Item = Result<MajorColumnSum, Error>> + '_, Error> {
         let range = crate::kv::Range {
-            start: Bound::Included(sum_key(self.tablet, upper.min(self.published_through()))),
+            start: Bound::Included(sum_key(self.tablet, upper.min(self.flushed_through()))),
             ..crate::kv::Range::prefix(&Key::MajorSum.for_tablet(self.tablet))
         };
         Ok(self.snapshot.scan(range)?.map(|row| {

@@ -47,7 +47,7 @@ pub fn flush_and_reclaim(db: &StorageEngine, id: TabletId, deadline: Instant) {
 }
 
 pub fn compact_history(db: &StorageEngine, id: TabletId) -> usize {
-    db.tablets.compact_history(db.engine.reader(), id).unwrap()
+    db.tablets.compact_history(&db.engine, id).unwrap()
 }
 
 pub fn advance_history_floor(db: &StorageEngine, floor: u64) {
@@ -57,10 +57,10 @@ pub fn advance_history_floor(db: &StorageEngine, floor: u64) {
 pub fn plan_merge(db: &StorageEngine, id: TabletId, sweep: bool) -> Option<impl FnOnce() + '_> {
     let plan = db
         .tablets
-        .plan_history(db.engine.reader(), id, sweep)
+        .plan_history(&db.engine, id, sweep)
         .unwrap()?;
     Some(move || {
-        db.tablets.execute_history(&db.engine, plan).unwrap();
+        db.tablets.execute_history(db.engine.reader(), plan).unwrap();
     })
 }
 

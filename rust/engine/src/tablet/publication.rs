@@ -227,7 +227,7 @@ impl TabletStore {
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Ok(None);
         }
-        let lower = physical.published_through();
+        let lower = physical.flushed_through();
         let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
         self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
     }
@@ -239,7 +239,7 @@ impl TabletStore {
         let transaction::FrozenMemtable { boundary, rows } = frozen;
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
-        if physical.tablet != tablet || physical.published_through() != lower
+        if physical.tablet != tablet || physical.flushed_through() != lower
             || physical.backfill.is_some_and(Backfill::is_pending)
         {
             return Err(Error::StaleRoot);
@@ -394,7 +394,7 @@ impl TabletStore {
         } else if old.attempt != Some(attempt) {
             return Err(Error::StaleRoot);
         }
-        let lower = old.published_through().max(attempt.base_version.get());
+        let lower = old.flushed_through().max(attempt.base_version.get());
         let changes = source_rows(attempt.tablet, lower, coverage.through)
             .map_err(Error::transaction)?;
         let mut writer = self.row_writer(attempt.tablet)?;

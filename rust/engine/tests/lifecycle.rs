@@ -423,6 +423,66 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
 }
 
 #[test]
+fn history_resolves_across_runs_without_flushing_new_writes() {
+    for sweep in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        test_support::set_memory_budget(&db, 0);
+        let old = db.snapshot(None).unwrap();
+        let tx = begin(&db);
+        for value in [b"first".as_slice(), b"winner"] {
+            write(&db, &tx, id, &[Mutation::put(b"k", value)]);
+            flush(&db, id);
+        }
+        db.checkpoint().unwrap();
+        let through = test_support::flush_coverage(&db, id).unwrap();
+        let commit = db.commit(&tx).unwrap();
+        assert!(commit > through);
+        let committed = db.snapshot(None).unwrap();
+        let later = begin(&db);
+        write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
+        db.commit(&later).unwrap();
+
+        let check = |db: &StorageEngine, snapshot: &Snapshot, has_later: bool| {
+            assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
+            let reader = db.read(id, snapshot, None).unwrap();
+            for reverse in [false, true] {
+                let mut expected = vec![(b"k".as_slice(), b"winner".as_slice())];
+                if has_later { expected.push((b"z", b"resident")); }
+                if reverse { expected.reverse(); }
+                let mut rows = reader.scan(ScanRange {
+                    lower: Bound::Unbounded, upper: Bound::Unbounded, reverse, limit: usize::MAX,
+                }).unwrap();
+                for (key, value) in expected {
+                    let (actual, row) = rows.next().unwrap().unwrap();
+                    assert_eq!(actual, key);
+                    assert_eq!(row.value.as_ref(), value);
+                }
+                assert!(rows.next().is_none());
+            }
+        };
+        // Two individual rewrites exercise mixed Pending/Resolved reads.
+        for _ in 0..if sweep { 1 } else { 2 } {
+            test_support::plan_merge(&db, id, sweep).expect("unfinished decision")();
+            assert_eq!(test_support::flush_coverage(&db, id), Some(through));
+            assert_eq!(read(&db, id, &old), None);
+            check(&db, &committed, false);
+            check(&db, &db.snapshot(None).unwrap(), true);
+        }
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        drop((old, committed));
+        test_support::compact_history(&db, id);
+        drop(db);
+        let db = open(dir.path(), false);
+        check(&db, &db.snapshot(None).unwrap(), true);
+        flush(&db, id);
+        test_support::compact_history(&db, id);
+        check(&db, &db.snapshot(None).unwrap(), true);
+    }
+}
+
+#[test]
 fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
     for commit in [false, true] {
         let dir = tempdir().unwrap();
@@ -518,6 +578,11 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         }
         if phase.starts_with("commit") {
             db.commit(&tx).unwrap();
+            if phase == "commit-merged" {
+                let prior = test_support::flush_coverage(&db, left);
+                test_support::plan_merge(&db, left, false).unwrap()();
+                assert_eq!(test_support::flush_coverage(&db, left), prior);
+            }
             if phase == "commit-checkpoint" {
                 db.checkpoint().unwrap();
             }
@@ -529,6 +594,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         "checkpoint-only",
         "commit-partial",
         "commit-after-checkpoint",
+        "commit-merged",
         "commit-checkpoint",
     ] {
         let dir = tempdir().unwrap();

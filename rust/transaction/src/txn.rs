@@ -1997,11 +1997,11 @@ impl PhysicalTxPin {
         Ok(self.0.visible_version(sequence, lease.snapshot.view_for(lease.tablet)))
     }
 
-    pub fn transaction_outcome(&self) -> Outcome { self.0.outcome() }
-
     pub fn outcome_at(&self, boundary: DecisionBoundary) -> Outcome {
         self.0.outcome_at(boundary)
     }
+
+    pub fn is_undone(&self, sequence: u64) -> bool { self.0.is_undone(sequence) }
 
     pub fn outcome(&self, sequence: u64) -> Outcome {
         let outcome = self.0.outcome();

@@ -606,7 +606,6 @@ impl TabletRead {
             return Ok(None);
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
-            let upper = upper.min(self.physical.published_through());
             if upper == 0 { return Ok(None); }
             return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
                 .next().transpose();
@@ -1141,7 +1140,7 @@ impl TabletView {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        let through = self.published_through();
+        let through = self.flushed_through();
         if self.tablet.0 == 0
             || self.coverage.is_some_and(|root| {
                 root.tablet != self.tablet || root.from_exclusive != 0 || root.through == 0 || root.replay_lsn == 0
@@ -1203,7 +1202,7 @@ impl TabletView {
                 continue;
             }
             if let Some(PhysicalRow { data: FrozenTabletData::Value(value), .. }) =
-                self.read_version_at(&key, self.published_through())?
+                self.read_version_at(&key, self.flushed_through())?
             {
                 split_rows.push(transaction::project_column_row(&value, &key_columns)
                     .map_err(Error::transaction)?);
@@ -1249,7 +1248,8 @@ impl TabletView {
             .map_err(Error::transaction)
     }
 
-    fn published_through(&self) -> u64 {
+    /// Durable redo coverage. A resolved row can commit later than its flush.
+    fn flushed_through(&self) -> u64 {
         self.coverage.map_or(0, |root| root.through)
     }
 

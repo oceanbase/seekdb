@@ -32,7 +32,7 @@ impl TabletStore {
             return Err(Error::InvalidExport);
         }
         match self.pin(target) {
-            Ok(root) if root.published_through() >= version && root.history_floor >= version => {
+            Ok(root) if root.flushed_through() >= version && root.history_floor >= version => {
                 // Replay can encounter the durable copy before its catalog entry.
                 return Ok(());
             }

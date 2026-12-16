@@ -171,13 +171,13 @@ impl Maintenance {
                 pass.after = Some(tablet);
                 continue;
             }
-            let plan = tablets.plan_history(instance.transaction_engine().reader(), tablet, pass.sweep)
+            let plan = tablets.plan_history(instance.transaction_engine(), tablet, pass.sweep)
                 .map_err(Error::Tablet)?;
             if let Some(plan) = plan {
                 if pool.is_some() {
                     plans.push(plan);
                 } else {
-                    tablets.execute_history(instance.transaction_engine(), plan).map_err(Error::Tablet)?;
+                    tablets.execute_history(instance.transaction_engine().reader(), plan).map_err(Error::Tablet)?;
                 }
             }
             pass.after = Some(tablet);

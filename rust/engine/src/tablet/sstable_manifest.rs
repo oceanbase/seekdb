@@ -67,7 +67,7 @@ pub(crate) struct Store {
 fn needs_history(view: &TabletView) -> bool {
     match view.tables.as_slice() {
         [] => false,
-        [one] => !one.single_version_at(view.published_through()),
+        [one] => !one.single_version_at(view.flushed_through()),
         _ => true,
     }
 }
