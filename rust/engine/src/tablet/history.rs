@@ -268,6 +268,7 @@ impl TabletStore {
             .max_by_key(|schema| schema.generation()).cloned();
         let mut writer = self.row_writer(tablet)?.with_layout(layout.clone()).map_err(Error::sstable)?;
         let mut removed = 0;
+        let mut max_resolved = 0;
         writer.merge_ranges::<MergeError>(
             &selected.tables,
             boundary.scn(),
@@ -295,6 +296,7 @@ impl TabletStore {
                     if sequence == u64::MAX {
                         writer.append(&row)?;
                     } else {
+                        max_resolved = max_resolved.max(row.version);
                         let version = FrozenRowVersion::Resolved { version: row.version, sequence };
                         writer.append_version(&row.key, version, &row.data)?;
                     }
@@ -352,7 +354,12 @@ impl TabletStore {
         let mut next = current.with_tables(tables);
         next.major_baseline = baseline.or(current.major_baseline);
         next.history_floor = floor;
-        self.tables.publish(Change::Replace(current, next))?;
+        // An older WAL can still match the flush root while missing a
+        // decision materialized by this rewrite. Do not advance replay_lsn.
+        let required = if max_resolved > current.flushed_through() { max_resolved } else { 0 };
+        self.tables.publish_with([Change::Replace(current, next)], |txn| {
+            super::metadata::require_commit(txn, required)
+        })?;
         tracing::debug!(
             tablet_id = tablet.0, inputs = selected.tables.len(), history_floor = floor,
             removed_versions = removed, "history merge published"

@@ -423,6 +423,35 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
 }
 
 #[test]
+fn resolved_decision_requires_its_wal_even_when_flush_coverage_is_older() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"committed")]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let wal = dir.path().join("wal");
+    let older = dir.path().join("earlier");
+    fs::create_dir(&older).unwrap();
+    for file in fs::read_dir(&wal).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), older.join(file.file_name())).unwrap();
+    }
+    let commit = db.commit(&tx).unwrap();
+    test_support::plan_merge(&db, id, false).unwrap()();
+    assert!(test_support::flush_coverage(&db, id).unwrap() < commit);
+    drop(db);
+    fs::rename(&wal, dir.path().join("current")).unwrap();
+    fs::rename(older, &wal).unwrap();
+    assert!(matches!(
+        try_open(dir.path(), false),
+        Err(engine::Error::MissingResolvedCommit { required, end }) if required == commit && end < commit
+    ));
+}
+
+#[test]
 fn history_resolves_across_runs_without_flushing_new_writes() {
     for sweep in [false, true] {
         let dir = tempdir().unwrap();

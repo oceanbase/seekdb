@@ -74,6 +74,8 @@ pub enum Error {
     Tablet(#[source] TabletError),
     #[error("tablet publication disagrees with WAL: {0:?}")]
     TabletWalMismatch(TabletPublication),
+    #[error("WAL ends at SCN {end} before a materialized commit at SCN {required}")]
+    MissingResolvedCommit { required: u64, end: u64 },
     #[error("missing WAL")]
     MissingWal,
     #[error("invalid tablet effect")]
