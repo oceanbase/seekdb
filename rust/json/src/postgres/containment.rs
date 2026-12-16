@@ -1,0 +1,79 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Structural containment on normalized jsonb. Scalars retain their canonical
+//! JSON spelling, except that numeric comparison ignores fractional scale.
+use super::{BTreeMap, Error, RawValue};
+
+enum Item<'a> {
+    Scalar(&'a str),
+    Object(BTreeMap<String, Self>),
+    Array(Vec<Self>),
+}
+
+impl<'a> Item<'a> {
+    fn parse(value: &'a RawValue, depth: u32) -> Result<Self, Error> {
+        if depth > crate::DEFAULT_MAX_DEPTH {
+            return Err(Error::Depth);
+        }
+        let raw = value.get();
+        match raw.as_bytes()[0] {
+            b'{' => {
+                let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw)?;
+                Ok(Self::Object(
+                    fields
+                        .into_iter()
+                        .map(|(k, v)| Ok((k, Self::parse(v, depth + 1)?)))
+                        .collect::<Result<_, Error>>()?,
+                ))
+            }
+            b'[' => {
+                let elements: Vec<&RawValue> = serde_json::from_str(raw)?;
+                Ok(Self::Array(
+                    elements
+                        .into_iter()
+                        .map(|v| Self::parse(v, depth + 1))
+                        .collect::<Result<_, _>>()?,
+                ))
+            }
+            b'-' | b'0'..=b'9' if raw.contains('.') => Ok(Self::Scalar(
+                raw.trim_end_matches('0').trim_end_matches('.'),
+            )),
+            _ => Ok(Self::Scalar(raw)),
+        }
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scalar(a), Self::Scalar(b)) => a == b,
+            (Self::Object(a), Self::Object(b)) => b
+                .iter()
+                .all(|(k, value)| a.get(k).is_some_and(|item| item.contains(value))),
+            (Self::Array(a), Self::Array(b)) => b
+                .iter()
+                .all(|value| a.iter().any(|item| item.contains(value))),
+            _ => false,
+        }
+    }
+}
+
+pub fn contains(document: &str, query: &str) -> Result<bool, Error> {
+    let left = Item::parse(serde_json::from_str(document)?, 0)?;
+    let right = Item::parse(serde_json::from_str(query)?, 0)?;
+    // Only the outermost array can directly contain a scalar query.
+    Ok(match (&left, &right) {
+        (Item::Array(items), Item::Scalar(_)) => items.iter().any(|item| item.contains(&right)),
+        _ => left.contains(&right),
+    })
+}

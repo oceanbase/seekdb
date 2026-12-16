@@ -805,6 +805,15 @@ pub(super) fn shift_timestamp(
     Ok(ScalarValue::bigint(result))
 }
 
+pub(super) fn jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
+    fn input(value: &ScalarValue) -> Result<&str, Error> {
+        std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+            .map_err(|_| Error::InvalidText)
+    }
+    json::postgres::contains(input(document)?, input(query)?)
+        .map(ScalarValue::boolean).map_err(|_| Error::InvalidText)
+}
+
 pub(super) fn jsonb_exists(document: &ScalarValue, key: &ScalarValue) -> Result<ScalarValue, Error> {
     let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;

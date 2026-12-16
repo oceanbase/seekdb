@@ -461,6 +461,9 @@ impl<'a> Lowering<'a> {
                         self.expression(min)?,
                         self.expression(max)?,
                     ),
+                    (Implementation::JsonbContains, [document, query])
+                    | (Implementation::JsonbContained, [query, document]) => PhysicalExprKind::Binary(
+                        BinaryOp::JsonbContains, self.expression(document)?, self.expression(query)?),
                     (Implementation::JsonbExists, [document, key]) => PhysicalExprKind::Binary(
                         BinaryOp::JsonbExists, self.expression(document)?, self.expression(key)?),
                     (Implementation::JsonField { subscript, text, jsonb }, [document, key]) => PhysicalExprKind::Binary(

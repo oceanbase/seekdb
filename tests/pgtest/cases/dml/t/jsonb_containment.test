@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT '{"x":[1]}'::jsonb @> '{"x":1}' AS nested, '[1]'::jsonb @> '1' AS top_level,
+       '[[1]]'::jsonb @> '[1]' AS depth, '[[1]]'::jsonb @> '1' AS deep,
+       '[1]'::jsonb @> '[1,1]' AS repeated;
+SELECT '[]'::jsonb <@ '[1]' AS empty_list, '{}'::jsonb <@ '[]' AS wrong_kind,
+       'null'::jsonb @> 'null' AS json_null, NULL::jsonb @> '{}' AS sql_null,
+       '1'::jsonb @> '[1]' AS scalar_lhs;
+SELECT '{"a":1.00,"b":2}'::jsonb @> '{"a":1e0}' AS same,
+       '123456789012345678901'::jsonb @> '123456789012345678902' AS precise,
+       '{"k":"1"}'::jsonb @> '{"k":1}' AS distinct_kinds;
+SELECT '[{"a":1},{"b":2}]'::jsonb @> '[{"a":1,"b":2}]' AS separate,
+       '[{"a":1,"b":2}]'::jsonb @> '[{"a":1},{"b":2}]' AS together,
+       '{"a":[{"b":2}]}'::jsonb <@ '{"a":[0,{"b":2,"c":1}]}' AS nested_subset;
+SELECT jsonb_contains('{"a":1}', '{"a":2}') AS mismatch, jsonb_contained('false', '[false]') AS member;

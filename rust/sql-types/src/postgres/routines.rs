@@ -419,6 +419,8 @@ pub enum Implementation {
     ColumnSize,
     StoredColumnSize,
     JsonbExists,
+    JsonbContains,
+    JsonbContained,
     JsonbStripNulls,
     JsonField { subscript: Oid, text: bool, jsonb: bool },
     ArrayToString,
@@ -1042,6 +1044,18 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
         ])
         .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
+        .chain([
+            (Oid(3246), "@>", Routine {
+                operator: None, oid: Oid(4046), name: "jsonb_contains",
+                args: &[Oid::JSONB, Oid::JSONB], result: Oid::BOOL,
+                implementation: Implementation::JsonbContains,
+            }),
+            (Oid(3250), "<@", Routine {
+                operator: None, oid: Oid(4050), name: "jsonb_contained",
+                args: &[Oid::JSONB, Oid::JSONB], result: Oid::BOOL,
+                implementation: Implementation::JsonbContained,
+            }),
+        ])
         .chain([(Oid(3247), "?", Routine {
             operator: None, oid: Oid(4047), name: "jsonb_exists",
             args: &[Oid::JSONB, Oid::TEXT], result: Oid::BOOL,
