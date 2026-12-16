@@ -323,14 +323,35 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     })
 }
 
+/// Bind single-use dependencies in declaration order. Keep consumed slots
+/// vacant so the final FROM can still visit the definitions in any order.
+/// A second reference requires materialization and must not duplicate work.
+fn inline_dependencies<'sql>(
+    tables: Vec<query::CommonTableExpr<'sql>>,
+) -> Result<Vec<Option<Query<'sql>>>, Unsupported> {
+    let mut definitions: Vec<Option<query::CommonTableExpr<'sql>>> = Vec::with_capacity(tables.len());
+    for mut table in tables {
+        let body = &mut table.query;
+        let enclosing = usize::from(!body.common_tables.is_empty());
+        for relation in &mut body.relations {
+            let RangeTableEntry::CommonTable { reference, .. } = relation else { continue };
+            if reference.levels == enclosing {
+                let dependency = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
+                reference.index = body.common_tables.len();
+                reference.levels = 0;
+                body.common_tables.push(dependency);
+            }
+        }
+        definitions.push(Some(table));
+    }
+    Ok(definitions.into_iter().map(|table| table.map(|t| t.query)).collect())
+}
+
 fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
     if query.sources.roots.is_empty() && query.relations.is_empty() {
         return Ok(LogicalPlan::OneRow);
     }
-    // Keep definition indexes stable when join inputs consume CTEs out of
-    // order. Repeated references require a shared materialized result.
-    let mut definitions = std::mem::take(&mut query.common_tables).into_iter()
-        .map(|cte| Some(cte.query)).collect::<Vec<_>>();
+    let mut definitions = inline_dependencies(std::mem::take(&mut query.common_tables))?;
     if let Some(Source::Table(id)) = query.sources.single_root() {
         let [relation] = std::mem::take(&mut query.relations).try_into().map_err(|_| Unsupported)?;
         scan(*id, relation, &mut definitions)
