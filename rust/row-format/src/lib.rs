@@ -39,6 +39,7 @@ pub struct IndexTarget {
     pub column: u64,
     pub encoding: IndexEncoding,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
 }
 
 mod keys;

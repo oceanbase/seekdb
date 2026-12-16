@@ -614,7 +614,9 @@ impl Session {
                 if index { "ALTER INDEX" } else { "ALTER TABLE" }
             }
             CreateIndex(index) => {
-                let kind = if index.unique {
+                let kind = if index.nulls_not_distinct {
+                    ::ddl::IndexKind::UniqueNullsNotDistinct
+                } else if index.unique {
                     ::ddl::IndexKind::Unique
                 } else {
                     ::ddl::IndexKind::Ordinary

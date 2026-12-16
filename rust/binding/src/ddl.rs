@@ -46,6 +46,7 @@ pub struct CreateIndex<'a> {
     pub name: Option<&'a [u8]>,
     pub column: Vec<u8>,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
     pub if_not_exists: bool,
 }
 
@@ -67,6 +68,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         name: index.name.map(|n| n.table.as_text()),
         column: key_name.to_vec(),
         keys,
+        nulls_not_distinct: index.nulls_not_distinct,
         unique: index.kind == IndexKind::Unique,
         if_not_exists: index.if_not_exists,
     })
@@ -176,7 +178,7 @@ pub struct InlineConstraints<'a> {
     pub foreign_keys: Vec<(usize, parser::ForeignKeySyntax<'a>)>,
     pub composite_primary: Vec<Vec<u8>>,
     pub primary: Option<&'a [u8]>,
-    pub unique: Vec<(usize, Option<&'a [u8]>)>,
+    pub unique: Vec<(usize, Option<&'a [u8]>, bool)>,
 }
 
 pub fn bind_create_columns<'a>(
@@ -480,7 +482,7 @@ fn bind_column_definitions<'a>(
                 NodeKind::UniqueKey => {
                     let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
                     let name = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
-                    output.unique.push((slot, name));
+                    output.unique.push((slot, name, attribute.unique_nulls_not_distinct()));
                 }
                 NodeKind::SerialColumn => {
                     constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?.serials.push(slot);

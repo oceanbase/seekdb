@@ -691,6 +691,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     columns: vec![b"id".to_vec()],
                     primary: false,
                     unique: false,
+                    nulls_not_distinct: false,
                 };
                 edit.stage_create_table(
                     "items".into(),

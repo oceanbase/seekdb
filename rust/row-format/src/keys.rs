@@ -92,7 +92,7 @@ impl IndexTarget {
             has_null |= field.is_null();
             append(&mut key, field)?;
         }
-        if !self.unique || has_null {
+        if !self.unique || (has_null && !self.nulls_not_distinct) {
             key.extend_from_slice(primary);
         }
         Ok(Some(key))

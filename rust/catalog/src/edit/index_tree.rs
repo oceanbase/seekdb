@@ -30,6 +30,7 @@ struct Definition {
     constraint: Option<(bool, Oid)>,
     parent: Option<Oid>,
     unique: bool,
+    nulls_not_distinct: bool,
     parts: Vec<IndexPart>,
     predicate: Option<Box<query::Expr>>,
 }
@@ -72,11 +73,13 @@ impl Definition {
             constraint: self.constraint,
             parent: self.parent,
             unique: self.unique,
+            nulls_not_distinct: self.nulls_not_distinct,
         })
     }
 
     fn matches(&self, reader: Reader<'_>, index: &IndexEntry) -> Result<bool, Error> {
         if index.indisunique != i64::from(self.unique)
+            || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
             || index.indisprimary != i64::from(self.primary())
             || index.indisvalid == 0
             || index.indisready == 0
@@ -211,6 +214,7 @@ impl CatalogEdit<'_> {
                     name: key.conname.into_bytes(),
                     columns,
                     unique: true,
+                    nulls_not_distinct: index.indnullsnotdistinct != 0,
                     generated: false,
                     primary: key.contype == "p",
                 },
@@ -239,6 +243,7 @@ impl CatalogEdit<'_> {
             parent: None,
             constraint,
             unique: index.indisunique != 0,
+            nulls_not_distinct: index.indnullsnotdistinct != 0,
             parts: keys.parts,
             predicate: keys.predicate,
         }.project(r,index.indrelid,root.oid)?;
@@ -251,6 +256,7 @@ impl CatalogEdit<'_> {
         expected: RelationVersion,
         index_name: &[u8],
         unique: bool,
+        nulls_not_distinct: bool,
         parts: Vec<IndexPart>,
         predicate: Option<Box<query::Expr>>,
     ) -> Result<Vec<IndexBuild>, Error> {
@@ -263,6 +269,7 @@ impl CatalogEdit<'_> {
             constraint: None,
             parent: None,
             unique,
+            nulls_not_distinct,
             parts,
             predicate,
         };
@@ -298,6 +305,7 @@ impl CatalogEdit<'_> {
             constraint: Some((key.primary, Oid::INVALID)),
             parent: None,
             unique: true,
+            nulls_not_distinct: key.nulls_not_distinct,
             parts,
             predicate: None,
         };
@@ -324,6 +332,7 @@ impl CatalogEdit<'_> {
                     .map(|c| (c.contype == "p", c.oid)),
                 parent: Some(index.indexrelid),
                 unique: index.indisunique != 0,
+                nulls_not_distinct: index.indnullsnotdistinct != 0,
                 parts: stored.parts,
                 predicate: stored.predicate,
             };
@@ -434,6 +443,7 @@ impl CatalogEdit<'_> {
                         tablet,
                         name: name.as_bytes().to_vec(),
                         unique: definition.unique,
+                        nulls_not_distinct: definition.nulls_not_distinct,
                         column,
                         catalog_encoding: None,
                     })?;
@@ -461,6 +471,7 @@ impl CatalogEdit<'_> {
                         name: &name,
                         tablet,
                         unique: definition.unique,
+                        nulls_not_distinct: definition.nulls_not_distinct,
                         parts: &definition.parts,
                         predicate: definition.predicate.as_deref(),
                         parent: definition.parent,

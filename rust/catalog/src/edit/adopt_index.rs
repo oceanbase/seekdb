@@ -70,6 +70,7 @@ impl CatalogEdit<'_> {
                 columns,
                 primary,
                 unique: true,
+                nulls_not_distinct: entry.indnullsnotdistinct != 0,
                 generated: false,
                 name: name.unwrap_or(index).as_bytes().to_vec(),
             },

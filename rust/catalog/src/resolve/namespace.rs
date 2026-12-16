@@ -487,6 +487,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 column: column.storage.id,
                 name: index.name.as_bytes().to_vec(),
                 unique: index.unique,
+                nulls_not_distinct: false,
             });
         }
         Ok(Table {

@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 pub enum IndexKind {
     Ordinary,
     Unique,
+    UniqueNullsNotDistinct,
     Exclusion,
 }
 
@@ -118,11 +119,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_index_tree(
-        &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], unique: bool,
+        &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], unique: bool, nulls_not_distinct: bool,
         parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
-            let builds = catalog.create_index_tree(name, expected, index, unique, parts, predicate)?;
+            let builds = catalog.create_index_tree(name, expected, index, unique, nulls_not_distinct, parts, predicate)?;
             self.populate_indexes(builds)
         })
     }
@@ -226,6 +227,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let target = self.storage.stage_index(tablet)?;
             let index = Index {
                 exclusion: kind == IndexKind::Exclusion,
+                nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
                 primary: false,
                 oid,
                 catalog_encoding: None,

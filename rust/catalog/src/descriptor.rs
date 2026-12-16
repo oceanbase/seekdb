@@ -449,6 +449,7 @@ impl Reader<'_> {
                     tablet: idx.root(self.db)?,
                     name: idx.relname.into_bytes(),
                     column,
+                    nulls_not_distinct: entry.indnullsnotdistinct != 0,
                     unique: entry.indisunique != 0 || entry.indisexclusion != 0,
                 });
             }

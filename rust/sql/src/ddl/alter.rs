@@ -211,7 +211,7 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         }
         return Ok(Exclude(super::CreateIndex {
             keys, name, predicate, schema: None, table, column: Vec::new(),
-            unique: true, if_not_exists: false,
+            unique: true, nulls_not_distinct: false, if_not_exists: false,
         }));
     }
     if let Some((kind, index)) = action.replica_identity() {

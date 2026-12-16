@@ -676,7 +676,7 @@ fn index_definition(node: &Node) -> IndexDefinition<'_> {
     IndexDefinition {
         columns: list(node, Kind::IndexColumns),
         options: node.index_options(),
-        kind: match node.value {
+        kind: match node.value & 7 {
             0 => IndexKind::Normal,
             1 => IndexKind::Unique,
             2 => IndexKind::Spatial,
@@ -1056,6 +1056,10 @@ fn table_option_text(node: &Node) -> &[u8] {
     }
 }
 impl Node {
+    pub fn unique_nulls_not_distinct(&self) -> bool {
+        self.kind == Kind::UniqueKey && self.value != 0
+    }
+
     pub fn index_options(&self) -> &[Node] {
         list(self, Kind::TableOptions)
     }
@@ -1490,6 +1494,7 @@ pub struct CreateIndexSyntax<'a> {
     pub name: Option<TableNameSyntax<'a>>,
     pub table: TableNameSyntax<'a>,
     pub kind: IndexKind,
+    pub nulls_not_distinct: bool,
     pub method: IndexMethod,
     pub if_not_exists: bool,
     pub partition: Option<&'a Node>,
@@ -1522,6 +1527,7 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
 pub struct TableIndexSyntax<'a> {
     pub name: Option<&'a [u8]>,
     pub kind: IndexKind,
+    pub nulls_not_distinct: bool,
     pub method: IndexMethod,
     pub partition: Option<&'a Node>,
     pub options: &'a [Node],
@@ -1572,6 +1578,7 @@ impl Node {
         TableIndexSyntax {
             name: definition.has_name.then(|| index_definition_name(self).as_text()),
             kind: definition.kind,
+            nulls_not_distinct: self.value & 8 != 0,
             method: definition.method,
             partition: definition.has_partition.then(|| index_definition_partition(self)),
             options: definition.options,
@@ -1607,6 +1614,7 @@ impl Node {
             name: definition.has_name.then(|| TableNameSyntax::from_relation(index_definition_name(self))),
             table: TableNameSyntax::from_relation(index_definition_table(self)),
             kind: definition.kind,
+            nulls_not_distinct: self.value & 8 != 0,
             method: definition.method,
             if_not_exists: definition.if_not_exists,
             partition: definition.has_partition.then(|| index_definition_partition(self)),

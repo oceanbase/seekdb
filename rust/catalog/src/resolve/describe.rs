@@ -478,6 +478,7 @@ impl Resolver<'_, '_> {
         let base = self.reader.require::<Class>(index.indrelid)?;
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;
+        let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
         let unique = if index.indisunique != 0 {
             "UNIQUE "
         } else {
@@ -497,7 +498,7 @@ impl Resolver<'_, '_> {
         };
         let only = if base.relkind == "p" { "ONLY " } else { "" };
         Ok(Some(format!(
-            "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){predicate}",
+            "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){nulls}{predicate}",
             identifier(&class.relname),
             identifier(&method.amname),
             keys.join(", ")
@@ -607,7 +608,8 @@ impl Resolver<'_, '_> {
                     "UNIQUE"
                 };
                 let index = self.reader.require::<IndexEntry>(c.conindid)?;
-                format!("{kind} ({})", self.index_keys(&index, false)?.join(", "))
+                let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
+                format!("{kind}{nulls} ({})", self.index_keys(&index, false)?.join(", "))
             }
             "n" => {
                 let attr = self.reader.required_column(&c)?;

@@ -36,7 +36,7 @@ impl CatalogEdit<'_> {
         edit.add_index(Index {
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
-            parts: vec![IndexPart::Column(column)], primary: true, unique: true,
+            parts: vec![IndexPart::Column(column)], primary: true, unique: true, nulls_not_distinct: false,
             predicate: None, catalog_encoding: None,
         })
     }
@@ -182,7 +182,7 @@ impl Writer<'_> {
         let Some(IndexPart::Column(column)) = parts.first().cloned() else {
             return Err(Error::InvalidCatalog);
         };
-        if parts.len() == 1 && !declaration.primary {
+        if parts.len() == 1 && !declaration.primary && !declaration.nulls_not_distinct {
             parts.clear();
         }
         Ok(Index {
@@ -191,6 +191,7 @@ impl Writer<'_> {
             name,
             tablet: root.tablet,
             unique: declaration.unique,
+            nulls_not_distinct: declaration.nulls_not_distinct,
             primary: declaration.primary,
             column,
             predicate: None,
@@ -249,7 +250,7 @@ impl Writer<'_> {
         } else {
             IndexRole::Ordinary
         };
-        self.add_index(class, relation, role, &keys)
+        self.add_index(class, relation, role, index.nulls_not_distinct, &keys)
     }
 
     pub(super) fn add_primary(
@@ -272,7 +273,7 @@ impl Writer<'_> {
             Oid::INVALID,
             1,
         );
-        self.add_index(class, index, IndexRole::Primary, &[(attnum, column)])
+        self.add_index(class, index, IndexRole::Primary, false, &[(attnum, column)])
     }
 
     pub(super) fn add_index(
@@ -280,6 +281,7 @@ impl Writer<'_> {
         base: &Class,
         mut index: Class,
         role: IndexRole,
+        nulls_not_distinct: bool,
         keys: &[(usize, &catalog_types::native_table::VersionedColumn)],
     ) -> Result<(), Error> {
         index.relowner = base.relowner;
@@ -312,12 +314,13 @@ impl Writer<'_> {
             indnatts: keys.len().try_into()?,
             indnkeyatts: keys.len().try_into()?,
             indimmediate: 1,
-            indnullsnotdistinct: 0,
+            indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
             indoption: vec!["0"; keys.len()].join(" "),
             indkey: numbers.join(" "),
             indexprs: None,
             _column: match keys {
+                _ if nulls_not_distinct => 0,
                 [(_, column)] if role != IndexRole::Primary || column.definition.key_position == 1 =>
                     column.definition.storage.id.try_into()?,
                 _ => 0,

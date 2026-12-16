@@ -109,7 +109,7 @@ impl<'a> TableElements<'a> {
         let inline = constraints
             .unique
             .into_iter()
-            .map(|(slot, name)| Ok(unique(table, vec![columns[slot].name.clone()], name)));
+            .map(|(slot, name, nnd)| Ok(unique(table, vec![columns[slot].name.clone()], name, nnd)));
         let explicit = table_keys
             .into_iter()
             .map(|index| table_index(table, index));
@@ -136,7 +136,7 @@ impl<'a> TableElements<'a> {
             }
             if let Some(existing) = indexes
                 .iter_mut()
-                .find(|other| index.unique && other.unique && other.columns == index.columns)
+                .find(|other| index.unique && other.unique && index.nulls_not_distinct == other.nulls_not_distinct && other.columns == index.columns)
             {
                 if existing.generated && !index.generated {
                     existing.name = index.name;
@@ -169,11 +169,12 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8
         columns,
         generated: explicit.is_none(),
         unique: true,
+        nulls_not_distinct: false,
         primary: true,
     }
 }
 
-fn unique(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
+fn unique(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> InlineIndex {
     InlineIndex {
         only: false,
         name: explicit.map_or_else(
@@ -183,6 +184,7 @@ fn unique(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> Inlin
         columns,
         generated: explicit.is_none(),
         unique: true,
+        nulls_not_distinct,
         primary: false,
     }
 }
@@ -205,13 +207,14 @@ pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::R
         columns.push(key.plain_name.ok_or_else(sql_error::unsupported)?.to_vec());
     }
     match index.kind {
-        IndexKind::Unique if !columns.is_empty() => Ok(unique(table, columns, index.name)),
+        IndexKind::Unique if !columns.is_empty() => Ok(unique(table, columns, index.name, index.nulls_not_distinct)),
         IndexKind::Normal if columns.len() == 1 => Ok(InlineIndex {
             only: false,
             columns,
             name: index.name.ok_or_else(sql_error::unsupported)?.to_vec(),
             generated: false,
             unique: false,
+            nulls_not_distinct: false,
             primary: false,
         }),
         _ => Err(sql_error::unsupported()),

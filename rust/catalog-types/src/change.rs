@@ -72,6 +72,7 @@ pub struct InlineIndex {
     pub name: Vec<u8>,
     pub generated: bool,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
 }
 
 /// Names are scoped to this definition, never to the transaction.

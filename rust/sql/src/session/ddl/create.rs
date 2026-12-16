@@ -264,7 +264,7 @@ impl Session {
             generated = ddl.choose_index_name(name, &fields, exclusion)?;
             generated.as_bytes()
         };
-        let result = if !exclusion && !table.is_partitioned() && (index.keys.is_empty()
+        let result = if !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
@@ -301,7 +301,7 @@ impl Session {
                 Ok(Box::new(expression))
             }).transpose()?;
             if table.is_partitioned() {
-                ddl.create_index_tree(name, table.version(), index_name, index.unique, parts, predicate)
+                ddl.create_index_tree(name, table.version(), index_name, index.unique, index.nulls_not_distinct, parts, predicate)
             } else {
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(
@@ -310,6 +310,7 @@ impl Session {
                     tablet: table.leaf()?.base.tablet,
                     column,
                     unique: index.unique,
+                    nulls_not_distinct: index.nulls_not_distinct,
                     encoding: row_store::IndexEncoding::Tuple,
                     parts: catalog::compile_parts(
                         &parts,

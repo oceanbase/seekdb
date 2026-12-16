@@ -34,6 +34,7 @@ pub struct Index {
     pub column: u64,
     pub name: Vec<u8>,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
 }
 
 /// Immutable catalog descriptor. A schema rename can change the qualified
@@ -231,6 +232,7 @@ impl Table {
                 tablet: index.tablet,
                 column: index.column,
                 unique: index.unique,
+                nulls_not_distinct: index.nulls_not_distinct,
                 encoding,
             });
         }

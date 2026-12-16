@@ -1854,6 +1854,8 @@ peg::parser! {
                 let node = Node::new(Kind::NotNull, vec![Node::name(column)]).value(local.is_some().into());
                 if let Some(name) = name { node.text(name.text) } else { node }
             }
+        rule nulls_not_distinct() -> bool
+            = enabled(mode.postgres) kw("nulls") neg:kw("not")? kw("distinct") { neg.is_some() }
         rule generated_column_attribute() -> Node
             = kw("not") kw("null") local:(enabled(mode.postgres) kw("no") kw("inherit"))? {
                 Node::new(Kind::NotNull, vec![]).value(local.is_some().into())
@@ -1861,13 +1863,16 @@ peg::parser! {
             / kw("null") { Node::new(Kind::Nullable, vec![]) }
             / kw("visible") { Node::new(Kind::ColumnVisible, vec![]) }
             / kw("invisible") { Node::new(Kind::ColumnInvisible, vec![]) }
+            / kw("constraint") name:ident() kw("unique") nnd:nulls_not_distinct() {
+                Node::new(Kind::UniqueKey,vec![]).text(name.text).value(nnd.into())
+            }
             / kw("constraint") name:ident() kind:(kw("primary") kw("key") { Kind::ColumnPrimaryKey }
                 / kw("unique") { Kind::UniqueKey } / kw("not") kw("null") { Kind::NotNull })
                 local:(enabled(mode.postgres && kind == Kind::NotNull) kw("no") kw("inherit"))? {
                 Node::new(kind, vec![]).text(name.text).value(local.is_some().into())
             }
             / kw("primary")? kw("key") { Node::new(Kind::ColumnPrimaryKey, vec![]) }
-            / kw("unique") kw("key")? { Node::new(Kind::UniqueKey, vec![]) }
+            / kw("unique") kw("key")? nnd:nulls_not_distinct()? { Node::new(Kind::UniqueKey, vec![]).value(nnd.unwrap_or(false).into()) }
             / kw("comment") value:string() { Node::new(Kind::ColumnComment, vec![value]) }
             / kw("srid") value:type_size() { Node::new(Kind::Srid,vec![value]) }
             / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
@@ -2147,10 +2152,11 @@ peg::parser! {
             = constraint:(kw("constraint") name:ident()? { name })?
             kind:(kind:index_kind() (enabled(kind!=6) (kw("key") / kw("index"))? / (kw("key") / kw("index"))) { kind }
                 / (kw("key") / kw("index")) { 0 }) enabled(constraint.is_none() || kind==1)
+            nnd:(enabled(kind==1) x:nulls_not_distinct() { x })?
             name:ident()? method:(enabled(kind!=6) value:index_method() { value })? "(" _ columns:(index_column(kind==3, false) ++ ("," _)) ")" _ options:index_options(kind==3)
             partition:(enabled(kind<2 && (constraint.is_none() || allow_constraint_partition)) value:partition_option() { value })? {
                 ddl::Index {
-                    kind, name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None,
+                    kind:kind | (u64::from(nnd.unwrap_or(false)) << 3), name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None,
                     if_not_exists:false, hints:vec![],
                 }.into_node()
             }
@@ -2926,10 +2932,10 @@ peg::parser! {
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
                 method:index_method()? kw("on") table:relation_name()
                 pg_method:(enabled(mode.postgres && method.is_none()) value:index_method() { value })?
-                "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ options:index_options(kind==Some(3)) partition:partition_option()?
+                "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
                 predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
-                    kind:kind.unwrap_or(0), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
+                    kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
                     columns, options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
                 }.into_node())
             }

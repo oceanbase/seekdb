@@ -255,6 +255,7 @@ pub(crate) struct TupleIndex<'a> {
     pub name: &'a str,
     pub tablet: Option<storage_row::TabletId>,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
     pub parts: &'a [IndexPart],
     pub predicate: Option<&'a Expr>,
     pub parent: Option<Oid>,
@@ -374,6 +375,7 @@ impl Writer<'_> {
             valid: true,
             constraint: None,
             id: index.oid, name, tablet: Some(index.tablet), unique: index.unique,
+            nulls_not_distinct: index.nulls_not_distinct,
             parts: &index.parts, predicate: index.predicate.as_deref(), parent: None,
         })
     }
@@ -443,7 +445,7 @@ impl Writer<'_> {
             indnatts: keys.len().try_into()?,
             indnkeyatts: keys.len().try_into()?,
             indimmediate: 1,
-            indnullsnotdistinct: 0,
+            indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
             indoption: vec!["0"; keys.len()].join(" "),
             indkey: keys
