@@ -251,6 +251,31 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 }
 
 #[test]
+fn reverse_distinguishes_unicode_scalars_from_raw_bytes() {
+    use sql_types::postgres::routines::Implementation;
+
+    let reverse = |source: Oid, input| {
+        let ty = source.sql_type();
+        postgres::unary(Implementation::Reverse, source, &ty, input, &ty)
+    };
+    let text = |s: &str| ScalarValue::from_bytes(&TEXT, s.as_bytes()).unwrap();
+    for (input, expected) in [("", ""), ("e\u{301}中🙂", "🙂中\u{301}e")] {
+        assert_eq!(reverse(Oid::TEXT, text(input)), Ok(text(expected)));
+    }
+    let bytes = ScalarValue::binary(Arc::from([0, 0xff, 1]));
+    assert_eq!(
+        reverse(Oid::BYTEA, bytes.clone()),
+        Ok(ScalarValue::binary(Arc::from([1, 0xff, 0]))),
+    );
+    assert_eq!(reverse(Oid::TEXT, bytes), Err(Error::InvalidText));
+
+    let shared = ScalarValue::from_bytes(&BYTEA, b"0123456789abcdef").unwrap();
+    let reversed = reverse(Oid::BYTEA, shared.clone()).unwrap();
+    assert_eq!(reversed.as_bytes().unwrap(), Some(&b"fedcba9876543210"[..]));
+    assert_eq!(shared.as_bytes().unwrap(), Some(&b"0123456789abcdef"[..]));
+}
+
+#[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextCollation::C;
     let program = prepare_expressions([

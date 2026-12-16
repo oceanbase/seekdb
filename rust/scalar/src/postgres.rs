@@ -347,6 +347,20 @@ pub(super) fn unary(
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::Reverse => match view {
+            ScalarValueView::Text { bytes, .. } => {
+                let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                let mut reversed = String::with_capacity(s.len());
+                reversed.extend(s.chars().rev());
+                Ok(text(reversed))
+            }
+            ScalarValueView::Binary { .. } => {
+                let mut bytes = value.into_bytes()?;
+                std::sync::Arc::make_mut(&mut bytes).reverse();
+                Ok(ScalarValue::binary(bytes))
+            }
+            _ => Err(Error::TypeMismatch),
+        },
         Implementation::Lower | Implementation::Upper => {
             let s = render(view, source)?;
             Ok(text(if function == Implementation::Lower {
