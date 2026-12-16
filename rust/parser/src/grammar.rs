@@ -220,7 +220,7 @@ fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'s
 
 enum Tail {
     Compare(String, Node),
-    Like(bool, Node, Option<Node>),
+    Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
     Between(bool, Node, Node),
     In(bool, Node, usize),
@@ -247,14 +247,19 @@ impl Tail {
                 };
                 Node::binary("=".into(),soundex(value)?,soundex(right)?)
             },
-            Tail::Like(negated,right,escape) => {
+            Tail::Like(negated,insensitive,right,escape) => {
                 let end=escape.as_ref().map_or(right.end,|value| value.end);
                 let mut children=vec![value,right];
-                if let Some(mut escape)=escape {
-                    if escape.kind==Kind::String && escape.text.is_empty() { escape.text="\\".into(); }
+                if let Some(escape)=escape {
                     children.push(escape);
                 }
-                Node::binary_operands(if negated { "not like" } else { "like" }.into(),children).expression(start,end)
+                let op = match (negated, insensitive) {
+                    (true, true) => "not ilike",
+                    (false, true) => "ilike",
+                    (true, false) => "not like",
+                    (false, false) => "like",
+                };
+                Node::binary_operands(op.into(),children).expression(start,end)
             },
             Tail::Between(negated, low, high) => { let end=high.end; Node::new(Kind::Between, vec![value, low, high]).value(u64::from(negated)).expression(start, end) },
             Tail::In(negated, right, end) => Node::new(Kind::In, vec![value, right]).value(u64::from(negated)).expression(start, end),
@@ -1010,13 +1015,20 @@ peg::parser! {
             = kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
             / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
             / negated:kw("not")? tail:(kw("between") low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, low, high) }
-                / kw("like") right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? { Tail::Like(false,right,escape) }
+                / insensitive:(kw("like") { false } / enabled(mode.postgres) kw("ilike") { true })
+                  right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? {
+                    let mut escape = escape;
+                    if let Some(value) = escape.as_mut().filter(|v| !mode.postgres && v.kind == Kind::String && v.text.is_empty()) {
+                        value.text="\\".into();
+                    }
+                    Tail::Like(false,insensitive,right,escape)
+                }
                 / (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right) }
                 / kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, end) })
                 { match tail {
                     Tail::Between(_, low, high) => Tail::Between(negated.is_some(), low, high),
                     Tail::In(_, values, end) => Tail::In(negated.is_some(), values, end),
-                    Tail::Like(_, right, escape) => Tail::Like(negated.is_some(), right, escape),
+                    Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
                     Tail::Compare(op, right) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right),
                     _ => unreachable!(),
                 } }

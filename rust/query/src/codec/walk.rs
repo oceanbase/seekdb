@@ -250,9 +250,9 @@ impl<C: Catalog> Context<'_, C> {
             } => {
                 self.comparison(*operator, subject, values)?;
             }
-            Predicate::AutoIncrementNullTest { .. } => return Err(Error::Unsupported),
-            Predicate::Truth(_) | Predicate::Not(_) | Predicate::NullTest { .. }
-            | Predicate::Exists { .. } | Predicate::Logical { .. } | Predicate::Like(_) => {}
+            Predicate::Logical { operands, .. } => self.expressions(operands),
+            Predicate::Like { operands, .. } => self.expressions(operands),
+            Predicate::AutoIncrementNullTest { .. } => Err(Error::Unsupported),
         }
         p.try_for_each_child_mut(|child| self.expr(child))
     }

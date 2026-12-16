@@ -263,6 +263,7 @@ pub struct LikeSyntax<'a> {
     pub escape: Option<&'a Node>,
     pub negated: bool,
     pub binary_pattern: bool,
+    pub insensitive: bool,
 }
 
 impl Node {
@@ -270,8 +271,8 @@ impl Node {
         let node = self.unparenthesized();
         let (operator, subject, pattern) = node.binary_expression()?;
         let negated = match operator {
-            BinaryOperator::Like => false,
-            BinaryOperator::NotLike => true,
+            BinaryOperator::Like | BinaryOperator::ILike => false,
+            BinaryOperator::NotLike | BinaryOperator::NotILike => true,
             _ => return None,
         };
         Some(LikeSyntax {
@@ -279,6 +280,7 @@ impl Node {
             pattern,
             escape: like_has_escape(node).then(|| like_escape(node)),
             negated,
+            insensitive: matches!(operator, BinaryOperator::ILike | BinaryOperator::NotILike),
             binary_pattern: pattern.kind == Kind::Cast
                 && type_syntax(cast_target(pattern)).name == TypeName::VarBinary,
         })

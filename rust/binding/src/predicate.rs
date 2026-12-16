@@ -75,6 +75,7 @@ pub(crate) trait BindPredicate: Sized {
         escape: Option<Expr>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
         context: BindingContext<'_>,
     ) -> Option<Self>;
     fn null_test(
@@ -89,6 +90,7 @@ impl BindPredicate for Predicate {
         escape: Option<Expr>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
@@ -107,7 +109,7 @@ impl BindPredicate for Predicate {
         if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
             return None;
         }
-        let predicate = Self::Like([subject, pattern, escape]);
+        let predicate = Self::Like { operands: [subject, pattern, escape], insensitive };
         Some(if negated {
             Self::Not(Expr::Predicate(Box::new(predicate)))
         } else {
@@ -147,6 +149,7 @@ pub(crate) enum PredicateInput<'sql> {
         escape: Option<OperandInput<'sql>>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
     },
     Logical(LogicalOperator, Vec<OperandInput<'sql>>),
     Not(OperandInput<'sql>),
@@ -172,6 +175,7 @@ impl<'sql> PredicateInput<'sql> {
                 },
                 negated: like.negated,
                 binary_pattern: like.binary_pattern,
+                insensitive: like.insensitive,
             });
         }
         if let Some(query) = node.exists_query() {
@@ -394,13 +398,13 @@ impl<'sql> PredicateInput<'sql> {
                     Predicate::membership(subject, values, comparison_type, operator, *negated)
                 }
             }
-            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
+            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern, insensitive } => {
                 let operands = [bind!(subject), bind!(pattern)];
                 let escape = match escape {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
                 };
-                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
+                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
             }
             Self::Between([subject, lower, upper_input], negated) => {
                 let mut subject = bind!(subject);

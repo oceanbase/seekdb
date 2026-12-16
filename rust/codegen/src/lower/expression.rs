@@ -888,12 +888,21 @@ impl<'a> Lowering<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like([value, pattern, escape]) => PhysicalExprKind::Like {
-                input: self.expression(value)?,
-                pattern: self.expression(pattern)?,
-                escape: self.expression(escape)?,
-                cache: Default::default(),
-            },
+            Predicate::Like { operands: [value, pattern, escape], insensitive } => {
+                let pattern = self.expression(pattern)?;
+                let escape = self.expression(escape)?;
+                PhysicalExprKind::Regex {
+                    input: self.expression(value)?,
+                    pattern: Self::build(
+                        PhysicalExprKind::Binary(BinaryOp::LikePattern, pattern, escape),
+                        Oid::TEXT.sql_type(),
+                    )?,
+                    insensitive: *insensitive,
+                    negate: false,
+                    mode: scalar::PatternMode::Single,
+                    cache: Default::default(),
+                }
+            }
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(LoweringError::Unsupported),

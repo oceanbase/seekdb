@@ -77,6 +77,8 @@ pub enum BinaryOperator {
     LogicalXor,
     Like,
     NotLike,
+    ILike,
+    NotILike,
     Regexp,
     NotRegexp,
 }

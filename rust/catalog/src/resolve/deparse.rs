@@ -663,16 +663,18 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Membership { subject, values, negated, .. } => {
                 format!("({} {}IN ({}))", self.expr(subject)?, not(*negated), self.args(values)?)
             }
-            Like([left, right, escape]) => {
+            Like { operands: [left, right, escape], insensitive } => {
                 if self.show_operators && (matches!(escape, Expr::Null)
                     || matches!(escape, Expr::Literal(l) if l.bytes.as_ref() == b"\\"))
                 {
                     let cast = if matches!(right, Expr::Literal(l) if matches!(l.form, LiteralForm::Text)) {
                         "::text"
                     } else { "" };
-                    return Ok(format!("({} ~~ {}{cast})", self.expr(left)?, self.expr(right)?));
+                    let op = if *insensitive { "~~*" } else { "~~" };
+                    return Ok(format!("({} {op} {}{cast})", self.expr(left)?, self.expr(right)?));
                 }
-                let mut sql = format!("{} LIKE {}", self.expr(left)?, self.expr(right)?);
+                let keyword = if *insensitive { "ILIKE" } else { "LIKE" };
+                let mut sql = format!("{} {keyword} {}", self.expr(left)?, self.expr(right)?);
                 if !matches!(escape, Expr::Null) {
                     sql.push_str(&format!(" ESCAPE {}", self.expr(escape)?));
                 }

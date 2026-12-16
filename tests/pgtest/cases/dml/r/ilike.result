@@ -1,0 +1,26 @@
+id
+1
+2
+3
+id
+4
+6
+id
+2
+id
+1
+id
+4
+id
+6
+folded	exact	missing
+t	f	NULL
+escaped	unescaped
+t	f
+id	seen
+1	f
+2	t
+3	t
+4	f
+5	f
+6	f

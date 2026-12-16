@@ -911,6 +911,8 @@ impl Node {
             "xor" => ast::BinaryOperator::LogicalXor,
             "like" => ast::BinaryOperator::Like,
             "not like" => ast::BinaryOperator::NotLike,
+            "ilike" => ast::BinaryOperator::ILike,
+            "not ilike" => ast::BinaryOperator::NotILike,
             "regexp" => ast::BinaryOperator::Regexp,
             "not regexp" => ast::BinaryOperator::NotRegexp,
             _ => unreachable!(),
