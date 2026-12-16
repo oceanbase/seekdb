@@ -39,16 +39,21 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
-        if let Some(target) = write.node.update_from_target() {
-            let table = access.write_target((&target).into(), &crate::WriteKind::Update, None)?;
+        if let Some(target) = write.node.joined_write_target() {
+            let kind = match write.node.kind() {
+                parser::NodeKind::Delete => crate::WriteKind::Delete,
+                parser::NodeKind::Update => crate::WriteKind::Update,
+                _ => return Err(sql_error::unsupported()),
+            };
+            let table = access.write_target((&target).into(), &kind, None)?;
             let relation = access.resolve(&table.handle)?;
-            let key = update_key(&relation)?;
-            let (select, update) = write.node.update_from_plans(key).ok_or_else(sql_error::unsupported)?;
+            let key = write_key(&relation)?;
+            let (select, mutation) = write.node.joined_write_plans(key).ok_or_else(sql_error::unsupported)?;
             let source = super::compile_read(access, crate::QuerySource {
                 node: &select, source: write.source, settings: write.settings,
             }, types)?;
             let inputs = source_types(&select, &source);
-            let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &update, ..write },
+            let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
             return Ok(Self { target, source: Some(source), children: Vec::new() });
         }
@@ -113,14 +118,14 @@ impl WritePlan {
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let update = matches!(self.target.kind, crate::WriteKind::Update);
+        let joined = !matches!(self.target.kind, crate::WriteKind::Insert);
         let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
-                    if update {
+                    if joined {
                         let key = row_store::equality_key(&row[..1])?.ok_or_else(sql_error::invalid_row)?;
                         if seen.insert(key) {
                             pending.push(row);
@@ -134,14 +139,14 @@ impl WritePlan {
             Ok(())
         })?;
         for row in pending {
-            let (matched, _) = self.target.execute(writer, table, &row, eval, control)?;
-            changed += matched;
+            let (matched, written) = self.target.execute(writer, table, &row, eval, control)?;
+            changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
         }
         Ok(changed)
     }
 }
 
-fn update_key(table: &catalog::Relation) -> error::Result<&str> {
+fn write_key(table: &catalog::Relation) -> error::Result<&str> {
     if table.has_descendants() || table.is_partitioned() {
         return Err(sql_error::unsupported());
     }

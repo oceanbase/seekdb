@@ -1745,7 +1745,7 @@ peg::parser! {
             order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
             limit:limit()? {
                 let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
-                if let Some(items) = source { children.push(Node::new(Kind::UpdateFrom, items)); }
+                if let Some(items) = source { children.push(Node::new(Kind::WriteSources, items)); }
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
                 if let Some(order)=order { children.push(Node::new(Kind::Order,order)); }
@@ -1759,7 +1759,12 @@ peg::parser! {
             = targets:(delete_target() ++ ("," _)) kw("from") tables:(table(0) ++ ("," _)) {
                 Node::new(Kind::DeleteTables,vec![Node::new(Kind::DeleteTargets,targets),Node::new(Kind::FromList,tables)])
             }
-            / kw("from") targets:(delete_target() ++ ("," _)) kw("using") tables:(table(0) ++ ("," _)) {
+            / enabled(mode.postgres) kw("from") target:relation(0) kw("using") tables:(table(0) ++ ("," _)) {
+                Node::new(Kind::DeleteTables,vec![
+                    Node::new(Kind::FromList,vec![target]),Node::new(Kind::WriteSources,tables),
+                ])
+            }
+            / enabled(!mode.postgres) kw("from") targets:(delete_target() ++ ("," _)) kw("using") tables:(table(0) ++ ("," _)) {
                 Node::new(Kind::DeleteTables,vec![Node::new(Kind::DeleteTargets,targets),Node::new(Kind::FromList,tables)])
             }
             / kw("from") start:position!() table:relation(0) end:position!() {?
