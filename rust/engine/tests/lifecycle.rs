@@ -423,6 +423,40 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
 }
 
 #[test]
+fn unflushed_column_delta_uses_resolved_predecessor_at_the_same_commit() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let encode = |fields: &[(u32, &[u8])]| {
+        let mut row = storage_row::Encoder::with_capacity(64);
+        for &(column, value) in fields {
+            row.push(column, Some(value)).unwrap();
+        }
+        row.finish()
+    };
+    let first = encode(&[(1, b"keep"), (2, b"first")]);
+    let delta = encode(&[(2, b"last")]);
+    let expected = encode(&[(1, b"keep"), (2, b"last")]);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", &first)]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let prior = test_support::flush_coverage(&db, id);
+    write(&db, &tx, id, &[Mutation::patch_columns(b"k", &delta, &first)]);
+    db.commit(&tx).unwrap();
+    test_support::plan_merge(&db, id, false).unwrap()();
+    assert_eq!(test_support::flush_coverage(&db, id), prior);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+    flush(&db, id);
+    test_support::compact_history(&db, id);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+}
+
+#[test]
 fn merge_plan_keeps_later_decisions_pending_across_reopen() {
     for commit in [false, true] {
         let dir = tempdir().unwrap();
@@ -628,6 +662,11 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         db.rollback_to_named(&tx, b"before_discard").unwrap();
         write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
         flush(&db, id);
+        // The highest sequence is undone. It must never win a partial rewrite.
+        db.savepoint_named(&tx, b"keep_winner").unwrap();
+        write(&db, &tx, id, &[Mutation::put(b"k", b"discard_last")]);
+        flush(&db, id);
+        db.rollback_to_named(&tx, b"keep_winner").unwrap();
         db.checkpoint().unwrap();
         assert_eq!(latest(&db, id).unwrap(), base);
         if commit {
