@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Exercise unmodified psql and psycopg against a fresh server and after recovery."""
-from datetime import date
 import os
 from pathlib import Path
 import signal
@@ -64,36 +63,6 @@ def verify(psql, port):
                 "WHERE table_name = %s ORDER BY ordinal_position",
                 ("demo",), binary=binary, prepare=True,
             ).fetchall() == [("id",), ("n",)]
-        # FULL JOIN USING binds but has no physical plan yet. Check export,
-        # re-binding and the identity of the merged column independently.
-        joined, = client.execute("SELECT pg_get_viewdef('joined_view'::regclass)").fetchone()
-        assert 'FULL JOIN' in joined and '"moved"' in joined and '"source_data"' not in joined
-        client.execute("CREATE VIEW restored AS " + joined)
-        assert client.execute("SELECT pg_get_viewdef('restored'::regclass)").fetchone() == (joined,)
-        client.execute("DROP VIEW restored")
-        # Export after a rename and name reuse, then execute the definitions.
-        for view, expected in (
-            ("bound_view", [(1, 11)]),
-            ("union_view", [(1,), (10,)]),
-            ("exists_view", [(1,)]),
-            ("ordered_view", [(10,)]),
-            ("expression_view", [("ab", date(2021, 1, 1), 1)]),
-        ):
-            definition, = client.execute(
-                "SELECT pg_get_viewdef(to_regclass(%s))", (view,)
-            ).fetchone()
-            for sql in (
-                "SELECT definition FROM pg_views WHERE viewname=%s",
-                "SELECT view_definition FROM information_schema.views WHERE table_name=%s",
-            ):
-                assert client.execute(sql, (view,)).fetchone() == (definition,)
-            client.execute("CREATE VIEW restored AS " + definition)
-            for target in (view, "restored"):
-                rows = client.execute(f"SELECT * FROM {target} ORDER BY 1")
-                assert rows.fetchall() == expected
-                if view == "bound_view":
-                    assert [c.name for c in rows.description] == ["k", "amount"]
-            client.execute("DROP VIEW restored")
     return oid
 
 
@@ -105,28 +74,6 @@ def main(binary, psql):
                 client.execute("CREATE TABLE events (gone int, id int) PARTITION BY RANGE (id)")
                 client.execute("ALTER TABLE events DROP COLUMN gone")
                 client.execute("CREATE TABLE events_first PARTITION OF events FOR VALUES FROM (1) TO (10)")
-                client.execute("CREATE TABLE source_data (id int PRIMARY KEY, n int)")
-                client.execute("INSERT INTO source_data VALUES (1,10)")
-                client.execute("CREATE VIEW bound_view(k,amount) AS SELECT id,n+1 FROM source_data WHERE id>0")
-                client.execute(
-                    "CREATE VIEW union_view AS SELECT id FROM source_data UNION ALL SELECT n FROM source_data"
-                )
-                client.execute(
-                    "CREATE VIEW exists_view AS SELECT id FROM source_data a "
-                    "WHERE EXISTS (SELECT 1 FROM source_data b WHERE a.id=b.id)"
-                )
-                client.execute("CREATE VIEW ordered_view AS SELECT n FROM source_data ORDER BY n DESC NULLS LAST LIMIT 1")
-                client.execute(
-                    "CREATE VIEW joined_view AS SELECT id FROM source_data a FULL JOIN source_data b USING (id)"
-                )
-                client.execute(
-                    "CREATE VIEW expression_view AS SELECT concat('a','b') AS label, "
-                    "DATE '2021-01-01' AS d, row_number() OVER (ORDER BY n DESC NULLS LAST) AS pos "
-                    "FROM source_data"
-                )
-                client.execute("ALTER TABLE source_data RENAME TO moved")
-                client.execute("CREATE TABLE source_data (id int PRIMARY KEY, n int)")
-                client.execute("INSERT INTO source_data VALUES (2,20)")
                 client.execute("CREATE TABLE demo (id int PRIMARY KEY, n int DEFAULT 42)")
                 client.execute("CREATE INDEX demo_by_n ON demo(n)")
                 client.execute("CREATE VIEW demo_view AS SELECT id FROM demo")

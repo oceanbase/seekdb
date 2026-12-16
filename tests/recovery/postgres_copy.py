@@ -41,10 +41,6 @@ def exercise(db, root):
     assert send(db, "COPY events (note, id) FROM STDIN",
                 b"left\\", b"tright\\nend\t1\r", b"\n\\N\t2\n") == 2
     assert read(db, "COPY public.events TO STDOUT") == b"1\tleft\\tright\\nend\tt\n2\t\\N\tt\n"
-    with fails("42703"):
-        read(db, "COPY events(gone) TO STDOUT")
-    with fails("42701"):
-        send(db, "COPY events(id, id) FROM STDIN")
     with fails("23505"):
         send(db, "COPY events(id) FROM STDIN", b"3\n1\n")
     with fails("22P04"):

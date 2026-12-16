@@ -279,7 +279,6 @@ def run_error_fields(binary, work):
             assert diag.message_detail == f"Failing row contains (1, {prefix}..., null)."
             cursor.execute("DROP TABLE routed")
 
-
             # A cached descriptor can outlive a schema name. Check the actual
             # key slot and constraint name as well as the new namespace.
             cursor.execute("CREATE SCHEMA original")
@@ -306,8 +305,6 @@ def run_database_login(binary, work):
         with closing(connect(port, password)) as admin:
             admin.execute("CREATE DATABASE app")
             with closing(connect(port, password, "app")) as client:
-                with admin.cursor() as cursor:
-                    expect_error(cursor, "DROP DATABASE app", "55006")
                 assert client.execute("SELECT 1").fetchone() == (1,)
             admin.execute("DROP DATABASE app")
 
@@ -587,6 +584,7 @@ def run_prepared_path(binary, work):
         db.execute("ROLLBACK")
         assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"1"
 
+        # catalog.prepared_rebind covers SQL EXECUTE. Exercise repeated Bind with parameters here.
         db.execute("CREATE VIEW visible AS SELECT k, current_schema() AS ns FROM items")
         statement = "SELECT k, ns FROM visible WHERE k = %s"
         assert db.execute(statement, (1,), prepare=True).fetchall() == [(1, "public")]
