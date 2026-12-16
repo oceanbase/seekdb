@@ -20,7 +20,7 @@ use catalog_storage::ObjectLockMode::AccessExclusive;
 pub enum SchemaObject<'a> {
     Table(TableName<'a>, RelationVersion),
     Composite(TableName<'a>),
-    Domain(Oid),
+    ScalarType { oid: Oid, domain: bool },
     Support(SupportKind, Oid),
     Procedure(Oid),
     Operator(Oid),
@@ -41,7 +41,7 @@ impl CatalogEdit<'_> {
             SchemaObject::OperatorClass(oid) => return self.transfer_operator_class(oid, ns),
             SchemaObject::OperatorFamily(oid) => return self.transfer_operator_family(oid, ns),
             SchemaObject::Procedure(oid) => return self.transfer_function(oid, ns),
-            SchemaObject::Domain(oid) => return self.transfer_domain(oid, ns),
+            SchemaObject::ScalarType { oid, domain } => return self.transfer_scalar(oid, domain, ns),
             SchemaObject::Composite(name) => self.lock_class(name, "c", AccessExclusive)?,
             SchemaObject::Table(name, expected) => {
                 self.lock_expected_relation(name, expected, AccessExclusive, &["r", "p", "v"])?
@@ -112,16 +112,13 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&next))
     }
 
-    fn transfer_domain(&self, oid: Oid, ns: Oid) -> Result<(), Error> {
-        let old = self.bound_type(oid)?;
-        if old.typtype != "d" {
-            return Err(Error::WrongObjectType);
-        }
-        self.lock_scalar_type(&old, AccessExclusive)?;
+    fn transfer_scalar(&self, oid: Oid, domain: bool, ns: Oid) -> Result<(), Error> {
+        let old = self.owned_scalar_type(oid, domain)?;
         if old.typnamespace == ns {
             return Ok(());
         }
         let w = self.writer();
+        let oid = old.oid;
         let next = TypeDefinition {
             typnamespace: ns,
             ..old.clone()

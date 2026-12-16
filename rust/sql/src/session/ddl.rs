@@ -101,6 +101,17 @@ fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
     }
 }
 
+fn missing_object(
+    kind: &str, label: &str, state: sql_error::SqlState, if_exists: bool, notices: &mut Notices,
+) -> error::Result<()> {
+    let message = format!(r#"{kind} "{label}" does not exist"#);
+    if !if_exists {
+        return Err(sql_error::Diagnostic::error(state, message).into());
+    }
+    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
+    Ok(())
+}
+
 fn missing_relation(notices: &mut Notices, name: &[u8]) {
     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
         format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
@@ -121,6 +132,8 @@ mod support;
 mod trigger;
 mod block;
 mod opclass;
+mod range;
+mod type_drop;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -490,7 +503,11 @@ impl Session {
                 behavior,
                 if_exists,
             } => {
-                report_dropped(ddl.drop_schemas(names, behavior, if_exists, self.search_path())?, notices);
+                let (missing, dropped) = ddl.drop_schemas(names, behavior, if_exists, self.search_path())?;
+                for name in missing {
+                    missing_object("schema", name, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
+                }
+                report_dropped(dropped, notices);
                 "DROP SCHEMA"
             }
             AlterViewOptions(target, changes) => {
@@ -622,6 +639,13 @@ impl Session {
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }
+            CreateRange(target, options) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = resolver.creation_target(table_name(target)?)?;
+                ddl.create_range(name, range::bind(resolver, options)?)?;
+                "CREATE TYPE"
+            }
             CreateEnum(target, labels) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
@@ -671,31 +695,11 @@ impl Session {
                 ddl.create_domain(name, ty, checks)?;
                 "CREATE DOMAIN"
             }
-            DropDomain(target, behavior, if_exists) => {
+            DropType { target, behavior, if_exists, domain } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self
-                    .instance
-                    .catalog()?
-                    .resolver(&snapshot)
-                    .with_search_path(self.search_path());
-                let name = table_name(target)?;
-                let schema = (!name.schema.is_empty()).then_some(name.schema);
-                let state = sql_error::SqlState::SUCCESSFUL_COMPLETION;
-                if let Some(oid) = resolver.type_oid(schema, name.table)? {
-                    let dropped = resolver.type_dependents(oid)?;
-                    report_drop(
-                        ddl.drop_scalar_type(oid, behavior, true), behavior,
-                        format!("type {}", resolver.format_type(oid, None)?), dropped, notices,
-                    )?;
-                } else if if_exists {
-                    notices.push((
-                        state,
-                        format!(r#"type "{}" does not exist, skipping"#, name.table),
-                    ));
-                } else {
-                    return Err(catalog::Error::TypeNotFound(name.table.into()).into());
-                }
-                "DROP DOMAIN"
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                self.drop_type(&ddl, resolver, table_name(target)?, behavior, domain, if_exists, notices)?;
+                if domain { "DROP DOMAIN" } else { "DROP TYPE" }
             }
             CreateComposite(table) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
@@ -724,18 +728,18 @@ impl Session {
             MoveType { target, schema, domain } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                if domain {
-                    let name = table_name(target)?;
-                    let source = (!name.schema.is_empty()).then_some(name.schema);
-                    let oid = resolver.type_oid(source, name.table)?
-                        .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
-                    ddl.transfer(catalog::SchemaObject::Domain(oid), schema)?;
-                    "ALTER DOMAIN"
+                let name = table_name(target)?;
+                let source = (!name.schema.is_empty()).then_some(name.schema);
+                let oid = resolver.type_oid(source, name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
+                let object = if !domain && row.typtype == "c" {
+                    catalog::SchemaObject::Composite(composite::type_source(resolver, target)?)
                 } else {
-                    let owner = composite::type_source(resolver, target)?;
-                    ddl.transfer(catalog::SchemaObject::Composite(owner), schema)?;
-                    "ALTER TYPE"
-                }
+                    catalog::SchemaObject::ScalarType { oid, domain }
+                };
+                ddl.transfer(object, schema)?;
+                if domain { "ALTER DOMAIN" } else { "ALTER TYPE" }
             }
             CreateTyped(target, ty) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
@@ -747,21 +751,6 @@ impl Session {
             AlterComposite(target, actions) => {
                 self.alter_composite(ddl, target, actions, notices)?;
                 "ALTER TYPE"
-            }
-            DropComposite(target, behavior) => {
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let name = table_name(target)?;
-                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
-                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
-                if resolver.is_enum(oid)? {
-                    let dropped = resolver.type_dependents(oid)?;
-                    report_drop(ddl.drop_scalar_type(oid, behavior, false), behavior,
-                        format!("type {}", resolver.format_type(oid, None)?), dropped, notices)?;
-                } else {
-                    report_dropped(ddl.drop_composite(self.existing_name(target)?, behavior, self.search_path())?, notices);
-                }
-                "DROP TYPE"
             }
             CreateTable(table) => {
                 self.create_table(ddl, tx, table, notices, None)?;
@@ -845,11 +834,7 @@ impl Session {
                             DropKind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
                         }
                     };
-                    let message = format!(r#"{object} "{label}" does not exist"#);
-                    if !if_exists {
-                        return Err(sql_error::Diagnostic::error(state, message).into());
-                    }
-                    notices.push((SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
+                    missing_object(object, label, state, if_exists, notices)?;
                 }
                 match kind {
                     DropKind::Sequence => {

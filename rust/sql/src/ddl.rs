@@ -85,9 +85,10 @@ pub(crate) enum DdlStatement<'sql> {
     Block(&'sql [u8]),
     Trigger(parser::StatementTrigger<'sql>),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
+    CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
     CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
-    DropDomain(TableReference<'sql>, DropBehavior, bool),
+    DropType { target: TableReference<'sql>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateComposite(CreateTable<'sql>),
     MoveType {
         target: TableReference<'sql>,
@@ -96,7 +97,6 @@ pub(crate) enum DdlStatement<'sql> {
     },
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
     AlterComposite(TableReference<'sql>, Vec<alter::AttributeAction<'sql>>),
-    DropComposite(TableReference<'sql>, DropBehavior),
     CreateTable(CreateTable<'sql>),
     AlterSequence {
         target: TableReference<'sql>,
@@ -372,10 +372,11 @@ pub(crate) fn prepare_ddl<'a>(
             )
         }
         NodeKind::CreateEnum
+        | NodeKind::CreateRange
         | NodeKind::CreateDomain
         | NodeKind::DropDomain
         | NodeKind::CreateComposite
-        | NodeKind::DropComposite
+        | NodeKind::DropType
         | NodeKind::MoveComposite | NodeKind::MoveDomain | NodeKind::AlterComposite => {
             let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
             let target = TableReference {
@@ -387,12 +388,17 @@ pub(crate) fn prepare_ddl<'a>(
                     target, schema: std::str::from_utf8(elements[0].as_text())?,
                     domain: node.kind() == NodeKind::MoveDomain,
                 }
+            } else if node.kind() == NodeKind::CreateRange {
+                DdlStatement::CreateRange(target, elements)
             } else if node.kind() == NodeKind::CreateEnum {
                 DdlStatement::CreateEnum(target, elements)
             } else if node.kind() == NodeKind::CreateDomain {
                 DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
-            } else if node.kind() == NodeKind::DropDomain {
-                DdlStatement::DropDomain(target, drop_behavior(node), !elements.is_empty())
+            } else if matches!(node.kind(), NodeKind::DropDomain | NodeKind::DropType) {
+                DdlStatement::DropType {
+                    target, behavior: drop_behavior(node), domain: node.kind() == NodeKind::DropDomain,
+                    if_exists: !elements.is_empty(),
+                }
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
                     storage: Vec::new(),
@@ -403,10 +409,8 @@ pub(crate) fn prepare_ddl<'a>(
                     partition: None,
                     if_not_exists: false,
                 })
-            } else if node.kind() == NodeKind::AlterComposite {
-                DdlStatement::AlterComposite(target, alter::attributes(elements)?)
             } else {
-                DdlStatement::DropComposite(target, drop_behavior(node))
+                DdlStatement::AlterComposite(target, alter::attributes(elements)?)
             }
         }
         NodeKind::AlterView => {
@@ -877,7 +881,11 @@ pub(crate) fn resolve_column_type(
         def.change_type(kind, size);
         def.sql_type = Some(domain);
     } else {
-        if resolver.is_enum(oid)? {
+        let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
+        if matches!(row.typtype.as_str(), "r" | "m") {
+            return Err(sql_error::unsupported());
+        }
+        if row.typtype == "e" {
             def.change_type(ColumnKind::NamedEnum, 4);
         } else {
             resolver.composite_fields(oid)?;

@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE visitor;
+CREATE SCHEMA private_types;
+CREATE TABLE base_item(id integer);
+CREATE VIEW base_view AS SELECT id FROM base_item;
+CREATE TYPE span_value AS RANGE (subtype=int4);
+--error 2BP01
+DROP TYPE IF EXISTS base_item CASCADE;
+--error 2BP01
+DROP TYPE base_view;
+--error 2BP01
+DROP TYPE _span_value;
+--error 2BP01
+DROP TYPE _span_value_multirange;
+--error 2BP01
+DROP TYPE IF EXISTS pg_catalog.int4;
+--error 3F000
+DROP TYPE no_such_ns.absent;
+DROP DOMAIN IF EXISTS no_such_ns.absent;
+SET ROLE visitor;
+--error 42501
+DROP TYPE IF EXISTS private_types.no_such;
+RESET ROLE;
+DROP TYPE IF EXISTS private_types.no_such;
+INSERT INTO base_item VALUES (8);
+SELECT id FROM base_view;
+DROP VIEW base_view;
+DROP TABLE base_item;
+DROP TYPE span_value;
+DROP SCHEMA private_types;
+DROP ROLE visitor;

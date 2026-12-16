@@ -1427,14 +1427,25 @@ impl Node {
         self.children.first()
     }
 
+    pub fn range_option(&self) -> Option<RangeOption<'_>> {
+        Some(match self.kind {
+            Kind::RangeSubtype => RangeOption::Subtype(&self.children[0]),
+            Kind::RangeOperatorClass => RangeOption::OperatorClass(TableNameSyntax::from_relation(&self.children[0])),
+            Kind::RangeCollation => RangeOption::Collation(TableNameSyntax::from_relation(&self.children[0])),
+            Kind::MultirangeName => RangeOption::Multirange(TableNameSyntax::from_relation(&self.children[0])),
+            _ => return None,
+        })
+    }
+
     pub fn type_statement(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         matches!(
             self.kind,
             Kind::CreateEnum
+                | Kind::CreateRange
                 | Kind::CreateDomain
                 | Kind::DropDomain
                 | Kind::CreateComposite
-                | Kind::DropComposite
+                | Kind::DropType
                 | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
         )
         .then(|| {
@@ -2705,4 +2716,11 @@ pub enum SupportCommand<'a> {
     TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
     Move(&'a [u8]),
     Drop { cascade: bool },
+}
+
+pub enum RangeOption<'a> {
+    Subtype(&'a Node),
+    OperatorClass(TableNameSyntax<'a>),
+    Collation(TableNameSyntax<'a>),
+    Multirange(TableNameSyntax<'a>),
 }

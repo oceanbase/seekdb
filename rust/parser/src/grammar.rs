@@ -1927,6 +1927,17 @@ peg::parser! {
                 }
                 Ok(Node::new(Kind::SequenceOwnedBy, args))
             }
+        rule range_option() -> Node
+            = start:position!() kw("subtype") "=" _ ty:data_type() end:position!() {
+                Node::new(Kind::RangeSubtype, vec![ty]).at(start, end)
+            }
+            / start:position!() kind:(kw("subtype_opclass") { Kind::RangeOperatorClass }
+                / kw("collation") { Kind::RangeCollation }
+                / kw("multirange_type_name") { Kind::MultirangeName })
+                "=" _ name:relation_name() end:position!() {?
+                Ok(Node::new(kind, vec![Node::relation(name)?]).at(start, end))
+            }
+
         rule sequence_option() -> Node
             = kind:(kw("start") kw("with")? { Kind::SequenceStart }
                 / kw("increment") kw("by")? { Kind::SequenceIncrement }
@@ -2938,6 +2949,12 @@ peg::parser! {
                 Ok(Node::new(Kind::DropDomain, args).value(behavior))
             }
             / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
+                kw("range") "(" _ options:(range_option() ++ ("," _)) ")" _ {?
+                let mut children = vec![Node::relation(name)?];
+                children.extend(options);
+                Ok(Node::new(Kind::CreateRange, children))
+            }
+            / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
                 kw("enum") "(" _ labels:(string() ** ("," _)) ")" _ {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(labels);
@@ -2955,8 +2972,10 @@ peg::parser! {
                 parts.extend(actions);
                 Ok(Node::new(Kind::AlterComposite, parts))
             }
-            / enabled(mode.postgres) kw("drop") kw("type") name:relation_name() behavior:drop_behavior() {?
-                Ok(Node::new(Kind::DropComposite, vec![Node::relation(name)?]).value(behavior))
+            / enabled(mode.postgres) kw("drop") kw("type") exists:if_exists()? name:relation_name() behavior:drop_behavior() {?
+                let mut args = vec![Node::relation(name)?];
+                args.extend(exists);
+                Ok(Node::new(Kind::DropType, args).value(behavior))
             }
             / outline_definition()
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?

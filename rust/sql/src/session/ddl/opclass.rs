@@ -18,7 +18,7 @@ use ddl::DropBehavior;
 use parser::{MemberObject, OperatorClassAction, OperatorClassSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
 
-fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
+pub(super) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
     table_name(crate::TableReference {
         name: syntax.table.as_text(),
         schema: syntax.schema.map(parser::Node::as_text),

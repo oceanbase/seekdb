@@ -20,4 +20,5 @@ by_w
 w
 7
 Warnings:
+NOTICE	00000	schema "dep_absent" does not exist, skipping
 NOTICE	00000	drop cascades to 2 other objects

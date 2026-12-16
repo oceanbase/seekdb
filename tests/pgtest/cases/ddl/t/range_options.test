@@ -1,0 +1,27 @@
+--disable_query_log
+--error 42601
+CREATE TYPE broken AS RANGE (multirange_type_name=custom_multi);
+--error 42601
+CREATE TYPE broken AS RANGE (subtype=int, subtype=text);
+--error 42704
+CREATE TYPE broken AS RANGE (subtype=no_such_type);
+--error 42804
+CREATE TYPE broken AS RANGE (subtype=int, subtype_opclass=text_ops);
+--error 42809
+CREATE TYPE broken AS RANGE (subtype=int, collation="C");
+--error 42704
+CREATE TYPE broken AS RANGE (subtype=text, collation="no_such_collation");
+--error 23505
+CREATE TYPE broken AS RANGE (subtype=int, multirange_type_name=_broken);
+CREATE TYPE broken_multirange AS ENUM ('busy');
+--error 42710
+CREATE TYPE broken AS RANGE (subtype=int);
+SELECT count(*) AS leaked FROM pg_type WHERE typname IN ('broken','_broken','custom_multi');
+CREATE TYPE broken AS RANGE (subtype=int, multirange_type_name=custom_multi);
+--error 42809
+DROP DOMAIN broken;
+DROP TYPE IF EXISTS broken;
+DROP TYPE broken_multirange;
+DROP TYPE IF EXISTS public.broken;
+DROP TYPE IF EXISTS absent_ns.broken;
+DROP SCHEMA IF EXISTS gone, also_gone;

@@ -48,24 +48,32 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn drop_schemas(
+    pub fn drop_schemas<'a>(
         &self,
-        mut names: Vec<&str>,
+        mut names: Vec<&'a str>,
         behavior: catalog::DropBehavior,
         if_exists: bool,
         path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        names.sort_unstable();
-        names.dedup();
+    ) -> error::Result<(Vec<&'a str>, Vec<String>)> {
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
+        ordered.dedup();
         self.execute(|catalog| {
             let mut roots = Vec::new();
-            for name in names {
+            let mut missing = std::collections::BTreeSet::new();
+            for name in ordered {
                 match catalog.lock_schema_for_drop(name) {
-                    Err(catalog::Error::SchemaNotFound) if if_exists => continue,
+                    Err(catalog::Error::SchemaNotFound) => { missing.insert(name); }
                     value => roots.push(value?),
                 }
             }
-            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
+            // Lock schemas in a stable order, but report names in SQL order.
+            names.retain(|name| missing.contains(name));
+            if let Some(name) = names.first().filter(|_| !if_exists) {
+                return Err(catalog::Error::MissingSchema((*name).into()).into());
+            }
+            let dropped = self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)?;
+            Ok((names, dropped))
         })
     }
 
