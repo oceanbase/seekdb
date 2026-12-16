@@ -28,7 +28,7 @@ def verify(psql, port):
     describe(psql, port, r"\dv", "demo_view", "view")
     describe(psql, port, r"\d demo", "public.demo", "id", "integer", "not null",
              "42", "demo_pkey", "PRIMARY KEY", "demo_by_n", "btree (n)")
-    describe(psql, port, r"\d+ demo", "public.demo", "Storage", "demo_pkey", "heap")
+    describe(psql, port, r"\d+ demo", "public.demo", "Storage", "demo_pkey", "Access method: heap")
     describe(psql, port, r"\d demo_pkey", "public.demo_pkey", "id", "yes", "primary key", "btree")
     describe(psql, port, r"\d events", "Partition key: RANGE (id)", "Number of partitions: 1")
     describe(psql, port, r"\d+ events", "Partitions:", "events_first FOR VALUES FROM (1) TO (10)")
@@ -36,14 +36,35 @@ def verify(psql, port):
     describe(psql, port, r"\d+ events_first",
              "Partition constraint: ((id IS NOT NULL) AND (id >= 1) AND (id < 10))")
     describe(psql, port, r"\du", "root", "Superuser")
+    # Older psql clients include memberships in the role listing itself.
+    commands = subprocess.check_output([psql, "-X", "--help=commands"], text=True)
+    role = ("report_user", "No inheritance", "Cannot login")
+    if r"\drg" in commands:
+        describe(psql, port, r"\du report_user", *role)
+        describe(psql, port, r"\drg report_user", "report_user", "reporting", "ADMIN", "root")
+    else:
+        describe(psql, port, r"\du report_user", *role, "reporting")
     describe(psql, port, r"\dT", "List of data types", "Schema", "Name")
     describe(psql, port, r"\df", "List of functions", "Argument data types")
-    describe(psql, port, r"\dt+", "public", "demo", "heap", "Size")
+    # psql 13 prints the access method only in the per-table description.
+    version = subprocess.check_output([psql, "--version"], text=True)
+    if "PostgreSQL) 13." in version:
+        describe(psql, port, r"\dt+", "public", "demo", "permanent", "Size")
+    else:
+        describe(psql, port, r"\dt+", "public", "demo", "heap", "Size")
     describe(psql, port, r"\l", "test", "UTF8", "root")
     describe(psql, port, r"\dp demo", "public", "demo", "Column privileges")
     describe(psql, port, r"\dx", "List of installed extensions", "(0 rows)")
     with connect(port, None) as client:
         for binary in (False, True):
+            roles = client.execute(
+                "SELECT oid, oid::regrole FROM pg_roles WHERE rolname='report_user'",
+                binary=binary, prepare=True,
+            )
+            assert [c.type_code for c in roles.description] == [26, 4096]
+            [(role_oid, _)] = roles.fetchall()
+            expected = role_oid.to_bytes(4, "big") if binary else b"report_user"
+            assert roles.pgresult.get_value(0, 1) == expected
             arrays = client.execute(
                 """SELECT '{1,NULL,-2}'::int4[], '{1,42}'::oid[], '{}'::int2[],
                           '{"a,b",NULL,"NULL",""}'::text[]""",
@@ -71,6 +92,9 @@ def main(binary, psql):
         work = Path(directory)
         with server(binary, work, None, work / "initial.log") as port:
             with connect(port, None) as client:
+                client.execute("CREATE USER report_user NOLOGIN NOINHERIT")
+                client.execute("CREATE ROLE reporting")
+                client.execute("GRANT reporting TO report_user WITH ADMIN OPTION, SET FALSE")
                 client.execute("CREATE TABLE events (gone int, id int) PARTITION BY RANGE (id)")
                 client.execute("ALTER TABLE events DROP COLUMN gone")
                 client.execute("CREATE TABLE events_first PARTITION OF events FOR VALUES FROM (1) TO (10)")
