@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::SelectColumn;
+#[cfg(test)]
 use catalog::SystemView;
 use catalog_types::{Column, ColumnVisibility};
 use sql_types::{ColumnDesc, Oid, RowLayout};
@@ -62,8 +63,8 @@ impl Backends {
     }
 }
 
-pub(crate) fn columns(view: SystemView) -> Vec<Column> {
-    view.fields()
+pub(crate) fn columns(fields: &[(&str, Oid, bool)]) -> Vec<Column> {
+    fields
         .iter()
         .enumerate()
         .map(|(slot, &(name, builtin, nullable))| Column {
@@ -79,9 +80,9 @@ pub(crate) fn columns(view: SystemView) -> Vec<Column> {
         .collect()
 }
 
-pub(crate) fn layout(view: SystemView) -> RowLayout {
+pub(crate) fn layout(fields: &[(&str, Oid, bool)]) -> RowLayout {
     RowLayout::new(
-        view.fields().iter().map(|&(_, oid, nullable)| ColumnDesc::new(oid.sql_type(), nullable)).collect(),
+        fields.iter().map(|&(_, oid, nullable)| ColumnDesc::new(oid.sql_type(), nullable)).collect(),
     )
 }
 
@@ -167,7 +168,7 @@ mod tests {
 
     #[test]
     fn view_columns_keep_declared_types_independent_of_payloads() {
-        let layout = layout(SystemView::FileSettings);
+        let layout = layout(SystemView::FileSettings.fields());
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
         assert_eq!(setting.sql_type, Oid::TEXT.sql_type());

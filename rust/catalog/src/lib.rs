@@ -59,7 +59,7 @@ pub use edit::{
 };
 mod relation;
 mod sequence;
-pub use sequence::{SequenceCounter, SequenceSession};
+pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
 pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction};

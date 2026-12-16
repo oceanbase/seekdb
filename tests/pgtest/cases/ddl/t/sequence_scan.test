@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE ROLE seq_reader;
+BEGIN;
+CREATE SEQUENCE counter START 21 CACHE 3;
+SELECT * FROM counter;
+SELECT nextval('counter');
+SELECT last_value, is_called FROM counter;
+COMMIT;
+SELECT nextval('counter');
+SELECT last_value, is_called FROM counter;
+BEGIN;
+ALTER SEQUENCE counter RESTART WITH 5;
+SELECT last_value, is_called FROM counter;
+SELECT nextval('counter');
+SELECT last_value, is_called FROM counter;
+ROLLBACK;
+SELECT last_value, is_called FROM counter;
+CREATE VIEW snapshot_values AS SELECT last_value, is_called FROM counter;
+ALTER TABLE counter RENAME TO renamed;
+GRANT USAGE ON SEQUENCE renamed TO seq_reader;
+SET ROLE seq_reader;
+--error 42501
+SELECT * FROM renamed;
+--error 42501
+SELECT 1 FROM renamed LIMIT 0;
+RESET ROLE;
+GRANT SELECT ON SEQUENCE renamed TO seq_reader;
+SET ROLE seq_reader;
+SELECT last_value, is_called FROM renamed;
+RESET ROLE;
+REVOKE SELECT ON SEQUENCE renamed FROM seq_reader;
+SET ROLE seq_reader;
+--error 42501
+SELECT last_value, is_called FROM renamed;
+RESET ROLE;
+SELECT setval('renamed', 100, false);
+--kill
+--start
+SELECT last_value, is_called FROM renamed;
+SELECT * FROM snapshot_values;
+--error 2BP01
+DROP SEQUENCE renamed;
+DROP VIEW snapshot_values;
+DROP SEQUENCE renamed;
+DROP ROLE seq_reader;

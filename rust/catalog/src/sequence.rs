@@ -18,6 +18,12 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind, Identity, Sequ
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 use sql_types::{postgres::Oid, IntegerWidth};
 
+pub const SEQUENCE_FIELDS: &[(&str, Oid, bool)] = &[
+    ("last_value", Oid::INT8, false),
+    ("log_cnt", Oid::INT8, false),
+    ("is_called", Oid::BOOL, false),
+];
+
 impl Sequence {
     pub(crate) fn specification(&self) -> SequenceOptions {
         SequenceOptions {
@@ -32,30 +38,22 @@ impl Sequence {
     }
 
     pub(crate) fn attributes(&self) -> Result<Vec<Attribute>> {
-        let fields = [
-            (
-                "last_value",
-                ColumnKind::Signed(IntegerWidth::I64),
-                Oid::INT8,
-            ),
-            (
-                "log_cnt",
-                ColumnKind::Signed(IntegerWidth::I64),
-                Oid::INT8,
-            ),
-            ("is_called", ColumnKind::Boolean, Oid::BOOL),
-        ];
-        fields
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, kind, ty))| {
+        SEQUENCE_FIELDS.iter().copied().enumerate()
+            .map(|(index, (name, ty, nullable))| {
+                let kind = match ty {
+                    Oid::INT8 => ColumnKind::Signed(IntegerWidth::I64),
+                    Oid::BOOL => ColumnKind::Boolean,
+                    _ => return Err(Error::InvalidCatalog),
+                };
                 let mut definition = ColumnDefinition::for_create(
-                    catalog_types::change::FIRST_USER_COLUMN_ID + index as i64,
+                    // Virtual scans and stored query references use attribute
+                    // numbers. Sequence rows have no physical column IDs.
+                    index as i64 + 1,
                     name.as_bytes().to_vec(),
                     kind,
                     0,
                     0,
-                    false,
+                    nullable,
                 );
                 definition.sql_type = Some(ty.sql_type());
                 Attribute::new(

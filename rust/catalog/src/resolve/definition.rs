@@ -37,12 +37,14 @@ impl codec::Catalog for Resolver<'_, '_> {
 
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
-        if !matches!(class.relkind.as_str(), "r" | "p" | "v") {
-            return Err(Error::InvalidCatalog);
-        }
+        let stored = match class.relkind.as_str() {
+            "r" | "p" => true,
+            "v" | "S" => false,
+            _ => return Err(Error::InvalidCatalog),
+        };
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
-        if class.relkind != "v" {
+        if stored {
             attributes.insert(crate::descriptor::TABLE_OID_ATTRIBUTE,
                 (CatalogColumnId(crate::TABLE_OID_COLUMN), sql_types::postgres::Oid::OID.sql_type()));
         }
@@ -52,14 +54,10 @@ impl codec::Catalog for Resolver<'_, '_> {
             }
             let number = i16::try_from(a.attnum)?;
             let id = CatalogColumnId(
-                if class.relkind == "v" {
-                    a.attnum
-                } else {
-                    a._id
-                }
+                if stored { a._id } else { a.attnum }
                 .try_into()?,
             );
-            let ty = if class.relkind != "v" && oid.0 >= crate::FIRST {
+            let ty = if stored && oid.0 >= crate::FIRST {
                 a.column(self.reader)?.definition.sql_type.ok_or(Error::InvalidCatalog)?
             } else {
                 a.type_ref(self.reader)?

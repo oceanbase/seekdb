@@ -402,6 +402,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.oid < Oid(crate::FIRST) && self.class.relnamespace == PG_CATALOG
     }
 
+    pub fn is_sequence(&self) -> bool {
+        self.class.relkind == "S"
+    }
+
     pub fn is_view(&self) -> bool {
         self.class.relkind == "v"
     }

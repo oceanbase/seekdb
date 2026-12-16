@@ -71,7 +71,7 @@ pub enum Reply {
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
     const MAX_ROWS: usize = 1024;
     const MEMORY_BUDGET: usize = 64 * 1024;
-    let Some(table) = plan.streaming_scan() else {
+    let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
         return Ok(NonZeroUsize::MIN);
     };
     let relation = access.resolve(table)?;

@@ -24,7 +24,7 @@ pub(super) fn choose(
     table: &BindingId,
     filter: &[Predicate],
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
-    if table.slot.is_none() {
+    if table.is_virtual() {
         return Ok(None);
     }
     let row = match filter {

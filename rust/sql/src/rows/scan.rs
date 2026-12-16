@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Access, BindingId};
+use super::{Access, BindingId, ScanSource, VirtualSource};
 use catalog::{Oid, Relation};
 use engine::TabletRead;
 use executor::plan::{AnnSearch, FulltextSearch};
@@ -41,22 +41,28 @@ pub(crate) enum Probe {
 
 impl Access<'_> {
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
-        if let Some(view) = catalog::SystemView::from_oid(version.version.oid) {
+        if let ScanSource::Virtual(source) = version.source {
+            use catalog::SystemView;
             let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
-            let rows = match view {
-                catalog::SystemView::Activity => self.instance.backends.rows(),
-                catalog::SystemView::Settings => {
+            let rows = match source {
+                VirtualSource::System(SystemView::Activity) => self.instance.backends.rows(),
+                VirtualSource::System(SystemView::Settings) => {
                     crate::Session::settings_rows(config, settings, self.owner)
                 }
-                catalog::SystemView::FileSettings => crate::system_view::file_settings(config)?,
+                VirtualSource::System(SystemView::FileSettings) => crate::system_view::file_settings(config)?,
                 _ => {
                     let tx = self.owner.map(|owner| self.instance.engine().catalog_transaction(owner));
-                    self.resolver()?.metadata(view, catalog::Oid(settings.current_role()),
-                        tx.as_ref().map(|tx| tx as &dyn catalog_storage::Edit))?
+                    let tx = tx.as_ref().map(|tx| tx as &dyn catalog_storage::Edit);
+                    let role = Oid(settings.current_role());
+                    let resolver = self.resolver()?;
+                    match source {
+                        VirtualSource::Sequence => vec![resolver.sequence_row(version.version.oid, role, tx)?],
+                        VirtualSource::System(view) => resolver.metadata(view, role, tx)?,
+                    }
                 }
             };
             return Ok(BaseRead::Virtual {
-                layout: crate::system_view::layout(view),
+                layout: crate::system_view::layout(source.fields()),
                 rows,
             });
         }

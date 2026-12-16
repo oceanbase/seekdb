@@ -45,6 +45,24 @@ impl Resolver<'_, '_> {
             .into_iter().map(ScalarValue::bigint).collect())
     }
 
+    pub fn sequence_row(
+        self, oid: Oid, role: Oid, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Vec<ScalarValue>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        self.reader.check_sequence(&class, role, crate::SequenceAccess::Select)?;
+        let (value, called) = match self.sequence_position(&class, tx)? {
+            Some(position) => (position.value, position.called),
+            None => (self.reader.require::<Sequence>(oid)?._first, false),
+        };
+        // log_cnt counts values prelogged beyond last_value. The storage
+        // effect persists exactly the reservation, with no WAL lookahead.
+        let log_cnt = 0;
+        Ok(vec![ScalarValue::bigint(value), ScalarValue::bigint(log_cnt), ScalarValue::bigint(called.into())])
+    }
+
     pub fn sequence_last_value(
         self, oid: Oid, role: Oid, tx: &dyn catalog_storage::Edit,
     ) -> Result<Option<i64>> {
@@ -66,12 +84,18 @@ impl Resolver<'_, '_> {
         if rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty() {
             return Ok(None);
         }
+        let position = self.sequence_position(class, tx)?;
+        Ok(position.filter(|p| p.called).map(|p| p.value))
+    }
+
+    fn sequence_position(
+        self, class: &Class, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Option<catalog_storage::SequencePosition>> {
         let root = class.root(self.reader.db)?;
-        let position = match tx {
+        Ok(match tx {
             Some(tx) => tx.sequence_position(root)?,
             None => self.reader.snapshot.sequence_position(root)?,
-        };
-        Ok(position.filter(|p| p.called).map(|p| p.value))
+        })
     }
 
     fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
