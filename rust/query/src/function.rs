@@ -57,7 +57,7 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
-    pub atomic: bool,
+    pub defaults: Vec<crate::Expr>,
     pub strict: bool,
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,

@@ -251,6 +251,17 @@ impl Session {
             has_triggers: false,
             columns,
         };
+        let mut defaults = Vec::new();
+        for (ty, default) in args.iter().zip(&body.defaults) {
+            if let Some(expr) = default {
+                let empty = catalog_types::Table { columns: Vec::new(), ..scope.clone() };
+                defaults.push(self.bind_row_expression(name, resolver, empty, expr,
+                    ddl::ExpressionUse::Assignment(ty.clone()))?);
+            } else if !defaults.is_empty() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_FUNCTION_DEFINITION,
+                    "input parameters after one with a default value must also have defaults").into());
+            }
+        }
         let mut notices = Vec::new();
         let stack = || parser::StackBounds {
             low: 0,
@@ -411,8 +422,6 @@ impl Session {
             FunctionDefinition {
                 replace: body.replace,
                 defaults,
-                standard: body.standard,
-                atomic: body.atomic,
                 plpgsql: body.plpgsql,
                 strict: body.strict,
                 notices,

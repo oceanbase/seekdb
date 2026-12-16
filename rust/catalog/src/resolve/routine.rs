@@ -113,16 +113,8 @@ impl Resolver<'_, '_> {
                 Ok(SqlType::composite(oid).ok_or(Error::InvalidCatalog)?)
             })
             .collect::<Result<Vec<_>>>()?;
-        let (defaults, default_refs) = self.parameter_defaults(p)?;
-        if !SqlFunction::valid_defaults(&args, &defaults) {
-            return Err(Error::InvalidCatalog);
-        }
-        let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: body, notices, atomic }, refs) =
-            query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
-                query::codec::Error::Catalog(err) => err,
-                _ => Error::InvalidCatalog,
-            })?;
+        let (query::codec::RoutineBody { result: body, notices, defaults }, mut refs) =
+            query::codec::decode_body(&p._body, &args, &self).map_err(|_| Error::InvalidCatalog)?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != "v" || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { .. } if
@@ -134,7 +126,8 @@ impl Resolver<'_, '_> {
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
         Ok((Arc::new(SqlFunction {
-            notices, defaults, atomic,
+            defaults,
+            notices,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,
@@ -229,12 +222,17 @@ impl Resolver<'_, '_> {
             .copied()
             .collect::<Option<Vec<_>>>()
             .map(|v| argument_vector(&v));
-        self.matching_procedures(schema, name, Some(args.len()), known.as_deref())?
-            .into_iter()
-            .filter(|p| sql_types::postgres::builtins::procedure::signature(p.oid)
-                .is_none_or(|entry| !entry.support_only))
-            .map(|p| self.candidate(p))
-            .collect()
+        let mut candidates = Vec::new();
+        for proc in self.matching_procedures(schema, name, Some(args.len()), known.as_deref())? {
+            let candidate = self.candidate(proc)?;
+            if let Candidate::Sql(def) = &candidate {
+                if args.len() < def.args.len() - def.defaults.len() {
+                    continue;
+                }
+            }
+            candidates.push(candidate);
+        }
+        Ok(candidates)
     }
 
     pub fn functions_in_schemas(self, schemas: &[&str]) -> Result<Vec<Oid>> {
@@ -306,7 +304,7 @@ impl Resolver<'_, '_> {
         let mut rows = self.reader.procedures_named(name)?;
         rows.retain(|p| {
             path.contains(&p.pronamespace) && arity.is_none_or(|n| {
-                p.pronargs == n as i64 || (n > 0 && p.pronargs == 1
+                p.pronargs == n as i64 || (p.user_defined() && p.pronargs > n as i64) || (n > 0 && p.pronargs == 1
                     && routine(p.oid).is_some_and(Routine::variadic_any))
             })
         });

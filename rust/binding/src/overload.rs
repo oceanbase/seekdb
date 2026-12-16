@@ -887,7 +887,7 @@ pub(crate) fn bind_at(
             let mut candidates = catalog.function_candidates(schema, name, &inputs)?;
             for candidate in &candidates {
                 let valid = match candidate {
-                    Candidate::Sql(f) => f.args.len() == values.len(),
+                    Candidate::Sql(f) => (f.args.len() - f.defaults.len()..=f.args.len()).contains(&values.len()),
                     Candidate::Builtin(p) => {
                         (p.args.len() == values.len() || p.variadic_any())
                             && p.result.is_builtin()
@@ -940,8 +940,11 @@ pub(crate) fn bind_at(
     let proc = match select(catalog, name, &inputs, candidates)? {
         Candidate::Builtin(p) => p,
         Candidate::Sql(def) => {
-            let operands = values
-                .into_iter()
+            // Expand only after overload resolution. Defaults are bound
+            // expressions evaluated at each call, not cached scalar results.
+            let missing = def.args.len() - values.len();
+            let operands = values.into_iter()
+                .chain(def.defaults[def.defaults.len() - missing..].iter().cloned())
                 .zip(&def.args)
                 .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
                 .collect::<error::Result<_>>()?;

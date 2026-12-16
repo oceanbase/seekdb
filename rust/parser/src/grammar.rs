@@ -2811,10 +2811,16 @@ peg::parser! {
                 Ok(Node::new(Kind::SupportMember, vec![left, right, Node::relation(name)?]).value(number))
             }
 
-        rule pg_function_reference(kind: Kind) -> Node
-            = name:expression_name()
-              args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })? {?
-                Ok(Node::new(kind, vec![Node::relation(name)?, Node::optional(args)]))
+        rule input_argument() -> Node
+            = argument:(ty:data_type() &("," / ")" / kw("default") / "=") {
+                    Node::new(Kind::FunctionArgument, vec![ty, Node::missing()])
+                } / name:ident() ty:data_type() {
+                    Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)])
+                })
+              default:((kw("default") / "=" _) value:expr(0) { value })? {
+                let mut argument = argument;
+                argument.children.extend(default);
+                argument
             }
 
         rule sql_argument() -> Node
@@ -3207,8 +3213,8 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((kw("out") name:ident() ty:data_type() {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
-                options:sql_function_option()* standard:standard_sql_body()? {?
+                } / input_argument()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                options:sql_function_option()+ {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {

@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub defaults: Vec<query::Expr>,
     pub replace: bool,
     pub defaults: Vec<query::Expr>,
     pub standard: bool,
@@ -72,7 +73,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
+            query::codec::RoutineBody { result: def.body, notices: def.notices, defaults: def.defaults },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()

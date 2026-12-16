@@ -392,7 +392,8 @@ const BODY: &[u8] = b"F2\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {
-    pub atomic: bool,
+    #[serde(default)]
+    pub defaults: Vec<Expr>,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
 }
@@ -402,10 +403,7 @@ pub fn encode_body<C: Catalog>(
     args: &[SqlType],
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Store).body(expr, args)?;
-    }
+    let refs = Context::new(catalog, Direction::Store).routine_body(&mut value, args)?;
     let mut bytes = BODY.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
@@ -423,10 +421,7 @@ pub fn decode_body<C: Catalog>(
             return Err(Error::InvalidDefinition);
         }
     }
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Load).body(expr, args)?;
-    }
+    let refs = Context::new(catalog, Direction::Load).routine_body(&mut value, args)?;
     Ok((value, refs))
 }
 
@@ -467,6 +462,23 @@ impl<C: Catalog> Context<'_, C> {
             entry.insert(relation);
         }
         Ok(())
+    }
+
+    fn routine_body(mut self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
+        if value.defaults.len() > args.len() {
+            return Err(Error::InvalidDefinition);
+        }
+        self.row_expression = true;
+        for default in &mut value.defaults {
+            self.expr(default)?;
+            if default.contains_set_returning_call() || !self.references.procedures.is_empty() {
+                return Err(Error::Unsupported);
+            }
+        }
+        match &mut value.result {
+            FunctionBody::Expression(expr) => self.body(expr, args),
+            _ => Ok(self.references),
+        }
     }
 
     fn body(mut self, value: &mut Expr, args: &[SqlType]) -> Result<References, Error<C::Error>> {
