@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE ROLE builder_role;
+CREATE TABLE directory(id int PRIMARY KEY);
+CREATE TABLE contacts(id int);
+ALTER TABLE contacts OWNER TO builder_role;
+SET ROLE builder_role;
+--error 42501
+ALTER TABLE contacts ADD CONSTRAINT directory_fk FOREIGN KEY(id) REFERENCES directory(id);
+RESET ROLE;
+GRANT REFERENCES ON directory TO builder_role;
+SET ROLE builder_role;
+ALTER TABLE contacts ADD CONSTRAINT directory_fk FOREIGN KEY(id) REFERENCES directory(id);
+--error 42501
+ALTER TABLE directory ADD COLUMN label text;
+RESET ROLE;
+REVOKE REFERENCES ON directory FROM builder_role;
+INSERT INTO directory VALUES(3);
+SET ROLE builder_role;
+INSERT INTO contacts VALUES(3);
+--error 23503
+INSERT INTO contacts VALUES(4);
+SELECT id FROM contacts;
+RESET ROLE;
+CREATE SEQUENCE ticket_numbers;
+--error 0LP01
+GRANT INSERT ON SEQUENCE ticket_numbers TO builder_role;
+GRANT SELECT, INSERT ON ticket_numbers TO builder_role;
+SELECT has_sequence_privilege('builder_role','ticket_numbers','select') AS can_read, has_sequence_privilege('builder_role','ticket_numbers','usage') AS can_use;
+DROP TABLE contacts;
+DROP TABLE directory;
+DROP SEQUENCE ticket_numbers;
+DROP ROLE builder_role;

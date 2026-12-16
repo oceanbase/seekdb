@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE ROLE writer_role;
+CREATE TABLE tickets(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n int);
+SET ROLE writer_role;
+--error 42501
+INSERT INTO tickets(n) VALUES(8);
+--error 42501
+SELECT * FROM tickets;
+RESET ROLE;
+GRANT INSERT, UPDATE, DELETE ON TABLE tickets TO writer_role;
+SET ROLE writer_role;
+SELECT has_table_privilege('tickets','insert') AS ins, has_table_privilege('tickets','select') AS sel;
+INSERT INTO tickets(n) VALUES(8);
+--error 42501
+SELECT nextval('tickets_id_seq');
+UPDATE tickets SET n=10;
+--error 42501
+UPDATE tickets SET n=n+1;
+--error 42501
+UPDATE tickets SET n=20 WHERE id=1;
+--error 42501
+DELETE FROM tickets WHERE n=10;
+RESET ROLE;
+SELECT * FROM tickets;
+GRANT SELECT ON tickets TO writer_role;
+SET ROLE writer_role;
+UPDATE tickets SET n=n+1 WHERE id=1;
+SELECT * FROM tickets;
+--error 42501
+TRUNCATE tickets;
+RESET ROLE;
+GRANT TRUNCATE ON tickets TO writer_role;
+--kill
+--start
+SET ROLE writer_role;
+TRUNCATE tickets;
+SELECT count(*) AS remaining FROM tickets;
+RESET ROLE;
+DROP TABLE tickets;
+DROP ROLE writer_role;

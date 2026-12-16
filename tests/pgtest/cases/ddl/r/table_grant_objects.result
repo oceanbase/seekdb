@@ -1,0 +1,6 @@
+id
+3
+Warnings:
+WARNING	0LP01	sequence "ticket_numbers" only supports USAGE, SELECT, and UPDATE privileges
+can_read	can_use
+t	f
