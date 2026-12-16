@@ -61,8 +61,8 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {
-        fn bind(node: &mut Node, names: &[String], used: &mut Vec<usize>) {
+    pub fn bind_locals(&mut self, names: &[(&str, Option<&str>)]) -> Vec<usize> {
+        fn bind(node: &mut Node, names: &[(&str, Option<&str>)], used: &mut Vec<usize>) {
             let Some(slot) = local_slot(node, names) else {
                 for child in &mut node.children {
                     bind(child, names, used);
@@ -78,13 +78,20 @@ impl Parsed {
             node.value = index as u64;
             node.text = format!("${}", index + 1).into();
         }
-        fn local_slot(node: &Node, names: &[String]) -> Option<usize> {
-            if let Some([name]) = node.column_path() {
-                return names.iter().position(|s| s.as_bytes() == name.as_text());
+        fn local_slot(node: &Node, names: &[(&str, Option<&str>)]) -> Option<usize> {
+            if let Some(path) = node.column_path() {
+                let (name, field) = match path {
+                    [name] => (name, None),
+                    [record, field] => (record, Some(field.as_text())),
+                    _ => return None,
+                };
+                return names.iter().position(|(local, attr)| {
+                    local.as_bytes() == name.as_text() && attr.map(str::as_bytes) == field
+                });
             }
             // A trigger argument is a zero-based PL/pgSQL array element.
             // Resolve constant subscripts before descending into the array.
-            if node.kind != Kind::Function || !names.iter().any(|s| s.ends_with(']')) {
+            if node.kind != Kind::Function || !names.iter().any(|(s, _)| s.ends_with(']')) {
                 return None;
             }
             let [call, args] = node.children.as_slice() else { return None };
@@ -96,7 +103,7 @@ impl Parsed {
                 return None;
             }
             let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
-            names.iter().position(|s| s == &label)
+            names.iter().position(|(s, attr)| attr.is_none() && *s == label)
         }
         let mut used = Vec::new();
         bind(&mut self.root, names, &mut used);

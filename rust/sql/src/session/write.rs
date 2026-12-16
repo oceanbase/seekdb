@@ -234,9 +234,32 @@ impl Session {
         Ok(reply)
     }
 
+    fn write_deadlines(&self, tx: &engine::Transaction, started: Instant) -> WriteDeadlines {
+        WriteDeadlines {
+            transaction: tx.deadline(),
+            statement: self.timeout(Key::QueryTimeout).and_then(|t| started.checked_add(t)),
+            lock: None,
+        }
+    }
+
+    pub(super) fn block_control(
+        &self, tx: &engine::Transaction, started: Instant,
+    ) -> error::Result<ExecContext<'static>> {
+        self.write_control(&self.write_deadlines(tx, started))
+    }
+
+    fn write_control(&self, deadlines: &WriteDeadlines) -> error::Result<ExecContext<'static>> {
+        Ok(match self.check_write(deadlines)? {
+            Some((deadline, WriteTimeout::Transaction)) => ExecContext::transaction_deadline(deadline, None),
+            Some((deadline, _)) => ExecContext::new(deadline, None),
+            None => ExecContext::default(),
+        })
+    }
+
     pub(super) fn block_write(
         &self,
         access: &Access<'_>,
+        control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
@@ -260,7 +283,7 @@ impl Session {
             resolver: access.resolver()?,
             authorized_functions: Default::default(),
         };
-        let result = self.execute_write(access, &mut writer, ExecContext::default(), pending, write, params);
+        let result = self.execute_write(access, &mut writer, control, pending, write, params);
         engine.end_statement(txn, &statement, result.is_err())?;
         if result?.1.is_some() {
             return Err(sql_error::unsupported());
@@ -383,24 +406,11 @@ impl Session {
         };
         let instance = self.instance.clone();
         let engine = instance.engine();
-        let mut deadlines = WriteDeadlines {
-            transaction: txn.deadline(),
-            statement: self
-                .timeout(Key::QueryTimeout)
-                .and_then(|timeout| started.checked_add(timeout)),
-            lock: None,
-        };
+        let mut deadlines = self.write_deadlines(&txn, started);
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
         let result = (|| loop {
-            let probe = self.cancellation_probe();
-            let control = match self.check_write(&deadlines)? {
-                Some((deadline, WriteTimeout::Transaction)) => {
-                    ExecContext::transaction_deadline(deadline, None)
-                }
-                Some((deadline, _)) => ExecContext::new(deadline, None),
-                None => ExecContext::default(),
-            }.with_cancellation_probe(&probe);
+            let control = self.write_control(&deadlines)?;
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
             let attempt = (|| {

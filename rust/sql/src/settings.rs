@@ -105,6 +105,7 @@ impl SqlMode {
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
             postgres: false,
+            plpgsql: false,
             ansi_quotes: self.has(2),
             no_backslash_escapes: self.has(20),
             pipes_as_concat: self.has(1),

@@ -235,6 +235,8 @@ impl Session {
                                 | parser::BlockStatement::Read { .. }
                                 | parser::BlockStatement::SelectInto { .. }
                                 | parser::BlockStatement::If { .. }
+                                | parser::BlockStatement::ForQuery { .. }
+                                | parser::BlockStatement::While { .. }
                                 | parser::BlockStatement::Raise { exception: true, .. }
                                 | parser::BlockStatement::ExecuteInto { .. }
                                 | parser::BlockStatement::Write(_)

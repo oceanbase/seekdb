@@ -31,7 +31,9 @@ pub enum BlockStatement {
     Field { name: String, source: String, field: String },
     SelectInto { names: Vec<String>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
-    Raise { exception: bool, format: Vec<u8>, arguments: Vec<String> },
+    ForQuery { name: String, query: Vec<u8>, body: Vec<BlockStatement> },
+    While { condition: Vec<u8>, body: Vec<BlockStatement> },
+    Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>> },
     Utility(Vec<u8>),
     Execute(String),
     ExecuteInto { query: Vec<u8>, name: String },
@@ -41,7 +43,7 @@ pub enum BlockStatement {
 }
 
 pub fn anonymous_block(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<BlockStatement>> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let mode = SqlMode { postgres: true, plpgsql: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
     sql::anonymous_block(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
@@ -414,7 +416,7 @@ peg::parser! {
                 / kw("replace") { "replace" } / kw("insert") { "insert" }
                 / kw("left") { "left" } / kw("right") { "right" } / kw("mod") { "mod" } / kw("if") { "if" } / kw("repeat") { "repeat" }) &"("
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
-        rule implicit_alias_keyword() = kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
+        rule implicit_alias_keyword() = enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
         rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule number() -> Node
@@ -2831,6 +2833,14 @@ peg::parser! {
                     yes, no:no.unwrap_or_default(),
                 }
             }
+            / depth(level) kw("for") name:ident() kw("in") query:$(select(level+1)) kw("loop")
+              body:block_body(level+1) kw("end") kw("loop") {
+                BlockStatement::ForQuery { name:name.text, query:query.to_vec(), body }
+            }
+            / depth(level) kw("while") condition:$(expr(level+1)) kw("loop")
+              body:block_body(level+1) kw("end") kw("loop") {
+                BlockStatement::While { condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), body }
+            }
             / kw("execute") name:ident() &";" { BlockStatement::Execute(name.text) }
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
@@ -2839,7 +2849,7 @@ peg::parser! {
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })
-              message:string() arguments:("," _ name:ident() { name.text })* {
+              message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })* {
                 BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
             }
             / kw("select") values:$((item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()?) {

@@ -671,7 +671,7 @@ impl Session {
                 opclass::execute(&ddl, resolver, syntax, behavior, notices)?
             }
             Block(source) => {
-                self.run_block(&ddl, source, notices, settings)?;
+                self.run_block(&ddl, source, notices, settings, pending)?;
                 "DO"
             }
             Trigger(syntax) => {
