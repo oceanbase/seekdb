@@ -2178,7 +2178,7 @@ impl Reader {
         }
         state.require_physical_coverage(tablet, None)?;
         let view = snapshot.view_for(tablet);
-        keys.iter().map(|key| state.rows.get(tablet, view, key)).collect()
+        state.rows.get_many(tablet, view, keys)
     }
 
     fn read_point_overlay(
@@ -2196,8 +2196,7 @@ impl Reader {
         }
         state.require_physical_coverage(tablet, coverage)?;
         let view = snapshot.view_for(tablet);
-        keys.iter().map(|key| state.rows.point_change(tablet, view, key, coverage, projection))
-            .collect::<Result<_>>().map(Some)
+        state.rows.point_changes(tablet, view, keys, coverage, projection).map(Some)
     }
 
     fn scan_page(

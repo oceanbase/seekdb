@@ -16,7 +16,7 @@
 //! The caller serializes view changes with snapshot and WAL cut selection.
 use smallvec::{smallvec, SmallVec};
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{btree_map::Entry, BTreeMap, BinaryHeap},
     ops::{Bound, Deref, RangeBounds},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -236,15 +236,89 @@ impl<C: Default> Tablet<C> {
 pub struct Busy;
 
 pub struct Read<'a, C>(SmallVec<[RwLockReadGuard<'a, Rows<C>>; 1]>);
-pub type Chains<'a, C> = SmallVec<[&'a C; 1]>;
+pub type Chains<'a, C> = SmallVec<[&'a C; 2]>;
+
+/// A batch of nondecreasing keys can reuse the current B-tree position.
+/// Keep the matching entry for repeated probes, and seek across large gaps.
+pub struct OrderedLookup<'a, C> {
+    rows: &'a Rows<C>,
+    entries: std::iter::Peekable<std::collections::btree_map::Range<'a, Arc<[u8]>, usize>>,
+}
+
+impl<'a, C> OrderedLookup<'a, C> {
+    fn new(rows: &'a Rows<C>, start: &[u8]) -> Self {
+        let entries = rows
+            .by_key
+            .range::<[u8], _>((Bound::Included(start), Bound::Unbounded))
+            .peekable();
+        Self { rows, entries }
+    }
+
+    pub fn probe(&mut self, key: &[u8]) -> Option<&'a C> {
+        for _ in 0..4 {
+            let &(next, &slot) = self.entries.peek()?;
+            match next.as_ref().cmp(key) {
+                std::cmp::Ordering::Equal => return Some(&self.rows.slots[slot].1),
+                std::cmp::Ordering::Greater => return None,
+                std::cmp::Ordering::Less => {
+                    self.entries.next();
+                }
+            }
+        }
+        *self = Self::new(self.rows, key);
+        let &(next, &slot) = self.entries.peek()?;
+        (next.as_ref() == key).then(|| &self.rows.slots[slot].1)
+    }
+}
+
+// One lookahead per source. On equal keys visit older sources first in
+// either direction, so callers can always walk a history newest first.
+#[derive(PartialEq, Eq)]
+struct Head<'a> {
+    key: &'a Arc<[u8]>,
+    source: usize,
+    reverse: bool,
+}
+
+impl Ord for Head<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if self.reverse != other.reverse {
+            return self.reverse.cmp(&other.reverse);
+        }
+        let order = self.key.cmp(other.key);
+        (if self.reverse { order } else { order.reverse() })
+            .then_with(|| other.source.cmp(&self.source))
+    }
+}
+
+impl PartialOrd for Head<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl<'a, C> Read<'a, C> {
     fn new(sources: impl Iterator<Item = &'a Arc<MemTable<C>>>) -> Self {
         Self(sources.map(|m| m.read().unwrap()).collect())
     }
 
-    pub fn get(&self, key: &[u8]) -> Chains<'_, C> {
-        self.0.iter().filter_map(|r| r.get(key)).collect()
+    pub fn lookup<'b>(&'b self, key: &'b [u8]) -> impl Iterator<Item = &'b C> + use<'a, 'b, C> {
+        self.0.iter().rev().filter_map(move |r| r.get(key))
+    }
+
+    pub fn ordered_lookups(&self, start: &[u8]) -> Vec<OrderedLookup<'_, C>> {
+        self.0
+            .iter()
+            .rev()
+            .map(|r| OrderedLookup::new(r, start))
+            .collect()
+    }
+
+    pub fn single(&self) -> Option<&Rows<C>> {
+        match self.0.as_slice() {
+            [rows] => Some(rows),
+            _ => None,
+        }
     }
 
     /// Emit equal keys once. Their chains always run oldest to newest, including
@@ -269,16 +343,36 @@ impl<'a, C> Read<'a, C> {
                 .peekable()
             })
             .collect();
+        let mut heads = BinaryHeap::new();
+        if inputs.len() > 1 {
+            for (source, iter) in inputs.iter_mut().enumerate() {
+                if let Some(&(key, _)) = iter.peek() {
+                    heads.push(Head {
+                        key,
+                        source,
+                        reverse,
+                    });
+                }
+            }
+        }
         std::iter::from_fn(move || {
             if let [single] = inputs.as_mut_slice() {
                 return single.next().map(|(k, c)| (k, smallvec![c]));
             }
-            let heads = inputs.iter_mut().filter_map(|i| i.peek().map(|&(k, _)| k));
-            let key = if reverse { heads.max() } else { heads.min() }?;
-            let chains = inputs
-                .iter_mut()
-                .filter_map(|i| i.next_if(|(k, _)| *k == key).map(|(_, c)| c))
-                .collect();
+            let key = heads.peek()?.key;
+            let mut chains = Chains::new();
+            while let Some(mut head) = heads.peek_mut() {
+                if head.key != key {
+                    break;
+                }
+                let iter = &mut inputs[head.source];
+                chains.push(iter.next().unwrap().1);
+                if let Some(&(next, _)) = iter.peek() {
+                    head.key = next;
+                } else {
+                    std::collections::binary_heap::PeekMut::pop(head);
+                }
+            }
             Some((key, chains))
         })
     }

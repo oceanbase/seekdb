@@ -816,7 +816,7 @@ impl Rows {
     ) -> Option<(TxId, Outcome)> {
         let tablets = self.tablets.0.read().unwrap();
         let rows = tablets.get(&tablet)?.read();
-        for chain in rows.get(key).into_iter().rev() {
+        for chain in rows.lookup(key) {
             if let Some(writer) = latest_writer(&chain.lock().unwrap()) { return Some(writer); }
         }
         None
@@ -1452,25 +1452,59 @@ impl Rows {
         Ok(frozen)
     }
 
-    pub(crate) fn get(
-        &self,
-        tablet: TabletId,
+    /// Point lookups and scans both visit the newest chain first. A complete
+    /// visible image ends the search. Only deltas can need older generations.
+    fn project_history<'c, T>(
+        mut chains: impl Iterator<Item = &'c VersionChain>,
         view: ReadView,
-        key: &[u8],
-    ) -> Result<Option<Vec<u8>>> {
+        coverage: Option<crate::TabletPublication>,
+        project: impl for<'a> FnOnce(&'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        while let Some(chain) = chains.next() {
+            let guard = chain.lock().unwrap();
+            let mut earlier = guard.iter().rev();
+            let Some((row, version)) = visible_row(&mut earlier, view) else { continue };
+            if row.published_presence.is_some() || coverage.is_some_and(|proof| proof.covers_version(version)) {
+                return Ok(None);
+            }
+            if row.data.delta().is_none() {
+                return project(row, &mut earlier, version);
+            }
+            let older: SmallVec<[_; 2]> = chains.map(|c| c.lock().unwrap()).collect();
+            let mut history = earlier.chain(older.iter().flat_map(|c| c.iter().rev()));
+            return project(row, &mut history, version);
+        }
+        Ok(None)
+    }
+
+    fn point_batch<T>(
+        &self, tablet: TabletId, view: ReadView, keys: &[&[u8]], coverage: Option<crate::TabletPublication>,
+        project: impl for<'a> Fn(&'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
+    ) -> Result<Vec<Option<T>>> {
         let tablets = self.tablets.0.read().unwrap();
-        let Some(table) = tablets.get(&tablet) else { return Ok(None) };
+        let Some(table) = tablets.get(&tablet) else {
+            return Ok(std::iter::repeat_with(|| None).take(keys.len()).collect());
+        };
         let rows = table.read();
-        let chain = History::lock(rows.get(key).into_iter());
-        let mut earlier = chain.iter().rev();
-        let Some((row, _)) = visible_row(&mut earlier, view) else { return Ok(None) };
-        if row.published_presence.is_some() {
-            return Ok(None);
+        if keys.len() >= 8 && keys.is_sorted() {
+            let mut indexes = rows.ordered_lookups(keys[0]);
+            return keys.iter().map(|key| {
+                let chains = indexes.iter_mut().filter_map(|index| index.probe(key));
+                Self::project_history(chains, view, coverage, &project)
+            }).collect();
         }
-        if let Some(delta) = row.data.delta() {
-            return materialize_visible_delta(delta, earlier, view).map(Some);
-        }
-        Ok(row.data.copy_value())
+        keys.iter().map(|key| Self::project_history(rows.lookup(key), view, coverage, &project)).collect()
+    }
+
+    pub(crate) fn get_many(
+        &self, tablet: TabletId, view: ReadView, keys: &[&[u8]],
+    ) -> Result<Vec<Option<Vec<u8>>>> {
+        self.point_batch(tablet, view, keys, None, |row, older, _| {
+            if let Some(delta) = row.data.delta() {
+                return materialize_visible_delta(delta, older, view).map(Some);
+            }
+            Ok(row.data.copy_value())
+        })
     }
 
     pub(crate) fn with_visible<T>(
@@ -1479,43 +1513,41 @@ impl Rows {
     ) -> Option<T> {
         let tablets = self.tablets.0.read().unwrap();
         let rows = tablets.get(&tablet)?.read();
-        let versions = History::lock(rows.get(key).into_iter());
-        let (value, version) = visible(versions.iter().rev(), view)?;
-        Some(project(value, version))
+        for chain in rows.lookup(key) {
+            let chain = chain.lock().unwrap();
+            if let Some((row, version)) = visible_row(chain.iter().rev(), view) {
+                return row.published_presence.is_none()
+                    .then(|| project(row.data.present().then_some(&row.data), version));
+            }
+        }
+        None
     }
 
-    pub(crate) fn point_change(
+    pub(crate) fn point_changes(
         &self,
         tablet: TabletId,
         view: ReadView,
-        key: &[u8],
+        keys: &[&[u8]],
         coverage: Option<crate::TabletPublication>,
         projection: &[u32],
-    ) -> Result<Option<PointChange>> {
-        let tablets = self.tablets.0.read().unwrap();
-        let Some(table) = tablets.get(&tablet) else { return Ok(None) };
-        let rows = table.read();
-        let chain = History::lock(rows.get(key).into_iter());
-        let mut earlier = chain.iter().rev();
-        let Some((row, version)) = visible_row(&mut earlier, view) else { return Ok(None) };
-        if row.published_presence.is_some() || coverage.is_some_and(|proof| proof.covers_version(version)) {
-            return Ok(None);
-        }
-        if row.data.delta().is_some() {
-            let (value, base) = visible_delta(row, version, earlier, view, coverage, projection)?;
-            return Ok(Some(PointChange {
-                value: Some(value), is_delta: base.is_some(),
-                base_version: base.map_or(0, |base| base.version),
-                base_sequence: base.map_or(0, |base| base.sequence), version,
-            }));
-        }
-        Ok(Some(PointChange {
-            value: match row.data.flat_value() {
-                Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
-                _ => row.data.copy_projected_value(projection),
-            }, is_delta: false,
-            base_version: 0, base_sequence: 0, version,
-        }))
+    ) -> Result<Vec<Option<PointChange>>> {
+        self.point_batch(tablet, view, keys, coverage, |row, older, version| {
+            if row.data.delta().is_some() {
+                let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
+                return Ok(Some(PointChange {
+                    value: Some(value), is_delta: base.is_some(),
+                    base_version: base.map_or(0, |base| base.version),
+                    base_sequence: base.map_or(0, |base| base.sequence), version,
+                }));
+            }
+            Ok(Some(PointChange {
+                value: match row.data.flat_value() {
+                    Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
+                    _ => row.data.copy_projected_value(projection),
+                }, is_delta: false,
+                base_version: 0, base_sequence: 0, version,
+            }))
+        })
     }
 
     pub(crate) fn count_visible_rows(
@@ -1693,18 +1725,24 @@ impl Rows {
         let Some(rows) = tablets.get(&tablet).map(Tablet::read) else {
             return Ok(Vec::new());
         };
-        rows.range((range.lower, range.upper), range.reverse)
-        .filter_map(|(key, versions)| {
-            let versions = History::lock(versions.into_iter());
-            let mut earlier = versions.iter().rev();
-            let (row, version) = visible_row(&mut earlier, view)?;
-            if row.published_presence.is_some() || coverage.is_some_and(|proof| proof.covers_version(version)) {
-                return None;
-            }
-            project(key, row, &mut earlier, version).transpose()
-        })
-        .take(range.limit)
-        .collect()
+        let bounds = (range.lower, range.upper);
+        if let Some(single) = rows.single() {
+            let mut entries = single.range(bounds);
+            return std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
+                .filter_map(|(key, chain)| {
+                    Self::project_history(std::iter::once(chain), view, coverage,
+                        |row, older, v| project(key, row, older, v)).transpose()
+                })
+                .take(range.limit)
+                .collect();
+        }
+        rows.range(bounds, range.reverse)
+            .filter_map(|(key, chains)| {
+                Self::project_history(chains.into_iter().rev(), view, coverage,
+                    |row, older, v| project(key, row, older, v)).transpose()
+            })
+            .take(range.limit)
+            .collect()
     }
 }
 

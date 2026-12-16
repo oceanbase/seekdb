@@ -47,7 +47,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     drop((first, second));
     assert!(tablet.detach_decided(9).is_empty());
     assert_eq!(tablet.detach_decided(10).len(), 1);
-    assert_eq!(tablet.read().get(b"middle").len(), 1);
+    assert_eq!(tablet.read().lookup(b"middle").count(), 1);
     assert_eq!(tablet.detach_decided(20).len(), 1);
     assert!(tablet.prune());
 }

@@ -847,3 +847,39 @@ fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
     assert!(engine.tablets_for_publication().unwrap().is_empty());
     assert_eq!(engine.reader().retained_row_bytes(), 0);
 }
+
+#[test]
+fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    let id = TabletId(24);
+    let keys = (0..128_u8).map(|i| [i]).collect::<Vec<_>>();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let rows = keys.iter().map(|k| Mutation::put(k, k)).collect::<Vec<_>>();
+    write(&engine, &tx, id, &rows).unwrap();
+    engine.commit(&tx).unwrap();
+    let before = engine.snapshot(None).unwrap();
+    drop(engine.freeze_for_publication(id, 0).unwrap());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, id, &[Mutation::put(&[5], b"new")]).unwrap();
+    engine.commit(&tx).unwrap();
+    drop(engine.freeze_for_publication(id, 0).unwrap());
+    let after = engine.snapshot(None).unwrap();
+    for (snapshot, changed) in [(&before, false), (&after, true)] {
+        let lease = snapshot.pin_physical(id, None).unwrap();
+        let mut inputs = [[0_u8], [1], [5], [5], [6], [73], [74], [127], [129]];
+        for _ in 0..2 {
+            let keys = inputs.iter().map(|k| &k[..]).collect::<Vec<_>>();
+            let expected = inputs.iter().map(|k| match k[0] {
+                129 => None,
+                5 if changed => Some(b"new".to_vec()),
+                _ => Some(k.to_vec()),
+            }).collect::<Vec<_>>();
+            assert_eq!(engine.reader().read_batch(snapshot, id, &keys).unwrap(), expected);
+            let overlay = lease.read_changes(&keys).unwrap().into_iter()
+                .map(|change| change.and_then(|c| c.value)).collect::<Vec<_>>();
+            assert_eq!(overlay, expected);
+            inputs.reverse();
+        }
+    }
+}
