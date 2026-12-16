@@ -87,16 +87,14 @@ impl Expr {
     }
 
     fn requires_transaction(&self) -> bool {
+        use sql_types::postgres::routines::SessionFunction::*;
         matches!(self, Self::Call { sql: Some(def), .. } if matches!(def.body, crate::FunctionBody::Block { .. }))
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
-                Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |
-                    sql_types::postgres::routines::SessionFunction::CurrentValue |
-                    sql_types::postgres::routines::SessionFunction::SetValue |
-                    sql_types::postgres::routines::SessionFunction::SequenceData |
-                    sql_types::postgres::routines::SessionFunction::SequenceLastValue |
-                    sql_types::postgres::routines::SessionFunction::LastValue))))
-            || self.any_child(Self::requires_transaction)
+                Implementation::Session(CurrentXactId | CurrentValue | SetValue | SequenceLastValue |
+                    LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
+                    TryAdvisoryXactLock(_)))))
+            || self.any_operand(Self::requires_transaction)
     }
 }
 

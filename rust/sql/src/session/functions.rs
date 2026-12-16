@@ -598,7 +598,50 @@ Ok(self.access.resolver()?.constraint_definition(
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(tx.id() as i64))
             }
-            (BackendPid, []) => Ok(ScalarValue::bigint(self.session.state.client_id() as i32 as i64)),
+            (AdvisoryUnlockAll, []) => {
+                self.access.instance.engine().advisory_unlock_all(self.session.client_id);
+                self.session.holds_advisory_locks.set(false);
+                Ok(ScalarValue::binary(Default::default()))
+            }
+            (AdvisoryLock(shared) | TryAdvisoryLock(shared) | AdvisoryXactLock(shared)
+            | TryAdvisoryXactLock(shared) | AdvisoryUnlock(shared), args) => {
+                use engine::{AdvisoryKey, AdvisoryScope};
+                let int = |v: &ScalarValue| v.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row);
+                let key = match args {
+                    [id] => AdvisoryKey::Single(int(id)?),
+                    [a, b] => AdvisoryKey::Pair(int(a)? as i32, int(b)? as i32),
+                    _ => return Err(sql_error::invalid_parameters()),
+                };
+                let engine = self.access.instance.engine();
+                let database = self.access.instance.catalog()?.database_oid().0;
+                if matches!(function, AdvisoryUnlock(_)) {
+                    let unlocked = engine.advisory_unlock(self.session.client_id, database, key, shared);
+                    if !unlocked {
+                        let mode = if shared { "ShareLock" } else { "ExclusiveLock" };
+                        self.session.notices.borrow_mut().push(super::Notice::new(
+                            "WARNING", SqlState::WARNING, format!("you don't own a lock of type {mode}"),
+                        ));
+                    }
+                    return Ok(ScalarValue::bigint(unlocked.into()));
+                }
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let scope = if matches!(function, AdvisoryXactLock(_) | TryAdvisoryXactLock(_)) {
+                    AdvisoryScope::Transaction
+                } else {
+                    AdvisoryScope::Session
+                };
+                let wait = matches!(function, AdvisoryLock(_) | AdvisoryXactLock(_));
+                let granted = engine.advisory_lock(tx, database, key, scope, shared, wait)?;
+                if granted && scope == AdvisoryScope::Session {
+                    self.session.holds_advisory_locks.set(true);
+                }
+                if wait {
+                    Ok(ScalarValue::binary(Default::default()))
+                } else {
+                    Ok(ScalarValue::bigint(granted.into()))
+                }
+            }
+            (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
             (IsBlocked, [pid, ids]) =>{let pid=pid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let ids=ids.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let owners =

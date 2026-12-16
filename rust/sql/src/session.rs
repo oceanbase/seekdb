@@ -169,7 +169,8 @@ impl Notice {
 pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
-    state: sql_session::SessionState,
+    client_id: u32,
+    holds_advisory_locks: std::cell::Cell<bool>,
     backend_active: Option<Arc<std::sync::atomic::AtomicBool>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
@@ -211,7 +212,8 @@ impl Session {
         Self {
             instance,
             disconnected: Arc::new(disconnected),
-            state: sql_session::SessionState::new(client_id),
+            client_id,
+            holds_advisory_locks: Default::default(),
             backend_active: Default::default(),
             config,
             active: None,
@@ -1117,6 +1119,9 @@ impl Drop for QueryActivity {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.holds_advisory_locks.get() {
+            self.instance.engine().advisory_unlock_all(self.client_id);
+        }
         if self.backend_active.is_some() {
             self.instance.backends.remove(self.state.client_id() as i32);
         }
