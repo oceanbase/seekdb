@@ -306,6 +306,7 @@ impl CatalogEdit<'_> {
             return Ok(());
         }
         let kind = match class.relkind.as_str() {
+            "c" => "type",
             "v" => "view",
             "i" | "I" => "index",
             "S" => "sequence",

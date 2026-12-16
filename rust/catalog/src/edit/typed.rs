@@ -18,8 +18,14 @@ use super::*;
 use catalog_storage::ObjectLockMode::{AccessExclusive, AccessShare};
 
 impl CatalogEdit<'_> {
+    fn typed_source(&self, name: TableName<'_>) -> Result<Class, Error> {
+        self.lock_checked(name, &["c"], AccessShare, |class| {
+            self.require_type_usage(&self.bound_type(class.reltype)?)
+        })
+    }
+
     pub fn typed_schema(&self, name: TableName<'_>) -> Result<VersionedColumns, Error> {
-        let source = self.lock_class(name, "c", AccessShare)?;
+        let source = self.typed_source(name)?;
         let schema = self.writer().read.column_schema(&source)?;
         let mut columns = vec![catalog_types::native_table::row_id()];
         columns.extend(
@@ -46,7 +52,7 @@ impl CatalogEdit<'_> {
         let mut next = class.clone();
         next.reloftype = match source {
             Some(ty) => {
-                let owner = self.lock_class(ty, "c", AccessShare)?;
+                let owner = self.typed_source(ty)?;
                 if !w.read.inheritance_links(class.oid)?.is_empty() {
                     return Err(Error::TypedTable("typed tables cannot inherit".into()));
                 }

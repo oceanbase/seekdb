@@ -62,6 +62,25 @@ impl CatalogEdit<'_> {
         self.lock_column_types(Some(target.class), BTreeSet::from([oid]))
     }
 
+    pub(super) fn require_type_usage(&self, ty: &TypeDefinition) -> Result<(), Error> {
+        // The array and element share the element's privileges.
+        let element;
+        let acl = if ty.typelem == Oid::INVALID {
+            ty
+        } else {
+            element = self.bound_type(ty.typelem)?;
+            &element
+        };
+        let reader = self.writer().read;
+        if acl.typacl.is_some()
+            && !reader.has_acl(acl, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())?
+        {
+            let label = reader.resolver().with_search_path(self.path).format_type(acl.oid, None)?;
+            return Err(Error::RelationPermission("type", label));
+        }
+        Ok(())
+    }
+
     pub(super) fn lock_column_types(
         &self,
         target: Option<&Class>,
@@ -81,20 +100,7 @@ impl CatalogEdit<'_> {
             }
             let ty = self.bound_type(oid)?;
             if declared.contains(&oid) {
-                // The array and element share the element's privileges.
-                let element;
-                let acl = if ty.typelem == Oid::INVALID {
-                    &ty
-                } else {
-                    element = self.bound_type(ty.typelem)?;
-                    &element
-                };
-                if acl.typacl.is_some()
-                    && !reader.has_acl(acl, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())?
-                {
-                    let label = reader.resolver().with_search_path(self.path).format_type(acl.oid, None)?;
-                    return Err(Error::RelationPermission("type", label));
-                }
+                self.require_type_usage(&ty)?;
             }
             if ty.is_declared_scalar() || ty.typtype == "m" {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
