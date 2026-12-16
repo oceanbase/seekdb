@@ -29,23 +29,11 @@ pub(crate) struct StoredKey {
 }
 
 impl Partitioned {
-    /// The result descriptor determines how persistent bounds are decoded,
-    /// even if the only reference to that type is a function signature.
-    pub(crate) fn expression_types(expressions: &[query::Expr]) -> std::collections::BTreeSet<Oid> {
-        expressions.iter().filter_map(query::Expr::try_return_type)
-            .map(|ty| ty.oid()).filter(|oid| !oid.is_builtin()).collect()
-    }
-
     pub(crate) fn key_definitions(&self, reader: Reader<'_>) -> Result<Vec<StoredKey>> {
         let mut expressions = match &self.partexprs {
-            Some(node) => query::codec::decode_expressions(
-                self.partrelid,
-                node.as_bytes(),
-                &reader.resolver(),
-            )
-            .map_err(|_| Error::InvalidCatalog)?
-            .0
-            .into_iter(),
+            Some(node) => crate::expression::load_expressions(
+                &reader.resolver(), self.partrelid, node,
+            )?.0.into_iter(),
             None => Vec::new().into_iter(),
         };
         let mut keys = Vec::new();

@@ -12,11 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, Result};
+use crate::{Error, Oid, Resolver, Result, FIRST};
+use query::{codec, Expr};
 use row_store::{RowCodec, RowExpression};
 use values::ScalarValue;
 
 pub type RowExpressionCompiler = fn(&query::Expr, &[u64]) -> Result<RowExpression>;
+
+// Index keys, partition bounds and statistics retain the result type even
+// when it is only implied by a function signature. Restore exactly the same edges on load.
+fn reference_results(refs: &mut codec::References, values: &[Expr]) {
+    refs.row_types.extend(values.iter().filter_map(Expr::try_return_type)
+        .map(|ty| ty.oid()).filter(|id| *id >= Oid(FIRST)));
+}
+
+pub(crate) fn load_expressions(
+    resolver: &Resolver<'_, '_>,
+    owner: Oid,
+    data: &str,
+) -> Result<(Vec<Expr>, codec::References)> {
+    let (values, mut refs) = codec::decode_expressions(owner, data.as_bytes(), resolver)
+        .map_err(|_| Error::InvalidCatalog)?;
+    reference_results(&mut refs, &values);
+    Ok((values, refs))
+}
+
+pub(crate) fn store_expressions(
+    resolver: &Resolver<'_, '_>,
+    owner: Oid,
+    expressions: Vec<Expr>,
+    refs: &mut codec::References,
+) -> Result<Option<String>> {
+    if expressions.is_empty() {
+        return Ok(None);
+    }
+    reference_results(refs, &expressions);
+    let (bytes, dependencies) = codec::encode_expressions(owner, expressions, resolver)
+        .map_err(|err| match err {
+            codec::Error::StaleDefinition => Error::Transaction(error::transaction::Failure::StaleSchema),
+            codec::Error::Catalog(err) => err,
+            _ => Error::UnsupportedConstraint,
+        })?;
+    refs.merge(dependencies);
+    Ok(Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?))
+}
 
 /// NOT VALID still checks new writes. NOT ENFORCED also disables that check.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -174,14 +174,13 @@ impl CatalogEdit<'_> {
             } else {
                 None
             };
-            let types = Partitioned::expression_types(&expressions);
-            let (data, mut refs) =
-                query::codec::encode_expressions(table.id, expressions, &w.read.resolver())
-                    .map_err(|_| Error::UnsupportedConstraint)?;
+            let mut refs = query::codec::References::default();
+            let data = crate::expression::store_expressions(
+                &w.read.resolver(), table.id, expressions, &mut refs,
+            )?;
             // Local columns have internal edges to their owner below.
             // References to other rows and fields are ordinary dependencies.
             let local = refs.relations.remove(&table.id);
-            refs.row_types.extend(types);
             self.lock_references(&refs)?;
             let owner = ObjectAddress::relation(table.id);
             for edge in crate::DependencyEdge::references(owner, &refs, None)? {
@@ -192,7 +191,7 @@ impl CatalogEdit<'_> {
                     columns.push(usize::try_from(number)?);
                 }
             }
-            Some(String::from_utf8(data).map_err(|_| Error::InvalidCatalog)?)
+            data
         };
         for number in columns {
             w.record_dependency(

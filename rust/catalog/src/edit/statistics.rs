@@ -55,7 +55,7 @@ impl Statistics {
         let Some(data) = &self.stxexprs else {
             return Ok(Default::default());
         };
-        crate::index_keys::load_expressions(&r.resolver(), self.stxrelid, data)
+        crate::expression::load_expressions(&r.resolver(), self.stxrelid, data)
     }
 
     pub(crate) fn kinds(&self) -> Vec<&'static str> {
@@ -314,7 +314,7 @@ impl CatalogEdit<'_> {
             }
         };
         let mut refs = codec::References::default();
-        let expressions = crate::index_keys::store_expressions(
+        let expressions = crate::expression::store_expressions(
             &w.read.resolver(),
             table.oid,
             def.expressions,

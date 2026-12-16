@@ -160,7 +160,7 @@ impl CatalogEdit<'_> {
         let current = self.lock_statistics(stored.oid)?;
         let mut next = current.clone();
         let mut refs = codec::References::default();
-        next.stxexprs = crate::index_keys::store_expressions(
+        next.stxexprs = crate::expression::store_expressions(
             &writer.read.resolver(), current.stxrelid, values, &mut refs,
         )?;
         if refs != stored.refs {
@@ -182,11 +182,11 @@ impl CatalogEdit<'_> {
         let resolver = w.read.resolver();
         if next.indpred.is_some() {
             let predicate = expressions.pop().ok_or(Error::InvalidCatalog)?;
-            next.indpred = crate::index_keys::store_expressions(
+            next.indpred = crate::expression::store_expressions(
                 &resolver, next.indrelid, vec![predicate], &mut refs,
             )?;
         }
-        next.indexprs = crate::index_keys::store_expressions(
+        next.indexprs = crate::expression::store_expressions(
             &resolver, next.indrelid, expressions, &mut refs,
         )?;
         if refs != stored.refs {

@@ -410,10 +410,8 @@ impl Reader<'_> {
                     ensure(edges.remove(&edge(relation, Address::opclass(class), Normal)))?;
                 }
                 if let Some(data) = partition.partexprs {
-                    let (expressions, mut refs) = query::codec::decode_expressions(c.oid, data.as_bytes(), &self.resolver())
-                        .map_err(|_| Error::InvalidCatalog)?;
+                    let (_, mut refs) = crate::expression::load_expressions(&self.resolver(), c.oid, &data)?;
                     refs.relations.remove(&c.oid);
-                    refs.row_types.extend(Partitioned::expression_types(&expressions));
                     for dependency in DependencyEdge::references(relation, &refs, None)? {
                         ensure(edges.remove(&dependency))?;
                     }
