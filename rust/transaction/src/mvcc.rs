@@ -896,6 +896,7 @@ impl Rows {
         transactions: &mut TransactionDirectory,
         retired: &BTreeMap<TabletId, u64>,
         read_floor: u64,
+        whole_tablet_gc: bool,
         version_budget: usize,
     ) -> Vec<ResidentImage> {
         if self.scan_borrows.is_borrowed() {
@@ -918,7 +919,11 @@ impl Rows {
         let mut keys = Vec::new();
         let mut examined = 0;
         'tablets: for (&tablet, rows) in self.tablets.range((tablet_start, Included(through.0))) {
-            if Arc::strong_count(rows) > 1 {
+            // Native retirement detaches the complete index after selection.
+            // Leave the per-key budget for rollbacks and standalone engines.
+            if Arc::strong_count(rows) > 1
+                || (whole_tablet_gc && retired.get(&tablet).is_some_and(|&v| v <= read_floor))
+            {
                 continue;
             }
             let key_start = match &after {

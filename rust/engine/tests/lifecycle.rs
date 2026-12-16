@@ -891,3 +891,34 @@ fn a_physical_root_pinned_during_retirement_cannot_expose_dropped_rows() {
         Err(err) => panic!("{err}"),
     }
 }
+
+#[test]
+fn idle_retirement_batches_share_a_completion_checkpoint() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..150).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    // A WAL advance (including a segment switch) warrants its own checkpoint.
+    // Only the final batch needs another one when the WAL stays idle.
+    let mut previous = None;
+    let mut idle_checkpoints = 0;
+    for _ in 0..10 {
+        let position = test_support::wal_position(&db);
+        let published = db.maintain(floor).unwrap().is_some();
+        if previous == Some(position) && published {
+            idle_checkpoints += 1;
+        }
+        previous = Some(position);
+    }
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    assert_eq!(idle_checkpoints, 1);
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}

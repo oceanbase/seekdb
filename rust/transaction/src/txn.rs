@@ -2928,8 +2928,11 @@ impl Engine {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
             let floor = state.read_floor(&self.reader.snapshots);
+            let whole_tablet_gc = state.bootstrap_tablet.is_some();
             let State { rows, transactions, retired_tablets, .. } = &mut *state;
-            rows.reclaim_invisible(transactions, retired_tablets, floor, RECLAIM_VERSIONS_PER_CHECKPOINT)
+            rows.reclaim_invisible(
+                transactions, retired_tablets, floor, whole_tablet_gc, RECLAIM_VERSIONS_PER_CHECKPOINT,
+            )
         };
         drop(reclaimed);
         Ok(frozen)

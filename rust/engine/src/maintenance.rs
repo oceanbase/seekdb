@@ -245,7 +245,10 @@ impl Maintenance {
         if engine.reclaim_outcome_batch().map_err(Error::transaction)? {
             if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
         }
-        self.checkpoint_pending |= advanced || !eviction.is_empty() || engine.has_checkpoint_changes();
+        // An idle retirement pass can record all completions together. WAL
+        // progress, flushes and evictions still publish between batches.
+        self.checkpoint_pending |= advanced || !eviction.is_empty()
+            || (self.retired_after.is_none() && engine.has_checkpoint_changes());
         let report = if self.checkpoint_pending {
             let recycled_through = instance.publish_checkpoint()?;
             self.observed_lsn = Some(applied.curr_lsn);
