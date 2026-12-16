@@ -460,11 +460,30 @@ impl<'sql> OperandInput<'sql> {
                 BinaryOperator::Concat => "||",
                 _ => return None,
             };
-            (None, symbol, left, right)
-        };
-        let left = Self::read_operand(left, context, depth + 1)?;
-        let right = Self::read_operand(right, context, depth + 1)?;
-        Some(Self::BinaryOperator { schema, symbol, operands: Box::new([left, right]) })
+            let operands = args.iter().map(|a| {
+                let value = a.named_argument().map_or(a, |(_, value)| value);
+                Self::read_nested(value, context, false, depth+1)
+            }).collect::<Option<Box<[_]>>>()?;
+            return Some(Self::Call(schema, name, operands, args));
+        }
+        if let Some(predicate) = PredicateInput::read(node, context, depth) {
+            return Some(Self::Predicate(Box::new(predicate)));
+        }
+        let (operator, left, right) = node.binary_expression()?;
+        if operator == BinaryOperator::Concat {
+            let left = Self::read_nested(left, context, false, depth + 1)?;
+            let right = Self::read_nested(right, context, false, depth + 1)?;
+            return Some(Self::Concat(crate::ConcatSyntax::Operator, Box::new([left, right])));
+        }
+        let operator = ArithmeticOperator::from_syntax(operator)?;
+        let precision = operator.adjusts_literal_precision();
+        let left = Self::read_nested(left, context, precision, depth + 1)?;
+        let right = Self::read_nested(right, context, precision, depth + 1)?;
+        Some(Self::Arithmetic(operator, Box::new([left, right])))
+    }
+
+    pub(crate) fn read_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
+        Self::read_nested(node, context, false, depth)
     }
 
     pub(crate) fn is_constant(&self) -> bool {

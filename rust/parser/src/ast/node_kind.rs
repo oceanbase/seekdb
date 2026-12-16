@@ -46,6 +46,7 @@ pub enum NodeKind {
     VectorParameter,
     CallName,
     CallArguments,
+    NamedArgument,
     AliasedArgument,
     PercentileCont,
 

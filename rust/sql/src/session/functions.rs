@@ -346,6 +346,17 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 let start = if function == Right { width - take } else { 0 };
                 Ok(text(input.chars().skip(start).take(take).collect::<String>()))
             }
+            (MakeInterval, [parts @ .., seconds]) if parts.len() == 6 => {
+                let mut units = [0; 6];
+                for (unit, value) in units.iter_mut().zip(parts) {
+                    let n = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    *unit = i32::try_from(n).map_err(|_| sql_error::invalid_row())?;
+                }
+                let seconds = seconds.as_float().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                scalar::make_interval(units, seconds).ok_or_else(|| {
+                    Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "interval out of range").into()
+                })
+            }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                 scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)

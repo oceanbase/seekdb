@@ -256,6 +256,9 @@ fn encode_value(
                         let geometry = sql_types::postgres::Geometry::parse(text, ty).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::GeometryField(geometry))
                     }
+                    // The scalar layer already has the PostgreSQL text.
+                    // Re-encoding it as an interval pads fractions to six digits.
+                    Some(Oid::INTERVAL) if format == FieldFormat::Text => encoder.encode_field(&text),
                     Some(Oid::INTERVAL) => {
                         let interval = pg_interval::Interval::from_postgres(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&interval)

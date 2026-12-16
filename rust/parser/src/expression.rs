@@ -689,24 +689,8 @@ impl<'a> FunctionSyntax<'a> {
 }
 
 impl Node {
-    pub fn function_syntax(&self) -> Option<FunctionSyntax<'_>> {
-        let (call, window) = match self.window_call() {
-            Some((call, spec)) => (call, Some(spec)),
-            None => (self.unparenthesized(), None),
-        };
-        if call.kind != Kind::Function {
-            return None;
-        }
-        let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
-        Some(FunctionSyntax {
-            qualifiers,
-            name: name.text.as_str(),
-            quoted: name.value != 0,
-            arguments: call_arguments(call),
-            quantifier: aggregate_quantifier(call),
-            window,
-            order: aggregate_order(call),
-        })
+    pub fn named_argument(&self) -> Option<(&[u8], &Node)> {
+        (self.kind == Kind::NamedArgument).then(|| (self.children[0].as_text(), &self.children[1]))
     }
 
     pub fn function_call(&self) -> Option<(&[Node], &str, &[Node])> {

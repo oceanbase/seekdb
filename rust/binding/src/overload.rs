@@ -959,6 +959,35 @@ pub(super) fn bind_function(
     bind_at(catalog, schema, name, values, &[])
 }
 
+fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Expr>> {
+    const NAMES: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins", "secs"];
+    let mut slots = vec![None; NAMES.len()];
+    let mut named = false;
+    for (i, value) in values.into_iter().enumerate() {
+        let slot = if let Some((name, _)) = source.get(i).and_then(parser::Node::named_argument) {
+            named = true;
+            NAMES.iter().position(|n| n.as_bytes() == name)
+        } else {
+            if named {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    "positional argument cannot follow named argument").into());
+            }
+            Some(i)
+        };
+        let Some(slot) = slot.filter(|i| *i < NAMES.len()) else {
+            return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                "function make_interval with the given arguments does not exist").into());
+        };
+        if slots[slot].replace(value).is_some() {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                format!(r#"argument name "{}" used more than once"#, NAMES[slot])).into());
+        }
+    }
+    Ok(slots.into_iter().map(|item| item.unwrap_or(Expr::SignedInteger {
+        value: 0, length: 1, precision: 1,
+    })).collect())
+}
+
 pub(crate) fn bind_at(
     catalog: &dyn Builtins,
     schema: Option<&str>,
@@ -966,6 +995,14 @@ pub(crate) fn bind_at(
     values: Vec<Expr>,
     source: &[parser::Node],
 ) -> error::Result<Expr> {
+    let values = if matches!(schema, None | Some("pg_catalog")) && matches!(name, CallName::Function("make_interval")) {
+        interval_arguments(values, source)?
+    } else {
+        if source.iter().any(|node| node.named_argument().is_some()) {
+            return Err(sql_error::unsupported());
+        }
+        values
+    };
     if let (None, CallName::Function(label @ ("greatest" | "least"))) = (schema, name) {
         if values.is_empty() { return Err(sql_error::syntax()); }
         let mut values = values;

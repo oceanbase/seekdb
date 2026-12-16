@@ -331,6 +331,7 @@ pub enum SessionFunction {
     CurrentSetting,
     SetConfig,
     IsBlocked,
+    MakeInterval,
 }
 
 impl Implementation {
@@ -402,7 +403,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -639,6 +640,7 @@ routines! {
     3061: right(TEXT,INT4) -> TEXT, Session(Right);
     2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     2285: regexp_replace(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
+    3464: make_interval(INT4,INT4,INT4,INT4,INT4,INT4,FLOAT8) -> INTERVAL, Session(MakeInterval);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
     1946: encode(BYTEA,TEXT) -> TEXT, Encode;
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);

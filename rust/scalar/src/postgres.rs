@@ -975,6 +975,21 @@ pub fn regexp_replace(input: &str, pattern: &str, replacement: &str, flags: &str
     Ok(result)
 }
 
+/// PostgreSQL stores months, days and sub-day microseconds independently.
+pub fn make_interval([years, months, weeks, days, hours, minutes]: [i32; 6], seconds: f64) -> Option<ScalarValue> {
+    let months = years.checked_mul(12)?.checked_add(months)?;
+    let days = weeks.checked_mul(7)?.checked_add(days)?;
+    let micros = (seconds * 1_000_000.0).round_ties_even();
+    if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&micros) { return None; }
+    let base = (i64::from(hours) * 60 + i64::from(minutes)).checked_mul(60_000_000)?;
+    let time = base.checked_add(micros as i64)?;
+    let mut rendered = pg_interval::Interval::new(months, days, time).to_postgres();
+    if rendered.contains('.') {
+        rendered.truncate(rendered.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    Some(text(rendered))
+}
+
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array { lower: 1, elements }.to_string())
 }

@@ -694,7 +694,11 @@ peg::parser! {
             else { Err(diagnostics.record("invalid function name",crate::Span { start,end:parts[0].end },failure)) }
         }
         rule star() -> Node = start:position!() "*" end:position!() _ {? Node::new(Kind::Star, vec![]).expression(start, end) }
-        rule function_argument(level: usize) -> Node = value:expr(level)
+        rule function_argument(level: usize) -> Node
+            = begin:position!() name:ident() ("=>" / ":=") _ value:expr(level) end:position!() {
+                Node::new(Kind::NamedArgument, vec![Node::name(name), value]).at(begin, end)
+            }
+            / value:expr(level)
             alias:(enabled(!value.is_wildcard()) kw("as")? label:(name:ident() { Node::name(name) } / string()) { label })? {
                 match alias {
                     Some(alias) => { let (start,end)=(value.start,alias.end); Node::new(Kind::AliasedArgument,vec![value,alias]).at(start,end) },
