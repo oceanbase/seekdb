@@ -13,6 +13,8 @@
 // limitations under the License.
 
 //! Built-in instructions selected at bind time. No catalog access on a row.
+mod acl;
+
 use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
 use sql_types::postgres::routines::{Arithmetic, Implementation};
@@ -196,6 +198,7 @@ fn convert(
                 Ok(text(array.to_string()))
             }
         }
+        Oid::ACLITEM => acl::parse(&render_view(view, source)?).map(text),
         Oid::JSON => {
             let raw = render_view(view, source)?;
             json::validate(raw.as_bytes(), Default::default()).map_err(|_| Error::InvalidText)?;

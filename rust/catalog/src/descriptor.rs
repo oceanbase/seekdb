@@ -262,6 +262,21 @@ impl Attribute {
         r.resolver().resolve_type(self.atttypid, self.atttypmod.try_into()?, self.attcollation)
     }
 
+    pub(crate) fn definition_for_create(&self, r: Reader<'_>, owner: &Class) -> Result<ColumnDefinition> {
+        if owner.relkind != "v" {
+            return Ok(self.column(r)?.definition);
+        }
+        // Views expose SQL attributes without physical column metadata.
+        let ty = self.type_ref(r)?;
+        let (kind, size) = catalog_types::column_history::ColumnKind::from_type(&ty)
+            .ok_or(Error::UnsupportedView)?;
+        let mut def = ColumnDefinition::for_create(
+            self._id, self.attname.as_bytes().to_vec(), kind, size, 0, true,
+        );
+        def.sql_type = Some(ty);
+        Ok(def)
+    }
+
     pub(crate) fn column(&self, r: Reader<'_>) -> Result<VersionedColumn> {
         let kind = decode_kind(self._kind).map_err(|_| Error::InvalidCatalog)?;
         let mut definition = ColumnDefinition::for_create(

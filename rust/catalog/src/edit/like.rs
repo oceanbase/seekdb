@@ -64,7 +64,7 @@ impl CatalogEdit<'_> {
             if attr.attisdropped != 0 {
                 continue;
             }
-            let mut column = attr.column(read)?.definition;
+            let mut column = attr.definition_for_create(read, &class)?;
             result
                 .source_ids
                 .push((column.name.clone(), column.storage.id));

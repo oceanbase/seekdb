@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE ROLE "role_""quoted";
+SELECT '"role_""quoted"=r*/"role_""quoted"'::aclitem AS quoted_acl;
+SELECT '=wr*/root'::aclitem AS public_acl;
+--error 22P02
+SELECT '""=r*/""'::aclitem;
+--error 22P02
+SELECT 'root=z/root'::aclitem;
+DROP ROLE "role_""quoted";

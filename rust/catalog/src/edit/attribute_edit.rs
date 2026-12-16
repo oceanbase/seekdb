@@ -109,19 +109,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn default_column(&self, edit: &AttributeEdit) -> Result<ColumnDefinition, Error> {
-        if edit.owner.relkind == "v" {
-            // A view attribute records its SQL type but has no on-disk codec.
-            let attr = &edit.attribute;
-            let ty = attr.type_ref(self.writer().read)?;
-            let (kind, size) = catalog_types::column_history::ColumnKind::from_type(&ty)
-                .ok_or(Error::UnsupportedView)?;
-            let mut def = ColumnDefinition::for_create(
-                attr._id, attr.attname.as_bytes().to_vec(), kind, size, 0, true,
-            );
-            def.sql_type = Some(ty);
-            return Ok(def);
-        }
-        Ok(edit.attribute.column(self.writer().read)?.definition)
+        edit.attribute.definition_for_create(self.writer().read, &edit.owner)
     }
 
     pub fn stage_column_default(

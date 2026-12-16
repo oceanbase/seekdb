@@ -207,7 +207,8 @@ impl Resolver<'_, '_> {
         let Some(class) = self.reader.get::<Class>(oid)? else {
             return Ok(None);
         };
-        if class.relispartition == 0 {
+        // An index partition inherits its parent index but has no tuple bound.
+        if class.relispartition == 0 || matches!(class.relkind.as_str(), "i" | "I") {
             return Ok(None);
         }
         let mut terms = Vec::new();
