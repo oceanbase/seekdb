@@ -1,0 +1,10 @@
+oid	proc	provolatile
+1598	pg_catalog.random	v
+6339	pg_catalog.random	v
+6340	pg_catalog.random	v
+fixed	absent	large
+4	NULL	4000000000
+i	small_ok	big_ok	copy
+1	t	t	1
+2	t	t	2
+3	t	t	3

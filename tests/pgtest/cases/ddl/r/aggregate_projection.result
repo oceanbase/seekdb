@@ -1,0 +1,13 @@
+ddl
+col_1 bool
+col_2 bool
+col_3 bool
+columns_sql
+c1 bool,c2 bool,c3 bool,c4 bool
+ids	summary
+{1,2,3}	n=3
+empty_result
+t
+grp	elements	joined
+2	{"NULL",NULL}	NULL
+3	{"a,b","a\"b"}	a,b|a"b

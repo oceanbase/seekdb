@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE l_keys(id int,x int,y int,z int);
+CREATE TABLE r_keys(id int,k int);
+INSERT INTO l_keys VALUES (1,2,2,3),(2,NULL,3,2),(3,8,NULL,8),(4,NULL,NULL,NULL);
+INSERT INTO r_keys VALUES (1,3),(2,NULL),(3,2),(4,2);
+SELECT l.id,r.id FROM l_keys l, r_keys r WHERE r.k=l.x OR l.y=r.k OR r.k=l.z ORDER BY l.id,r.id;
+SELECT l.id,r.id FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x OR r.k=l.y ORDER BY l.id,r.id;
+SELECT count(*) FROM l_keys l, r_keys r WHERE r.k=l.x OR r.id=l.y;
+SELECT count(*) FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x WHERE r.k=l.y OR r.k=l.z;
+DROP TABLE l_keys,r_keys;

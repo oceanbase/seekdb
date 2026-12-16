@@ -23,12 +23,100 @@ use sql_types::postgres::{
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Function {
     Procedure(ProcedureRef),
+    Sql(Oid),
+    Field(usize),
+    Record,
+    WholeRow(crate::RelationIndex),
     Cast,
+    EnumCast(Oid),
+    /// Assignment coercion added around a typed expression. Evaluation
+    /// retains the conversion, but its destination is implicit in the DDL.
+    AssignmentCast,
+    /// Early binding through regclassin retains a dependency on the named
+    /// relation. A numeric cast with the same result is just a value.
+    RegclassLiteral,
+    RegprocLiteral,
     NullIf(Comparison),
     TypeOf(Oid),
-    // The binder currently supplies the schema as a session-specific literal.
-    #[serde(skip)]
-    SessionSchema,
+}
+
+/// Resolved once at binding or definition load. Only the procedure OID
+/// belongs to the stored call, never a copy of its executable body.
+#[derive(Clone, PartialEq)]
+pub struct SqlFunction {
+    pub strict: bool,
+    pub notices: Vec<FunctionNotice>,
+    pub oid: Oid,
+    pub args: Vec<sql_types::postgres::TypeRef>,
+    pub result: sql_types::postgres::TypeRef,
+    pub returns_set: bool,
+    pub volatility: sql_types::postgres::routines::Volatility,
+    pub body: FunctionBody,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum FunctionBody {
+    Expression(Box<crate::Expr>),
+    /// The PL/pgSQL program in prosrc is parsed and bound at execution.
+    Block(sql_types::postgres::TypeRef),
+}
+
+impl FunctionBody {
+    pub fn logical_type(&self) -> Option<sql_types::postgres::TypeRef> {
+        match self {
+            Self::Expression(expr) => expr.logical_type(),
+            Self::Block(result) => Some(*result),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionNotice {
+    pub parts: Vec<String>,
+    pub arguments: Vec<usize>,
+}
+
+impl SqlFunction {
+    /// Inline only scalar SQL expressions. Keep a separate evaluation
+    /// scope for repeated nontrivial arguments, particularly volatile ones.
+    /// The original call remains in the catalog for dependency tracking.
+    pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
+        use crate::Expr;
+        let FunctionBody::Expression(expr) = &self.body else { return None };
+        if self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+            return None;
+        }
+        let mut used = vec![false; args.len()];
+        let mut valid = true;
+        let mut body = expr.as_ref().clone();
+        body.substitute_columns(&mut |var, _| {
+            let slot = var.catalog_id()?.0.checked_sub(1)? as usize;
+            let value = args.get(slot)?;
+            if used[slot] && !matches!(value, Expr::Column(_)) {
+                valid = false;
+                return None;
+            }
+            used[slot] = true;
+            Some(value.clone())
+        });
+        valid.then_some(body)
+    }
+}
+
+#[derive(Clone)]
+pub enum Candidate {
+    Builtin(Routine),
+    Sql(std::sync::Arc<SqlFunction>),
+}
+
+impl Candidate {
+    /// Builtin categories are used for scoring after exact composite OID matching.
+    pub fn category_type(&self, i: usize) -> Builtin {
+        match self {
+            Self::Builtin(p) => p.args[i],
+            Self::Sql(p) => p.args[i].builtin().unwrap_or(Builtin::Record),
+        }
+    }
 }
 
 impl From<Routine> for Function {
@@ -41,13 +129,36 @@ impl From<Routine> for Function {
     }
 }
 
+impl crate::Expr {
+    pub fn output_fields(&self) -> &'static [(&'static str, Builtin)] {
+        if let Self::Call { function, .. } = self {
+            if let Some(Implementation::Session(f)) = function.implementation() {
+                return f.output_fields();
+            }
+        }
+        &[]
+    }
+
+    pub fn contains_set_returning_call(&self) -> bool {
+        self.returns_set() || self.any_operand(Self::contains_set_returning_call)
+    }
+
+    pub fn returns_set(&self) -> bool {
+        matches!(self, Self::Call { sql: Some(f), .. } if f.returns_set)
+            || matches!(self, Self::Call { function, .. }
+            if matches!(function.implementation(), Some(Implementation::Session(f)) if f.returns_set()))
+    }
+}
+
 impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         Some(match self {
+            Self::Sql(_) | Self::Record | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
-            Self::Cast | Self::SessionSchema => Implementation::Convert,
+            Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
+            Self::Cast | Self::AssignmentCast | Self::RegclassLiteral | Self::RegprocLiteral => Implementation::Convert,
             Self::NullIf(op) => Implementation::NullIf(op),
-            Self::TypeOf(ty) => Implementation::TypeOfValue(Builtin::from_oid(ty)?),
+            Self::TypeOf(ty) => Implementation::TypeOfValue(ty),
         })
     }
 }

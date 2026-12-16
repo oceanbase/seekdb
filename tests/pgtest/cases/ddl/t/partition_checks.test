@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE p(k int,v int CHECK(v>0)) PARTITION BY LIST(k);
+CREATE TABLE a PARTITION OF p FOR VALUES IN (1);
+CREATE TABLE b(v int,k int);
+--error 42804
+ALTER TABLE p ATTACH PARTITION b FOR VALUES IN (2);
+ALTER TABLE b ADD CONSTRAINT p_v_check CHECK(v>0);
+ALTER TABLE p ATTACH PARTITION b FOR VALUES IN (2);
+SELECT r.relname,conname,conislocal,coninhcount,convalidated FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b') AND contype='c' ORDER BY r.relname,conname;
+--error 42P16
+ALTER TABLE a DROP CONSTRAINT p_v_check;
+INSERT INTO p VALUES(1,10),(2,20);
+ALTER TABLE p ADD CONSTRAINT small CHECK(v<15) NOT VALID;
+--error 23514
+ALTER TABLE p VALIDATE CONSTRAINT small;
+--kill
+--start
+SELECT r.relname,c.convalidated FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE c.conname='small' ORDER BY r.relname;
+--error 23514
+INSERT INTO p VALUES(2,21);
+UPDATE p SET v=11 WHERE k=2;
+ALTER TABLE p VALIDATE CONSTRAINT small;
+ALTER TABLE p ALTER v TYPE bigint;
+--kill
+--start
+--error 23514
+INSERT INTO a VALUES(1,-1);
+--error 23514
+INSERT INTO b VALUES(20,2);
+SELECT r.relname,conname,conislocal,coninhcount,convalidated FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b') AND contype='c' ORDER BY r.relname,conname;
+ALTER TABLE p DETACH PARTITION b;
+ALTER TABLE p DROP CONSTRAINT small;
+SELECT r.relname,conname,conislocal,coninhcount,convalidated FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b') AND contype='c' ORDER BY r.relname,conname;
+INSERT INTO p VALUES(1,22);
+--error 23514
+INSERT INTO b VALUES(20,2);
+ALTER TABLE p ADD COLUMN score int DEFAULT 9, ADD CONSTRAINT reasonable CHECK(score<v);
+CREATE TABLE c PARTITION OF p DEFAULT;
+--error 23514
+INSERT INTO p VALUES(3,4,5);
+INSERT INTO p VALUES(3,15,5);
+SELECT * FROM p ORDER BY v;
+ALTER TABLE p DROP COLUMN score;
+SELECT c.conname FROM pg_constraint c WHERE c.conname='reasonable';
+DROP TABLE p,b;

@@ -40,6 +40,15 @@ impl Expr {
             Self::DefaultColumn(expr) => return expr.logical_type(),
             Self::Subquery { logical_type, .. } => return *logical_type,
             Self::Parameter(BoundParameter::Prepare { logical_type, .. }) => return *logical_type,
+            Self::StatementTimestamp { with_zone: true, .. } => TimestampTz,
+            Self::StatementTimestamp { .. } => Timestamp,
+            Self::TemporalLiteral(literal) => match literal.kind {
+                crate::TemporalKind::Date => Date,
+                crate::TemporalKind::DateTime => Timestamp,
+                _ => return None,
+            },
+            Self::ArrayCall { function: crate::ArrayFunction::ElementAt, operands, .. } => operands.first()?.logical_type()?.builtin()?.array_element()?,
+            Self::ArrayCall { function: crate::ArrayFunction::Membership, .. } => Bool,
             Self::Boolean(_) | Self::Predicate(_) => Bool,
             Self::SignedInteger { value, .. } if i32::try_from(*value).is_ok() => Int4,
             Self::SignedInteger { .. } => Int8,
@@ -65,7 +74,10 @@ impl Expr {
             Self::StringEdit { .. } | Self::Concat { .. } => Text,
             Self::Collate { value, .. } => return value.logical_type(),
             Self::Aggregate(agg) => match agg.function {
+                AggregateFunction::Min | AggregateFunction::Max => return agg.arguments.first()?.logical_type(),
                 AggregateFunction::Count => Int8,
+                AggregateFunction::ArrayAgg => agg.arguments.first()?.logical_type()?.builtin()?.array_type()?,
+                AggregateFunction::StringAgg => Text,
                 AggregateFunction::Sum => match agg.arguments.first()?.logical_type()?.builtin()? {
                     Int2 | Int4 => Int8,
                     Int8 | Numeric => Numeric,

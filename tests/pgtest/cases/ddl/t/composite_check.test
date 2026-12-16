@@ -1,0 +1,27 @@
+--disable_query_log
+create type coords as (obsolete int, a int, b text);
+create table markers(id int primary key, pos coords check ((pos).a > 0));
+insert into markers values (1,row(8,10,'a')::coords);
+alter type coords drop attribute obsolete;
+select id, (pos).a from markers;
+select pg_get_constraintdef(oid) as definition from pg_constraint where conname='markers_pos_check';
+alter type coords rename attribute a to x;
+--kill
+--start
+select pg_get_constraintdef(oid) as definition from pg_constraint where conname='markers_pos_check';
+--error 23514
+insert into markers values (2,row(-1,'b')::coords);
+--error 2BP01
+alter type coords drop attribute x;
+begin;
+alter type coords drop attribute x cascade;
+select * from markers;
+rollback;
+select id, (pos).x from markers;
+alter type coords drop attribute x cascade;
+--kill
+--start
+select relchecks from pg_class where relname='markers';
+select * from markers;
+drop table markers;
+drop type coords;

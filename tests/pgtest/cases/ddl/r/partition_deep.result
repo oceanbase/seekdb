@@ -1,0 +1,12 @@
+d	a	b	c
+4	1	2	3
+a	b	c	d
+1	2	3	4
+1	2	3	5
+d	a	b	c	note
+4	1	2	3	x
+5	1	2	3	NULL
+b	c	d	a	note
+2	3	4	1	x
+2	3	5	1	NULL
+2	3	6	2	y

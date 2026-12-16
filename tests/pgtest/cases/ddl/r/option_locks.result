@@ -1,0 +1,16 @@
+relkind	reloptions	mode
+r	{fillfactor=75}	ShareUpdateExclusiveLock
+t	{autovacuum_enabled=off}	ShareUpdateExclusiveLock
+changed
+0
+reloptions
+{security_barrier=off}
+mode
+AccessExclusiveLock
+reset
+t
+idx	mode
+lock_parent_pkey	AccessShareLock
+idx	mode
+lock_parent_pkey	AccessShareLock
+lock_child_pkey	AccessShareLock

@@ -17,7 +17,148 @@
 use super::*;
 use query::{codec, Query, TargetEntry};
 
-const RETURN: &str = "_RETURN";
+use sql_types::postgres::{Builtin, TypeRef};
+
+macro_rules! system_views {
+    ($($view:ident $oid:literal $name:literal $row_type:literal $namespace:literal $fields:expr;)+) => {
+        /// Built-in views have ordinary catalog identities. The session
+        /// supplies their rows without a tablet or a stored SELECT rule.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u32)]
+        pub enum SystemView { $($view = $oid,)+ }
+
+        impl SystemView {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$view,)+];
+
+            pub fn oid(self) -> Oid { Oid(self as u32) }
+
+            pub fn from_oid(oid: Oid) -> Option<Self> {
+                match oid.0 { $($oid => Some(Self::$view),)+ _ => None }
+            }
+
+            pub(crate) fn class(self) -> Class {
+                let (name, row_type, namespace) = match self {
+                    $(Self::$view => ($name, Oid($row_type), Oid($namespace)),)+
+                };
+                Class::relation(self.oid(), name, namespace, LocalTabletId(0), "v", row_type, self.fields().len())
+            }
+
+            pub fn fields(self) -> &'static [(&'static str, Builtin, bool)] {
+                use Builtin::*;
+                match self { $(Self::$view => &$fields,)+ }
+            }
+        }
+    }
+}
+
+// View OID, name, row type OID, namespace OID and column definitions.
+system_views! {
+    Locks 12078 "pg_locks" 12080 11 [
+        ("locktype", Text, false), ("database", Oid, true), ("relation", Oid, true),
+        ("page", Int4, true), ("tuple", Int2, true), ("virtualxid", Text, true),
+        ("transactionid", Xid, true), ("classid", Oid, true), ("objid", Oid, true),
+        ("objsubid", Int2, true), ("virtualtransaction", Text, false),
+        ("pid", Int4, true), ("mode", Text, false), ("granted", Bool, false),
+        ("fastpath", Bool, false), ("waitstart", TimestampTz, true),
+    ];
+    Settings 12109 "pg_settings" 12111 11 [
+        ("name", Text, false),
+        ("setting", Text, false),
+        ("context", Text, false),
+        ("vartype", Text, false),
+        ("source", Text, false),
+        ("pending_restart", Bool, false),
+        ("unit", Text, true),
+        ("short_desc", Text, false),
+        ("boot_val", Text, false),
+        ("reset_val", Text, false),
+        ("min_val", Text, true),
+        ("max_val", Text, true),
+        ("enumvals", TextArray, true),
+    ];
+    FileSettings 12115 "pg_file_settings" 12117 11 [
+        ("sourcefile", Text, false),
+        ("sourceline", Int4, false),
+        ("seqno", Int4, false),
+        ("name", Text, false),
+        ("setting", Text, true),
+        ("applied", Bool, false),
+        ("error", Text, true),
+    ];
+    Tables 12033 "pg_tables" 12035 11 [
+        ("schemaname", Name, false),
+        ("tablename", Name, false),
+        ("tableowner", Name, false),
+        ("tablespace", Name, true),
+        ("hasindexes", Bool, false),
+        ("hasrules", Bool, false),
+        ("hastriggers", Bool, false),
+        ("rowsecurity", Bool, false),
+    ];
+    Views 12028 "pg_views" 12030 11 [
+        ("schemaname", Name, false),
+        ("viewname", Name, false),
+        ("viewowner", Name, false),
+        ("definition", Text, true),
+    ];
+    Indexes 12043 "pg_indexes" 12045 11 [
+        ("schemaname", Name, false),
+        ("tablename", Name, false),
+        ("indexname", Name, false),
+        ("tablespace", Name, true),
+        ("indexdef", Text, false),
+    ];
+    Roles 12000 "pg_roles" 12002 11 [
+        ("rolname", Name, false),
+        ("rolsuper", Bool, false),
+        ("rolinherit", Bool, false),
+        ("rolcreaterole", Bool, false),
+        ("rolcreatedb", Bool, false),
+        ("rolcanlogin", Bool, false),
+        ("rolreplication", Bool, false),
+        ("rolconnlimit", Int4, false),
+        ("rolvaliduntil", TimestampTz, true),
+        ("rolbypassrls", Bool, false),
+        ("oid", Oid, false),
+    ];
+    InfoSchemata 13631 "schemata" 13633 13207 [
+        ("catalog_name", Name, false),
+        ("schema_name", Name, false),
+        ("schema_owner", Name, false),
+    ];
+    InfoTables 13674 "tables" 13676 13207 [
+        ("table_catalog", Name, false),
+        ("table_schema", Name, false),
+        ("table_name", Name, false),
+        ("table_type", Text, false),
+    ];
+    InfoViews 13732 "views" 13734 13207 [
+        ("table_catalog", Name, false),
+        ("table_schema", Name, false),
+        ("table_name", Name, false),
+        ("view_definition", Text, true),
+    ];
+    InfoColumns 13545 "columns" 13547 13207 [
+        ("table_catalog", Name, false),
+        ("table_schema", Name, false),
+        ("table_name", Name, false),
+        ("column_name", Name, false),
+        ("ordinal_position", Int4, false),
+        ("column_default", Text, true),
+        ("is_nullable", Text, false),
+        ("data_type", Text, false),
+        ("character_maximum_length", Int4, true),
+        ("numeric_precision", Int4, true),
+        ("numeric_scale", Int4, true),
+        ("udt_catalog", Name, false),
+        ("udt_schema", Name, false),
+        ("udt_name", Name, false),
+        ("is_identity", Text, false),
+        ("is_generated", Text, false),
+    ];
+}
+
+pub(crate) const RETURN: &str = "_RETURN";
 
 impl Rewrite {
     pub(crate) fn select(oid: Oid, view: Oid, action: String) -> Self {
@@ -30,6 +171,7 @@ impl Rewrite {
             is_instead: 1,
             ev_qual: "<>".into(),
             ev_action: action,
+            // Execution always uses the bound tree. Text is for introspection only.
         }
     }
 
@@ -43,40 +185,40 @@ impl Rewrite {
             referenced: ObjectAddress::relation(self.ev_class),
             kind: DependencyKind::Internal,
         }];
-        for (&oid, columns) in references {
-            // Built-in objects are pinned. A relation reference is redundant
-            // when one or more of its columns already appear in the tree.
-            if oid < Oid(FIRST) {
-                continue;
-            }
-            if columns.is_empty() {
-                edges.push(DependencyEdge {
-                    dependent,
-                    referenced: ObjectAddress::relation(oid),
-                    kind: DependencyKind::Normal,
-                });
-            }
-            for &number in columns {
-                edges.push(DependencyEdge {
-                    dependent,
-                    referenced: ObjectAddress::column(oid, number.into())?,
-                    kind: DependencyKind::Normal,
-                });
-            }
-        }
+        edges.extend(DependencyEdge::references(
+            dependent,
+            references,
+            None,
+        )?);
         Ok(edges)
     }
 }
 
 impl Attribute {
     pub(crate) fn view_output(rel: Oid, position: usize, target: &TargetEntry<'_>) -> Result<Self> {
-        let attnum = i64::from(i16::try_from(position + 1)?);
         let ty = target.logical_type.ok_or(Error::UnsupportedView)?;
+        let name = std::str::from_utf8(&target.display_name).map_err(|_| Error::InvalidCatalog)?;
+        if ty.builtin().is_none() && ty.domain_base.is_none() {
+            return Self::view_column(rel, position, name, ty);
+        }
+        Self::computed(rel, position, name, ty)
+    }
+
+    pub(crate) fn computed(
+        rel: Oid,
+        position: usize,
+        name: &str,
+        ty: sql_types::postgres::TypeRef,
+    ) -> Result<Self> {
         if ty.builtin().is_none_or(|t| t.pseudo()) {
             return Err(Error::UnsupportedView);
         }
-        let name = std::str::from_utf8(&target.display_name).map_err(|_| Error::InvalidCatalog)?;
+        Self::view_column(rel, position, name, ty)
+    }
+
+    pub(crate) fn view_column(rel: Oid, position: usize, name: &str, ty: TypeRef) -> Result<Self> {
         check_name(name)?;
+        let attnum = i64::from(i16::try_from(position + 1)?);
         Ok(Self {
             _key: (i64::from(rel) << 16) | attnum,
             attrelid: rel,
@@ -85,10 +227,20 @@ impl Attribute {
             atttypid: ty.oid,
             atttypmod: ty.typmod.into(),
             attcollation: ty.collation,
+            attlen: ty.builtin().map_or(-1, |t| i64::from(t.len_bytes())),
+            attstorage: ty.builtin().map_or("p", |t| t.storage()).into(),
+            attcompression: String::new(),
+            attstattarget: None,
+            attoptions: None,
+            attacl: None,
             attnotnull: 0,
             atthasdef: 0,
+            attidentity: String::new(),
+            attgenerated: String::new(),
+            attislocal: 1,
+            attinhcount: 0,
             attisdropped: 0,
-            _id: 0,
+            _id: attnum,
             _kind: 0,
             _key_position: 0,
             _added: 0,
@@ -98,18 +250,22 @@ impl Attribute {
             _scale: 0,
             _missing: Vec::new(),
             _has_missing: 0,
+            _virtual: 0,
         })
     }
 }
 
 impl Reader<'_> {
+    pub(crate) fn select_rule(self, class: &Class) -> Result<Rewrite> {
+        self.lookup::<Rewrite>(Oid(2693), &relation_name_key(class.oid, RETURN))?
+            .ok_or(Error::InvalidCatalog)
+    }
+
     pub(crate) fn view_definition(
         self,
         class: &Class,
     ) -> Result<(Query<'static>, Vec<DependencyEdge>)> {
-        let rule = self
-            .lookup::<Rewrite>(Oid(2693), &rule_key(class.oid, RETURN))?
-            .ok_or(Error::InvalidCatalog)?;
+        let rule = self.select_rule(class)?;
         if rule.oid < Oid(FIRST)
             || rule.ev_class != class.oid
             || rule.rulename != RETURN

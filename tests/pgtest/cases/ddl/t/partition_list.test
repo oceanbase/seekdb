@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TABLE notes(k varchar(10), id int) PARTITION BY LIST (k);
+CREATE TABLE known PARTITION OF notes FOR VALUES IN ('red','blue', NULL);
+CREATE TABLE misc PARTITION OF notes DEFAULT;
+--error 42P17
+CREATE TABLE conflict PARTITION OF notes FOR VALUES IN ('red');
+INSERT INTO notes VALUES('red',1),('blue',2),('green',3),(NULL,4);
+SELECT * FROM known ORDER BY id;
+SELECT * FROM misc;
+SELECT partstrat,partnatts,partattrs FROM pg_partitioned_table;
+CREATE UNIQUE INDEX misc_ids ON misc(id);
+BEGIN;
+TRUNCATE TABLE notes;
+SELECT count(*) AS n FROM notes;
+INSERT INTO notes VALUES ('gray',3);
+ROLLBACK;
+SELECT count(*) AS n FROM notes;
+TRUNCATE TABLE known;
+SELECT * FROM notes;
+TRUNCATE TABLE notes;
+INSERT INTO notes VALUES ('gray',3);
+--kill
+--start
+SELECT * FROM notes;
+DROP TABLE notes;
+CREATE TABLE periods(d date,k int) PARTITION BY RANGE(d,k);
+CREATE TABLE winter PARTITION OF periods FOR VALUES FROM ('2024-01-01', MINVALUE) TO ('2024-04-01', 5);
+INSERT INTO periods VALUES('2024-02-29',1),('2024-04-01',4);
+--error 23514
+INSERT INTO periods VALUES('2024-04-01',5);
+SELECT * FROM winter ORDER BY k;
+--error 42P17
+CREATE TABLE overlap_tail PARTITION OF periods FOR VALUES FROM ('2024-04-01',4) TO ('2024-04-01',7);
+--error 42P17
+CREATE TABLE overlap_middle PARTITION OF periods FOR VALUES FROM ('2024-02-01',200) TO ('2024-03-01',1);
+CREATE TABLE spring PARTITION OF periods FOR VALUES FROM ('2024-04-01',5) TO ('2024-07-01',MAXVALUE);
+INSERT INTO periods VALUES('2024-04-01',5),('2024-07-01',100);
+SELECT * FROM spring ORDER BY k;
+DROP TABLE periods;

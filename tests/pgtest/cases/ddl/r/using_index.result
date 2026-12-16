@@ -1,0 +1,13 @@
+relname
+items_id
+relname
+items_id
+Warnings:
+NOTICE	00000	ALTER TABLE / ADD CONSTRAINT USING INDEX will rename index "items_name" to "nkey"
+conname	contype	idx
+items_id	p	items_id
+nkey	u	nkey
+id	name
+1	first
+1	third
+2	second

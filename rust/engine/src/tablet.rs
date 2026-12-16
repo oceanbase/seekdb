@@ -336,6 +336,12 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Encoded bytes in this pinned generation, including SSTable indexes
+    /// and overflow blocks. Excludes the in-memory overlay and free space.
+    pub fn sstable_bytes(&self) -> u64 {
+        self.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
+    }
+
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
 
     /// Resolve point reads in request order against the pinned transaction and root.

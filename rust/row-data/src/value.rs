@@ -148,6 +148,9 @@ impl ValueRef<'_> {
     /// belong to the consuming operator.
     pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
         Ok(match (self, right) {
+            (Self::EnumSetInner(left), ValueRef::EnumSetInner(right))
+                if left.kind == EnumSetKind::Enum && right.kind == EnumSetKind::Enum =>
+                left.numeric.cmp(&right.numeric),
             (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
             (Self::Unsigned(left) | Self::Bit(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
                 left.cmp(&right)

@@ -138,7 +138,7 @@ mod tests {
             );
             let mut client = session(&instance.main);
             for statement in ["create table t (id bigint primary key)", "insert into t values (42)"] {
-                client.query(statement.as_bytes(), None, false, |_, _| Ok(())).unwrap();
+                client.query(statement.as_bytes(), None, false, |_, _, _| Ok(())).unwrap();
             }
             let mut write = metadata.begin().unwrap();
             write.put(key, b"updated").unwrap();
@@ -151,7 +151,7 @@ mod tests {
             Some(b"updated".as_slice())
         );
         let mut rows = Vec::new();
-        session(&instance.main).query(b"select id from t", None, false, |_, batch| {
+        session(&instance.main).query(b"select id from t", None, false, |_, batch, _| {
             rows.extend(batch);
             Ok(())
         }).unwrap();

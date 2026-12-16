@@ -73,6 +73,7 @@ impl ReadCatalog for LocalCatalog {
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
+            virtuals: Default::default(),
             handle: source.name == b"sample",
             name: source.name.to_vec(),
             columns: Table {
@@ -114,7 +115,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
+        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
@@ -180,7 +181,7 @@ impl IndexReader for PointReader {
         panic!("unexpected index lookup")
     }
 
-    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &Value)
+    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
         -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }

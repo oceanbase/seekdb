@@ -1,0 +1,24 @@
+k	note
+5	1
+7	2
+seqtypid	seqmin	seqmax	seqstart	seqincrement
+20	1	9223372036854775807	5	2
+k	note
+5	1
+7	2
+20	3
+k	note
+5	1
+7	2
+9	3
+100	4
+102	5
+seqtypid	seqmin	seqmax	seqstart	seqincrement
+23	1	2147483647	5	2
+k	note
+5	1
+7	2
+9	3
+100	4
+102	5
+5	6

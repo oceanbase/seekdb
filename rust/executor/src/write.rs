@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{
-    write::{WriteOperation, WriteRows},
+    write::{WriteOperation, WriteRows, WriteValue},
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
 use row_data::{OwnedRow, Row, RowLayout, Value};
@@ -26,8 +26,9 @@ pub trait StatementWriter {
     type Error: From<Error> + From<ReadInterruption>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
-    fn primary_slot(storage: &Self::Storage) -> usize;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
+
+    fn next_value(&self, storage: &Self::Storage, slot: usize) -> Result<Value, Self::Error>;
 
     fn visit(
         &mut self,
@@ -37,7 +38,7 @@ pub trait StatementWriter {
     ) -> Result<(), Self::Error>;
 
     fn insert(&mut self, storage: &Self::Storage, row: &[Value]) -> Result<(), Self::Error>;
-    fn delete(&mut self, storage: &Self::Storage, row: &[Value]) -> Result<(), Self::Error>;
+    fn delete(&mut self, storage: &Self::Storage, row: &[Value]) -> Result<bool, Self::Error>;
     fn update(
         &mut self,
         storage: &Self::Storage,
@@ -65,7 +66,10 @@ pub fn execute_write<W: StatementWriter>(
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
+                    let value = match &assignment.value {
+                        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
+                        WriteValue::Expression(value) => value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?,
+                    };
                     row.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -74,12 +78,13 @@ pub fn execute_write<W: StatementWriter>(
         }
         WriteOperation::Delete(input) => {
             let rows = read_images(input, writer, storage, parameters, eval, control)?;
-            let count = rows.len() as u64;
+            let matched = rows.len() as u64;
+            let mut deleted = 0;
             for row in rows {
                 control.check()?;
-                writer.delete(storage, row.values())?;
+                deleted += u64::from(writer.delete(storage, row.values())?);
             }
-            Ok((count, count))
+            Ok((matched, deleted))
         }
         WriteOperation::Update { rows, assignments } => {
             let rows = read_images(rows, writer, storage, parameters, eval, control)?;
@@ -94,18 +99,15 @@ pub fn execute_write<W: StatementWriter>(
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?;
+                    let value = match &assignment.value {
+                        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
+                        WriteValue::Expression(value) => value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?,
+                    };
                     after.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);
-                let key = W::primary_slot(storage);
-                if before[key] == after[key] {
-                    writer.update(storage, before, after, &columns)?;
-                } else {
-                    writer.delete(storage, before)?;
-                    writer.insert(storage, after)?;
-                }
+                writer.update(storage, before, after, &columns)?;
             }
             Ok((matched, changed))
         }

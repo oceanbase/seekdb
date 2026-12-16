@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT typname, typlen, typcategory FROM pg_type WHERE typname='point';
+--error 42704
+CREATE TABLE no_order(p point) PARTITION BY RANGE(p);
+--error 42704
+CREATE TABLE named_order(p pg_catalog.point) PARTITION BY LIST(p point_ops);
+--error 42P17
+CREATE TABLE invalid_child(k int) INHERITS (missing_parent) PARTITION BY LIST(k);
+CREATE TABLE root(k int) PARTITION BY LIST(k);
+--error 42809
+CREATE TABLE invalid_child() INHERITS (public.root);
+--error 42601
+CREATE TABLE invalid_leaf PARTITION OF root FOR VALUES IN ();
+--error 42601
+CREATE TABLE obsolete() WITH OIDS;
+SELECT relname FROM pg_class WHERE relname IN ('invalid_child', 'root', 'invalid_leaf', 'obsolete', 'no_order', 'named_order');
+DROP TABLE root;

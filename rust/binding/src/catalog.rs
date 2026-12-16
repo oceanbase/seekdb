@@ -19,13 +19,20 @@ use sql_types::postgres::{Builtin, routines::{CallName, Coercion, Routine}};
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
     fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()>;
-    fn current_schema(&self) -> error::Result<Option<&str>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
+    fn composite_fields(&self, oid: sql_types::postgres::Oid) -> error::Result<Vec<(String, sql_types::postgres::TypeRef)>>;
+    fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid>;
+    fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn is_enum(&self, _oid: sql_types::postgres::Oid) -> error::Result<bool> { Ok(false) }
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>>;
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>>;
     fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>>;
     fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)>;
+    fn operator_function(&self, schema: Option<&str>, symbol: &str,
+        left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
+    fn function_candidates(&self, schema: Option<&str>, name: &str, args: &[Option<Builtin>]) -> error::Result<Vec<query::Candidate>>;
     fn candidates(&self, name: CallName<'_>, args: &[Option<Builtin>]) -> error::Result<Vec<Routine>>;
 }
 

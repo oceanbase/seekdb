@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE UNLOGGED TABLE volatile_data(id int primary key,k int);
+CREATE UNIQUE INDEX volatile_expr ON volatile_data((k+1));
+INSERT INTO volatile_data VALUES(1,1);
+CREATE TABLE keep AS SELECT * FROM volatile_data;
+SELECT relname,relpersistence FROM pg_class WHERE relname IN ('keep','volatile_data','volatile_data_pkey','volatile_expr') ORDER BY relname;
+--shutdown
+--start
+SELECT * FROM volatile_data;
+BEGIN;
+ALTER TABLE volatile_data SET LOGGED;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM volatile_data;
+SELECT * FROM keep;
+INSERT INTO volatile_data VALUES(1,1);
+ALTER TABLE volatile_data SET LOGGED;
+ALTER TABLE keep SET UNLOGGED;
+--kill
+--start
+SELECT * FROM volatile_data;
+SELECT * FROM keep;
+--error 23505
+INSERT INTO volatile_data VALUES(2,1);
+DROP TABLE keep,volatile_data;

@@ -50,7 +50,22 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TypeMismatch,
             ..
         }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
+        Eval::InvalidRandomBounds => (
+            SqlState::INVALID_PARAMETER_VALUE,
+            "lower bound must be less than or equal to upper bound",
+        ),
+        Eval::UndefinedRelation => (SqlState::UNDEFINED_TABLE, "relation does not exist"),
         Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
+        Eval::InvalidIntegerLiteral(target, input) => {
+            use sql_types::{IntegerType, IntegerWidth};
+            let name = match target {
+                IntegerType::Signed(IntegerWidth::Bits16) => "smallint",
+                IntegerType::Signed(IntegerWidth::Bits64) => "bigint",
+                _ => "integer",
+            };
+            return Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"invalid input syntax for type {name}: "{input}""#));
+        }
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
@@ -81,6 +96,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TooLong,
             ..
         }) => (SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
+        Eval::TemporalFieldOverflow => (SqlState::DATETIME_FIELD_OVERFLOW, "date/time field value out of range"),
         Eval::InvalidTemporal
         | Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::InvalidDateTime,
@@ -103,6 +119,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::PROGRAM_LIMIT_EXCEEDED,
             "query resource limit exceeded",
         ),
+        Eval::Function(report) => return *report,
         Eval::Interrupted(reason) => return reason.diagnostic(),
         Eval::InvalidProgram
         | Eval::MissingInput

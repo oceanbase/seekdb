@@ -166,6 +166,7 @@ impl CoalescedColumn {
 }
 
 pub mod codec;
+mod access;
 mod select;
 pub use select::*;
 
@@ -173,7 +174,10 @@ mod logical_type;
 pub use logical_type::common as common_result_type;
 
 mod function;
-pub use function::{Function, ProcedureRef};
+pub use function::{Candidate, Function, FunctionBody, FunctionNotice, ProcedureRef, SqlFunction};
+
+mod generated;
+pub use generated::VirtualColumns;
 
 mod expression;
 pub use expression::*;

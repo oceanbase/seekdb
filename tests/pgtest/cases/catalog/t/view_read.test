@@ -1,0 +1,41 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE src(id int primary key, gone int, n int);
+ALTER TABLE src DROP COLUMN gone;
+INSERT INTO src VALUES (1,10),(2,20),(3,NULL),(4,40);
+CREATE VIEW v(k) AS SELECT id,n+1 AS val FROM src WHERE n>10;
+CREATE VIEW nested AS SELECT k,val*2 AS doubled FROM v WHERE k<4;
+SELECT * FROM v ORDER BY k;
+SELECT * FROM nested;
+SELECT val FROM v WHERE k=4;
+CREATE VIEW constant AS SELECT 1 AS n;
+SELECT n+1 AS val FROM constant;
+ALTER TABLE src RENAME COLUMN n TO amount;
+ALTER TABLE src RENAME TO data;
+CREATE TABLE src(id int, n int);
+CREATE SCHEMA shadow;
+CREATE TABLE shadow.data(id int, amount int);
+SET search_path TO shadow,public;
+SELECT * FROM nested;
+BEGIN;
+INSERT INTO public.data VALUES (0,100);
+SELECT * FROM nested ORDER BY k;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM nested;
+--error 2BP01
+DROP VIEW v;
+--error 2BP01
+ALTER TABLE data DROP COLUMN amount;
+DROP TABLE data CASCADE;
+SELECT relname FROM pg_class WHERE relkind='v' AND relnamespace='public'::regnamespace;
+SELECT rulename FROM pg_rewrite;
+DROP TABLE public.src;
+DROP SCHEMA shadow CASCADE;
+DROP VIEW constant;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die case left catalog objects behind
+}

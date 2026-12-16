@@ -12,164 +12,243 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{system_view, QueryRows, SavepointCommand, Session};
+use super::{system_view, Key, QueryRows, Session};
 use crate::{rows::table_name, TableReference};
-use std::sync::Arc;
-
-#[derive(Clone)]
-struct Setting {
-    application: Arc<str>,
-    local_application: Option<Arc<str>>,
-    session: Arc<[String]>,
-    local: Option<Arc<[String]>>,
-}
-
-impl Default for Setting {
-    fn default() -> Self {
-        Self {
-            application: Arc::from(""),
-            local_application: None,
-            session: Arc::new(["$user".into(), "public".into()]),
-            local: None,
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct SessionEnvironment {
-    value: Setting,
-    before: Option<Setting>,
-    savepoints: Vec<(Vec<u8>, Setting)>,
-}
-
-impl SessionEnvironment {
-    pub(crate) fn names(&self) -> &Arc<[String]> {
-        self.value.local.as_ref().unwrap_or(&self.value.session)
-    }
-
-    pub(crate) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.names(), "root")
-    }
-
-    pub(super) fn path_setting(&self) -> String {
-        self
-            .names()
-            .iter()
-            .map(|s| {
-                if s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                    && s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    s.clone()
-                } else {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    pub(super) fn show(&self) -> QueryRows {
-        let value = system_view::text(self.path_setting());
-        (
-            vec![system_view::column(b"search_path", sql_types::postgres::Builtin::Text)],
-            vec![vec![value]],
-        )
-    }
-
-    pub(super) fn set(
-        &mut self,
-        names: &[parser::Node],
-        local: bool,
-        transaction: bool,
-    ) -> error::Result<()> {
-        let path = if names.is_empty() {
-            Setting::default().session
-        } else {
-            let mut path = Vec::new();
-            for node in names {
-                let value = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
-                if value.contains('\0') {
-                    return Err(sql_error::syntax());
-                }
-                path.push(value.to_owned());
-            }
-            path.into()
-        };
-        if transaction {
-            self.before.get_or_insert_with(|| self.value.clone());
-        }
-        if local {
-            self.value.local = Some(path);
-        } else {
-            self.value.session = path;
-            self.value.local = None;
-        }
-        Ok(())
-    }
-
-    pub(super) fn application(&self) -> &str {
-        self.value.local_application.as_deref().unwrap_or(&self.value.application)
-    }
-
-    pub(super) fn set_application(&mut self, value: &str, local: bool, transaction: bool) {
-        if transaction {
-            self.before.get_or_insert_with(|| self.value.clone());
-        }
-        if local {
-            if transaction {
-                self.value.local_application = Some(value.into());
-            }
-        } else {
-            self.value.application = value.into();
-            self.value.local_application = None;
-        }
-    }
-
-    pub(super) fn last_savepoint(&self) -> Option<&[u8]> {
-        self.savepoints.last().map(|(name, _)| name.as_slice())
-    }
-
-    pub(super) fn savepoint(&mut self, cmd: SavepointCommand<'_>) {
-        let name = match cmd {
-            SavepointCommand::Create(name) => {
-                self.savepoints.push((name.to_vec(), self.value.clone()));
-                return;
-            }
-            SavepointCommand::Rollback(name) | SavepointCommand::Release(name) => name,
-        };
-        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
-            if matches!(cmd, SavepointCommand::Rollback(_)) {
-                self.value = self.savepoints[i].1.clone();
-                self.savepoints.truncate(i + 1);
-            } else {
-                self.savepoints.truncate(i);
-            }
-        }
-    }
-
-    pub(super) fn finish(&mut self, commit: bool) {
-        if let Some(old) = self.before.take() {
-            if !commit {
-                self.value = old;
-            }
-        }
-        self.value.local = None;
-        self.value.local_application = None;
-        self.savepoints.clear();
-    }
-}
 
 impl Session {
+    pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
+        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
+    }
+
+    pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
+        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        if !key.session() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::CANT_CHANGE_RUNTIME_PARAM,
+                format!(
+                    "parameter \"{}\" cannot be changed in a session",
+                    key.name()
+                ),
+            )
+            .into());
+        }
+        Ok(key)
+    }
+
+    // A running transaction keeps its mode even if its defaults are changed.
+    pub(super) fn parameter<'a>(
+        &'a self,
+        key: Key,
+        global: &'a variables::Settings,
+    ) -> std::borrow::Cow<'a, variables::Value> {
+        Self::effective_parameter(key, global, &self.settings, self.active.as_ref())
+    }
+
+    pub(super) fn effective_parameter<'a>(
+        key: Key,
+        global: &'a variables::Settings,
+        settings: &'a super::SessionSettings,
+        transaction: Option<&engine::Transaction>,
+    ) -> std::borrow::Cow<'a, variables::Value> {
+        use std::borrow::Cow;
+        use variables::Value;
+        match (key, transaction) {
+            (Key::TransactionIsolation, Some(tx)) => {
+                Cow::Owned(Value::Isolation(super::config_isolation(tx.isolation())))
+            }
+            (Key::TransactionReadOnly, Some(tx)) => Cow::Owned(Value::Bool(tx.is_read_only())),
+            _ => Cow::Borrowed(settings.get(key).unwrap_or_else(|| global.get(key))),
+        }
+    }
+
+    pub(crate) fn settings_rows(
+        config: &dyn variables::instance::Configuration,
+        settings: &variables::SessionSettings,
+        owner: Option<&engine::Transaction>,
+    ) -> Vec<Vec<row_data::Value>> {
+        use row_data::Value;
+        use system_view::text;
+        let snapshot = config.snapshot();
+        Key::all()
+            .map(|key| {
+                let value = Self::effective_parameter(key, &snapshot.effective, settings, owner);
+                let reset = if key.session() {
+                    settings.reset_value(key)
+                } else {
+                    &value
+                };
+                vec![
+                    text(key.name()),
+                    text(key.raw(&value)),
+                    text(key.context()),
+                    text(key.vartype()),
+                    text(settings.source(key, &snapshot)),
+                    Value::Signed(i64::from(snapshot.pending_restart(key))),
+                    key.unit().map_or(Value::Null, text),
+                    text(key.description()),
+                    text(key.raw(key.default_value())),
+                    text(key.raw(reset)),
+                    key.bounds()
+                        .map_or(Value::Null, |(min, _)| text(min.to_string())),
+                    key.bounds()
+                        .map_or(Value::Null, |(_, max)| text(max.to_string())),
+                    key.choices().map_or(Value::Null, |choices| {
+                        text(sql_types::postgres::encode_text_array(
+                            choices.iter().map(|s| s.to_string()),
+                        ))
+                    }),
+                ]
+            })
+            .collect()
+    }
+
+    pub(super) fn show_parameter(&self, name: &[u8]) -> error::Result<QueryRows> {
+        use sql_types::postgres::Builtin;
+        use system_view::{column, text};
+        let global = self.config.snapshot();
+        let show = |key: Key| key.show(&self.parameter(key, &global.effective));
+        if name.eq_ignore_ascii_case(b"all") {
+            return Ok((
+                [b"name".as_slice(), b"setting", b"description"]
+                    .map(|n| column(n, Builtin::Text))
+                    .into(),
+                Key::all()
+                    .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
+                    .collect(),
+            ));
+        }
+        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        Ok((
+            vec![column(key.name().as_bytes(), Builtin::Text)],
+            vec![vec![text(show(key))]],
+        ))
+    }
+
+    pub(super) fn parameter_input(
+        &self,
+        key: Key,
+        action: &parser::Node,
+    ) -> error::Result<Option<variables::Value>> {
+        let nodes = parser::setting_assignments(action);
+        if nodes
+            .first()
+            .is_some_and(|n| n.kind() == parser::NodeKind::ParameterFromCurrent)
+        {
+            return Ok(Some(
+                self.parameter(key, &self.config.snapshot().effective)
+                    .into_owned(),
+            ));
+        }
+        if nodes.len() > 1 && !matches!(key, Key::SearchPath | Key::DateStyle) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                format!("SET {} takes only one argument", key.name()),
+            )
+            .into());
+        }
+        if nodes.is_empty() {
+            return Ok(None);
+        }
+        let mut parts = Vec::new();
+        for node in nodes {
+            let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
+            if key == Key::SearchPath
+                && !(name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+            {
+                parts.push(format!(r#""{}""#, name.replace('"', r#""""#)));
+            } else {
+                parts.push(name.to_owned());
+            }
+        }
+        self.settings
+            .parse(key, &parts.join(", "))
+            .map(Some)
+            .map_err(crate::diagnostic::configuration)
+    }
+
+    pub(super) fn alter_defaults(
+        &mut self,
+        database: Option<&[u8]>,
+        role: Option<&[u8]>,
+        action: &parser::Node,
+    ) -> error::Result<()> {
+        use parser::NodeKind;
+        let database = database
+            .map(std::str::from_utf8)
+            .transpose()
+            .map_err(|_| sql_error::syntax())?;
+        let role = role
+            .map(std::str::from_utf8)
+            .transpose()
+            .map_err(|_| sql_error::syntax())?
+            .filter(|s| !s.eq_ignore_ascii_case("all"));
+        let (key, value) = if action.kind() == NodeKind::ResetParameter
+            && action.as_text().eq_ignore_ascii_case(b"all")
+        {
+            (None, None)
+        } else {
+            let key = Self::session_key(action.as_text())?;
+            (
+                Some(key.name()),
+                self.parameter_input(key, action)?.map(|v| v.to_string()),
+            )
+        };
+        self.with_settings_transaction(|session| {
+            let tx = session.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            if tx.is_read_only() {
+                return Err(error::transaction::Failure::ReadOnly.into());
+            }
+            ::ddl::Ddl::in_transaction(session.instance.catalog()?, session.instance.engine().catalog_transaction(tx)).alter_defaults(
+                database,
+                role,
+                key,
+                value.as_deref(),
+            )
+        })
+    }
+
+    fn with_settings_transaction<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> error::Result<T>,
+    ) -> error::Result<T> {
+        use super::TransactionCommand;
+        let implicit = self.active.is_none() && self.autocommit();
+        if self.active.is_none() {
+            self.begin()?;
+        }
+        let result = operation(self);
+        if implicit {
+            self.transaction(if result.is_ok() {
+                TransactionCommand::Commit
+            } else {
+                TransactionCommand::Rollback
+            })?;
+        }
+        result
+    }
+
     pub(super) fn existing_name<'a>(
         &'a self,
         source: TableReference<'a>,
     ) -> error::Result<catalog::TableName<'a>> {
-        let name = table_name(source)?;
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        self.lookup_name(tx, source)
+    }
+
+    pub(super) fn lookup_name<'a>(&'a self, tx: &engine::Transaction, source: TableReference<'a>)
+        -> error::Result<catalog::TableName<'a>>
+    {
+        let name = table_name(source)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let relation = resolver.with_search_path(self.instance.environment.search_path()).relation(name)?;
-        relation.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
+        let relation = resolver
+            .with_search_path(self.search_path())
+            .relation(name)?;
+        relation
+            .map(|r| r.name())
+            .ok_or_else(|| catalog::Error::TableNotFound.into())
     }
 }

@@ -1,0 +1,21 @@
+relname	auxiliary
+short_row	f
+wide	t
+relkind	indisunique	index_kind	nspname
+t	t	i	pg_toast
+auxiliary
+f
+auxiliary
+t
+auxiliary
+f
+relpersistence	auxiliary	auxiliary_index
+u	u	u
+a	b
+before	plain
+attname
+chunk_id
+chunk_seq
+chunk_data
+leftover
+0

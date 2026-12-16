@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE base_rows(k int PRIMARY KEY, v int);
+INSERT INTO base_rows VALUES(1,42);
+CREATE VIEW row_view AS SELECT k,v FROM base_rows;
+--connect writer
+SET lock_timeout='100ms';
+--switch default
+BEGIN;
+SELECT * FROM row_view;
+--switch writer
+--error 55P03
+DROP VIEW row_view;
+--error 55P03
+ALTER TABLE base_rows RENAME COLUMN v TO n;
+--switch default
+COMMIT;
+--switch writer
+ALTER TABLE base_rows RENAME COLUMN v TO n;
+--switch default
+SELECT * FROM row_view;
+--switch writer
+BEGIN;
+DROP VIEW row_view;
+CREATE VIEW row_view AS SELECT k,n+1 AS v FROM base_rows;
+COMMIT;
+--disconnect writer
+--switch default
+SELECT * FROM row_view;
+DROP TABLE base_rows CASCADE;
+
+-- A point lookup cached against a table must rebind if it becomes a view.
+CREATE TABLE lookup_rows(k INT PRIMARY KEY, v INT);
+INSERT INTO lookup_rows VALUES(1,11);
+SELECT v FROM lookup_rows WHERE k=1;
+ALTER TABLE lookup_rows RENAME TO stored_rows;
+CREATE VIEW lookup_rows AS SELECT k,v+1 AS v FROM stored_rows;
+SELECT v FROM lookup_rows WHERE k=1;
+DROP TABLE stored_rows CASCADE;

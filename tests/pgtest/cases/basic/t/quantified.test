@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE mixed(i int, f float8);
+INSERT INTO mixed VALUES (1,2),(2,4),(3,3),(4,NULL);
+SELECT i FROM mixed WHERE f IN (SELECT i FROM mixed) ORDER BY i;
+SELECT i FROM mixed WHERE i IN (SELECT f FROM mixed) ORDER BY i;
+SELECT i FROM mixed AS outer_row WHERE f IN (SELECT outer_row.i+i FROM mixed WHERE i<3) ORDER BY i;
+SELECT i FROM mixed WHERE f > ALL (SELECT i FROM mixed WHERE i<3) ORDER BY i;
+SELECT i FROM mixed WHERE i = ANY (SELECT f FROM mixed) ORDER BY i;
+SELECT i FROM mixed WHERE i NOT IN (SELECT f FROM mixed) ORDER BY i;
+DROP TABLE mixed;
+CREATE TABLE candidates(k int);
+CREATE TABLE allowed_keys(k int);
+INSERT INTO candidates VALUES (1),(2),(2),(3),(NULL);
+INSERT INTO allowed_keys VALUES (1),(2),(2),(NULL);
+SELECT k FROM candidates WHERE k IN (SELECT k FROM allowed_keys) ORDER BY k;
+SELECT k FROM candidates WHERE k NOT IN (SELECT k FROM allowed_keys);
+SELECT k FROM candidates a WHERE k IN (SELECT k FROM allowed_keys b WHERE b.k < a.k) ORDER BY k;
+UPDATE allowed_keys SET k = 3 WHERE k IS NULL;
+SELECT count(*) AS matches FROM candidates WHERE k = ANY (SELECT k FROM allowed_keys);
+DELETE FROM allowed_keys;
+SELECT count(*) AS matches FROM candidates WHERE k IN (SELECT k FROM allowed_keys);
+DROP TABLE candidates,allowed_keys;

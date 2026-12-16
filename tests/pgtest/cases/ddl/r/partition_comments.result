@@ -1,0 +1,10 @@
+root	first	child
+root's note	partition key	NULL
+root	third
+changed	NULL
+root	third
+root's note	payload
+objsubid	description
+1	partition key
+leaked
+0

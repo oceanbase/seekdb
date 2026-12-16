@@ -1,0 +1,14 @@
+tgoldtable	definition
+previous_rows	CREATE TRIGGER report_updates AFTER UPDATE ON public.events REFERENCING OLD TABLE AS previous_rows FOR EACH STATEMENT EXECUTE FUNCTION show_previous()
+Warnings:
+INFO	00000	prior 1, value 1 (100%)
+Warnings:
+INFO	00000	prior 2, value 1 (100%)
+INFO	00000	prior 8, value 3 (100%)
+a	b
+2	3
+8	5
+Warnings:
+INFO	00000	prior 2, value 3 (100%)
+a	b
+8	5

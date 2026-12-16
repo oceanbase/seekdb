@@ -1,4 +1,5 @@
 classid	refclassid	refobjsubid	deptype
+1247	1247	0	i
 1247	1259	0	i
 1259	1259	2	a
 1259	2606	0	i
@@ -9,7 +10,15 @@ classid	refclassid	refobjsubid	deptype
 2606	1259	2	a
 oid
 objid
+Warnings:
+NOTICE	00000	drop cascades to table inventory.parts
+Warnings:
+NOTICE	00000	drop cascades to table inventory.parts
 v
 8
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
 k
 1
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

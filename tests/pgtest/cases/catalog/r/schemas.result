@@ -2,9 +2,13 @@ id	n
 1	42
 id
 2
+Warnings:
+NOTICE	00000	drop cascades to table events.logs
 id	n
 1	42
 id	n
 1	42
+Warnings:
+NOTICE	00000	drop cascades to table events.logs
 id
 2

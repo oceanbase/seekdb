@@ -1,0 +1,21 @@
+--disable_query_log
+create table parent (id int not null, code char) partition by list(id);
+create table branch partition of parent for values in (2) partition by list(code);
+create table leaf partition of branch for values in ('a');
+alter table parent alter code set not null;
+alter table only parent alter code drop not null;
+alter table parent add constraint ok check (code <> 'xx');
+alter table only parent drop constraint ok;
+select conrelid::regclass as name, conname, conislocal, coninhcount, pg_get_constraintdef(oid,true) as definition from pg_constraint where conname in ('ok','parent_code_not_null') order by 1,2;
+alter table only parent add primary key (id);
+--kill
+--start
+select indisvalid, indisprimary from pg_index where indrelid='parent'::regclass;
+select count(*) as built from pg_index where indrelid in ('leaf'::regclass,'branch'::regclass);
+--error 42P16
+alter table only parent drop constraint parent_id_not_null;
+--error 42P16
+alter table leaf alter code drop not null;
+insert into parent values(2,'a'),(2,'a');
+select * from parent;
+drop table parent;

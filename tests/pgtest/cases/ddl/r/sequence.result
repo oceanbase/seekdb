@@ -1,0 +1,30 @@
+name	type	seqstart	seqincrement	seqmin	seqmax	seqcache	seqcycle
+decrement	smallint	-1	-2	-5	-1	1	f
+counters.visits	integer	4	3	1	10	1	t
+n
+4
+n
+7
+n
+10
+n
+1
+n
+-1
+n
+1
+id	label
+4	one
+7	two
+n
+-3
+n
+-5
+atthasdef
+f
+atthasdef
+t
+atthasdef
+f
+n
+0

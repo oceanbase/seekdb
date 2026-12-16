@@ -1,0 +1,10 @@
+key	direct	nested
+a	(x,)	("(left,)","(right,)")
+b	NULL	NULL
+key	direct	nested
+a	(x)	("(left)","(right)")
+b	NULL	NULL
+key	direct	nested	label	n	lhs	rhs
+a	(x,)	("(left,)","(right,)")	x	NULL	(left,)	(right,)
+b	NULL	NULL	NULL	NULL	NULL	NULL
+c	(z,4)	("(u,3)","(v,5)")	z	4	(u,3)	(v,5)

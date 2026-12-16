@@ -15,40 +15,70 @@
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
 use query::{codec, CatalogColumnId, ProcedureRef};
-use sql_types::postgres::TypeRef;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 impl codec::Catalog for Resolver<'_, '_> {
     type Error = Error;
 
+    fn record_fields(&self, oid: Oid) -> Result<codec::RecordFields> {
+        let ty = self.reader.require::<Type>(oid)?;
+        if ty.typtype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        let slots = self.reader.attributes(ty.typrelid)?.into_iter().map(|a| {
+            if a.attisdropped != 0 { Ok(None) } else { a.type_ref(self.reader).map(Some) }
+        }).collect::<Result<_>>()?;
+        Ok(codec::RecordFields { relation: ty.typrelid, slots })
+    }
+
+    fn relation_exists(&self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.get::<Class>(oid)?.is_some())
+    }
+
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
-        if class.relkind != "r" {
+        if !matches!(class.relkind.as_str(), "r" | "p" | "v") {
             return Err(Error::InvalidCatalog);
         }
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
+        if class.relkind != "v" {
+            attributes.insert(crate::descriptor::TABLE_OID_ATTRIBUTE,
+                (CatalogColumnId(crate::TABLE_OID_COLUMN), sql_types::postgres::Builtin::Oid.type_ref()));
+        }
         for a in self.reader.attributes(oid)? {
             if a.attisdropped != 0 {
                 continue;
             }
             let number = i16::try_from(a.attnum)?;
-            let id = CatalogColumnId(a._id.try_into()?);
-            let ty = TypeRef {
-                oid: a.atttypid,
-                typmod: a.atttypmod.try_into()?,
-                collation: a.attcollation,
-            };
+            let id = CatalogColumnId(
+                if class.relkind == "v" {
+                    a.attnum
+                } else {
+                    a._id
+                }
+                .try_into()?,
+            );
+            let ty = a.type_ref(self.reader)?;
             if number <= 0 || attributes.insert(number, (id, ty)).is_some() {
                 return Err(Error::InvalidCatalog);
             }
         }
         Ok(codec::Relation {
+            row_type: class.reltype,
             schema: ns.nspname.into_bytes(),
             name: class.relname.into_bytes(),
             version: NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
             attributes,
         })
+    }
+
+    fn user_procedure(&self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.user_defined())
+    }
+
+    fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<query::SqlFunction>> {
+        self.load_function(self.reader.require::<Proc>(oid)?)
     }
 
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
@@ -60,5 +90,14 @@ impl codec::Catalog for Resolver<'_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn generation_expression(&self, owner: crate::Oid, bytes: &[u8]) -> crate::Result<query::Expr> {
+        let (values, _) = codec::decode_expressions(owner, bytes, self)
+            .map_err(|_| crate::Error::InvalidCatalog)?;
+        let [expr] = values.try_into().map_err(|_| crate::Error::InvalidCatalog)?;
+        Ok(expr)
     }
 }

@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE wide(id int, payload text storage plain);
+CREATE INDEX idx_payload ON wide(payload);
+CREATE TABLE wide_child() INHERITS(wide);
+ALTER TABLE wide SET WITHOUT OIDS;
+ALTER TABLE wide ALTER payload SET STORAGE EXTERNAL;
+BEGIN;
+ALTER TABLE ONLY wide ALTER payload SET STORAGE MAIN;
+SELECT mode FROM pg_locks WHERE relation='wide'::regclass AND pid=pg_backend_pid() AND granted;
+SELECT relname,attstorage FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE relname IN ('wide','wide_child','idx_payload') AND attname='payload' ORDER BY relname;
+ROLLBACK;
+--kill
+--start
+SELECT relname,attstorage FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE relname IN ('wide','wide_child','idx_payload') AND attname='payload' ORDER BY relname;
+ALTER TABLE wide ALTER payload SET STORAGE DEFAULT;
+SELECT relname,attstorage FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE relname IN ('wide','wide_child','idx_payload') AND attname='payload' ORDER BY relname;
+--error 0A000
+ALTER TABLE wide ALTER id SET STORAGE EXTENDED;
+--error 22023
+ALTER TABLE wide ALTER payload SET STORAGE bogus;
+--error 0A000
+CREATE TABLE not_storable(id integer storage main);
+ALTER TABLE wide ADD data text STORAGE MAIN;
+ALTER TABLE wide ALTER data SET DEFAULT 'unchanged';
+SELECT attstorage FROM pg_attribute WHERE attrelid='wide'::regclass AND attname='data';
+DROP TABLE wide_child;
+DROP TABLE wide;

@@ -1,0 +1,39 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE root(k int, v int) PARTITION BY LIST(k);
+CREATE TABLE mid PARTITION OF root FOR VALUES IN (1) PARTITION BY RANGE(v);
+CREATE TABLE tip PARTITION OF mid FOR VALUES FROM (1) TO (10);
+
+-- A direct leaf write holds the ancestor path through commit.
+BEGIN;
+INSERT INTO tip VALUES (1,1);
+--switch waiter
+--send
+ALTER TABLE root DETACH PARTITION mid;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO tip VALUES (2,2);
+SELECT * FROM mid ORDER BY k;
+SELECT count(*) FROM root;
+DELETE FROM tip WHERE k=2;
+
+-- Recheck the ancestor bounds acquired while a writer waited.
+--switch default
+BEGIN;
+ALTER TABLE root ATTACH PARTITION mid FOR VALUES IN (1);
+--switch waiter
+--error 23514
+--send
+INSERT INTO tip VALUES (2,3);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO tip VALUES (1,4);
+SELECT * FROM root ORDER BY v;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE root;

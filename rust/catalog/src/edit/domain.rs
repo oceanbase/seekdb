@@ -1,0 +1,163 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Domains and enum types have a pg_type identity and no owning pg_class row. Protect
+//! their use by columns with a type lock independent of relation locks.
+use super::*;
+use catalog_storage::ObjectLockMode;
+use sql_types::postgres::TypeRef;
+
+impl Type {
+    pub(crate) fn enumeration(oid: Oid, name: &str, ns: Oid) -> Self {
+        Self {
+            oid,
+            typname: name.into(),
+            typnamespace: ns,
+            typtype: "e".into(),
+            typcategory: "E".into(),
+            typlen: 4,
+            typrelid: Oid::INVALID,
+            typcollation: Oid::INVALID,
+            typispreferred: 0,
+            typelem: Oid::INVALID,
+            typarray: Oid::INVALID,
+            typnotnull: 0,
+            typbasetype: Oid::INVALID,
+            typtypmod: -1,
+        }
+    }
+
+    pub(crate) fn domain(&self, oid: Oid, name: &str, ns: Oid, modifier: i64) -> Self {
+        Self {
+            oid,
+            typname: name.into(),
+            typnamespace: ns,
+            typtype: "d".into(),
+            typbasetype: self.oid,
+            typtypmod: modifier,
+            typispreferred: 0,
+            typelem: Oid::INVALID,
+            typarray: Oid::INVALID,
+            ..self.clone()
+        }
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn domain_check(self, c: &Constraint) -> Result<query::Expr, Error> {
+        let resolver = self.resolver();
+        let base = resolver.domain_type(c.contypid)?.ok_or(Error::InvalidCatalog)?.base_type();
+        let bytes = c.conbin.as_deref().ok_or(Error::InvalidCatalog)?.as_bytes();
+        query::codec::decode_domain_check(bytes, base, &resolver).map_err(|_| Error::InvalidCatalog)
+    }
+}
+
+impl CatalogEdit<'_> {
+    pub fn stage_domain(&self, name: TableName<'_>, base: TypeRef, checks: Vec<query::Expr>) -> Result<(), Error> {
+        check_name(name.table)?;
+        let w = self.writer();
+        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let row = self.bound_type(base.oid)?;
+        if base.oid >= Oid(FIRST) {
+            self.lock_column_types(None, [base.oid].into_iter().collect())?;
+        }
+        if row.typtype != "b" || row.typcollation != base.collation {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod.into());
+        w.insert_type_pair(domain.clone())?;
+        for (n, expr) in checks.into_iter().enumerate() {
+            let oid = w.oid()?;
+            let suffix = if n == 0 { "check".into() } else { format!("check{n}") };
+            let bytes = query::codec::encode_domain_check(expr, base, &w.read.resolver())
+                .map_err(|_| Error::UnsupportedConstraint)?;
+            let conname = format!("{}_{}", name.table, suffix);
+            check_name(&conname)?;
+            w.insert(&Constraint {
+                oid, conname, connamespace: ns.oid,
+                contype: "c".into(), contypid: domain.oid,
+                conrelid: Oid::INVALID, conindid: Oid::INVALID,
+                condeferrable: 0, condeferred: 0, conperiod: 0,
+                conparentid: Oid::INVALID, confrelid: Oid::INVALID,
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(),
+                confmatchtype: String::new(), connoinherit: 0,
+                conexclop: None, conkey: "{}".into(), conislocal: 1, coninhcount: 0,
+                conenforced: 1, convalidated: 1,
+                conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
+            })?;
+            w.record_dependency(ObjectAddress::constraint(oid), ObjectAddress::row_type(domain.oid), DependencyKind::Auto)?;
+        }
+        if base.oid >= Oid(FIRST) {
+            w.record_dependency(
+                ObjectAddress::row_type(domain.oid),
+                ObjectAddress::row_type(base.oid),
+                DependencyKind::Normal,
+            )?;
+        }
+        w.record_dependency(
+            ObjectAddress::row_type(domain.oid),
+            ObjectAddress::namespace(ns.oid),
+            DependencyKind::Normal,
+        )
+    }
+
+    pub fn stage_enum(&self, name: TableName<'_>, labels: &[&str]) -> Result<(), Error> {
+        check_name(name.table)?;
+        let w = self.writer();
+        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let oid = w.oid()?;
+        w.insert_type_pair(Type::enumeration(oid, name.table, ns.oid))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, &label) in labels.iter().enumerate() {
+            if label.len() > 63 || label.contains('\0') {
+                return Err(Error::InvalidEnumLabel(label.into()));
+            }
+            if !seen.insert(label) {
+                return Err(Error::DuplicateEnumLabel(label.into()));
+            }
+            w.insert(&EnumLabel {
+                oid: w.oid()?,
+                enumtypid: oid,
+                enumsortorder: ((i + 1) as f32).into(),
+                enumlabel: label.into(),
+            })?;
+        }
+        w.record_dependency(
+            ObjectAddress::row_type(oid),
+            ObjectAddress::namespace(ns.oid),
+            DependencyKind::Normal,
+        )
+    }
+
+    pub(super) fn lock_scalar_type(&self, ty: &Type, mode: ObjectLockMode) -> Result<(), Error> {
+        self.lock_record(ty, catalog_storage::ObjectLockKind::Type, mode)
+    }
+
+    // Binding and DDL execution can observe different committed snapshots.
+    // A just-removed referenced type requires rebinding the original command.
+    pub(super) fn bound_type(&self, oid: Oid) -> Result<Type, Error> {
+        self.writer().read.get::<Type>(oid)?.ok_or_else(|| {
+            Error::Transaction(error::transaction::Failure::StaleSchema)
+        })
+    }
+
+    pub fn scalar_type_for_drop(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
+        let row = self.bound_type(oid)?;
+        if row.typtype != if domain { "d" } else { "e" } {
+            return Err(Error::WrongObjectType);
+        }
+        self.lock_scalar_type(&row, ObjectLockMode::AccessExclusive)?;
+        Ok(ObjectAddress::row_type(oid))
+    }
+}

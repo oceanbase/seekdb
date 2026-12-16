@@ -1,0 +1,72 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE calc(id int PRIMARY KEY,n int,result int GENERATED ALWAYS AS (12/n));
+INSERT INTO calc VALUES(1,0),(2,3),(3,6);
+SELECT attname,attgenerated,atthasdef FROM pg_attribute JOIN pg_class ON attrelid=oid WHERE relname='calc' AND attnum>0 ORDER BY attnum;
+SELECT id,n FROM calc ORDER BY id;
+--error 22012
+SELECT result FROM calc WHERE id=1;
+SELECT * FROM calc WHERE n<>0 ORDER BY id;
+--error 428C9
+INSERT INTO calc VALUES(4,3,3);
+UPDATE calc SET n=4 WHERE id=1;
+CREATE VIEW calc_view AS SELECT id,result FROM calc;
+SELECT * FROM calc_view ORDER BY id;
+SELECT a.id,b.result FROM calc a JOIN calc b ON b.id=a.id WHERE a.result>2 ORDER BY a.id;
+UPDATE calc SET n=result WHERE result=4;
+--kill
+--start
+SELECT * FROM calc ORDER BY id;
+--error 0A000
+CREATE INDEX calc_bad ON calc(result);
+--error 0A000
+CREATE INDEX calc_bad ON calc((result+1));
+--error 0A000
+ALTER TABLE calc ADD UNIQUE(result);
+--error 0A000
+ALTER TABLE calc ALTER result DROP EXPRESSION;
+DROP VIEW calc_view;
+ALTER TABLE calc ADD CONSTRAINT positive CHECK (result>0);
+--error 23514
+UPDATE calc SET n=-4 WHERE id=2;
+--error 23514
+ALTER TABLE calc ALTER result SET EXPRESSION AS (-n);
+ALTER TABLE calc ALTER result SET EXPRESSION AS (n+1);
+ALTER TABLE calc ADD extra int GENERATED ALWAYS AS (id*2) VIRTUAL;
+ALTER TABLE calc ALTER result SET NOT NULL;
+--error 23502
+INSERT INTO calc(id,n) VALUES(4,NULL);
+--kill
+--start
+SELECT * FROM calc ORDER BY id;
+DELETE FROM calc WHERE result>5;
+ALTER TABLE calc DROP extra;
+ALTER TABLE calc ADD last_value int DEFAULT 9;
+SELECT * FROM calc ORDER BY id;
+DROP TABLE calc;
+--error 0A000
+CREATE TABLE invalid_key(n int,g int GENERATED ALWAYS AS (2*n) PRIMARY KEY);
+--error 42P17
+CREATE TABLE invalid_chain(a int GENERATED ALWAYS AS (b+1),b int GENERATED ALWAYS AS (5));
+CREATE TABLE lazy(k int GENERATED ALWAYS AS (10/n),n int,id int PRIMARY KEY,other int);
+INSERT INTO lazy(n,id) VALUES(0,1),(5,2),(NULL,3);
+ALTER TABLE lazy ADD extra int GENERATED ALWAYS AS (1/n);
+--error 22012
+ALTER TABLE lazy ALTER k SET NOT NULL;
+UPDATE lazy SET n=5 WHERE id=1;
+--error 23502
+ALTER TABLE lazy ALTER k SET NOT NULL;
+ALTER TABLE lazy ADD CONSTRAINT positive CHECK (k>0) NOT VALID;
+ALTER TABLE lazy VALIDATE CONSTRAINT positive;
+ALTER TABLE lazy ALTER other TYPE bigint USING k;
+--kill
+--start
+SELECT * FROM lazy ORDER BY id;
+ALTER TABLE lazy DROP n CASCADE;
+SELECT * FROM lazy ORDER BY id;
+DROP TABLE lazy;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left virtual column metadata
+}

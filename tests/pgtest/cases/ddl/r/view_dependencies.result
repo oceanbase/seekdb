@@ -24,5 +24,7 @@ relname
 labels
 metadata
 totals
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
 relname
 metadata

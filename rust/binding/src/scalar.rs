@@ -141,7 +141,7 @@ pub(crate) enum OperandInput<'sql> {
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     TemporalLiteral(TemporalKind, &'sql [u8]),
-    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
+    StatementTimestamp { utc: bool, with_zone: bool, precision: FractionalSecondsPrecision },
     FromUnixTime(Box<Self>),
     UnixTimestamp(Option<Box<Self>>),
     Parameter(usize),
@@ -174,11 +174,13 @@ pub(crate) enum OperandInput<'sql> {
     MapCall(crate::MapFunction, Box<[Self]>),
     ArrayCall(crate::ArrayFunction, Box<[Self]>),
     VectorCall(crate::VectorFunction, parser::VectorMetric, Box<[Self]>),
+    Field(Box<Self>, &'sql str),
+    Record(Box<[Self]>),
     NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
     QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
     Call(Option<&'sql str>, &'sql str, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
-    Collate { value: Box<Self>, name: &'sql [u8] },
+    Collate { value: Box<Self>, name: &'sql [u8], offset: usize },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -220,8 +222,9 @@ impl<'sql> OperandInput<'sql> {
         {
             return Some(Self::ViewVariable);
         }
-        if let Some((utc, precision)) = node.statement_timestamp() {
-            return Some(Self::StatementTimestamp { utc, precision: FractionalSecondsPrecision::new(precision)? });
+        if let Some((utc, precision)) = node.timestamp_with_default_precision(if context.catalog_types { 6 } else { 0 }) {
+            let with_zone = context.catalog_types && !utc && !node.is_local_timestamp();
+            return Some(Self::StatementTimestamp { utc, with_zone, precision: FractionalSecondsPrecision::new(precision)? });
         }
         if let Some((name, args)) = node.unqualified_function() {
             if name.eq_ignore_ascii_case("from_unixtime") {
@@ -312,14 +315,27 @@ impl<'sql> OperandInput<'sql> {
             )
             .map(Self::Constant);
         }
+        if context.catalog_types && node.kind() == NodeKind::CurrentUser {
+            return Some(Self::Call(None, "current_user", Box::new([])));
+        }
         if let Some(path) = (if context.catalog_types {
             node.column_path().filter(|path| (1..=3).contains(&path.len()))
         } else { ordinary_column_path(node, context.hidden_rowid_visible) })
             .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node, context.hidden_rowid_visible)).flatten())
         {
-            if context.catalog_types && matches!(path, [name]
-                if name.as_text() == b"current_schema" && !parser::query::identifier_is_quoted(name)) {
-                return Some(Self::Call(None, "current_schema", Box::new([])));
+            if let [name] = path {
+                if context.catalog_types && !parser::query::identifier_is_quoted(name) {
+                    let function = match name.as_text() {
+                        b"current_catalog" => Some("current_database"),
+                        b"current_schema" => Some("current_schema"),
+                        b"current_user" | b"user" | b"current_role" => Some("current_user"),
+                        b"session_user" => Some("session_user"),
+                        _ => None,
+                    };
+                    if let Some(function) = function {
+                        return Some(Self::Call(None, function, Box::new([])));
+                    }
+                }
             }
             return Some(Self::Column(path));
         }
@@ -463,7 +479,10 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::MapCall(function, operands));
         }
-        if let Some((function, arguments)) = crate::ArrayFunction::read(node) {
+        // Catalog calls need PostgreSQL overload resolution even without qualification.
+        if let Some((function, arguments)) = crate::ArrayFunction::read(node)
+            .filter(|(function, _)| !context.catalog_types || *function != crate::ArrayFunction::ToString)
+        {
             let operands = arguments.iter()
                 .map(|argument| Self::read_array_operand(argument, context, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;
@@ -477,7 +496,23 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some((value, name)) = node.explicit_collation() {
             let value = Self::read_nested(value, context, false, depth + 1)?;
-            return Some(Self::Collate { value: Box::new(value), name });
+            return Some(Self::Collate { value: Box::new(value), name, offset: node.collation_offset()? });
+        }
+        if context.catalog_types {
+            if let Some((input, name)) = node.record_field() {
+                return Some(Self::Field(
+                    Box::new(Self::read_nested(input, context, false, depth + 1)?),
+                    name,
+                ));
+            }
+            if let Some(values) = node.record_values() {
+                return Some(Self::Record(
+                    values
+                        .iter()
+                        .map(|v| Self::read_nested(v, context, false, depth + 1))
+                        .collect::<Option<_>>()?,
+                ));
+            }
         }
         if let Some((value, schema, name, params)) = node.named_cast().filter(|_| context.catalog_types) {
             let operand = Self::read_nested(value, context, false, depth + 1)?;
@@ -564,7 +599,8 @@ impl<'sql> OperandInput<'sql> {
             | Self::VectorCall(_, _, operands) | Self::CharsetFunction { values: operands, .. } =>
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
-            Self::NamedCast(value, ..) | Self::Cast { value, .. } | Self::Collate { value, .. } | Self::FromUnixTime(value) =>
+            Self::Record(values)=>values.iter().any(Self::references_column),
+            Self::Field(value,_) | Self::NamedCast(value, ..) | Self::Cast { value, .. } | Self::Collate { value, .. } | Self::FromUnixTime(value) =>
                 value.references_column(),
             Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
             Self::UnixTimestamp(local) => local.as_deref().is_some_and(Self::references_column),
@@ -740,6 +776,11 @@ impl<'sql> OperandInput<'sql> {
                 match column {
                     Ok(column) => Expr::Column(column),
                     Err(error @ LookupError::UnknownColumn(..)) => {
+                        if let (true, [name], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
+                            if let Some(row) = crate::overload::whole_row(scope.tables, name.as_text(), catalog)? {
+                                return Ok(Some(row));
+                            }
+                        }
                         if let (ColumnScope::Order, [name]) = (location, *path) {
                             match catalog_output_column(scope, name.as_text(), location, parameters)? {
                                 OutputReference::Found(expression) => return Ok(Some(expression)),
@@ -812,7 +853,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 Expr::MatchScore
             }
-            Self::StatementTimestamp { utc, precision } => Expr::StatementTimestamp { utc: *utc, precision: *precision },
+            Self::StatementTimestamp { utc, precision, with_zone } => Expr::StatementTimestamp { utc: *utc, with_zone: *with_zone, precision: *precision },
             Self::FromUnixTime(seconds) => {
                 let Some(seconds) = seconds.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -857,7 +898,7 @@ impl<'sql> OperandInput<'sql> {
                     match error {
                         TemporalConversionError::System(code) => report
                             .with_log_detail(format!("temporal conversion failed with code {code}")),
-                        TemporalConversionError::Unavailable => report,
+                        TemporalConversionError::Invalid | TemporalConversionError::Unavailable => report,
                     }
                 })?;
                 let (value, scale) = match decoded {
@@ -884,6 +925,46 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::ViewVariable => return Err(sql_error::unsupported()),
             Self::JsonValueDefaultNull => return Err(sql_error::unsupported()),
+            Self::Field(value, name) => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                let ty = value.logical_type().ok_or_else(sql_error::unsupported)?;
+                if ty.builtin().is_some() {
+                    return Err(sql_error::unsupported());
+                }
+                let fields = parameters
+                    .builtins()
+                    .ok_or_else(sql_error::unsupported)?
+                    .composite_fields(ty.oid)?;
+                let (slot, (_, result)) = fields
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (n, _))| n == name)
+                    .ok_or_else(|| {
+                        sql_error::Diagnostic::error(
+                            sql_error::SqlState::UNDEFINED_COLUMN,
+                            format!("column {name} does not exist"),
+                        )
+                    })?;
+                return crate::overload::call(query::Function::Field(slot), vec![value], result)
+                    .map(Some);
+            }
+            Self::Record(values) => {
+                let mut fields = Vec::new();
+                for item in values.iter() {
+                    let Some(value) = item.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    fields.push(value);
+                }
+                return crate::overload::call(
+                    query::Function::Record,
+                    fields,
+                    sql_types::postgres::Builtin::Text.type_ref(),
+                )
+                .map(Some);
+            }
             Self::NamedCast(value, schema, name, modifiers) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
@@ -1010,7 +1091,19 @@ impl<'sql> OperandInput<'sql> {
                             return crate::overload::operator(catalog, "||", left, right).map(Some);
                         }
                         Self::QualifiedOperator(schema, symbol, _) => {
-                            if !catalog.builtin_namespace(Some(schema))? {
+                            if let [left, right] = values.as_slice() {
+                                if let (Some(l),Some(r)) = (left.logical_type(),right.logical_type()) {
+                                    if let Some(def) = catalog.operator_function((!schema.is_empty()).then_some(*schema),symbol,l.oid,r.oid)? {
+                                        let result = def.result;
+                                        return Ok(Some(query::Expr::Call {
+                                            function: query::Function::Sql(def.oid), result,
+                                            operands: values.into_boxed_slice(),
+                                            ty: crate::column_type(result, true)?, sql: Some(def),
+                                        }));
+                                    }
+                                }
+                            }
+                            if !catalog.builtin_namespace((!schema.is_empty()).then_some(*schema))? {
                                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
                                     format!("operator {schema}.{symbol} does not exist")).into());
                             }
@@ -1018,15 +1111,29 @@ impl<'sql> OperandInput<'sql> {
                             return crate::overload::operator(catalog, symbol, left, right).map(Some);
                         }
                         Self::Call(schema, name, _) => {
-                            if !catalog.builtin_namespace(*schema)? {
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                                    format!("function {name} does not exist")).into());
-                            }
+                            return crate::overload::bind(catalog, *schema,
+                                sql_types::postgres::routines::CallName::Function(name), values).map(Some);
+                        }
+                        Self::Trim(TrimFunction::Trim, _, _) => {
+                            // SQL TRIM stores direction first and the input last.
+                            let name = if values.len() == 1 {
+                                "btrim"
+                            } else {
+                                let direction = values.remove(0);
+                                values.reverse();
+                                match direction {
+                                    Expr::SignedInteger { value: 0, .. } => "btrim",
+                                    Expr::SignedInteger { value: 1, .. } => "ltrim",
+                                    Expr::SignedInteger { value: 2, .. } => "rtrim",
+                                    _ => return Err(sql_error::unsupported()),
+                                }
+                            };
                             return crate::overload::function(catalog, name, values).map(Some);
                         }
-                        Self::Round(name, _)
+                        Self::Trim(_, name, _) | Self::Round(name, _)
                         | Self::Numeric(NumericFunction::Abs | NumericFunction::Sign
                             | NumericFunction::Floor | NumericFunction::Ceil | NumericFunction::Ceiling, name, _)
+                        | Self::StringEdit(StringEditFunction::Substring, name, _)
                         | Self::CaseConversion(_, name, _) | Self::StringLength(_, name, _) => {
                             return crate::overload::function(catalog, name, values).map(Some);
                         }
@@ -1193,6 +1300,24 @@ impl<'sql> OperandInput<'sql> {
                     values.push(value);
                 }
                 match self {
+                    Self::ArrayCall(crate::ArrayFunction::Construct, _)
+                        if context.catalog_types && values.len() == 1 && matches!(values[0], Expr::Subquery { .. }) =>
+                    {
+                        let mut expr = values.pop().unwrap();
+                        let Expr::Subquery { kind, logical_type, .. } = &mut expr else { unreachable!() };
+                        if !logical_type.and_then(|ty| ty.builtin()).is_some_and(|ty| ty.category() == "S") {
+                            return Err(sql_error::unsupported());
+                        }
+                        *kind = query::SubqueryKind::Array;
+                        *logical_type = Some(sql_types::postgres::Builtin::TextArray.type_ref());
+                        expr
+                    }
+                    Self::ArrayCall(crate::ArrayFunction::ElementAt, _) if context.catalog_types => {
+                        let ty = values.first().and_then(Expr::logical_type).and_then(|t| t.builtin())
+                            .and_then(sql_types::postgres::Builtin::array_element).ok_or_else(sql_error::unsupported)?;
+                        Expr::ArrayCall { function: crate::ArrayFunction::ElementAt,
+                            ty: Some(crate::overload::column_type(ty.type_ref(), true)?), operands: values.into() }
+                    }
                     Self::ArrayCall(function, _) => crate::array::bind_array_call(*function, values),
                     Self::MapCall(function, _) => {
                         if *function == crate::MapFunction::Construct && values.len() % 2 != 0 {
@@ -1226,8 +1351,25 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
-            Self::Collate { value, name } => {
+            Self::Collate { value, name, offset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                if parameters.builtins().is_some() {
+                    let name = name.strip_prefix(b"pg_catalog.").unwrap_or(name);
+                    if !sql_types::postgres::COLLATIONS.iter().any(|(_, n, _)| n.as_bytes() == name) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+                            format!("collation \"{}\" does not exist", String::from_utf8_lossy(name))).into());
+                    }
+                    if value.logical_type().is_some_and(|ty| !matches!(ty.builtin(), Some(
+                        sql_types::postgres::Builtin::Text | sql_types::postgres::Builtin::Name |
+                        sql_types::postgres::Builtin::Varchar | sql_types::postgres::Builtin::Bpchar
+                    ))) {
+                        let ty = value.logical_type().and_then(|t| t.builtin()).map_or("this type", |t| t.display_name());
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                            format!("collations are not supported by type {ty}")).at_offset(*offset).into());
+                    }
+                    // All supported PostgreSQL collations use bytewise comparison.
+                    return Ok(Some(value));
+                }
                 let alias = name_case_collation(
                     name, Some(context.case_sensitive_table_names), context.system_view,
                 );
@@ -3199,7 +3341,7 @@ pub(crate) fn numeric_literal(
     context: BindingContext<'_>,
     arithmetic_precision: bool,
 ) -> Option<Expr> {
-    if kind == LiteralKind::Decimal {
+    if kind == LiteralKind::Decimal || (kind == LiteralKind::Unsigned && context.catalog_types) {
         return decimal_literal(text, context);
     }
     let length = i16::try_from(text.len()).ok()?;

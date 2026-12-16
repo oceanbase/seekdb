@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE durable(id int primary key);
+CREATE UNLOGGED TABLE transient(id int primary key);
+--error 42P16
+CREATE TABLE invalid_child(pid int REFERENCES transient);
+CREATE UNLOGGED TABLE history(pid int REFERENCES durable, tid int REFERENCES transient);
+CREATE TABLE child(id int PRIMARY KEY, pid int REFERENCES durable);
+CREATE TABLE self_ref(id int PRIMARY KEY, parent int REFERENCES self_ref);
+INSERT INTO durable VALUES(1);
+INSERT INTO child VALUES(1,1);
+INSERT INTO transient VALUES(10);
+INSERT INTO history VALUES(1,10);
+--error 42P16
+ALTER TABLE durable SET UNLOGGED;
+--error 42P16
+ALTER TABLE history SET LOGGED;
+ALTER TABLE self_ref SET UNLOGGED;
+SELECT relname,relpersistence FROM pg_class WHERE relname IN ('child','durable','history','transient','self_ref') ORDER BY relname;
+BEGIN;
+ALTER TABLE child SET UNLOGGED;
+ALTER TABLE durable SET UNLOGGED;
+ROLLBACK;
+ALTER TABLE transient SET LOGGED;
+ALTER TABLE history SET LOGGED;
+ALTER TABLE self_ref SET LOGGED;
+--kill
+--start
+SELECT relname,relpersistence FROM pg_class WHERE relname IN ('child','durable','history','self_ref') UNION ALL SELECT relname || ' parent',relpersistence FROM pg_class WHERE relname='transient' ORDER BY relname;
+SELECT * FROM history;
+--error 23503
+DELETE FROM transient;
+DROP TABLE self_ref, child, history, durable, transient;

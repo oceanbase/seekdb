@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE generator(n int GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE items(k int PRIMARY KEY);
+INSERT INTO items VALUES (1),(2),(3);
+ALTER TABLE items ADD ticket bigint NOT NULL DEFAULT nextval('generator_n_seq');
+SELECT ticket FROM items ORDER BY ticket;
+--kill
+--start
+INSERT INTO items(k) VALUES(4);
+SELECT * FROM items WHERE k=4;
+--error 2BP01
+DROP TABLE generator;
+ALTER TABLE items ALTER ticket DROP DEFAULT;
+ALTER TABLE items ALTER ticket TYPE int USING nextval('generator_n_seq')::int;
+SELECT ticket FROM items ORDER BY ticket;
+BEGIN;
+ALTER TABLE items ADD batch int DEFAULT nextval('generator_n_seq');
+SELECT batch FROM items ORDER BY batch;
+ROLLBACK;
+SELECT nextval('generator_n_seq') AS n;
+DROP TABLE generator;
+DROP TABLE items;

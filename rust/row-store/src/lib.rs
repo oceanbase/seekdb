@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod record;
+mod alteration;
+pub use alteration::visit_altered_rows;
 mod mutations;
 mod scan;
 
 pub use mutations::RowWriter;
-pub use row_format::{key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
-pub use scan::{lookup, require_non_null, scan, RowCursor};
+pub use row_format::{set_missing_value, equality_key, KeyPart, UniqueProbe, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
+pub use scan::{scan, lookup, signed_range, IndexCursor, RowCursor};

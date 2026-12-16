@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE guard_parent (a int CONSTRAINT positive CHECK (a > 0));
+CREATE TABLE guard_child (a int CONSTRAINT positive CHECK (a > 0), b int) INHERITS (guard_parent);
+CREATE TABLE guard_leaf (c int) INHERITS (guard_child);
+SELECT conname, conislocal, coninhcount, pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conrelid='guard_child'::regclass;
+--error 42710
+CREATE TABLE bad_child (b int, CONSTRAINT positive CHECK (a > 1)) INHERITS (guard_parent);
+ALTER TABLE guard_parent RENAME CONSTRAINT positive TO checked;
+BEGIN;
+ALTER TABLE guard_parent DROP CONSTRAINT checked;
+SELECT relname, relchecks FROM pg_class WHERE relname IN ('guard_parent','guard_child','guard_leaf') ORDER BY relname;
+SELECT conname, conislocal, coninhcount FROM pg_constraint WHERE conrelid='guard_child'::regclass;
+ROLLBACK;
+ALTER TABLE guard_parent DROP CONSTRAINT checked;
+--kill
+--start
+INSERT INTO guard_parent VALUES (-1);
+--error 23514
+INSERT INTO guard_leaf VALUES (-1,2,3);
+ALTER TABLE guard_child DROP CONSTRAINT checked, ADD CONSTRAINT bounded CHECK (b < 100), ADD CONSTRAINT below CHECK (a < 10);
+SELECT relname, relchecks FROM pg_class WHERE relname IN ('guard_parent','guard_child','guard_leaf') ORDER BY relname;
+ALTER TABLE guard_child DROP COLUMN b;
+SELECT relname, relchecks FROM pg_class WHERE relname IN ('guard_parent','guard_child','guard_leaf') ORDER BY relname;
+DROP TABLE guard_parent CASCADE;

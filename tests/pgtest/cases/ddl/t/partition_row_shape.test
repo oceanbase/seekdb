@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE loc(x int, y int) PARTITION BY LIST ((loc));
+CREATE TABLE origin PARTITION OF loc FOR VALUES IN ('(0,0)');
+CREATE TABLE others PARTITION OF loc DEFAULT;
+INSERT INTO loc VALUES (0,0),(1,2),(NULL,5);
+SELECT objsubid,refclassid::regclass,deptype FROM pg_depend WHERE objid='loc'::regclass ORDER BY 1,2;
+ALTER TABLE loc ADD COLUMN z int;
+SELECT pg_get_partition_constraintdef('origin'::regclass);
+INSERT INTO loc VALUES (0,0,NULL),(0,0,0);
+ALTER TABLE loc DROP COLUMN y;
+SELECT pg_get_partition_constraintdef('origin'::regclass);
+INSERT INTO loc VALUES (0,NULL),(0,0);
+SELECT tableoid::regclass,x,z FROM loc ORDER BY 2,3;
+DROP TABLE loc;
+CREATE TABLE coords(x int, y int) PARTITION BY LIST ((ROW(y,x)::coords));
+CREATE TABLE point_a PARTITION OF coords FOR VALUES IN ('(10,2)'::coords);
+SELECT objsubid,refclassid::regclass,deptype FROM pg_depend WHERE objid='coords'::regclass ORDER BY 1,2;
+ALTER TABLE coords ADD COLUMN z int;
+SELECT pg_get_partition_constraintdef('point_a'::regclass);
+INSERT INTO coords VALUES (2,10,NULL);
+--error 42P16
+ALTER TABLE coords DROP COLUMN x;
+DROP TABLE coords;

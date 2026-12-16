@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+--error 42P17
+CREATE TABLE bad_gen(b int, c int GENERATED ALWAYS AS (b+1) STORED) PARTITION BY LIST(c);
+CREATE TABLE gen(a int GENERATED ALWAYS AS IDENTITY, b int, c int GENERATED ALWAYS AS (b+1) STORED, d int GENERATED ALWAYS AS (b+2) VIRTUAL) PARTITION BY LIST(b);
+CREATE TABLE branch PARTITION OF gen DEFAULT PARTITION BY RANGE(a);
+CREATE TABLE gen1 PARTITION OF branch DEFAULT;
+INSERT INTO gen(b) VALUES (2);
+INSERT INTO gen1(b) VALUES (3);
+INSERT INTO branch(b) VALUES (5);
+SELECT a,b,c,d FROM gen ORDER BY a;
+--kill
+--start
+ALTER TABLE gen DETACH PARTITION branch;
+SELECT attname,attidentity,attgenerated,attnotnull FROM pg_attribute WHERE attrelid='gen1'::regclass AND attnum>0 ORDER BY attnum;
+--error 23502
+INSERT INTO gen1(b) VALUES(7);
+ALTER TABLE gen ATTACH PARTITION branch DEFAULT;
+--error 23502
+INSERT INTO gen1(b) VALUES(9);
+INSERT INTO branch(b) VALUES(9);
+UPDATE gen SET b=8 WHERE a=1;
+--kill
+--start
+SELECT a,b,c,d FROM gen ORDER BY a;
+DROP TABLE gen;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die partition generation dependencies leaked
+}

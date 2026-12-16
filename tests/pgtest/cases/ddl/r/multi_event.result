@@ -1,0 +1,6 @@
+mode
+ShareRowExclusiveLock
+tgtype	tgnargs	pg_get_triggerdef
+27	2	CREATE TRIGGER audit BEFORE DELETE OR UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION passthrough('1', 'abc')
+id
+2

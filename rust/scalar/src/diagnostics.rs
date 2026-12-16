@@ -24,8 +24,8 @@ fn scientific_operand(value: f64) -> String {
     format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
 }
 
-pub fn overflow_details(error: Error) -> Option<(&'static str, String)> {
-    let (ty, operands) = match error {
+pub fn overflow_details(error: &Error) -> Option<(&'static str, String)> {
+    let (ty, operands) = match *error {
         Error::Overflow {
             operation,
             left,

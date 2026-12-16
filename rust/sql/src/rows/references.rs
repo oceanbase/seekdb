@@ -1,0 +1,275 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The base statement and referential actions share one rollback boundary.
+//! Collect changes by key, then process one set of child rows per constraint.
+use super::{DeferredChecks, Writer};
+use catalog::{DatabaseCatalog, ForeignKey, ReferenceAction, Relation};
+use engine::ObjectLockMode;
+use executor::StatementWriter;
+use row_data::Value;
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Default)]
+pub(crate) struct References {
+    deferred: DeferredChecks,
+    checks: Vec<Check>,
+    actions: VecDeque<Action>,
+}
+
+struct Check {
+    table: String,
+    key: ForeignKey,
+    slots: Vec<usize>,
+    values: Vec<Vec<Value>>,
+}
+
+pub(crate) struct Action {
+    key: ForeignKey,
+    slots: Vec<usize>,
+    changes: BTreeMap<Vec<u8>, Option<Vec<Value>>>,
+}
+
+pub(super) fn project(row: &[Value], slots: &[usize]) -> Vec<Value> {
+    slots.iter().map(|&i| row[i].clone()).collect()
+}
+
+pub(super) fn still_referenced(
+    fk: &ForeignKey, parent: &Relation, child: &Relation, values: &[Value],
+) -> error::Result<error::Error> {
+    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FOREIGN_KEY_VIOLATION,
+        format!(r#"update or delete on table "{}" violates foreign key constraint "{}" on table "{}""#,
+            parent.name, fk.name, child.name));
+    let values = fk.slots(parent, true)?.into_iter().zip(values);
+    report.detail = crate::diagnostic::key_description(parent, values)
+        .map(|key| format!(r#"{key} is still referenced from table "{}"."#, child.name));
+    report.constraint = Some(fk.name.clone());
+    report.table = Some(child.name.clone());
+    report.schema = Some(child.schema_name.to_string());
+    Ok(report.into())
+}
+
+impl References {
+    pub(super) fn record(
+        &mut self,
+        old: Option<&[Value]>,
+        new: Option<&[Value]>,
+    ) -> error::Result<()> {
+        if let Some(row) = new {
+            for check in &mut self.checks {
+                if old.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
+                    continue;
+                }
+                let values = project(row, &check.slots);
+                if check.key.timing == catalog::ConstraintTiming::Deferred {
+                    let nulls = values.iter().filter(|v| v.is_null()).count();
+                    if nulls == 0 || (check.key.match_full && nulls < values.len()) {
+                        self.deferred.record(&check.key, &values, false)?;
+                    }
+                } else if check.key.needs_probe(&values, &check.table)? {
+                    check.values.push(values);
+                }
+            }
+        }
+        if let Some(old) = old {
+            for action in &mut self.actions {
+                let previous = project(old, &action.slots);
+                let Some(key) = row_store::equality_key(&previous)? else {
+                    continue;
+                };
+                let next = new.map(|row| project(row, &action.slots));
+                if let Some(values) = &next {
+                    if row_store::equality_key(values)?.as_ref() == Some(&key) {
+                        continue;
+                    }
+                }
+                // The event belongs to the parent even when no child currently
+                // references this key. Its final-state probe runs at commit.
+                let rule = if next.is_some() { action.key.update } else { action.key.delete };
+                if rule == ReferenceAction::NoAction && action.key.timing == catalog::ConstraintTiming::Deferred {
+                    self.deferred.record(&action.key, &previous, true)?;
+                } else {
+                    action.changes.insert(key, next);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Writer<'_> {
+    pub(crate) fn prepare_references(
+        &mut self,
+        catalog: DatabaseCatalog<'_>,
+        relation: &Relation,
+    ) -> error::Result<()> {
+        let tx = self.tx;
+        let snapshot = self.engine.catalog_snapshot(tx)?;
+        let mut refs = References::default();
+        let id = relation.oid();
+        for key in catalog.foreign_keys(&snapshot, id)? {
+            if key.child == id {
+                // The parent writer holds RowExclusive. Hold Share until commit
+                // so the probed row cannot disappear after validation.
+                catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
+                refs.checks.push(Check {
+                    table: relation.name.clone(),
+                    slots: key.slots(relation, false)?,
+                    key: key.clone(),
+                    values: Vec::new(),
+                });
+            }
+            if key.parent == id {
+                catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
+                refs.actions.push_back(Action {
+                    slots: key.slots(relation, true)?,
+                    key,
+                    changes: Default::default(),
+                });
+            }
+        }
+        self.references = refs;
+        Ok(())
+    }
+
+    pub(crate) fn take_references(&mut self) -> References {
+        let mut all = std::mem::take(&mut self.references);
+        for action in &mut self.row_actions {
+            all.append(action.writer.take_references());
+        }
+        all
+    }
+}
+
+impl References {
+    pub(crate) fn append(&mut self, other: Self) {
+        self.deferred.append(other.deferred);
+        self.checks.extend(other.checks);
+        self.actions.extend(other.actions);
+    }
+
+    pub(crate) fn next_action(&mut self) -> Option<Action> {
+        while let Some(action) = self.actions.pop_front() {
+            if !action.changes.is_empty() {
+                return Some(action);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn validate(
+        self,
+        catalog: DatabaseCatalog<'_>,
+        writer: &Writer<'_>,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        pending.append(self.deferred);
+        for check in self.checks {
+            if check.values.is_empty() {
+                continue;
+            }
+            let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+            let parent = catalog.key_relation(&snapshot, check.key.parent)?;
+            let probe = check.key.probe(&parent)?;
+            let target = writer.engine.read(probe.tablet, &snapshot, None)?;
+            for values in check.values {
+                if !probe.contains(&target, &values)? {
+                    let child = catalog.key_relation(&snapshot, check.key.child)?;
+                    return Err(check.key.missing_reference(&child, &parent, &check.slots, values).into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+}
+
+impl Action {
+    pub(crate) fn child(&self) -> catalog::Oid {
+        self.key.child
+    }
+
+    /// Each writer processes one SQL event. SET NULL and SET DEFAULT
+    /// always issue an UPDATE, including when initiated by a DELETE.
+    pub(crate) fn event(&self) -> Option<catalog::TriggerEvent> {
+        let update = self.changes.first_key_value()?.1.is_some();
+        match if update { self.key.update } else { self.key.delete } {
+            ReferenceAction::NoAction | ReferenceAction::Restrict => None,
+            ReferenceAction::Cascade if !update => Some(catalog::TriggerEvent::Delete),
+            _ => Some(catalog::TriggerEvent::Update),
+        }
+    }
+
+    pub(crate) fn apply(
+        self,
+        writer: &mut Writer<'_>,
+        catalog: DatabaseCatalog<'_>,
+        snapshot: &engine::Snapshot,
+        child: &Relation,
+    ) -> error::Result<()> {
+        let fk = self.key;
+        let slots = fk.slots(child, false)?;
+        let base = writer
+            .engine
+            .read(child.leaf()?.base.tablet, snapshot, None)?;
+        let mut rows = row_store::scan(child.codec(), &base, None, None)?;
+        while let Some(row) = rows.advance()? {
+            let old = row.values();
+            let Some(key) = row_store::equality_key(&project(old, &slots))? else {
+                continue;
+            };
+            let Some(next) = self.changes.get(&key) else {
+                continue;
+            };
+            let rule = if next.is_some() { fk.update } else { fk.delete };
+            if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
+                let values = project(old, &slots);
+                let parent = catalog.key_relation(snapshot, fk.parent)?;
+                return Err(still_referenced(&fk, &parent, child, &values)?);
+            }
+            if rule == ReferenceAction::Cascade && next.is_none() {
+                writer.delete(child, old)?;
+                continue;
+            }
+            let mut after = old.to_vec();
+            for (i, &slot) in slots.iter().enumerate() {
+                after[slot] = match rule {
+                    ReferenceAction::Cascade => {
+                        let value = &next.as_ref().ok_or(catalog::Error::InvalidCatalog)?[i];
+                        let column = &child.codec().columns()[slot];
+                        let ty = column.logical_type.and_then(|ty| ty.builtin());
+                        match (value, ty) {
+                            (Value::Decimal(n), Some(ty @ (sql_types::postgres::Builtin::Int2 |
+                                sql_types::postgres::Builtin::Int4 | sql_types::postgres::Builtin::Int8))) =>
+                                scalar::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
+                            _ => value.clone(),
+                        }
+                    }
+                    ReferenceAction::SetNull => Value::Null,
+                    ReferenceAction::SetDefault => match child.default_expression(slot) {
+                        Some(expr) => crate::compile_row_expression(&expr, &[])?.evaluate(&[])?,
+                        None => child
+                            .codec()
+                            .default_value(slot)
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    },
+                    _ => return Err(catalog::Error::InvalidCatalog.into()),
+                };
+            }
+            writer.update(child, old, &after, &fk.columns)?;
+        }
+        Ok(())
+    }
+}

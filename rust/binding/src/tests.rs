@@ -30,7 +30,7 @@ fn diagnostic(error: &error::Error) -> &Diagnostic {
 }
 
 fn missing_column(error: &error::Error, expected: &[u8], scope: ColumnScope) -> bool {
-    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(name, at))
+    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(name, at, _))
         if name == expected && *at == scope)
 }
 
@@ -2734,7 +2734,7 @@ fn checks_group_positions_and_having_visibility() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location)) if *location == scope)
+            Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location, _)) if *location == scope)
         ));
     }
 }
@@ -3189,11 +3189,11 @@ fn keeps_row_width_for_compared_subquery_results() {
     let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
         panic!("expected two row operands");
     };
-    assert!(matches!(left, Expr::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(left, Expr::Subquery { width: 2, kind: query::SubqueryKind::Scalar, .. }));
     assert!(matches!(
         right,
         Expr::Quantified { query, any: true }
-            if matches!(query.as_ref(), Expr::Subquery { width: 2, set: true, .. })
+            if matches!(query.as_ref(), Expr::Subquery { width: 2, kind: query::SubqueryKind::Set, .. })
     ));
 }
 

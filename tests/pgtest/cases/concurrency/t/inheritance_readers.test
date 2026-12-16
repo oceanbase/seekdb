@@ -1,0 +1,25 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE master(id int);
+CREATE TABLE member(extra int) INHERITS(master);
+INSERT INTO member VALUES(3,4);
+BEGIN;
+SELECT id FROM master;
+--switch waiter
+--send
+ALTER TABLE member RENAME COLUMN extra TO amount;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+SELECT id FROM ONLY master;
+--switch waiter
+ALTER TABLE member RENAME COLUMN amount TO qty;
+--switch default
+COMMIT;
+SELECT id,qty FROM member;
+--disconnect waiter
+--disconnect observer
+DROP TABLE master CASCADE;

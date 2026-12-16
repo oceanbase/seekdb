@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE SCHEMA counters;
+CREATE SEQUENCE counters.visits AS integer START WITH 4 INCREMENT BY 3 MAXVALUE 10 CYCLE;
+CREATE SEQUENCE decrement AS smallint INCREMENT -2 MINVALUE -5 NO MAXVALUE CACHE 1;
+SELECT seqrelid::regclass AS name,seqtypid::regtype AS type,seqstart,seqincrement,seqmin,seqmax,seqcache,seqcycle FROM pg_sequence ORDER BY seqstart;
+SELECT nextval('counters.visits') AS n;
+SELECT nextval('counters.visits') AS n;
+SELECT nextval('counters.visits') AS n;
+SELECT nextval('counters.visits') AS n;
+SELECT nextval('decrement') AS n;
+--error 42P07
+CREATE SEQUENCE decrement;
+--error 22023
+CREATE SEQUENCE bad INCREMENT 0;
+--error 22023
+CREATE SEQUENCE bad AS smallint START 32768;
+--error 22023
+CREATE SEQUENCE bad MINVALUE 3 MAXVALUE 2;
+BEGIN;
+CREATE SEQUENCE aborted;
+SELECT nextval('aborted') AS n;
+ROLLBACK;
+--error 42P01
+SELECT nextval('aborted');
+CREATE TABLE events(id int DEFAULT nextval('counters.visits') PRIMARY KEY, label text);
+INSERT INTO events(label) VALUES('one'),('two');
+--kill
+--start
+SELECT * FROM events ORDER BY id;
+SELECT nextval('decrement') AS n;
+SELECT nextval('decrement') AS n;
+--error 2200H
+SELECT nextval('decrement');
+--error 2BP01
+DROP SEQUENCE counters.visits;
+--error 42809
+DROP SEQUENCE events;
+--error 42809
+DROP TABLE decrement;
+BEGIN;
+DROP SEQUENCE counters.visits CASCADE;
+SELECT atthasdef FROM pg_attribute WHERE attrelid='events'::regclass AND attname='id';
+ROLLBACK;
+SELECT atthasdef FROM pg_attribute WHERE attrelid='events'::regclass AND attname='id';
+DROP SEQUENCE counters.visits,decrement CASCADE;
+--kill
+--start
+SELECT atthasdef FROM pg_attribute WHERE attrelid='events'::regclass AND attname='id';
+SELECT count(*) AS n FROM pg_sequence;
+DROP TABLE events;
+DROP SCHEMA counters;
+CREATE TABLE owned(i int GENERATED ALWAYS AS IDENTITY);
+--error 2BP01
+DROP SEQUENCE owned_i_seq CASCADE;
+DROP TABLE owned;

@@ -1,0 +1,15 @@
+id	a	b	c
+1	(1,"a,b")	(3,"")	(42,hello,)
+2	(5,)	NULL	NULL
+id	a	b	c
+1	(1,2,"a,b")	(3,4,"")	(42,hello)
+2	(5,6,)	NULL	NULL
+id	a	b	c
+1	(1,"a,b",)	(3,"",)	(42,)
+2	(5,,)	NULL	NULL
+label	current_value	extra
+a,b	new	9
+NULL	NULL	NULL
+id	a	c
+1	(1,"a,b",)	(42,)
+2	(5,,)	NULL

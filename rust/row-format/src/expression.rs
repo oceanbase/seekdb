@@ -1,0 +1,49 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use row_data::Value;
+
+/// An executable scalar bound to the column slots of one physical layout.
+pub struct RowExpression {
+    evaluate: Box<dyn Fn(&[Value], Option<&dyn Fn(String)>) -> error::Result<Value> + Send + Sync>,
+    heap_bytes: usize,
+}
+
+impl RowExpression {
+    pub fn new(
+        heap_bytes: usize,
+        evaluate: impl Fn(&[Value], Option<&dyn Fn(String)>) -> error::Result<Value> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            heap_bytes: heap_bytes + size_of_val(&evaluate),
+            evaluate: Box::new(evaluate),
+        }
+    }
+
+    pub fn evaluate(&self, values: &[Value]) -> error::Result<Value> {
+        self.evaluate_with_notice(values, None)
+    }
+
+    pub fn evaluate_with_notice(&self, values: &[Value], notice: Option<&dyn Fn(String)>) -> error::Result<Value> {
+        (self.evaluate)(values, notice)
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.heap_bytes
+    }
+}
+
+/// An ALTER expression borrows the executing statement's evaluation
+/// services. It must never outlive the plan or enter a cached descriptor.
+pub type RowTransform<'a> = Box<dyn Fn(&[Value]) -> error::Result<Value> + 'a>;

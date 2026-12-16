@@ -641,3 +641,49 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         None
     );
 }
+
+#[test]
+fn read_committed_insert_checks_newly_flushed_keys_during_a_statement() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    let statement = db.begin_statement(&tx).unwrap();
+    db.write_in_statement(
+        &tx,
+        &statement,
+        id.into(),
+        Mutation::insert(b"before", b"1"),
+    )
+    .unwrap();
+
+    // A checkpoint can advance the durable base beyond the snapshot taken
+    // at statement start while a bulk writer is still streaming rows.
+    put(&db, id, b"concurrent");
+    db.checkpoint().unwrap();
+    db.write_in_statement(&tx, &statement, id.into(), Mutation::insert(b"after", b"2"))
+        .unwrap();
+    let error = db
+        .write_in_statement(&tx, &statement, id.into(), Mutation::insert(b"k", b"3"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            engine::TabletError::Transaction(engine::TransactionError::Outcome(
+                TxFailure::DuplicateKey { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    db.end_statement(&tx, &statement, true).unwrap();
+    db.commit(&tx).unwrap();
+    let current = db.snapshot(None).unwrap();
+    let rows = db
+        .read(id, &current, None)
+        .unwrap()
+        .get_many(&[b"before", b"after", b"k"])
+        .unwrap();
+    assert!(rows[0].is_none() && rows[1].is_none());
+    assert_eq!(&*rows[2].as_ref().unwrap().value, b"concurrent");
+}

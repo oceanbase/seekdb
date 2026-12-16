@@ -1,0 +1,51 @@
+oid	relname	relkind	relfilenode
+12109	pg_settings	v	0
+12115	pg_file_settings	v	0
+k	amount
+1	11
+2	21
+k
+2
+n
+2
+id	amount
+1	11
+2	21
+k	val
+1	10
+2	20
+k	amount
+1	11
+2	21
+id
+1
+2
+amount
+21
+name	setting	active_schema
+application_name	first	public
+id	setting
+1	first
+2	UTC
+name	id
+application_name	1
+TimeZone	2
+k
+1
+2
+name
+TimeZone
+name
+TimeZone
+name
+shadow
+name
+TimeZone
+k	amount
+1	11
+2	21
+name	setting	active_schema
+application_name	restarted	pg_catalog
+k	amount
+1	11
+2	21

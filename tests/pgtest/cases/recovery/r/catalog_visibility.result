@@ -1,15 +1,15 @@
 id	v
 1	42
 oid	relfilenode	attnum	attname
-OID	ROOT	1	id
-OID	ROOT	2	v
+OID	OID	1	id
+OID	OID	2	v
 oid	relfilenode	attnum	attname
 oid	relfilenode	attnum	attname
-OID	ROOT	1	id
-OID	ROOT	2	v
+OID	OID	1	id
+OID	OID	2	v
 oid	relfilenode	attnum	attname
-OID	ROOT	1	id
-OID	ROOT	2	v
+OID	OID	1	id
+OID	OID	2	v
 v
 42
 relname

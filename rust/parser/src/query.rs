@@ -24,7 +24,14 @@ use crate::AstExpr;
 pub struct Query<'a>(&'a Node);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdentityOverride {
+    System,
+    User,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExplainFormat {
+    CostsOff { verbose: bool },
     Access,
     Extended,
 }
@@ -76,6 +83,7 @@ pub struct JsonTable<'a> {
 
 #[derive(Clone, Copy)]
 pub struct NamedTable<'a> {
+    pub only: bool,
     pub schema: Option<&'a Node>,
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
@@ -107,6 +115,9 @@ pub struct UnnestTable<'a> {
 }
 
 pub struct GeneratorTable<'a> {
+    pub function_source: bool,
+    pub ordinality: bool,
+    pub columns: &'a [Node],
     pub argument: &'a Node,
     pub alias: Option<&'a Node>,
     pub name: &'a [u8],
@@ -196,6 +207,8 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
             (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
+                Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff => Some((query,
+                    ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
                 Kind::ExplainTraditional => Some((query, ExplainFormat::Access)),
                 Kind::ExplainExtended => Some((query, ExplainFormat::Extended)),
                 _ => None,
@@ -266,6 +279,14 @@ impl Node {
         Some(rows.children.iter().map(row_elements))
     }
 
+    pub fn identity_override(&self) -> Option<IdentityOverride> {
+        match (self.kind, self.value) {
+            (Kind::Insert, 1) => Some(IdentityOverride::System),
+            (Kind::Insert, 2) => Some(IdentityOverride::User),
+            _ => None,
+        }
+    }
+
     pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if !self.children.iter().all(|child| {
             matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
@@ -324,6 +345,7 @@ impl Node {
             return None;
         }
         Some(NamedTable {
+            only: self.value != 0,
             schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
@@ -346,6 +368,17 @@ impl Node {
             return None;
         }
         let call = collection_table_expression(self).unparenthesized();
+        if self.value != 0 {
+            let (_, name, _) = call.function_call()?;
+            return Some(GeneratorTable {
+                function_source: true,
+                ordinality: self.value == 2,
+                columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
+                argument: call,
+                alias: table_has_alias(self).then(|| table_alias(self)),
+                name: name.as_bytes(),
+            });
+        }
         if call.kind != Kind::Function || !is_call_expression(call) || !call_qualifiers(call).is_empty()
             || !call_name(call).eq_ignore_ascii_case("generator")
             || aggregate_quantifier(call) != crate::AggregateQuantifier::Default
@@ -354,6 +387,9 @@ impl Node {
         }
         let [argument] = call_arguments(call) else { return None };
         Some(GeneratorTable {
+            function_source: false,
+            ordinality: false,
+            columns: &[],
             argument,
             alias: table_has_alias(self).then(|| table_alias(self)),
             name: call_name(call).as_bytes(),

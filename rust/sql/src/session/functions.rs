@@ -12,281 +12,427 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{system_view, QueryRows, Session, SessionCommand, Statement};
-use crate::SelectColumn;
-use parser::{BinaryOperator, LiteralKind, Node};
+use super::{system_view, Access, Key, Session, SessionSettings};
 use row_data::Value;
-use sql_types::postgres::{Builtin, Procedure, SessionFunction, TypeRef};
+use sql_error::{Diagnostic, SqlState};
+use sql_types::postgres::routines::SessionFunction;
+use std::cell::{OnceCell, RefCell};
 
-fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
-    system_view::column(label, procedure.result)
-}
-
-pub(super) fn describe(
-    procedure: &Procedure,
-    args: &[Node],
-    label: &[u8],
-    count: usize,
-) -> error::Result<(Vec<Option<TypeRef>>, Vec<SelectColumn>)> {
-    let mut parameters = vec![None; count];
-    for (arg, ty) in args.iter().zip(procedure.args) {
-        if let Some(slot) = parameter(arg) {
-            *parameters.get_mut(slot).ok_or_else(sql_error::invalid_parameters)? =
-                Some(ty.type_ref());
-        }
-    }
-    Ok((parameters, vec![result_column(procedure, label)]))
-}
-
-fn parameter(node: &Node) -> Option<usize> {
-    let literal = node.literal()?;
-    matches!(literal.kind, LiteralKind::Placeholder).then_some(literal.integer as usize)
-}
-
-fn text_value(node: &Node, values: &[Value]) -> error::Result<String> {
-    let bytes = if let Some(index) = parameter(node) {
-        let Some(Value::Text(text, _)) = values.get(index) else {
-            return Err(error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::DATA_EXCEPTION, "data type mismatch")));
-        };
-        text.as_ref()
-    } else {
-        let literal = node.literal().ok_or_else(sql_error::unsupported)?;
-        if !matches!(literal.kind, LiteralKind::String) {
-            return Err(error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::DATA_EXCEPTION, "data type mismatch")));
-        }
-        literal.text
-    };
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| sql_error::invalid_row())
-}
-
-fn boolean(node: &Node, values: &[Value]) -> error::Result<bool> {
-    if let Some(index) = parameter(node) {
-        if let Some(Value::Signed(value)) = values.get(index) {
-            return Ok(*value != 0);
-        }
-    }
-    if node.literal().is_some_and(|l| matches!(l.kind, LiteralKind::String)) {
-        return sql_types::postgres::parse_boolean(&text_value(node, values)?).ok_or_else(||
-            sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
-                "invalid input syntax for boolean").into());
-    }
-    node.literal()
-        .filter(|l| matches!(l.kind, LiteralKind::Boolean))
-        .map(|l| l.integer != 0)
-        .ok_or_else(|| sql_error::Diagnostic::error(
-            sql_error::SqlState::UNDEFINED_FUNCTION, "function signature does not exist").into())
-}
-
-fn backend_id(node: &Node, values: &[Value]) -> error::Result<u32> {
-    if let Some(index) = parameter(node) {
-        return match values.get(index) {
-            Some(Value::Signed(id)) => i32::try_from(*id)
-                .map(|id| id as u32)
-                .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric value out of range"))),
-            Some(Value::Text(..)) => text_value(node, values)?
-                .parse::<i32>()
-                .map(|id| id as u32)
-                .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"))),
-            _ => Err(error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::DATA_EXCEPTION, "data type mismatch"))),
-        };
-    }
-    let literal = node.literal().ok_or_else(sql_error::unsupported)?;
-    if !matches!(literal.kind, LiteralKind::Integer) {
-        return Err(error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::DATA_EXCEPTION, "data type mismatch")));
-    }
-    i32::try_from(literal.integer)
-        .map(|id| id as u32)
-        .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric value out of range")))
-}
+mod json;
 
 fn backend_ids(array: &str) -> error::Result<Vec<u32>> {
     let items = array
         .trim()
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
-        .ok_or_else(|| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer")))?;
+        .ok_or_else(|| {
+            error::Error::from(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                "invalid input syntax for integer",
+            ))
+        })?;
     if items.trim().is_empty() {
         return Ok(Vec::new());
     }
     items
         .split(',')
         .map(|id| {
-            id.trim()
-                .parse::<i32>()
-                .map(|id| id as u32)
-                .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer")))
+            id.trim().parse::<i32>().map(|id| id as u32).map_err(|_| {
+                error::Error::from(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                    "invalid input syntax for integer",
+                ))
+            })
         })
         .collect()
 }
 
-impl Session {
-    fn resolve_function(
+fn size_pretty(bytes: i64) -> String {
+    let mut size = bytes.unsigned_abs();
+    if size < 10 * 1024 {
+        return format!("{bytes} bytes");
+    }
+    // Keep one extra bit for rounding at the selected unit.
+    let sign = if bytes < 0 { "-" } else { "" };
+    size >>= 9;
+    for unit in ["kB", "MB", "GB", "TB", "PB"] {
+        if size < 20 * 1024 - 1 || unit == "PB" {
+            return format!("{sign}{} {unit}", size.div_ceil(2));
+        }
+        size >>= 10;
+    }
+    unreachable!()
+}
+
+// Each execution attempt owns its changes, including retries after a write
+// conflict. Only a successful statement publishes changes to the session.
+pub(super) struct Calls<'a> {
+    session: &'a Session,
+    access: &'a Access<'a>,
+    pending: RefCell<Option<Box<SessionSettings>>>,
+    schema: RefCell<Option<Value>>,
+    config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
+}
+
+impl<'a> Calls<'a> {
+    pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
+        Self {
+            session,
+            access,
+            pending: RefCell::default(),
+            schema: RefCell::default(),
+            config: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn evaluate<T>(
         &self,
-        schema: &[Node],
-        name: &str,
-        arity: usize,
-    ) -> error::Result<Option<&'static Procedure>> {
-        let schema = match schema {
-            [] => None,
-            [ns] => Some(std::str::from_utf8(ns.as_text()).map_err(|_| sql_error::syntax())?),
-            _ => return Ok(None),
-        };
-        let engine = self.instance.engine();
-        let snapshot = match self.active.as_ref() {
-            Some(tx) => engine.catalog_snapshot(tx)?,
-            None => engine.snapshot(None)?,
-        };
-        let resolver = self.instance.catalog()?.resolver(&snapshot);
-        if !resolver.builtin_namespace(schema)? {
-            return Ok(None);
-        }
-        Ok(resolver.session_procedure(name, arity)?)
+        run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let zone = crate::temporal::StatementClock::new(self.session.time_zone());
+        self.access.evaluate(self.session.transaction_timestamp, |_, eval| {
+            run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
+        })
     }
 
-    pub(super) fn bind_session_function<'s>(
-        &self,
-        statement: Statement<'s>,
-    ) -> error::Result<Statement<'s>> {
-        let Statement::Select {
-            query,
-            explain: None,
-        } = &statement
-        else {
-            return Ok(statement);
-        };
-        let Some(query) = query.node.as_query() else {
-            return Ok(statement);
-        };
-        if !query.has_only_projection_source_filter_limit()
-            || !query.sources().is_empty()
-            || query.filter().is_some()
-            || query.limit().is_some()
-        {
-            return Ok(statement);
-        }
-        let mut projections = query.projections();
-        let (Some(projection), None) = (projections.next(), projections.next()) else {
-            return Ok(statement);
-        };
-        let Some((schema, name, args)) = projection.expression().as_node().function_call() else {
-            return Ok(statement);
-        };
-        let Some(procedure) = self.resolve_function(schema, name, args.len())? else {
-            return Ok(statement);
-        };
-        for (arg, expected) in args.iter().zip(procedure.args) {
-            let Some(literal) = arg.literal() else { continue };
-            if !matches!((literal.kind, *expected),
-                (LiteralKind::Null | LiteralKind::Placeholder | LiteralKind::String, _)
-                | (LiteralKind::Boolean, Builtin::Bool)
-                | (LiteralKind::Integer, Builtin::Int4))
-            {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                    format!("function {name} does not exist for the given argument types")).into());
-            }
-        }
-        let label = projection
-            .alias()
-            .map(Node::as_text)
-            .unwrap_or(procedure.name.as_bytes());
-        Ok(Statement::Session(SessionCommand::Function {
-            procedure,
-            args,
-            label,
-        }))
+    pub(super) fn changes(self) -> Option<Box<SessionSettings>> {
+        self.pending.into_inner()
     }
 
-    fn current_setting(&self, key: &Node, values: &[Value]) -> error::Result<String> {
-        let name = text_value(key, values)?;
-        if name.eq_ignore_ascii_case("search_path") {
-            return Ok(self.instance.environment.path_setting());
-        }
-        if name.eq_ignore_ascii_case("application_name") {
-            return Ok(self.instance.environment.application().to_owned());
-        }
-        Err(crate::diagnostic::unknown_variable())
+    fn setting(&self, key: Key, settings: &SessionSettings) -> Value {
+        let snapshot = self.config.get_or_init(|| self.session.config.snapshot());
+        let value =
+            Session::effective_parameter(key, &snapshot.effective, settings, self.access.owner);
+        system_view::text(key.show(&value))
     }
 
-    fn setting_expression(&self, node: &Node, values: &[Value]) -> error::Result<String> {
-        let mut pending = vec![node];
-        let mut result = String::new();
-        while let Some(node) = pending.pop() {
-            if let Some(binary) = node
-                .as_binary()
-                .filter(|b| matches!(b.operator(), BinaryOperator::Concat))
-            {
-                pending.extend([binary.right(), binary.left()]);
-            } else if let Some((schema, name, [key])) = node.function_call() {
-                if self.resolve_function(schema, name, 1)?.map(|p| p.function)
-                    != Some(SessionFunction::CurrentSetting)
-                {
-                    return Err(sql_error::unsupported());
+    fn invoke(&self, function: SessionFunction, arguments: &[Value]) -> error::Result<Value> {
+        use SessionFunction::*;
+        use sql_types::postgres::Oid;
+        use system_view::text;
+        match (function, arguments) {
+            (ObjectName(kind), [Value::Signed(id)]) =>
+                Ok(text(self.access.resolver()?.object_name(kind, Oid(*id as u32))?)),
+            (ObjectId(_) | ToRegclass | ToRegnamespace, [Value::Text(raw, _)]) => {
+                let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
+                if let ObjectId(_) = function {
+                    if raw == "-" { return Ok(Value::Signed(0)); }
+                    if let Ok(n) = raw.parse::<u32>() { return Ok(Value::Signed(n.into())); }
                 }
-                result.push_str(&self.current_setting(key, values)?);
-            } else {
-                result.push_str(&text_value(node, values)?);
-            }
-        }
-        Ok(result)
-    }
-
-    pub(super) fn session_function(
-        &mut self,
-        procedure: &Procedure,
-        args: &[Node],
-        label: &[u8],
-        values: &[Value],
-    ) -> error::Result<QueryRows> {
-        let value = match (procedure.function, args) {
-            (SessionFunction::CurrentSetting, _) if args.iter().any(|node| {
-                node.literal().is_some_and(|l| matches!(l.kind, LiteralKind::Null))
-                    || parameter(node).is_some_and(|i| matches!(values.get(i), Some(Value::Null)))
-            }) => Value::Null,
-            (SessionFunction::BackendPid, []) => Value::Signed(self.client_id as i32 as i64),
-            (SessionFunction::IsBlocked, [pid, candidates]) => {
-                let client = backend_id(pid, values)?;
-                let owners = backend_ids(&text_value(candidates, values)?)?;
-                let blocked = self.instance.engine().client_is_blocked_by(client, &owners);
-                Value::Signed(blocked.into())
-            }
-            (SessionFunction::CurrentSetting, [name]) => {
-                system_view::text(self.current_setting(name, values)?)
-            }
-            (SessionFunction::CurrentSetting, [key, missing_ok]) => {
-                let missing_ok = boolean(missing_ok, values)?;
-                let name = text_value(key, values)?;
-                if missing_ok && !name.eq_ignore_ascii_case("application_name") && !name.eq_ignore_ascii_case("search_path") {
-                    Value::Null
+                let Some((schema, name)) = parser::postgres_object_name(raw) else {
+                    return if matches!(function, ObjectId(_)) { Err(sql_error::syntax()) } else { Ok(Value::Null) };
+                };
+                let resolver = self.access.resolver()?;
+                if matches!(function, ObjectId(sql_types::postgres::Builtin::Regproc)) {
+                    return match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
+                        [id] => Ok(Value::Signed((*id).into())),
+                        [] => Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                            format!("function \"{raw}\" does not exist")).into()),
+                        _ => Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
+                            format!("more than one function named \"{raw}\"")).into()),
+                    };
+                }
+                let namespace = matches!(function, ObjectId(sql_types::postgres::Builtin::Regnamespace) | ToRegnamespace);
+                let id = if namespace {
+                    if schema.is_some() { None } else { resolver.namespace_oid(&name)? }
                 } else {
-                    system_view::text(self.current_setting(key, values)?)
+                    resolver.relation(catalog::TableName { schema: schema.as_deref().unwrap_or_default(), table: &name })?
+                        .map(|r| r.oid())
+                };
+                if id.is_none() && matches!(function, ObjectId(_)) {
+                    let (code, kind) = if namespace { (SqlState::INVALID_SCHEMA_NAME, "schema") }
+                        else { (SqlState::UNDEFINED_TABLE, "relation") };
+                    return Err(Diagnostic::error(code, format!("{kind} \"{raw}\" does not exist")).into());
                 }
+                Ok(id.map_or(Value::Null, |id| Value::Signed(id.into())))
             }
-            (SessionFunction::SetConfig, [key, value, local]) => {
-                if !text_value(key, values)?.eq_ignore_ascii_case("application_name") {
+            (PartitionKey, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.partition_key(Oid(*id as u32))?.map_or(Value::Null, text)),
+            (PartitionConstraint, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.partition_constraint(Oid(*id as u32))?.map_or(Value::Null, text)),
+            (PartitionRoot, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.ancestors(Oid(*id as u32))?.last()
+                    .map_or(Value::Null, |oid| Value::Signed((*oid).into()))),
+            (StatisticsColumns, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.statistics_columns(Oid(*id as u32))?.map_or(Value::Null, text)),
+            (Publishable, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.publishable(Oid(*id as u32))?
+                    .map_or(Value::Null, |v| Value::Signed(v.into()))),
+            (Version, []) => Ok(text("PostgreSQL 19.0 (seekdb)")),
+            (Database, []) => Ok(text(self.session.instance.connection.as_ref()
+                .ok_or_else(sql_error::invalid_row)?.name())),
+            (User, []) => Ok(text(self.session.settings.current_user())),
+            (SessionUser, []) => Ok(text(self.session.settings.session_user())),
+            (UserById, [Value::Signed(oid)]) =>
+                Ok(text(self.access.resolver()?.user_name(Oid(*oid as u32))?)),
+            (CurrentSchemas, [Value::Signed(implicit)]) => {
+                let names = self.access.resolver()?.current_schemas(*implicit != 0)?;
+                Ok(scalar::text_array(names.into_iter().map(Some).collect()))
+            }
+            (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args),
+            (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (TrimLeft | TrimRight | TrimBoth, [Value::Text(input, _), rest @ ..]) => {
+                let input = std::str::from_utf8(input).map_err(|_| sql_error::invalid_row())?;
+                let chars = match rest {
+                    [] => " ",
+                    [Value::Text(bytes, _)] => std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?,
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                let remove = |c: char| chars.contains(c);
+                Ok(text(match function {
+                    TrimLeft => input.trim_start_matches(remove),
+                    TrimRight => input.trim_end_matches(remove),
+                    _ => input.trim_matches(remove),
+                }))
+            }
+            (StartsWith, [Value::Text(input, _), Value::Text(prefix, _)]) =>
+                Ok(Value::Signed(i64::from(input.starts_with(prefix)))),
+            (Replace, [Value::Text(input, _), Value::Text(from, _), Value::Text(to, _)]) => {
+                let decode = |v| std::str::from_utf8(v).map_err(|_| sql_error::invalid_row());
+                let (input, from, to) = (decode(input)?, decode(from)?, decode(to)?);
+                Ok(text(if from.is_empty() { input.to_owned() } else { input.replace(from, to) }))
+            }
+            (EncodingName, [Value::Signed(code)]) => Ok(text(match code {
+                0 => "SQL_ASCII", 6 => "UTF8", _ => "",
+            })),
+            (SizePretty, [Value::Signed(bytes)]) => Ok(text(size_pretty(*bytes))),
+            (RelationFilenode, [Value::Signed(id)]) => Ok(self.access.resolver()?
+                .relation_filenode(Oid(*id as u32))?
+                .map_or(Value::Null, |node| Value::Signed(node.into()))),
+            (FilenodeRelation, [Value::Signed(space), Value::Signed(node)]) => Ok(self.access.resolver()?
+                .filenode_relation(Oid(*space as u32), Oid(*node as u32))?
+                .map_or(Value::Null, |relation| Value::Signed(relation.into()))),
+            (TableSize, [Value::Signed(id)]) => Ok(self.access.resolver()?.table_size(Oid(*id as u32))?
+                .map_or(Value::Null, |bytes| Value::Signed(bytes as i64))),
+            (RuleDefinition, [Value::Signed(id), rest @ ..]) => {
+                let pretty = matches!(rest, [Value::Signed(1)]);
+                Ok(self.access.resolver()?.rule_sql(Oid(*id as u32), pretty)?.map_or(Value::Null, text))
+            }
+            (ObjectDescription, [Value::Signed(id), rest @ ..]) => {
+                let class = match rest {
+                    [Value::Text(name, _)] => Some(std::str::from_utf8(name).map_err(|_| sql_error::invalid_row())?),
+                    _ => None,
+                };
+                Ok(self.access.resolver()?.description(Oid(*id as u32), class, 0)?.map_or(Value::Null, text))
+            }
+            (ColumnDescription, [Value::Signed(id), Value::Signed(n)]) =>
+                Ok(self.access.resolver()?.description(Oid(*id as u32), Some("pg_class"), *n)?.map_or(Value::Null, text)),
+            (FunctionArguments, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.function_arguments(Oid(*id as u32))?.map_or(Value::Null, text)),
+            (FunctionResult, [Value::Signed(id)]) =>
+                Ok(self.access.resolver()?.function_result(Oid(*id as u32))?.map_or(Value::Null, text)),
+            (TableVisible | FunctionVisible | TypeVisible, [Value::Signed(oid)]) => {
+                let resolver = self.access.resolver()?;
+                let oid = Oid(*oid as u32);
+                let visible = match function {
+                    TableVisible => resolver.table_visible(oid)?,
+                    FunctionVisible => resolver.function_visible(oid)?,
+                    _ => resolver.type_visible(oid)?,
+                };
+                Ok(visible.map_or(Value::Null, |v| Value::Signed(v.into())))
+            }
+            (IndexDef, [Value::Signed(oid), rest @ ..]) => {
+                let column = match rest.first() { Some(Value::Signed(n)) => *n, _ => 0 };
+                Ok(self.access.resolver()?.index_definition(Oid(*oid as u32), column, matches!(rest.get(1), Some(Value::Signed(1))))?
+                    .map_or(Value::Null, text))
+            }
+            (TriggerDef, [Value::Signed(oid), rest @ ..]) =>
+                Ok(self.access.resolver()?.trigger_definition(
+                    Oid(*oid as u32), matches!(rest.first(), Some(Value::Signed(1))),
+                )?.map_or(Value::Null, text)),
+            (ConstraintDef, [Value::Signed(oid), rest @ ..]) =>
+                Ok(self.access.resolver()?.constraint_definition(
+                    Oid(*oid as u32), matches!(rest.first(), Some(Value::Signed(1))),
+                )?
+                    .map_or(Value::Null, text)),
+            (ExpressionDef, [Value::Text(node, _), Value::Signed(rel), ..]) => {
+                let node = std::str::from_utf8(node).map_err(|_| sql_error::invalid_row())?;
+                Ok(self.access.resolver()?.expression_definition(node, Oid(*rel as u32))?
+                    .map_or(Value::Null, text))
+            }
+            (FormatType, [Value::Null, _]) => Ok(Value::Null),
+            (FormatType, [Value::Signed(oid), m]) => {
+                let typmod = match m {
+                    Value::Signed(m) => Some(*m as i32),
+                    Value::Null => None,
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                Ok(text(self.access.resolver()?.format_type(Oid(*oid as u32), typmod)?))
+            }
+            (CurrentSchema, []) => {
+                if let Some(schema) = self.schema.borrow().as_ref() {
+                    return Ok(schema.clone());
+                }
+                let pending = self.pending.borrow();
+                let settings = pending.as_deref().unwrap_or(&self.session.settings);
+                let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
+                let schema = self
+                    .access
+                    .resolver()?
+                    .with_search_path(path)
+                    .current_schema()?
+                    .map_or(Value::Null, system_view::text);
+                self.schema.replace(Some(schema.clone()));
+                Ok(schema)
+            }
+            (EnumInput(oid), [Value::Text(raw, _)]) => {
+                let resolver = self.access.resolver()?;
+                let label = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?;
+                let Some(numeric) = resolver.enum_position(oid, label)? else {
+                    let name = resolver.format_type(oid, None)?;
+                    return Err(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                        format!(r#"invalid input value for enum {name}: "{label}""#)).into());
+                };
+                Ok(Value::EnumSetInner(std::sync::Arc::new(row_data::EnumSetInner {
+                    kind: sql_types::EnumSetKind::Enum, numeric, label: raw.clone(),
+                })))
+            }
+            (CurrentXactId, []) => {
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                Ok(Value::Signed(tx.id() as i64))
+            }
+            (BackendPid, []) => Ok(Value::Signed(self.session.client_id as i32 as i64)),
+            (IsBlocked, [Value::Signed(pid), Value::Text(ids, _)]) => {
+                let owners =
+                    backend_ids(std::str::from_utf8(ids).map_err(|_| sql_error::invalid_row())?)?;
+                let blocked = self
+                    .access
+                    .instance
+                    .engine()
+                    .client_is_blocked_by(*pid as u32, &owners);
+                Ok(Value::Signed(blocked.into()))
+            }
+            (CurrentSetting, [Value::Text(name, _), ..]) => {
+                let Some(key) = Key::named(name) else {
+                    if matches!(arguments.get(1), Some(Value::Signed(1))) {
+                        return Ok(Value::Null);
+                    }
                     return Err(crate::diagnostic::unknown_variable());
-                }
-                let local = boolean(local, values)?;
-                let mut value = self.setting_expression(value, values)?;
-                value = value
-                    .bytes()
-                    .take(63)
-                    .map(|b| {
-                        if (32..127).contains(&b) {
-                            b as char
-                        } else {
-                            '?'
-                        }
-                    })
-                    .collect();
-                self.instance
-                    .environment
-                    .set_application(&value, local, self.active.is_some());
-                system_view::text(value)
+                };
+                let pending = self.pending.borrow();
+                Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))
             }
-            _ => return Err(sql_error::unsupported()),
-        };
-        Ok((vec![result_column(procedure, label)], vec![vec![value]]))
+            (SetConfig, [Value::Null, ..]) => Err(Diagnostic::error(
+                SqlState::NULL_VALUE_NOT_ALLOWED,
+                "SET requires parameter name",
+            )
+            .into()),
+            (SetConfig, [Value::Text(name, _), value, local]) => {
+                let key = Session::session_key(name)?;
+                let mut pending = self.pending.borrow_mut();
+                let settings =
+                    pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
+                let change = match value {
+                    Value::Null => None,
+                    Value::Text(bytes, _) => {
+                        let text =
+                            std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+                        Some(
+                            settings
+                                .parse(key, text)
+                                .map_err(crate::diagnostic::configuration)?,
+                        )
+                    }
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                // A snapshot-only autocommit read has no engine transaction to
+                // switch. Its read-only setting expires at statement end.
+                if key == Key::TransactionReadOnly
+                    && self.access.owner.is_none()
+                    && change == Some(variables::Value::Bool(true))
+                {
+                    settings.assign(key, change, true, true);
+                } else if matches!(
+                    key,
+                    Key::TransactionIsolation | Key::TransactionReadOnly | Key::Autocommit
+                ) {
+                    let snapshot = self.config.get_or_init(|| self.session.config.snapshot());
+                    let current = Session::effective_parameter(
+                        key,
+                        &snapshot.effective,
+                        settings,
+                        self.access.owner,
+                    );
+                    if change.as_ref().unwrap_or_else(|| settings.reset_value(key))
+                        != current.as_ref()
+                    {
+                        return Err(Diagnostic::error(
+                            SqlState::ACTIVE_SQL_TRANSACTION,
+                            "transaction mode must be set before the first query",
+                        )
+                        .into());
+                    }
+                } else {
+                    settings.assign(key, change, matches!(local, Value::Signed(1)), true);
+                    if key == Key::SearchPath {
+                        self.schema.take();
+                    }
+                }
+                Ok(self.setting(key, settings))
+            }
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+}
+
+impl scalar::SessionFunctions for Calls<'_> {
+    fn call_set(
+        &self,
+        function: SessionFunction,
+        arguments: &[Value],
+    ) -> Result<Box<dyn Iterator<Item = Vec<Value>>>, scalar::Error> {
+        match (function, arguments) {
+            // This installation has no extension control files or loader.
+            (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
+            (SessionFunction::Unnest(ty), [Value::Text(raw, _)]) => {
+                use sql_types::postgres::{Array, Builtin};
+                let raw = std::str::from_utf8(raw).map_err(|_| scalar::Error::InvalidText)?;
+                let array = Array::parse(raw, ty).ok_or(scalar::Error::InvalidText)?;
+                let mut rows = Vec::with_capacity(array.elements.len());
+                for element in array.elements {
+                    let value = match element {
+                        None => Value::Null,
+                        Some(v) if matches!(ty.array_element(), Some(Builtin::Int2 | Builtin::Int4 | Builtin::Oid)) =>
+                            Value::Signed(v.parse().map_err(|_| scalar::Error::InvalidText)?),
+                        Some(v) => system_view::text(v),
+                    };
+                    rows.push(vec![value]);
+                }
+                Ok(Box::new(rows.into_iter()))
+            }
+            (SessionFunction::GenerateSeries, [Value::Signed(start), Value::Signed(end)]) =>
+                Ok(Box::new((*start..=*end).map(|v| vec![Value::Signed(v)]))),
+            (SessionFunction::PartitionAncestors, [Value::Signed(id)]) => {
+                let rows = self
+                    .access
+                    .resolver()
+                    .and_then(|resolver| Ok(resolver.ancestors(catalog::Oid(*id as u32))?))
+                    .map_err(function_error)?;
+                Ok(Box::new(rows.into_iter().map(|oid| vec![Value::Signed(oid.into())])))
+            }
+            _ => Err(scalar::Error::InvalidProgram),
+        }
+    }
+
+    fn call(&self, function: SessionFunction, arguments: &[Value]) -> Result<Value, scalar::Error> {
+        self.invoke(function, arguments).map_err(function_error)
+    }
+}
+
+fn function_error(error: error::Error) -> scalar::Error {
+    let report = crate::into_diagnostic(error).unwrap_or_else(|cause| {
+        Diagnostic::error(SqlState::INTERNAL_ERROR, "session function failed").with_log_detail(cause.to_string())
+    });
+    scalar::Error::Function(Box::new(report))
+}
+
+impl Session {
+    pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) {
+        if let Some(mut settings) = changes {
+            if self.active.is_none() {
+                settings.finish(true);
+            }
+            self.settings = *settings;
+        }
     }
 }

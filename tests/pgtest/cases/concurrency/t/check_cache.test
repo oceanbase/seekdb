@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE current_values(k int);
+--connect (writer,,,,)
+INSERT INTO current_values VALUES (-1);
+--switch default
+ALTER TABLE current_values ADD CONSTRAINT positive CHECK(k>0) NOT VALID;
+--switch writer
+--error 23514
+INSERT INTO current_values VALUES (-2);
+INSERT INTO current_values VALUES (1);
+--switch default
+BEGIN;
+ALTER TABLE current_values DROP CONSTRAINT positive;
+INSERT INTO current_values VALUES (-3);
+ROLLBACK;
+--switch writer
+--error 23514
+INSERT INTO current_values VALUES (-4);
+--switch default
+ALTER TABLE current_values DROP CONSTRAINT positive;
+--switch writer
+INSERT INTO current_values VALUES (-5);
+SELECT k FROM current_values ORDER BY k;
+--disconnect writer
+--switch default
+DROP TABLE current_values;

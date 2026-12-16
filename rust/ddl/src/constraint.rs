@@ -13,53 +13,206 @@
 // limitations under the License.
 
 use super::Ddl;
-use catalog::{ConstraintTarget, TableName};
+use catalog::{Check, Relation};
 
-impl<S: catalog_storage::SchemaChange> Ddl<S> {
-    pub fn drop_constraint(
+pub struct GeneratedColumn<'a> {
+    pub name: &'a [u8],
+    pub bind: Box<
+        dyn FnOnce(&catalog::Relation, sql_types::postgres::TypeRef) -> error::Result<query::Expr>
+            + 'a,
+    >,
+}
+
+/// Bound once the relation has its final column identities. Both creation
+/// and alteration install generated columns before compiling CHECKs.
+#[derive(Default)]
+pub struct TableExpressions<'a> {
+    pub generated: Vec<GeneratedColumn<'a>>,
+    pub checks: Vec<CheckChange<'a>>,
+}
+
+impl TableExpressions<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.generated.is_empty() && self.checks.is_empty()
+    }
+}
+
+/// Bind new checks to the final column layout, including columns added
+/// in the same statement. The expression binder belongs to SQL.
+pub enum CheckChange<'a> {
+    Add {
+        name: Option<&'a str>,
+        state: catalog::CheckState,
+        no_inherit: bool,
+        bind: Box<dyn FnOnce(&Relation) -> error::Result<query::Expr> + 'a>,
+    },
+    Validate(&'a [u8]),
+    Inherit(std::sync::Arc<catalog::InheritedCheck>),
+}
+
+impl CheckChange<'_> {
+    pub(super) fn explicit_name(&self) -> Option<&str> {
+        match self {
+            Self::Add { name, .. } => *name,
+            _ => None,
+        }
+    }
+}
+
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub(super) fn add_unique_indexes(
         &self,
-        name: TableName<'_>,
-        constraint: &[u8],
-        behavior: super::DropBehavior,
+        catalog: &catalog::CatalogEdit<'_>,
+        edit: &mut catalog::TableEdit,
+        constraints: Vec<catalog::InlineIndex>,
     ) -> error::Result<()> {
-        self.execute(|catalog| {
-            let mut edit = catalog.table(name)?;
-            match catalog.constraint_target(&edit, constraint)? {
-                ConstraintTarget::NotNull(column) => {
-                    let mut schema = edit.table().schema().clone();
-                    schema.generation = schema
-                        .generation
-                        .checked_add(1)
-                        .ok_or(catalog::Error::IdExhausted)?;
-                    let slot = schema
-                        .columns
-                        .iter_mut()
-                        .find(|c| c.definition.storage.id == column)
-                        .ok_or(catalog::Error::InvalidCatalog)?;
-                    slot.definition.nullable = true;
-                    self.apply_revision(catalog, edit, &schema, Some(behavior), &[])
+        let roots = catalog.new_relations(constraints.len())?;
+        let mut tablets = Vec::with_capacity(roots.len());
+        for (request, root) in constraints.into_iter().zip(roots) {
+            catalog.add_constraint_index(edit, &request, root)?;
+            tablets.push(root.tablet());
+        }
+        self.storage.stage_roots(&tablets)?;
+        Ok(())
+    }
+
+    pub(super) fn publish_revision(
+        &self,
+        catalog: &catalog::CatalogEdit<'_>,
+        mut edit: catalog::TableEdit,
+    ) -> error::Result<()> {
+        edit.advance_revision()?;
+        self.storage.stage_revision(edit.table().tablet,
+            edit.table().revision,
+        )?;
+        Ok(catalog.stage_table(edit, catalog::TableChange::Storage)?)
+    }
+
+    /// Bind the parent's definition once. Leaves only translate column IDs.
+    pub(super) fn stage_parent_checks<'a>(
+        &self,
+        table: &Relation,
+        changes: Vec<CheckChange<'a>>,
+        children: &mut [Option<super::Alteration<'a>>],
+    ) -> error::Result<()> {
+        for change in changes {
+            match change {
+                CheckChange::Add {
+                    name,
+                    state,
+                    no_inherit,
+                    bind,
+                } => {
+                    let expression = bind(table)?;
+                    let check = self.with_catalog(|catalog| {
+                        Ok(std::sync::Arc::new(
+                            catalog.stage_parent_check(table, name, expression, state, no_inherit)?,
+                        ))
+                    })?;
+                    for child in children.iter_mut().flatten() {
+                        child.expressions.checks.push(CheckChange::Inherit(check.clone()));
+                    }
                 }
-                ConstraintTarget::Primary(address) => {
-                    self.delete_objects(
-                        &catalog,
-                        &[address],
-                        behavior,
-                        std::slice::from_mut(&mut edit),
-                    )?;
-                    let mut schema = edit.table().schema().clone();
-                    schema.generation = schema
-                        .generation
-                        .checked_add(1)
-                        .ok_or(catalog::Error::IdExhausted)?;
-                    schema
-                        .use_row_id()
-                        .map_err(|_| catalog::Error::InvalidCatalog)?;
-                    self.rewrite(catalog, edit, &schema, None)
+                CheckChange::Validate(name) => {
+                    self.with_catalog(|catalog| Ok(catalog.stage_validation(table, name)?))?;
+                    for child in children.iter_mut().flatten() {
+                        child.expressions.checks.push(CheckChange::Validate(name));
+                    }
                 }
-                ConstraintTarget::Unique(address) => {
-                    self.remove_indexes(catalog, vec![edit], &[address], behavior)
-                }
+                CheckChange::Inherit(_) => return Err(catalog::Error::InvalidCatalog.into()),
             }
-        })
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_virtuals(
+        &self,
+        table: &mut Relation,
+    ) -> error::Result<Vec<(usize, row_store::RowExpression)>> {
+        if !table.codec().has_virtual_columns() {
+            return Ok(Vec::new());
+        }
+        self.with_catalog(|catalog| Ok(catalog.resolve_virtuals(table)?))
+    }
+
+    pub(super) fn stage_generated(
+        &self,
+        target: &Relation,
+        declarations: Vec<GeneratedColumn<'_>>,
+    ) -> error::Result<Vec<(usize, row_store::RowExpression)>> {
+        if declarations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut expressions = Vec::with_capacity(declarations.len());
+        for declaration in declarations {
+            let (slot, column) = target
+                .codec()
+                .columns()
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.name == declaration.name)
+                .ok_or(catalog::Error::MissingColumn)?;
+            let ty = column.logical_type.ok_or(catalog::Error::InvalidCatalog)?;
+            expressions.push((slot, (declaration.bind)(target, ty)?));
+        }
+        self.with_catalog(|catalog| Ok(catalog.stage_generated(target, expressions)?))
+    }
+
+    pub(super) fn stage_checks(
+        &self,
+        table: &Relation,
+        changes: Vec<CheckChange<'_>>,
+        ordinary_child: bool,
+        check_names: &mut Vec<String>,
+        merged: &mut Vec<String>,
+    ) -> error::Result<Vec<Check>> {
+        let mut checks = Vec::new();
+        let mut unnamed = 0;
+        for change in changes {
+            // Each name allocation and validation sees preceding changes.
+            let check = self.with_catalog(|catalog| {
+                Ok(match change {
+                    CheckChange::Add {
+                        name,
+                        state,
+                        no_inherit,
+                        bind,
+                    } => {
+                        let expression = bind(table)?;
+                        // Allocate anonymous names on the root only. A child may
+                        // have its own similarly named CHECK or a different layout.
+                        let generated = name.is_none() && !no_inherit;
+                        let name = if generated && ordinary_child {
+                            let inherited = check_names.get(unnamed).ok_or(catalog::Error::InvalidCatalog)?;
+                            unnamed += 1;
+                            Some(inherited.as_str())
+                        } else {
+                            name
+                        };
+                        if let Some(name) = name.filter(|_| ordinary_child) {
+                            if catalog.merge_ordinary_check(table, name, &expression, state)? {
+                                merged.push(name.to_owned());
+                                return Ok(None);
+                            }
+                        }
+                        let check = catalog.stage_check(table, name, expression, state, no_inherit)?;
+                        if generated && !ordinary_child {
+                            check_names.push(check.name().into());
+                        }
+                        state.validated().then_some(check)
+                    }
+                    CheckChange::Validate(name) => catalog.stage_validation(table, name)?,
+                    CheckChange::Inherit(check) => match catalog.inherit_check(table, &check)? {
+                        catalog::CheckInheritance::Added(program) => program,
+                        catalog::CheckInheritance::Merged(name) => {
+                            merged.push(name);
+                            None
+                        }
+                    },
+                })
+            })?;
+            checks.extend(check);
+        }
+        Ok(checks)
     }
 }

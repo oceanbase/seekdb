@@ -127,7 +127,7 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
 }
 
 #[test]
-fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input() {
+fn stored_calls_outlive_sql_buffers_and_reject_damaged_input() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let bytes = store(&instance, &b"SELECT abs(-1) AS n".to_vec()).unwrap();
@@ -167,10 +167,27 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input
         load(&instance, &bytes[..bytes.len() - 1]),
         Err(codec::Error::InvalidEncoding(_))
     ));
-    assert!(matches!(
-        store(&instance, b"SELECT current_schema()"),
-        Err(codec::Error::Unsupported)
-    ));
+    let bytes = store(
+        &instance,
+        b"SELECT current_schema(), current_setting('application_name')",
+    )
+    .unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    for (entry, oid, arity) in [
+        (&tree.projection[0], 1402, 0),
+        (&tree.projection[1], 2077, 1),
+    ] {
+        let Expr::Call {
+            function: Function::Procedure(p),
+            operands,
+            ..
+        } = &entry.expression
+        else {
+            panic!("stored session function lost its identity");
+        };
+        assert_eq!((p.oid.0, operands.len()), (oid, arity));
+    }
+    assert_eq!(codec::encode(tree, &resolver).unwrap(), bytes);
 }
 
 #[test]
@@ -250,4 +267,35 @@ fn view_lookup_keeps_the_snapshot_and_invalidates_reused_names() {
     );
     assert_eq!(read(&snapshot).unwrap().relations[0].visible_name(), b"src");
     assert!(read(&current).unwrap().relations.is_empty());
+}
+
+#[test]
+fn row_expressions_share_attribute_identity_and_reject_foreign_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE src(a int, b int, c int)").unwrap();
+    query(&mut session, "ALTER TABLE src DROP COLUMN b").unwrap();
+    let bytes = store(&instance, b"SELECT a+c, c FROM src").unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    let id = tree.relations[0].named_table().unwrap().id;
+    let values: Vec<_> = tree.projection.into_iter().map(|t| t.expression).collect();
+    let db = database(instance.main.engine());
+    let before = instance.main.engine().snapshot(None).unwrap();
+    let (stored, columns) =
+        codec::encode_expressions(id, values.clone(), &db.resolver(&before)).unwrap();
+    assert_eq!(columns.relations[&id], [1, 3].into());
+    query(&mut session, "ALTER TABLE src RENAME COLUMN c TO d").unwrap();
+    let now = instance.main.engine().snapshot(None).unwrap();
+    let resolver = db.resolver(&now);
+    let (restored, refs) = codec::decode_expressions(id, &stored, &resolver).unwrap();
+    assert!(restored == values);
+    assert_eq!(columns, refs);
+    assert!(codec::decode_expressions(id, &bytes, &resolver).is_err());
+    assert!(codec::decode(&stored, &resolver).is_err());
+    query(&mut session, "ALTER TABLE src DROP COLUMN d").unwrap();
+    let after = instance.main.engine().snapshot(None).unwrap();
+    assert!(codec::decode_expressions(id, &stored, &db.resolver(&after)).is_err());
 }

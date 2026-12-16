@@ -1,0 +1,16 @@
+id	c	addr
+1	(12,"test,one")	(31,here)
+2	(20,hi)	NULL
+cid	label
+12	test,one
+20	hi
+c
+(22,)
+cid
+12
+20
+c
+(99,"two words")
+id	addr
+1	(31,here)
+2	NULL

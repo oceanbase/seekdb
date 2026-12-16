@@ -16,7 +16,7 @@
 //! one database snapshot. Never consult the current search path on load.
 
 use crate::*;
-use catalog_types::Oid;
+pub use catalog_types::Oid;
 use sql_types::postgres::TypeRef;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,18 +26,28 @@ use std::{
 mod format;
 mod walk;
 
-/// Only live attributes are present. Keys are one-based pg_attribute.attnum
-/// values, including gaps where a dropped column used to be.
+/// Live pg_attribute.attnum keys are positive for ordinary attributes
+/// and negative for system attributes. Dropped columns leave gaps.
 pub struct Relation {
+    pub row_type: Oid,
     pub schema: Vec<u8>,
     pub name: Vec<u8>,
     pub version: NonZeroU64,
     pub attributes: BTreeMap<i16, (CatalogColumnId, TypeRef)>,
 }
 
+pub struct RecordFields {
+    pub relation: Oid,
+    pub slots: Vec<Option<TypeRef>>,
+}
+
 pub trait Catalog {
     type Error;
+    fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
+    fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
+    fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
+    fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<(), Self::Error>;
 }
 
@@ -62,7 +72,12 @@ const FORMAT: &[u8] = b"Q1\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.
-pub type References = BTreeMap<Oid, BTreeSet<i16>>;
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct References {
+    pub relations: BTreeMap<Oid, BTreeSet<i16>>,
+    pub procedures: BTreeSet<Oid>,
+    pub row_types: BTreeSet<Oid>,
+}
 
 pub fn encode<C: Catalog>(query: Query<'_>, catalog: &C) -> Result<Vec<u8>, Error<C::Error>> {
     encode_definition(query, catalog).map(|(bytes, _)| bytes)
@@ -95,6 +110,7 @@ pub fn decode_definition<C: Catalog>(
 }
 
 enum Slot {
+    Arguments(Vec<TypeRef>),
     Base(Oid),
     Output(usize),
 }
@@ -110,6 +126,8 @@ struct Scope {
 struct Context<'a, C> {
     catalog: &'a C,
     direction: Direction,
+    row_expression: bool,
+    column_map: Option<&'a BTreeMap<u64, u64>>,
     relations: BTreeMap<Oid, Relation>,
     references: References,
     attribute_numbers: BTreeMap<(Oid, u64), i16>,
@@ -121,8 +139,10 @@ impl<'a, C: Catalog> Context<'a, C> {
         Self {
             catalog,
             direction,
+            row_expression: false,
+            column_map: None,
             relations: BTreeMap::new(),
-            references: References::new(),
+            references: References::default(),
             attribute_numbers: BTreeMap::new(),
             levels: Vec::new(),
         }
@@ -137,18 +157,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             return Err(Error::Unsupported);
         }
         let oid = table.id;
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.relations.entry(oid) {
-            let relation = self.catalog.relation_by_oid(oid).map_err(Error::Catalog)?;
-            if self.direction == Direction::Store {
-                for (&number, (id, _)) in &relation.attributes {
-                    if self.attribute_numbers.insert((oid, id.0), number).is_some() {
-                        return Err(Error::InvalidDefinition);
-                    }
-                }
-            }
-            self.references.entry(oid).or_default();
-            entry.insert(relation);
-        }
+        self.register(oid)?;
         let relation = &self.relations[&oid];
         match self.direction {
             Direction::Store if table.version != relation.version => {
@@ -182,6 +191,24 @@ impl<'a, C: Catalog> Context<'a, C> {
             .get(var.relation.0)
             .ok_or(Error::InvalidDefinition)?;
         let oid = match slot {
+            Slot::Arguments(types) => {
+                let slot = match (self.direction, var.identity) {
+                    (Direction::Store, ColumnIdentity::Catalog(id)) => {
+                        usize::try_from(id.0).ok().and_then(|id| id.checked_sub(1))
+                            .ok_or(Error::InvalidDefinition)?
+                    }
+                    (Direction::Load, ColumnIdentity::Output(OutputOrdinal(index))) => index,
+                    _ => return Err(Error::InvalidDefinition),
+                };
+                if var.logical_type != Some(*types.get(slot).ok_or(Error::InvalidDefinition)?) {
+                    return Err(Error::InvalidDefinition);
+                }
+                var.identity = match self.direction {
+                    Direction::Store => ColumnIdentity::Output(OutputOrdinal(slot)),
+                    Direction::Load => ColumnIdentity::Catalog(CatalogColumnId(slot as u64 + 1)),
+                };
+                return Ok(());
+            }
             Slot::Base(oid) => oid,
             Slot::Output(width) => {
                 return match var.identity {
@@ -192,23 +219,220 @@ impl<'a, C: Catalog> Context<'a, C> {
         };
         let columns = &self.relations[oid].attributes;
         let num = match (self.direction, var.identity) {
-            (Direction::Store, ColumnIdentity::Catalog(id)) => *self
-                .attribute_numbers
-                .get(&(*oid, id.0))
-                .ok_or(Error::InvalidDefinition)?,
+            (Direction::Store, ColumnIdentity::Catalog(id)) => {
+                let id = match self.column_map {
+                    Some(map) => *map.get(&id.0).ok_or(Error::InvalidDefinition)?,
+                    None => id.0,
+                };
+                *self.attribute_numbers.get(&(*oid, id)).ok_or(Error::InvalidDefinition)?
+            }
             (Direction::Load, ColumnIdentity::Attribute(num)) => num,
             _ => return Err(Error::InvalidDefinition),
         };
         let &(id, ty) = columns.get(&num).ok_or(Error::InvalidDefinition)?;
-        if num <= 0 || var.logical_type != Some(ty) {
+        if num == 0 || var.logical_type != Some(ty) {
             return Err(Error::InvalidDefinition);
         }
         let oid = *oid;
-        self.references.entry(oid).or_default().insert(num);
+        let columns = self.references.relations.entry(oid).or_default();
+        // A system attribute depends on the relation itself. It has no
+        // independently droppable column or storage identifier.
+        if num > 0 {
+            columns.insert(num);
+        }
         var.identity = match self.direction {
-            Direction::Store => ColumnIdentity::Attribute(num),
-            Direction::Load => ColumnIdentity::Catalog(id),
+            Direction::Store if self.column_map.is_none() => ColumnIdentity::Attribute(num),
+            _ => ColumnIdentity::Catalog(id),
         };
         Ok(())
+    }
+}
+
+/// A list of scalar expressions evaluated on one row of the owning relation.
+/// The owner already lives in the enclosing catalog tuple.
+const EXPRESSIONS: &[u8] = b"E1\n";
+
+/// Retarget the variables of an analyzed row expression without resolving
+/// its functions or operators again. The target must have matching types.
+pub fn project_expression<C: Catalog>(
+    owner: Oid,
+    mut value: Expr,
+    columns: &BTreeMap<u64, u64>,
+    catalog: &C,
+) -> Result<Expr, Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.column_map = Some(columns);
+    context.row(owner, std::slice::from_mut(&mut value))?;
+    Ok(value)
+}
+
+/// Check the bound column identities without serializing a second copy of
+/// a stored definition. ALTER uses these to verify its rebound expressions.
+pub fn expression_references<C: Catalog>(
+    owner: Oid,
+    mut values: Vec<Expr>,
+    catalog: &C,
+) -> Result<References, Error<C::Error>> {
+    Context::new(catalog, Direction::Store).row(owner, &mut values)
+}
+
+/// Defaults have no input row. Walk them with an empty scope so stored
+/// column references cannot resolve, even when an owner relation exists.
+pub fn encode_default<C: Catalog>(
+    mut value: Expr, catalog: &C,
+) -> Result<Vec<u8>, Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.row_expression = true;
+    context.expr(&mut value)?;
+    let mut bytes = EXPRESSIONS.to_vec();
+    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
+    Ok(bytes)
+}
+
+pub fn decode_default<C: Catalog>(
+    data: &[u8], catalog: &C,
+) -> Result<Expr, Error<C::Error>> {
+    decode_default_definition(data, catalog).map(|(expr, _)| expr)
+}
+
+pub fn decode_default_definition<C: Catalog>(
+    data: &[u8], catalog: &C,
+) -> Result<(Expr, References), Error<C::Error>> {
+    let data = data.strip_prefix(EXPRESSIONS).ok_or(Error::UnknownFormat)?;
+    let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut context = Context::new(catalog, Direction::Load);
+    context.row_expression = true;
+    context.expr(&mut value)?;
+    Ok((value, context.references))
+}
+
+// A domain predicate has a single typed VALUE slot and no owning relation.
+const DOMAIN_CHECK: &[u8] = b"D1\n";
+
+pub fn encode_domain_check<C: Catalog>(
+    mut value: Expr, base: TypeRef, catalog: &C,
+) -> Result<Vec<u8>, Error<C::Error>> {
+    Context::new(catalog, Direction::Store).body(&mut value, &[base])?;
+    let mut bytes = DOMAIN_CHECK.to_vec();
+    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
+    Ok(bytes)
+}
+
+pub fn decode_domain_check<C: Catalog>(
+    data: &[u8], base: TypeRef, catalog: &C,
+) -> Result<Expr, Error<C::Error>> {
+    let data = data.strip_prefix(DOMAIN_CHECK).ok_or(Error::UnknownFormat)?;
+    let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    Context::new(catalog, Direction::Load).body(&mut value, &[base])?;
+    Ok(value)
+}
+
+const BODY: &[u8] = b"F2\n";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RoutineBody {
+    pub result: FunctionBody,
+    pub notices: Vec<FunctionNotice>,
+}
+
+pub fn encode_body<C: Catalog>(
+    mut value: RoutineBody, args: &[TypeRef], catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let mut refs = References::default();
+    if let FunctionBody::Expression(expr) = &mut value.result {
+        refs = Context::new(catalog, Direction::Store).body(expr, args)?;
+    }
+    let mut bytes = BODY.to_vec();
+    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, refs))
+}
+
+pub fn decode_body<C: Catalog>(
+    data: &[u8], args: &[TypeRef], catalog: &C,
+) -> Result<(RoutineBody, References), Error<C::Error>> {
+    let data = data.strip_prefix(BODY).ok_or(Error::UnknownFormat)?;
+    let mut value: RoutineBody = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    for notice in &value.notices {
+        if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|&i| i >= args.len()) {
+            return Err(Error::InvalidDefinition);
+        }
+    }
+    let mut refs = References::default();
+    if let FunctionBody::Expression(expr) = &mut value.result {
+        refs = Context::new(catalog, Direction::Load).body(expr, args)?;
+    }
+    Ok((value, refs))
+}
+
+pub fn encode_expressions<C: Catalog>(
+    owner: Oid,
+    mut values: Vec<Expr>,
+    catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let references = Context::new(catalog, Direction::Store).row(owner, &mut values)?;
+    let mut bytes = EXPRESSIONS.to_vec();
+    format::write(&mut bytes, &values).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, references))
+}
+
+pub fn decode_expressions<C: Catalog>(
+    owner: Oid,
+    data: &[u8],
+    catalog: &C,
+) -> Result<(Vec<Expr>, References), Error<C::Error>> {
+    let data = data.strip_prefix(EXPRESSIONS).ok_or(Error::UnknownFormat)?;
+    let mut values: Vec<Expr> = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let references = Context::new(catalog, Direction::Load).row(owner, &mut values)?;
+    Ok((values, references))
+}
+
+impl<C: Catalog> Context<'_, C> {
+    fn register(&mut self, oid: Oid) -> Result<(), Error<C::Error>> {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.relations.entry(oid) {
+            let relation = self.catalog.relation_by_oid(oid).map_err(Error::Catalog)?;
+            if self.direction == Direction::Store {
+                for (&number, (id, _)) in &relation.attributes {
+                    if self.attribute_numbers.insert((oid, id.0), number).is_some() {
+                        return Err(Error::InvalidDefinition);
+                    }
+                }
+            }
+            self.references.relations.entry(oid).or_default();
+            entry.insert(relation);
+        }
+        Ok(())
+    }
+
+    fn body(mut self, value: &mut Expr, args: &[TypeRef]) -> Result<References, Error<C::Error>> {
+        self.row_expression = true;
+        self.levels.push(Scope {
+            slots: vec![Slot::Arguments(args.to_vec())],
+            targets: 0,
+            subqueries: 0,
+            cte_widths: Vec::new(),
+        });
+        self.expr(value)?;
+        if !self.references.procedures.is_empty() || value.contains_set_returning_call() {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.references)
+    }
+
+    fn row(mut self, oid: Oid, values: &mut [Expr]) -> Result<References, Error<C::Error>> {
+        if values.is_empty() {
+            return Err(Error::InvalidDefinition);
+        }
+        self.register(oid)?;
+        self.row_expression = true;
+        self.levels.push(Scope {
+            slots: vec![Slot::Base(oid)],
+            targets: 0,
+            subqueries: 0,
+            cte_widths: Vec::new(),
+        });
+        for value in values {
+            self.expr(value)?;
+        }
+        Ok(self.references)
     }
 }

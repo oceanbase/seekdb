@@ -1,0 +1,13 @@
+relname	relpersistence
+keep	p
+volatile_data	u
+volatile_data_pkey	u
+volatile_expr	u
+id	k
+1	1
+id	k
+id	k
+1	1
+id	k
+1	1
+id	k

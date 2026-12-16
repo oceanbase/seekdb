@@ -24,7 +24,7 @@ use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextC
 
 use query::{
     ArithmeticOperator, Literal, BoundParameter, ComparisonType, ConcatSyntax, Expr, ExprType, LiteralForm, LogicalOperator,
-    Predicate, RelationIndex, ColumnRef,
+    Predicate, ColumnRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION};
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
@@ -50,10 +50,17 @@ impl From<scalar::Error> for LoweringError {
     }
 }
 
+#[derive(Default)]
+struct GroupProjection {
+    keys: Vec<Expr>,
+    inputs: Vec<Expr>,
+}
+
 pub(crate) struct Lowering<'a> {
+    grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
-    inner_scope: bool,
-    inline_width: Option<usize>,
+    outer_count: usize,
+    scalar_count: usize,
     parameter_types: BTreeMap<usize, sql_types::postgres::TypeRef>,
 }
 
@@ -63,16 +70,18 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self {
-            inputs,
-            inner_scope: false,
-            inline_width: None,
-            parameter_types: BTreeMap::new(),
-        }
+        Self { inputs, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
-    pub(crate) fn inline(width: usize) -> Self {
-        Self { inline_width: Some(width), ..Self::new(&[]) }
+    pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
+        let mut lower = Self::join(inputs);
+        lower.outer_count = outer_count;
+        lower
+    }
+
+    pub(crate) fn with_scalars(mut self, count: usize) -> Self {
+        self.scalar_count = count;
+        self
     }
 
     pub(crate) fn subquery(
@@ -84,19 +93,38 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         self.inputs.push(columns);
-        self.inner_scope = true;
-        let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
+        self.outer_count = 1;
+        let membership = self.integer_correlation(predicates, self.inputs[0].len());
+        let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         let test = match test {
-            optimizer::SubqueryTest::Exists { negated } => SubqueryTest::Exists { negated: *negated },
-            optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
-                let right = self.expression(right)?;
-                let comparison = self.build(PhysicalExprKind::Binary(BinaryOp::Compare(*operator),
-                    left.ok_or(LoweringError::Unsupported)?, right))?;
-                SubqueryTest::Quantified { comparison, any: *any }
+            optimizer::SubqueryTest::Exists { negated } => SubqueryTest::Exists { negated: *negated, membership },
+            optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
+                let integer = |expr: &Expr| {
+                    use sql_types::postgres::Builtin::{Int2, Int4, Int8};
+                    matches!(expr.logical_type().and_then(|t| t.builtin()), Some(Int2 | Int4 | Int8))
+                };
+                let independent = predicates.is_empty() && *any && *operator == scalar::Comparison::Eq
+                    && integer(lhs) && integer(right);
+                let right = match right {
+                    Expr::OutputRef { index, .. } if index.0 < columns.len() =>
+                        self.build(PhysicalExprKind::Input(scalar::InputSlot(self.inputs[0].len() + index.0)))?,
+                    _ => self.expression(right)?,
+                };
+                let left = left.ok_or(LoweringError::Unsupported)?;
+                let membership = if independent {
+                    let width = self.inputs[0].len();
+                    left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
+                        (l.0 < width && r.0 >= width).then(|| (l, scalar::InputSlot(r.0 - width)))
+                    })
+                } else {
+                    None
+                };
+                let comparison = self.build(PhysicalExprKind::Binary(BinaryOp::Compare(*operator), left, right))?;
+                SubqueryTest::Quantified { comparison, any: *any, membership }
             }
         };
         self.inputs.pop();
-        self.inner_scope = false;
+        self.outer_count = 0;
         Ok((predicates, test))
     }
 
@@ -108,10 +136,32 @@ impl<'a> Lowering<'a> {
         Ok(PhysicalExpr::try_new(kind)?)
     }
 
+    /// Lower scalar operations above the aggregate, replacing each group
+    /// key or aggregate call by a reference to the corresponding output.
+    pub(super) fn group_projection(
+        &mut self, keys: Vec<Expr>, targets: &[query::TargetEntry<'_>],
+    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>), LoweringError> {
+        self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
+        let expressions = targets.iter().map(|t| self.expression(&t.expression))
+            .collect::<Result<_, _>>()?;
+        let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
+        Ok((group.inputs, expressions))
+    }
+
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if let Some(group) = &mut self.grouped {
+            if matches!(expression, Expr::Aggregate(_)) || group.keys.contains(expression) {
+                let slot = scalar::InputSlot(group.inputs.len());
+                group.inputs.push(expression.clone());
+                return self.build(PhysicalExprKind::Input(slot));
+            }
+            if matches!(expression, Expr::Column(_)) {
+                return Err(LoweringError::Unsupported);
+            }
+        }
         let node = match expression {
             Expr::Null => PhysicalExprKind::Constant(Value::Null),
-            Expr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
+            Expr::StatementTimestamp { utc, precision, .. } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
             },
             Expr::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
@@ -121,11 +171,27 @@ impl<'a> Lowering<'a> {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
                 decimal: *decimal,
             },
-            Expr::TemporalLiteral(literal) if matches!(literal.kind, query::TemporalKind::DateTime) => {
+            Expr::TemporalLiteral(query::BoundTemporalLiteral {
+                value: query::TemporalLiteralValue::Invalid(text),
+                kind: query::TemporalKind::Date | query::TemporalKind::DateTime,
+                ..
+            }) => {
+                return Err(if scalar::Temporal::field_overflow(text) {
+                    scalar::Error::TemporalFieldOverflow
+                } else {
+                    scalar::Error::InvalidTemporal
+                }.into());
+            }
+            Expr::TemporalLiteral(literal) => {
                 let query::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);
                 };
-                PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::DateTime(Some(value))))
+                let value = match literal.kind {
+                    query::TemporalKind::DateTime => scalar::Temporal::DateTime(Some(value)),
+                    query::TemporalKind::Date => scalar::Temporal::Date(Some(value.try_into().map_err(|_| LoweringError::Unsupported)?)),
+                    _ => return Err(LoweringError::Unsupported),
+                };
+                PhysicalExprKind::Constant(Value::Temporal(value))
             }
             Expr::Cast { value, target: sql_types::cast::CastTarget::Temporal { kind: sql_types::cast::TemporalCastKind::DateTime, scale }, .. } => {
                 let precision = scalar::FractionalSecondsPrecision::new(u64::try_from(*scale).map_err(|_| LoweringError::Unsupported)?)
@@ -159,26 +225,94 @@ impl<'a> Lowering<'a> {
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 decimal_literal(literal, false)?
             }
-            Expr::Column(ColumnRef::Column(query::Var {
-                relation: RelationIndex(0), identity: query::ColumnIdentity::Output(query::OutputOrdinal(index)), ..
-            })) if self.inline_width.is_some_and(|width| *index < width) => PhysicalExprKind::Input(scalar::InputSlot(*index)),
+            Expr::ArrayCall { function: query::ArrayFunction::ElementAt, operands, .. } => {
+                let [array, key] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                PhysicalExprKind::Binary(BinaryOp::ArrayElement(array.logical_type().and_then(|t| t.builtin()).ok_or(LoweringError::Unsupported)?), self.expression(array)?, self.expression(key)?)
+            }
+            Expr::ArrayCall { function: query::ArrayFunction::Membership, operands, .. } => {
+                let [value, array] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                PhysicalExprKind::Binary(BinaryOp::ArrayMember(array.logical_type().and_then(|ty|ty.builtin()).ok_or(LoweringError::Unsupported)?), self.expression(array)?, self.expression(value)?)
+            }
+            Expr::Subquery { index, width: 1, .. } if *index < self.scalar_count =>
+                PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v|v.len()).sum::<usize>() + index)),
+            Expr::Call { function: query::Function::Sql(_), sql: Some(def), operands, .. } => {
+                if let Some(inlined) = def.inline(operands) {
+                    return self.expression(&inlined);
+                }
+                let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
+                let query::FunctionBody::Expression(expr) = &def.body else {
+                    return self.build(PhysicalExprKind::SessionCall {
+                        function: sql_types::postgres::routines::SessionFunction::Block { oid: def.oid, strict: def.strict },
+                        arguments,
+                    });
+                };
+                let ids: Vec<_> = (1..=def.args.len() as u64).collect();
+                PhysicalExprKind::SqlCall {
+                    arguments,
+                    body: Lowering::new(&ids).expression(expr)?,
+                    returns_set: def.returns_set,
+                    strict: def.strict,
+                    notices: def.notices.iter().map(|n| Ok(scalar::FunctionNotice {
+                        parts: n.parts.clone(),
+                        arguments: n.arguments.iter().map(|&i| {
+                            Ok((i, def.args[i].builtin().ok_or(LoweringError::Unsupported)?))
+                        }).collect::<Result<_, LoweringError>>()?,
+                    })).collect::<Result<_, LoweringError>>()?,
+                }
+            }
             Expr::Column(ColumnRef::Column(column))
             | Expr::OuterColumn { levels: 1, value: ColumnRef::Column(column) } => {
                 let outer = matches!(expression, Expr::OuterColumn { .. });
-                if outer && !self.inner_scope { return Err(LoweringError::Unsupported); }
-                let relation = column.relation.0 + usize::from(self.inner_scope && !outer);
+                if outer && self.outer_count == 0 {
+                    return Err(LoweringError::Unsupported);
+                }
+                let relation = column.relation.0 + if outer { 0 } else { self.outer_count };
                 let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
                 let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
-                let column_id = column.catalog_id().ok_or(LoweringError::Unsupported)?;
-                let index = ids
-                    .iter()
-                    .position(|&id| id == column_id.0)
-                    .ok_or(LoweringError::Unsupported)?;
+                let index = match column.identity {
+                    query::ColumnIdentity::Catalog(id) => ids.iter().position(|&slot| slot == id.0),
+                    query::ColumnIdentity::Output(query::OutputOrdinal(slot)) if slot < ids.len() => Some(slot),
+                    _ => None,
+                }.ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
+            }
+            Expr::Call { function:query::Function::Field(slot),operands,result,.. } => {
+                let [input]=operands.as_ref() else {return Err(LoweringError::Unsupported)};
+                PhysicalExprKind::Field{input:self.expression(input)?,slot:*slot,ty:*result}
+            }
+            Expr::Call { function:query::Function::Record | query::Function::WholeRow(_),operands,.. } => {
+                PhysicalExprKind::Record{
+                    inputs:operands.iter().map(|v|self.expression(v)).collect::<Result<_,_>>()?,
+                    types:operands.iter().map(|v|v.logical_type().unwrap_or(sql_types::postgres::Builtin::Text.type_ref())).collect()
+                }
             }
             Expr::Call { function, operands, result, .. } => {
                 use sql_types::postgres::{Builtin, routines::Implementation};
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
+                    (Implementation::Random, []) => PhysicalExprKind::Random,
+                    (Implementation::Random, [min, max]) => PhysicalExprKind::Binary(
+                        BinaryOp::RandomInteger, self.expression(min)?, self.expression(max)?,
+                    ),
+                    (Implementation::ArrayPredicate(op), [a, b]) => {
+                        let ty = a.logical_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
+                        PhysicalExprKind::Binary(
+                            BinaryOp::ArrayPredicate(ty, op), self.expression(a)?, self.expression(b)?,
+                        )
+                    }
+                    (Implementation::ArrayConcat, [a,b]) => PhysicalExprKind::Binary(
+                        BinaryOp::ArrayConcat(result.builtin().ok_or(LoweringError::Unsupported)?),
+                        self.expression(a)?, self.expression(b)?),
+                    (Implementation::Session(function), arguments) => PhysicalExprKind::SessionCall {
+                        function: match function {
+                            sql_types::postgres::routines::SessionFunction::ToJson(_) =>
+                                sql_types::postgres::routines::SessionFunction::ToJson(arguments[0].logical_type()),
+                            sql_types::postgres::routines::SessionFunction::Unnest(_) =>
+                                sql_types::postgres::routines::SessionFunction::Unnest(
+                                    arguments[0].logical_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?),
+                            _ => function,
+                        },
+                        arguments: arguments.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?,
+                    },
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = result.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
@@ -195,7 +329,41 @@ impl<'a> Lowering<'a> {
                         }
                         PhysicalExprKind::Binary(arithmetic(op, ty)?, lhs, rhs)
                     }
-                    (Implementation::Concat, [left, right]) => PhysicalExprKind::Concat {
+                    (Implementation::SerialSequence, [table, column]) => PhysicalExprKind::SerialSequence {
+                        table: self.expression(table)?, column: self.expression(column)?,
+                    },
+                    (Implementation::ViewDefinition, [key, options @ ..]) => PhysicalExprKind::ViewDefinition {
+                        input: self.expression(key)?,
+                        pretty: options.first().map(|option| self.expression(option)).transpose()?,
+                    },
+                    (Implementation::Regex { insensitive, negate }, [left, right]) =>
+                        PhysicalExprKind::Regex {
+                            input: self.expression(left)?, pattern: self.expression(right)?,
+                            insensitive, negate, cache: Default::default(),
+                        },
+                    (Implementation::FormatInteger, [value, template]) => PhysicalExprKind::Binary(
+                        BinaryOp::FormatInteger, self.expression(value)?, self.expression(template)?,
+                    ),
+                    (Implementation::ArrayToString, [array, separator]) =>
+                        PhysicalExprKind::Binary(BinaryOp::ArrayToString(array.logical_type().and_then(|ty|ty.builtin()).ok_or(LoweringError::Unsupported)?), self.expression(array)?, self.expression(separator)?),
+                    (op @ (Implementation::ArrayUpper | Implementation::ArrayLength), [array, dim]) => {
+                        let ty = array.logical_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
+                        let op = if matches!(op, Implementation::ArrayLength) {
+                            BinaryOp::ArrayLength(ty)
+                        } else {
+                            BinaryOp::ArrayUpper(ty)
+                        };
+                        PhysicalExprKind::Binary(op, self.expression(array)?, self.expression(dim)?)
+                    }
+                    (Implementation::Substring, [input, position, length @ ..]) if length.len() <= 1 =>
+                        PhysicalExprKind::Substring {
+                            input: self.expression(input)?,
+                            position: self.expression(position)?,
+                            length: length.first().map(|value| self.expression(value)).transpose()?,
+                            text_type: Some(TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible)),
+                            standard: true,
+                        },
+                    (Implementation::Concat | Implementation::ConcatWithCast, [left, right]) => PhysicalExprKind::Concat {
                         inputs: vec![self.expression(left)?,self.expression(right)?],
                         text_type: Some(TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible)),
                         max_bytes: i32::MAX as usize,
@@ -208,6 +376,18 @@ impl<'a> Lowering<'a> {
                         PhysicalExprKind::Binary(BinaryOp::NullIf(op),self.expression(left)?,self.expression(right)?),
                     (Implementation::Compare(op), [l,r]) =>
                         PhysicalExprKind::Binary(BinaryOp::Compare(op), self.expression(l)?, self.expression(r)?),
+                    (Implementation::Convert, [input]) if matches!(result.builtin(), Some(Builtin::Regnamespace | Builtin::Regproc))
+                        && input.logical_type().and_then(|ty| ty.builtin()).is_none_or(|ty| ty.category() == "S") =>
+                        PhysicalExprKind::SessionCall {
+                            function: sql_types::postgres::routines::SessionFunction::ObjectId(result.builtin().unwrap()),
+                            arguments: vec![self.expression(input)?],
+                        },
+                    (Implementation::Convert, [input]) if result.builtin() == Some(Builtin::Text)
+                        && matches!(input.logical_type().and_then(|ty| ty.builtin()), Some(Builtin::Regnamespace | Builtin::Regproc | Builtin::Regtype)) =>
+                        PhysicalExprKind::SessionCall {
+                            function: sql_types::postgres::routines::SessionFunction::ObjectName(input.logical_type().unwrap().builtin().unwrap()),
+                            arguments: vec![self.expression(input)?],
+                        },
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?, function,
                         source: input.logical_type().and_then(|ty| ty.builtin()).unwrap_or(Builtin::Text),
@@ -270,6 +450,10 @@ impl<'a> Lowering<'a> {
                     None => PhysicalExprKind::ToBinary(input),
                 }
             }
+            Expr::StringEdit { function: StringEditFunction::Replace, operands, .. } => PhysicalExprKind::SessionCall {
+                function: sql_types::postgres::routines::SessionFunction::Replace,
+                arguments: operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?,
+            },
             Expr::StringEdit { function: StringEditFunction::Substring, operands, .. } => {
                 let (input, position, length) = match operands.as_ref() {
                     [input, position] => (input, position, None),
@@ -278,6 +462,7 @@ impl<'a> Lowering<'a> {
                 };
                 let (text_type, _) = string_type(expression)?;
                 PhysicalExprKind::Substring {
+                    standard: false,
                     input: self.string_operand(input, text_type)?,
                     position: self.integer_operand(position)?,
                     length,
@@ -294,7 +479,13 @@ impl<'a> Lowering<'a> {
                 inputs: operands.iter().map(|v|self.expression(v)).collect::<Result<_,_>>()?,
                 text_type: None,
             },
-            Expr::Case(case) if case.operand.is_none() => {
+            Expr::Case(case) => {
+                let selector = case.operand.as_ref().map(|operand|
+                    self.expression(operand).map(|input| scalar::CaseSelector {
+                        input,
+                        collation: case.comparison_type.collation(),
+                    })
+                ).transpose()?;
                 let target = resolved_type(expression)?;
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
@@ -309,7 +500,7 @@ impl<'a> Lowering<'a> {
                     SqlType::Decimal(_) => Some(self.expression(&case.otherwise)?),
                     _ => Some(self.assignment(&case.otherwise, target)?),
                 };
-                PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
+                PhysicalExprKind::Case { selector, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
             }
             Expr::StringLength { kind, operands, .. } => {
                 let [operand] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
@@ -360,32 +551,71 @@ impl<'a> Lowering<'a> {
         self.build(node)
     }
 
+    pub(crate) fn first_integer(
+        &mut self, predicates: &[Predicate], target: &Expr, width: usize,
+    ) -> Option<executor::plan::ProbeKind> {
+        use sql_types::postgres::{Builtin::{Int2, Int4, Int8}, routines::Volatility};
+        let [Predicate::Compare { operator: scalar::Comparison::Eq, left, right, .. }] = predicates
+            else { return None };
+        if ![left, right, target].iter().all(|expr|
+            matches!(expr.logical_type().and_then(|t| t.builtin()), Some(Int2 | Int4 | Int8))) {
+            return None;
+        }
+        let (key, column) = if left.references_outer() { (left, right) } else { (right, left) };
+        if !key.references_outer() || key.exceeds_volatility(Volatility::Immutable) {
+            return None;
+        }
+        let local = |slot: scalar::InputSlot| slot.0.checked_sub(width).map(scalar::InputSlot);
+        let inner = local(self.expression(column).ok()?.input_slot()?)?;
+        let output = local(self.expression(target).ok()?.input_slot()?)?;
+        let key = self.expression(key).ok()?;
+        let mut outside = true;
+        key.visit_inputs(&mut |slot| outside &= slot.0 < width);
+        outside.then_some(executor::plan::ProbeKind::FirstInteger { key, inner, output })
+    }
+
+    pub(crate) fn integer_correlation(&self, predicates: &[Predicate], width: usize)
+        -> Option<(scalar::InputSlot, scalar::InputSlot)> {
+        use sql_types::postgres::Builtin::{Int2, Int4, Int8};
+        let [Predicate::Compare { operator: scalar::Comparison::Eq, left, right, .. }] = predicates
+            else { return None };
+        if ![left, right].iter().all(|expr| matches!(expr.logical_type().and_then(|t|t.builtin()), Some(Int2 | Int4 | Int8))) {
+            return None;
+        }
+        let mut check = Self::correlated(self.inputs.clone(), self.outer_count);
+        let l = check.expression(left).ok()?.input_slot()?;
+        let r = check.expression(right).ok()?.input_slot()?;
+        let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
+        (outer.0 < width && inner.0 >= width).then(|| (outer, scalar::InputSlot(inner.0 - width)))
+    }
+
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        let compare = |op, ty| match ty {
+            ComparisonType::Value => BinaryOp::Compare(op),
+            ComparisonType::Text(collation) => BinaryOp::CompareText(op, collation),
+        };
         let node = match predicate {
-            Predicate::Compare {
-                operator,
-                comparison_type,
-                left,
-                right,
-            } => {
-                let operator = *operator;
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
-                let operation = match comparison_type {
-                    ComparisonType::Value => BinaryOp::Compare(operator),
-                    ComparisonType::Text(collation) => BinaryOp::CompareText(operator, *collation),
-                };
-                PhysicalExprKind::Binary(operation, left, right)
+            Predicate::Compare { operator, comparison_type, left, right } => PhysicalExprKind::Binary(
+                compare(*operator, *comparison_type),
+                self.expression(left)?,
+                self.expression(right)?,
+            ),
+            // PostgreSQL evaluates BETWEEN as two comparisons joined by AND.
+            // Share the plan node, not the value of a volatile subject.
+            Predicate::Between { subject, lower, upper, comparison_types, operators, negated } => {
+                let subject = self.expression(subject)?;
+                let lower = self.expression(lower)?;
+                let upper = self.expression(upper)?;
+                let bounds = PhysicalExprKind::And(vec![
+                    self.build(PhysicalExprKind::Binary(
+                        compare(operators[0], comparison_types[0]), subject.clone(), lower,
+                    ))?,
+                    self.build(PhysicalExprKind::Binary(
+                        compare(operators[1], comparison_types[1]), subject, upper,
+                    ))?,
+                ]);
+                if *negated { PhysicalExprKind::Not(self.build(bounds)?) } else { bounds }
             }
-            Predicate::Between { subject, lower, upper, comparison_types, operators, negated } => PhysicalExprKind::Between {
-                operators: *operators,
-                input: self.expression(subject)?,
-                lower: self.expression(lower)?,
-                upper: self.expression(upper)?,
-                collations: comparison_types.map(ComparisonType::collation),
-                fixed_scales: [None, None],
-                negated: *negated,
-            },
             Predicate::Membership { subject, values, comparison_type, operator, negated } => PhysicalExprKind::In {
                 operator: *operator,
                 input: self.expression(subject)?,
@@ -411,6 +641,19 @@ impl<'a> Lowering<'a> {
                     LogicalOperator::And => PhysicalExprKind::And(inputs),
                     LogicalOperator::Or => PhysicalExprKind::Or(inputs),
                     LogicalOperator::Xor => PhysicalExprKind::Xor(inputs),
+                }
+            }
+            Predicate::Exists { query, negated } => {
+                let result = self.expression(query)?;
+                if *negated { PhysicalExprKind::Not(result) } else { return Ok(result); }
+            }
+            Predicate::Like([value, pattern, escape]) => {
+                let pattern = self.expression(pattern)?;
+                let escape = self.expression(escape)?;
+                PhysicalExprKind::Regex {
+                    input: self.expression(value)?,
+                    pattern: self.build(PhysicalExprKind::Binary(BinaryOp::LikePattern, pattern, escape))?,
+                    insensitive: false, negate: false, cache: Default::default(),
                 }
             }
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
@@ -443,7 +686,7 @@ impl<'a> Lowering<'a> {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
         if matches!(target, SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Varbinary(_)
-            | SqlType::Temporal(sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
+            | SqlType::Temporal(_))
         {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }

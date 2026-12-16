@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+SELECT current_timestamp=now() AS same_time;
+SELECT now()::timestamp::text=localtimestamp::text AS same_local;
+SELECT length(current_timestamp::text)>=length(current_timestamp(0)::text) AS precision_ok;
+CREATE TABLE moments(i int,created timestamp DEFAULT localtimestamp);
+INSERT INTO moments(i) VALUES(1),(2);
+SAVEPOINT s;
+ALTER TABLE moments ADD COLUMN updated timestamp DEFAULT localtimestamp NOT NULL;
+INSERT INTO moments(i) VALUES(3);
+SELECT i,created=updated AS same_value,created=localtimestamp AS same_time FROM moments ORDER BY i;
+ROLLBACK TO SAVEPOINT s;
+ALTER TABLE moments ADD COLUMN updated timestamp DEFAULT localtimestamp NOT NULL;
+INSERT INTO moments(i) VALUES(4);
+SELECT i,created=updated AS same_value,created=localtimestamp AS same_time FROM moments ORDER BY i;
+COMMIT;
+--kill
+--start
+INSERT INTO moments(i) VALUES(5);
+SELECT i,created=updated AS same_value FROM moments ORDER BY i;
+DROP TABLE moments;

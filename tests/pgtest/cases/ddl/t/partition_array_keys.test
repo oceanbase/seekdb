@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE numbers(a integer[]) PARTITION BY LIST(a);
+CREATE TABLE first_numbers PARTITION OF numbers FOR VALUES IN ('{10}', '{2}', '{2,NULL}', '{2,1}');
+SELECT pg_get_partition_constraintdef('first_numbers'::regclass) AS list_constraint;
+INSERT INTO numbers VALUES ('{02}'), ('{10}'), ('{2,NULL}');
+SELECT a FROM first_numbers ORDER BY a::text;
+--error 42P17
+CREATE TABLE duplicate_number PARTITION OF numbers FOR VALUES IN ('{002}');
+DROP TABLE numbers;
+CREATE TABLE ranges(a int4[]) PARTITION BY RANGE(a);
+CREATE TABLE small PARTITION OF ranges FOR VALUES FROM ('{2}') TO ('{10}');
+INSERT INTO ranges VALUES ('{3}'), ('{2,NULL}');
+SELECT a FROM small ORDER BY a::text;
+--error 23514
+INSERT INTO ranges VALUES ('{10}');
+DROP TABLE ranges;

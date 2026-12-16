@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Snapshot;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
@@ -35,15 +33,23 @@ struct Definition {
     mode: Mode,
     default: Value,
     kind: Kind,
+    description: &'static str,
+    report: bool,
+    unit: Option<&'static str>,
 }
 
 macro_rules! settings {
-    ($($key:ident => $name:ident: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?;)+) => {
+    (@unit) => { None };
+    (@unit $unit:literal) => { Some($unit) };
+    ($($key:ident => $name:ident: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
         static CATALOG: &[Definition] = &[$(Definition {
             key: Key::$key,
+            description: $description,
+            report: false $(|| $report)?,
+            unit: settings!(@unit $($unit)?),
             name: stringify!($name),
             mode: Mode::$mode,
             default: Value::$ty($value),
@@ -83,22 +89,45 @@ const fn validate(entries: &[Definition]) {
 }
 
 settings! {
-    Autocommit => autocommit: SessionDefault, Bool(true);
-    DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store"));
-    Ipv6 => ipv6: Restart, Bool(false);
-    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
-    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
-    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false };
-    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true };
-    QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false };
-    TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1);
-    TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000);
-    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false };
-    SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO"));
-    TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::RepeatableRead);
-    TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false);
-    Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb"));
-    VersionComment => version_comment: ReadOnly, Text(Cow::Borrowed("SeekDB"));
+    AllowSystemTableMods => allow_system_table_mods: ReadOnly, Bool(false), "allow direct system catalog modifications";
+    ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
+    Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
+    ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
+    ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
+    ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
+    DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
+    DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
+    DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
+    DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
+    EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
+    EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
+    IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
+    IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
+    Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
+    IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
+    LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
+    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
+    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
+    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
+    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
+    QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
+    TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
+    TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
+    Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
+    SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
+    ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
+    ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
+    ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, bytes: false }, "numeric PostgreSQL compatibility version";
+    SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
+    StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
+    StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
+    SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
+    TimeZone => timezone: SessionDefault, Text(Cow::Borrowed("UTC")), "session time zone", report = true;
+    TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
+    TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
+    Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";
+    VersionComment => version_comment: ReadOnly, Text(Cow::Borrowed("SeekDB")), "server version description";
 }
 
 impl Key {
@@ -123,7 +152,31 @@ impl Key {
     }
 
     pub fn name(self) -> &'static str {
-        self.definition().name
+        match self {
+            Self::TimeZone => "TimeZone",
+            Self::DateStyle => "DateStyle",
+            Self::IntervalStyle => "IntervalStyle",
+            _ => self.definition().name,
+        }
+    }
+
+    pub fn report(self) -> bool {
+        self.definition().report
+    }
+
+    pub fn unit(self) -> Option<&'static str> {
+        self.definition().unit
+    }
+
+    pub fn raw(self, value: &Value) -> String {
+        match value {
+            Value::Integer(_) => value.to_string(),
+            _ => self.show(value),
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        self.definition().description
     }
 
     pub fn session(self) -> bool {
@@ -144,7 +197,26 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation => "enum",
+            Kind::Text if self.choices().is_some() => "enum",
             Kind::Text => "string",
+        }
+    }
+
+    pub fn bounds(self) -> Option<(i128, i128)> {
+        match self.definition().kind {
+            Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
+            Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
+            _ => None,
+        }
+    }
+
+    pub fn choices(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
+            Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
+            Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
+            Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
+            _ => None,
         }
     }
 
@@ -164,11 +236,124 @@ impl Key {
         Ok(())
     }
 
-    pub(crate) fn default_value(self) -> &'static Value {
+    pub fn default_value(self) -> &'static Value {
         &self.definition().default
     }
 
+    pub fn show(self, value: &Value) -> String {
+        match value {
+            Value::Integer(n) if self.unit() == Some("ms") && *n != 0 => {
+                for (scale, suffix) in
+                    [(86400000, "d"), (3600000, "h"), (60000, "min"), (1000, "s")]
+                {
+                    if n % scale == 0 {
+                        return format!("{}{suffix}", n / scale);
+                    }
+                }
+                format!("{n}ms")
+            }
+            Value::Bool(true) => "on".into(),
+            Value::Bool(false) => "off".into(),
+            Value::Isolation(i) => i.name().replace('-', " ").to_ascii_lowercase(),
+            _ => value.to_string(),
+        }
+    }
+
     pub fn parse(self, text: &str) -> io::Result<Value> {
+        self.parse_with(text, self.default_value())
+    }
+
+    pub(crate) fn parse_with(self, text: &str, current: &Value) -> io::Result<Value> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid value for {}", self.name()),
+            )
+        };
+        if self.unit() == Some("ms") {
+            return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
+        }
+        if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
+        }
+        if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
+            return choices
+                .iter()
+                .copied()
+                .find(|value| value.eq_ignore_ascii_case(text))
+                .map(|value| Value::Text(Cow::Borrowed(value)))
+                .ok_or_else(invalid);
+        }
+        if self == Self::ClientEncoding {
+            return match text.to_ascii_uppercase().replace('-', "").as_str() {
+                "UTF8" | "UNICODE" => Ok(Value::Text(Cow::Borrowed("UTF8"))),
+                _ => Err(invalid()),
+            };
+        }
+        if self == Self::TimeZone {
+            let zone = text
+                .parse::<chrono_tz::Tz>()
+                .ok()
+                .or_else(|| {
+                    chrono_tz::TZ_VARIANTS
+                        .iter()
+                        .find(|z| z.name().eq_ignore_ascii_case(text))
+                        .copied()
+                })
+                .ok_or_else(invalid)?;
+            return Ok(Value::Text(Cow::Borrowed(zone.name())));
+        }
+        if self == Self::DateStyle {
+            let mut format = None;
+            let mut order = None;
+            for part in text.split(',').map(|s| s.trim().to_ascii_uppercase()) {
+                match part.as_str() {
+                    "ISO" | "SQL" | "GERMAN" | "POSTGRES" if format.is_none() => {
+                        format = Some(part)
+                    }
+                    "MDY" | "DMY" | "YMD" if order.is_none() => order = Some(part),
+                    _ => return Err(invalid()),
+                }
+            }
+            let Value::Text(current) = current else {
+                return Err(invalid());
+            };
+            let (old_style, old_order) = current.split_once(", ").ok_or_else(invalid)?;
+            let style = match format.as_deref() {
+                Some("ISO") => "ISO",
+                Some("GERMAN") => "German",
+                Some("POSTGRES") => "Postgres",
+                Some("SQL") => "SQL",
+                _ => old_style,
+            };
+            let order = order
+                .as_deref()
+                .unwrap_or(if format.as_deref() == Some("GERMAN") {
+                    "DMY"
+                } else {
+                    old_order
+                });
+            return Ok(Value::Text(Cow::Owned(format!("{style}, {order}"))));
+        }
+        if self == Self::SearchPath {
+            crate::session::parse_path(text).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid search_path")
+            })?;
+        }
+        if self == Self::ApplicationName {
+            let name = text
+                .bytes()
+                .take(63)
+                .map(|byte| {
+                    if (32..127).contains(&byte) {
+                        byte as char
+                    } else {
+                        '?'
+                    }
+                })
+                .collect();
+            return Ok(Value::Text(Cow::Owned(name)));
+        }
         if self == Self::DataDirectory && text.trim().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -223,6 +408,25 @@ impl fmt::Display for Value {
     }
 }
 
+fn parse_millis(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let amount = text[..end].parse::<f64>().ok()?;
+    let scale = match text[end..].trim() {
+        "us" => 0.001,
+        "" | "ms" => 1.,
+        "s" => 1000.,
+        "min" => 60000.,
+        "h" => 3600000.,
+        "d" => 86400000.,
+        _ => return None,
+    };
+    let millis = (amount * scale).round_ties_even();
+    (millis <= i32::MAX as f64).then_some(millis as u64)
+}
+
 const CAPACITY_UNITS: &[(&str, u64)] = &[
     ("", 1),
     ("b", 1),
@@ -265,8 +469,8 @@ impl Kind {
     fn parse(&self, text: &str) -> Option<Value> {
         Some(match *self {
             Self::Bool => Value::Bool(match text.to_ascii_lowercase().as_str() {
-                "true" | "on" | "1" => true,
-                "false" | "off" | "0" => false,
+                "true" | "yes" | "on" | "1" => true,
+                "false" | "no" | "off" | "0" => false,
                 _ => return None,
             }),
             Self::Signed => Value::Signed(text.parse().ok()?),
@@ -307,7 +511,7 @@ impl Settings {
         self.find(key).unwrap_or_else(|| key.default_value())
     }
 
-    fn find(&self, key: Key) -> Option<&Value> {
+    pub(crate) fn find(&self, key: Key) -> Option<&Value> {
         self.0.get(&key)
     }
 
@@ -340,9 +544,7 @@ impl Settings {
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::Port)
-            .try_into()
-            .expect("validated port")
+        self.integer(Key::Port).try_into().expect("validated port")
     }
 
     pub fn socket_address(&self) -> SocketAddr {
@@ -355,79 +557,5 @@ impl Settings {
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
         self.0.insert(key, value);
-    }
-}
-
-pub struct SessionSettings {
-    inherited: Arc<Snapshot>,
-    overrides: Settings,
-}
-
-impl SessionSettings {
-    pub fn inherit(global: Arc<Snapshot>) -> Self {
-        Self {
-            inherited: global,
-            overrides: Settings::default(),
-        }
-    }
-
-    pub fn source(&self, key: Key, global: &Snapshot) -> &'static str {
-        if self.overrides.find(key).is_some() {
-            "session"
-        } else if key.session() {
-            self.inherited.source(key)
-        } else {
-            global.source(key)
-        }
-    }
-
-    pub fn get(&self, key: Key) -> Option<&Value> {
-        key.session().then(|| {
-            self.overrides
-                .find(key)
-                .unwrap_or_else(|| self.inherited.effective.get(key))
-        })
-    }
-
-    pub fn boolean(&self, key: Key) -> bool {
-        let Some(Value::Bool(value)) = self.get(key) else {
-            unreachable!("{} is not a session boolean", key.name())
-        };
-        *value
-    }
-
-    pub fn isolation(&self) -> Isolation {
-        let Some(Value::Isolation(value)) = self.get(Key::TransactionIsolation) else {
-            unreachable!()
-        };
-        *value
-    }
-
-    pub fn set(&mut self, key: Key, value: Value) {
-        assert!(key.session(), "{} has no session value", key.name());
-        self.overrides.set(key, value);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_registered_variable_inherits_and_is_owned_by_each_session() {
-        let key = Key::TransactionReadOnly;
-        let mut global = Arc::new(Snapshot::default());
-        let mut first = SessionSettings::inherit(Arc::clone(&global));
-        Arc::make_mut(&mut global)
-            .effective
-            .set(key, key.parse("on").unwrap());
-        let second = SessionSettings::inherit(global);
-
-        assert!(!first.boolean(key));
-        assert!(second.boolean(key));
-        first.set(Key::Autocommit, Value::Bool(false));
-        assert!(!first.boolean(Key::Autocommit));
-        assert!(second.boolean(Key::Autocommit));
-        assert!(first.get(Key::Port).is_none());
     }
 }

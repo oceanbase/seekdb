@@ -289,7 +289,7 @@ impl Handler {
     }
 }
 
-pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
+pub(crate) fn scalar_condition(error: &scalar::Error) -> Option<Condition> {
     use scalar::Error;
     let (mysql_errno, sqlstate, message) = match error {
         Error::Overflow { .. }
@@ -302,7 +302,7 @@ pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
-        Error::InvalidTemporal => (1292, *b"22007", Box::from(&b"Incorrect value"[..])),
+        Error::InvalidTemporal | Error::TemporalFieldOverflow => (1292, *b"22007", Box::from(&b"Incorrect value"[..])),
         Error::UnexpectedTimeZoneTransition => {
             // The server exposes 5297 in diagnostics without a MySQL handler number.
             return Some(Condition {

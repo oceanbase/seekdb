@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE TABLE events(id int) PARTITION BY LIST(id);
+CREATE TABLE sink(id int) PARTITION BY LIST(id);
+--delimiter //
+CREATE OR REPLACE FUNCTION bootstrap_events() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'CREATE TABLE seen(id int)';
+  EXECUTE 'CREATE TABLE new_event PARTITION OF events FOR VALUES IN (1)';
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER on_add BEFORE INSERT ON events FOR EACH STATEMENT EXECUTE PROCEDURE bootstrap_events();
+SELECT tgname,tgrelid::regclass,tgfoid::regproc,tgtype,tgenabled,tgisinternal FROM pg_trigger WHERE tgname='on_add';
+SELECT prorettype::regtype,provolatile,prokind FROM pg_proc WHERE proname='bootstrap_events';
+SELECT classid::regclass,refclassid::regclass,deptype FROM pg_depend WHERE classid=2620 AND objid IN (SELECT oid FROM pg_trigger WHERE tgname='on_add') ORDER BY 2;
+--error 42710
+CREATE TRIGGER on_add BEFORE INSERT ON events EXECUTE FUNCTION bootstrap_events();
+--error 2BP01
+DROP FUNCTION bootstrap_events();
+--error 55006
+INSERT INTO events VALUES (1);
+--delimiter //
+CREATE OR REPLACE FUNCTION bootstrap_events() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'CREATE TABLE detached(id int)';
+  EXECUTE 'ALTER TABLE events ATTACH PARTITION detached FOR VALUES IN (1)';
+  RETURN NULL;
+END $$//
+--delimiter ;
+--error 55006
+INSERT INTO events VALUES (1);
+SELECT relname FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+CREATE TABLE first_event PARTITION OF events FOR VALUES IN (1);
+--delimiter //
+CREATE OR REPLACE FUNCTION bootstrap_events() RETURNS trigger AS $$
+BEGIN
+  EXECUTE 'CREATE TABLE selected PARTITION OF sink FOR VALUES IN (2)';
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql//
+--delimiter ;
+BEGIN;
+INSERT INTO events VALUES (1),(1);
+INSERT INTO sink VALUES (2);
+SELECT tableoid::regclass,id FROM sink;
+ROLLBACK;
+SELECT count(*) FROM events;
+SELECT relname FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+INSERT INTO events VALUES (1),(1);
+INSERT INTO sink VALUES (2);
+SELECT tableoid::regclass,id FROM sink;
+DROP TABLE events;
+SELECT count(*) FROM pg_trigger WHERE tgname='on_add';
+DROP FUNCTION bootstrap_events();
+DROP TABLE sink;

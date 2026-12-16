@@ -1,0 +1,20 @@
+old_nulls
+1
+convalidated	definition
+f	NOT NULL x NOT VALID
+convalidated
+t
+k	v
+1	99
+v	k
+42	1
+conname	convalidated
+leaf_key	t
+required_k	t
+conname	convalidated
+leaf_key	t
+required_k	f
+k	v
+1	42
+remaining
+0

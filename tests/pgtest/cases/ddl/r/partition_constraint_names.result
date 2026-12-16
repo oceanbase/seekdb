@@ -1,0 +1,6 @@
+conname	contype
+keyed_names_k_not_null	c
+keyed_names_k_not_null1	n
+named_v_not_null	c
+named_v_not_null1	c
+named_v_not_null2	n

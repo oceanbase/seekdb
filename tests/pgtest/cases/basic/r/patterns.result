@@ -1,0 +1,7 @@
+anchored	neg	folded	inverse
+t	t	t	f
+relname	kind
+pg_class	table
+pg_settings	view
+missing	no_pattern
+NULL	NULL

@@ -1,0 +1,11 @@
+convalidated	confmatchtype	definition
+f	f	FOREIGN KEY (x, y) REFERENCES parent_pair(a, b) MATCH FULL NOT VALID
+convalidated
+t
+convalidated
+f
+convalidated	confmatchtype	definition
+t	f	FOREIGN KEY (x, y) REFERENCES parent_pair(a, b) MATCH FULL
+x	y
+NULL	NULL
+1	2

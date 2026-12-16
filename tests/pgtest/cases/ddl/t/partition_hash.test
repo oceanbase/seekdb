@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE t(k int) PARTITION BY HASH(k);
+CREATE TABLE h0 PARTITION OF t FOR VALUES WITH (modulus 3, remainder 0);
+--error 42P17
+CREATE TABLE bad PARTITION OF t FOR VALUES WITH (modulus 4, remainder 1);
+--error 42P17
+CREATE TABLE overlap PARTITION OF t FOR VALUES WITH (modulus 6, remainder 3);
+CREATE TABLE h1 PARTITION OF t FOR VALUES WITH (modulus 3, remainder 1);
+CREATE TABLE h2 PARTITION OF t FOR VALUES WITH (modulus 3, remainder 2);
+INSERT INTO t VALUES(-2),(-1),(0),(1),(2),(3),(4),(5),(6),(7),(8),(NULL);
+SELECT k FROM h0 WHERE k IS NOT NULL ORDER BY k;
+SELECT k FROM h0 WHERE k IS NULL;
+SELECT k FROM h1 ORDER BY k;
+SELECT k FROM h2 ORDER BY k;
+DROP TABLE t;

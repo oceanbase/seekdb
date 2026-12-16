@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE gone(a int, b int, "a.b" int);
+INSERT INTO gone VALUES (1,2,3);
+ALTER TABLE gone DROP COLUMN a;
+--error 42703
+SELECT a FROM gone;
+--error 42703
+SELECT gone.a FROM gone;
+--error 42703
+SELECT * FROM gone GROUP BY a;
+--error 42703
+SELECT * FROM gone ORDER BY a;
+--error 42703
+INSERT INTO gone ("........pg.dropped.1........") VALUES (9);
+--error 42703
+UPDATE gone SET "........pg.dropped.1........" = 9;
+--error 42703
+DELETE FROM gone WHERE a=1;
+--error 42601
+INSERT INTO gone VALUES (1,2,3);
+--error 42703
+CREATE INDEX gone_bad ON gone(a);
+--error 42703
+COMMENT ON COLUMN gone.a IS 'removed';
+--error 42703
+ALTER TABLE gone RENAME a TO c;
+--error 42703
+ALTER TABLE gone ALTER a SET DEFAULT 1;
+--error 22P02
+ALTER TABLE gone ALTER b SET DEFAULT 'oops';
+--error 0A000
+ALTER TABLE gone DROP xmin;
+INSERT INTO gone (b,"a.b") VALUES (4,5);
+UPDATE gone SET "a.b"=6 WHERE b=4;
+SELECT * FROM gone ORDER BY b;
+DROP TABLE gone;

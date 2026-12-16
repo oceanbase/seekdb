@@ -57,10 +57,23 @@ pub(crate) fn names<'a>(
 }
 
 /// Resolve before set-operation output slots replace the original expressions.
-pub(crate) fn view_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
+pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
     let mut input = node;
-    while let Some((operand, _, _, _)) = input.named_cast() {
-        input = operand;
+    let mut cast_name = None;
+    loop {
+        if let Some((operand, _, name, _)) = input.named_cast() {
+            cast_name.get_or_insert(name);
+            input = operand;
+        } else if let Some(otherwise) = input.case_expression().and_then(|case| case.otherwise()) {
+            // PostgreSQL gives a strong name from the ELSE expression
+            // precedence over the weak default "case".
+            input = otherwise;
+        } else {
+            break;
+        }
+    }
+    if let Some((_, name)) = input.record_field() {
+        return name.as_bytes();
     }
     if let Some(name) = input.column_path().and_then(|path| path.last()) {
         return name.as_text();
@@ -68,13 +81,16 @@ pub(crate) fn view_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [
     if let Some((_, name, _)) = input.function_call() {
         return name.as_bytes();
     }
+    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_), .. }) {
+        if let Some(name) = cast_name { return name.as_bytes(); }
+    }
     implicit_name(expr).as_bytes()
 }
 
 /// Anonymous SELECT expressions need stable attribute names. Never turn
 /// source SQL (including whitespace or quoting) into a catalog identifier.
 fn implicit_name(expr: &query::Expr) -> &'static str {
-    use query::{AggregateFunction as Agg, Expr, Function};
+    use query::{Expr, Function};
     match expr {
         Expr::Call {
             function: Function::Procedure(p),
@@ -83,7 +99,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
         }
         Expr::Call {
-            function: Function::Cast,
+            function: Function::Cast | Function::AssignmentCast | Function::RegclassLiteral | Function::RegprocLiteral,
             result,
             ..
         } => result.builtin().map_or("?column?", |ty| ty.name()),
@@ -98,23 +114,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
         } => "pg_typeof",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
-        Expr::Aggregate(agg) => match agg.function {
-            Agg::Count => "count",
-            Agg::ArrayAgg => "array_agg",
-            Agg::Sum => "sum",
-            Agg::Avg => "avg",
-            Agg::Min => "min",
-            Agg::Max => "max",
-            Agg::Stddev => "stddev",
-            Agg::StddevPop => "stddev_pop",
-            Agg::StddevSamp => "stddev_samp",
-            Agg::Variance => "variance",
-            Agg::VarPop => "var_pop",
-            Agg::VarSamp => "var_samp",
-            Agg::BitAnd => "bit_and",
-            Agg::BitOr => "bit_or",
-            Agg::BitXor => "bit_xor",
-        },
+        Expr::Aggregate(agg) => agg.function.name(),
         _ => "?column?",
     }
 }

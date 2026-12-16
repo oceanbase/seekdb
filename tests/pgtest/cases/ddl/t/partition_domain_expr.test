@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE DOMAIN key_num AS int;
+CREATE TABLE keyed (a key_num, b int, c int) PARTITION BY RANGE ((a+b), b, (a+2));
+CREATE TABLE catchall PARTITION OF keyed DEFAULT;
+INSERT INTO keyed VALUES (3, 2, 1);
+SELECT d.objsubid, d.refobjsubid, d.deptype FROM pg_depend d WHERE d.classid=1259 AND d.objid='keyed'::regclass AND d.refclassid=1259 AND d.refobjid=d.objid ORDER BY d.objsubid;
+--kill
+--start
+TABLE keyed;
+--error 42P16
+ALTER TABLE keyed DROP COLUMN a;
+--error 2BP01
+DROP DOMAIN key_num;
+DROP DOMAIN key_num CASCADE;
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('keyed','catchall');

@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE items(id int, name text);
+INSERT INTO items VALUES (1,'first'),(2,'second'),(NULL,'missing');
+CREATE UNIQUE INDEX items_id ON items(id);
+CREATE UNIQUE INDEX items_name ON items(name);
+--let $key = `SELECT oid FROM pg_class WHERE relname='items_id'`
+--let $root = `SELECT relfilenode FROM pg_class WHERE relname='items_id'`
+--error 23502
+ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id;
+DELETE FROM items WHERE id IS NULL;
+BEGIN;
+SAVEPOINT s;
+ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id;
+--eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode=$root
+ROLLBACK TO s;
+ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id, ALTER id TYPE bigint;
+COMMIT;
+--eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode<>$root
+ALTER TABLE items ADD CONSTRAINT nkey UNIQUE USING INDEX items_name;
+--error 55000
+ALTER TABLE items ADD UNIQUE USING INDEX items_id;
+--error 2BP01
+DROP INDEX nkey;
+--kill
+--start
+SELECT conname,contype,conindid::regclass AS idx FROM pg_constraint WHERE conrelid='items'::regclass AND contype IN ('p','u') ORDER BY conname;
+--error 23502
+INSERT INTO items VALUES (NULL,'third');
+--error 23505
+INSERT INTO items VALUES (1,'third');
+--error 23505
+INSERT INTO items VALUES (3,'second');
+CREATE TABLE links(id bigint REFERENCES items);
+INSERT INTO links VALUES (2);
+--error 23503
+DELETE FROM items WHERE id=2;
+DROP TABLE links;
+ALTER TABLE items DROP CONSTRAINT items_id;
+INSERT INTO items VALUES (1,'third');
+SELECT id,name FROM items ORDER BY id,name;
+DROP TABLE items;

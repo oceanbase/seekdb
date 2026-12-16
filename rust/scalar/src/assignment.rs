@@ -92,7 +92,7 @@ pub(super) fn apply(
             apply_policy(
                 context,
                 AssignmentIssue::TooLong,
-                |error| error == Error::ValueTooLong,
+                |error| matches!(error, Error::ValueTooLong),
                 |overflow| assign_character(bytes.clone(), target, overflow, assignment),
             )
         }
@@ -104,7 +104,7 @@ pub(super) fn apply(
         (Value::Binary(bytes), SqlType::Varbinary(target)) => apply_policy(
             context,
             AssignmentIssue::TooLong,
-            |error| error == Error::ValueTooLong,
+            |error| matches!(error, Error::ValueTooLong),
             |overflow| {
                 if overflow == OverflowPolicy::Error {
                     Err(Error::ValueTooLong)
@@ -114,7 +114,7 @@ pub(super) fn apply(
             },
         ),
         (value, SqlType::Temporal(target)) => assign_temporal(value.as_ref(), target, context)
-            .map_err(|error| match (error, context.assignment_site) {
+            .map_err(|error| match (&error, context.assignment_site) {
                 (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
                     Error::Assignment(AssignmentDiagnostic {
                         site,
@@ -138,7 +138,7 @@ pub(super) fn apply(
 fn apply_policy(
     context: EvalContext<'_>,
     issue: AssignmentIssue,
-    is_conversion_issue: impl FnOnce(Error) -> bool,
+    is_conversion_issue: impl FnOnce(&Error) -> bool,
     convert: impl Fn(OverflowPolicy) -> Result<Value, Error>,
 ) -> Result<Value, Error> {
     let error = match convert(OverflowPolicy::Error) {
@@ -147,7 +147,7 @@ fn apply_policy(
     };
     let Some(site) = context
         .assignment_site
-        .filter(|_| is_conversion_issue(error))
+        .filter(|_| is_conversion_issue(&error))
     else {
         return Err(error);
     };
@@ -178,11 +178,16 @@ fn assign_temporal(
         ValueRef::Temporal(value) => Some(value),
         ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
             let full = FractionalSecondsPrecision::new(6).unwrap();
-            canonical_datetime(bytes, full, mode)
+            if target == TemporalType::Date {
+                Temporal::parse_canonical_literal(bytes, target, DateRepresentation::Epoch, mode)
+            } else {
+                canonical_datetime(bytes, full, mode)
+            }
         }
         _ => return Err(Error::TypeMismatch),
     };
     let zero = match target {
+        TemporalType::Date => Temporal::Date(None),
         TemporalType::DateTime(_) => Temporal::DateTime(None),
         TemporalType::Timestamp(_) => Temporal::Timestamp(None),
         _ => return Err(Error::TypeMismatch),
@@ -209,6 +214,11 @@ fn assign_temporal(
             if !policy.strict =>
         {
             Ok(Value::Temporal(zero))
+        }
+        Err(row_data::Error::InvalidTemporal)
+            if matches!(input, ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) if Temporal::field_overflow(bytes)) =>
+        {
+            Err(Error::TemporalFieldOverflow)
         }
         Err(error) => Err(error.into()),
     }

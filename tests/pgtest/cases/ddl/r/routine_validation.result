@@ -1,0 +1,17 @@
+value
+NULL
+value
+fallback
+value
+NULL
+Warnings:
+NOTICE	00000	argument % 2
+proname	proisstrict
+allowed	f
+fallback	f
+n	value
+0	fallback
+Warnings:
+NOTICE	00000	argument % <NULL>
+total
+4

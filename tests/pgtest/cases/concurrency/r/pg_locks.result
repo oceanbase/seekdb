@@ -1,0 +1,7 @@
+relation	mode
+lock_sample_new	ShareUpdateExclusiveLock
+held
+0
+mode	granted	waiting
+AccessExclusiveLock	t	f
+ShareLock	f	t

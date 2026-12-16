@@ -1,0 +1,451 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Rescan a table directly or reuse an uncorrelated inner query's result.
+//! Both the child and the retained rows charge the same statement budget.
+
+use super::*;
+use crate::memory::Reservation;
+use crate::plan::Inner;
+
+type Entry = (i64, usize, Vec<Value>);
+
+pub(super) enum Prepared<'a, S> {
+    Table(S),
+    Lookup {
+        outer: &'a [scalar::InputSlot],
+        layout: RowLayout,
+        entries: Vec<Entry>,
+        _memory: Reservation<'a>,
+    },
+    Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool),
+    Rows {
+        layout: &'a RowLayout,
+        values: Vec<Vec<Value>>,
+        _memory: Reservation<'a>,
+    },
+}
+
+pub(super) fn prepare<'a, R: StatementReader>(
+    inner: &'a Inner<R::Table, R::Index>,
+    parameters: &[Value],
+    reader: &R,
+    control: ExecContext<'_>,
+    eval: EvalContext<'_>,
+    memory: &'a MemoryBudget,
+) -> Result<Prepared<'a, R::Storage>, R::Error> {
+    match inner {
+        Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?)),
+        Inner::Query(plan) => {
+            if let PhysicalNode::FunctionScan { function, ordinality } = &plan.root {
+                let mut lateral = false;
+                function.visit_inputs(&mut |_| lateral = true);
+                if lateral {
+                    return Ok(Prepared::Function(&plan.output, function, *ordinality));
+                }
+            }
+            let mut reservation = memory.reserve();
+            let mut values = Vec::new();
+            instantiate(
+                &plan.root,
+                parameters,
+                reader,
+                control,
+                eval,
+                memory,
+                &mut |input| {
+                    while let Some(batch) = input.next_batch(NonZeroUsize::new(64).unwrap())? {
+                        control.check()?;
+                        for row in batch {
+                            reservation.grow(row_bytes(&row))?;
+                            values.push(row);
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok(Prepared::Rows {
+                layout: &plan.output,
+                values,
+                _memory: reservation,
+            })
+        }
+    }
+}
+
+pub(super) fn exists<'a, R: StatementReader>(
+    cache: &std::cell::OnceCell<Option<IntegerKeys<'a>>>,
+    reader: &R,
+    table: &R::Table,
+    key: Option<&Value>,
+    slot: scalar::InputSlot,
+    control: ExecContext<'_>,
+    memory: &'a MemoryBudget,
+) -> Result<Value, R::Error> {
+    let key = match key {
+        Some(Value::Signed(n)) => *n,
+        Some(Value::Null) => return Ok(Value::Signed(0)),
+        _ => return Err(R::invalid_row()),
+    };
+    if cache.get().is_none() {
+        let storage = Prepared::Table(reader.prepare(table)?);
+        let keys = storage.integer_keys(reader, slot, control, memory)?;
+        let _ = cache.set(keys);
+    }
+    if let Some(Some(keys)) = cache.get() {
+        return Ok(Value::Signed(keys.contains(key).into()));
+    }
+    let table = reader.prepare(table)?;
+    let mut rows = reader.scan(&table, ScanBounds::Full)?;
+    while let Some(row) = rows.advance()? {
+        control.check()?;
+        match row.value(slot.0).map_err(scalar::Error::from)? {
+            ValueRef::Signed(n) if n == key => return Ok(Value::Signed(1)),
+            ValueRef::Signed(_) | ValueRef::Null => {}
+            _ => return Err(R::invalid_row()),
+        }
+    }
+    Ok(Value::Signed(0))
+}
+
+type FirstEntry = (i64, usize, Option<i64>);
+pub(super) struct FirstRows<'a> {
+    entries: Vec<FirstEntry>,
+    _memory: Reservation<'a>,
+}
+
+pub(super) fn first_integer<'a, R: StatementReader>(
+    cache: &std::cell::OnceCell<Option<FirstRows<'a>>>,
+    reader: &R,
+    table: &R::Table,
+    evaluate_key: impl FnOnce() -> Result<Value, scalar::Error>,
+    inner: scalar::InputSlot,
+    output: scalar::InputSlot,
+    control: ExecContext<'_>,
+    memory: &'a MemoryBudget,
+) -> Result<Value, R::Error> {
+    let evaluate = || -> Result<_, R::Error> {
+        match evaluate_key()? {
+            Value::Signed(n) => Ok(Some(n)),
+            Value::Null => Ok(None),
+            _ => Err(R::invalid_row()),
+        }
+    };
+    if let Some(Some(rows)) = cache.get() {
+        if rows.entries.is_empty() { return Ok(Value::Null); }
+        return Ok(evaluate()?.map_or(Value::Null, |key| rows.get(key)));
+    }
+    let mut entries: Vec<FirstEntry> = Vec::new();
+    let mut reservation = memory.reserve();
+    let storage = reader.prepare(table)?;
+    let mut rows = reader.scan(&storage, ScanBounds::Full)?;
+    // An empty scan must not evaluate a possibly failing outer expression.
+    let mut evaluate = Some(evaluate);
+    let mut needle = None;
+    while let Some(row) = rows.advance()? {
+        control.check()?;
+        if let Some(once) = evaluate.take() {
+            needle = once()?;
+        }
+        let Some(key) = needle else { return Ok(Value::Null) };
+        let id = match row.value(inner.0).map_err(scalar::Error::from)? {
+            ValueRef::Signed(n) => n,
+            ValueRef::Null => continue,
+            _ => return Err(R::invalid_row()),
+        };
+        let value = match row.value(output.0).map_err(scalar::Error::from)? {
+            ValueRef::Signed(n) => Some(n),
+            ValueRef::Null => None,
+            _ => return Err(R::invalid_row()),
+        };
+        if cache.get().is_none() && entries.len() == entries.capacity() {
+            let allocated = entries.try_reserve(1).is_ok();
+            let bytes = entries.capacity().saturating_mul(size_of::<FirstEntry>());
+            if !allocated || bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
+                let _ = cache.set(None);
+                if let Some((_, _, found)) = entries.iter().find(|(k, _, _)| *k == key) {
+                    return Ok(found.map_or(Value::Null, Value::Signed));
+                }
+                entries = Vec::new();
+                reservation.resize(0)?;
+            }
+        }
+        if cache.get().is_none() {
+            entries.push((id, entries.len(), value));
+        } else if id == key {
+            return Ok(value.map_or(Value::Null, Value::Signed));
+        }
+    }
+    if cache.get().is_some() {
+        return Ok(Value::Null);
+    }
+    // Preserve original scan order among equal keys.
+    entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
+    let rows = FirstRows { entries, _memory: reservation };
+    let result = needle.map_or(Value::Null, |key| rows.get(key));
+    let _ = cache.set(Some(rows));
+    Ok(result)
+}
+
+impl FirstRows<'_> {
+    fn get(&self, key: i64) -> Value {
+        let at = self.entries.partition_point(|(k, _, _)| *k < key);
+        self.entries.get(at).filter(|(k, _, _)| *k == key)
+            .and_then(|(_, _, value)| *value).map_or(Value::Null, Value::Signed)
+    }
+}
+
+pub(super) struct IntegerKeys<'a> {
+    keys: Vec<i64>,
+    _memory: Reservation<'a>,
+}
+
+impl IntegerKeys<'_> {
+    pub(super) fn contains(&self, value: i64) -> bool {
+        self.keys.binary_search(&value).is_ok()
+    }
+}
+
+impl<'m, S> Prepared<'m, S> {
+    /// Secondary ordering by original position preserves duplicate order.
+    /// A failed reservation drops all retained rows before the normal rescan.
+    pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
+        self,
+        reader: &R,
+        outer: &'m [scalar::InputSlot],
+        inner: scalar::InputSlot,
+        control: ExecContext<'_>,
+        memory: &'m MemoryBudget,
+    ) -> Result<Self, R::Error> {
+        let Self::Table(storage) = &self else {
+            return Ok(self);
+        };
+        let mut entries = Vec::new();
+        let mut layout = None;
+        let mut reservation = memory.reserve();
+        let mut retained = 0usize;
+        let mut complete = true;
+        let mut rows = reader.scan(storage, ScanBounds::Full)?;
+        while let Some(row) = rows.advance()? {
+            control.check()?;
+            let key = match row.value(inner.0).map_err(scalar::Error::from)? {
+                ValueRef::Signed(n) => n,
+                ValueRef::Null => continue,
+                _ => return Err(R::invalid_row()),
+            };
+            let columns = layout.get_or_insert_with(|| row.layout().clone());
+            let values = (0..columns.len())
+                .map(|i| row.value(i).map(ValueRef::into_owned))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(scalar::Error::from)?;
+            retained = retained.saturating_add(row_bytes(&values));
+            if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
+                complete = false;
+                break;
+            }
+            let bytes = retained
+                .saturating_add(columns.heap_bytes())
+                .saturating_add(entries.capacity().saturating_mul(size_of::<Entry>()));
+            if bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
+                complete = false;
+                break;
+            }
+            entries.push((key, entries.len(), values));
+        }
+        drop(rows);
+        if !complete {
+            return Ok(self);
+        }
+        entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
+        Ok(Self::Lookup {
+            outer,
+            layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
+            entries,
+            _memory: reservation,
+        })
+    }
+
+    /// WHERE x = ANY(...) never accepts UNKNOWN. NULL keys can be discarded.
+    /// Fall back to scanning on memory pressure without retaining a partial set.
+    pub(super) fn integer_keys<'a, R: StatementReader<Storage = S>>(
+        &self,
+        reader: &R,
+        slot: scalar::InputSlot,
+        control: ExecContext<'_>,
+        memory: &'a MemoryBudget,
+    ) -> Result<Option<IntegerKeys<'a>>, R::Error> {
+        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut keys = Vec::<i64>::new();
+        let mut reservation = memory.reserve();
+        while let Some(row) = rows.advance()? {
+            control.check()?;
+            let value = match row.value(slot.0).map_err(scalar::Error::from)? {
+                ValueRef::Signed(value) => value,
+                ValueRef::Null => continue,
+                _ => return Err(R::invalid_row()),
+            };
+            if keys.len() == keys.capacity() {
+                let target = keys.len().saturating_mul(2).max(16);
+                if reservation
+                    .resize(target.saturating_mul(size_of::<i64>()))
+                    .is_err()
+                    || keys.try_reserve_exact(target - keys.len()).is_err()
+                    || reservation
+                        .resize(keys.capacity().saturating_mul(size_of::<i64>()))
+                        .is_err()
+                {
+                    return Ok(None);
+                }
+            }
+            keys.push(value);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(Some(IntegerKeys {
+            keys,
+            _memory: reservation,
+        }))
+    }
+
+    pub(super) fn scan<'a, R: StatementReader<Storage = S>>(
+        &'a self,
+        reader: &'a R,
+        bounds: ScanBounds,
+        outer: Option<(&[Value], &[Value], EvalContext<'_>)>,
+    ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
+        match self {
+            Self::Table(storage) => Ok(Rows::Scan(reader.scan(storage, bounds)?)),
+            Self::Lookup {
+                outer: slots,
+                layout,
+                entries,
+                ..
+            } => {
+                let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
+                let matches = |slot: scalar::InputSlot| match left.get(slot.0) {
+                    Some(Value::Null) => Ok(&entries[..0]),
+                    Some(Value::Signed(key)) => {
+                        let lo = entries.partition_point(|v| v.0 < *key);
+                        let hi = entries.partition_point(|v| v.0 <= *key);
+                        Ok(&entries[lo..hi])
+                    }
+                    _ => Err(R::invalid_row()),
+                };
+                if let [slot] = slots {
+                    return Ok(Rows::Matches(layout, matches(*slot)?.iter()));
+                }
+                let mut ranges = Vec::with_capacity(slots.len());
+                for slot in slots.iter() {
+                    let range = matches(*slot)?;
+                    if let Some(first) = range.first() {
+                        // Repeated outer keys must not emit a row twice.
+                        if !ranges.iter().any(|r: &&[Entry]| r[0].0 == first.0) {
+                            ranges.push(range);
+                        }
+                    }
+                }
+                Ok(Rows::Union(layout, ranges))
+            }
+            Self::Function(layout, function, ordinality) => {
+                let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
+                // Bound slots start with the enclosing query, then preceding
+                // local FROM entries. Only correlated scans need both.
+                let combined;
+                let left = if let Some(parent) = eval.outer {
+                    combined = [parent, left].concat();
+                    &combined[..]
+                } else {
+                    left
+                };
+                let rows = super::function_rows(
+                    function,
+                    *ordinality,
+                    parameters,
+                    EvalContext {
+                        outer: Some(left),
+                        ..eval
+                    },
+                )?;
+                Ok(Rows::Generated(layout, rows, None))
+            }
+            Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
+                Ok(Rows::Saved(layout, values.iter()))
+            }
+            _ => Err(R::invalid_row()),
+        }
+    }
+}
+
+enum Rows<'a, C> {
+    Scan(C),
+    Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
+    Union(&'a RowLayout, Vec<&'a [Entry]>),
+    Generated(
+        &'a RowLayout,
+        Box<dyn Iterator<Item = Vec<Value>>>,
+        Option<Vec<Value>>,
+    ),
+    Saved(&'a RowLayout, std::slice::Iter<'a, Vec<Value>>),
+}
+
+impl<C: Cursor> Cursor for Rows<'_, C> {
+    type Error = C::Error;
+
+    fn advance(&mut self) -> Result<Option<impl Row + '_>, C::Error> {
+        match self {
+            Self::Union(layout, ranges) => {
+                // Each distinct range is already ordered by original scan position.
+                let next = ranges.iter_mut().filter(|r| !r.is_empty()).min_by_key(|r| r[0].1);
+                Ok(next.map(|range| {
+                    let (entry, rest) = range.split_first().expect("nonempty range");
+                    *range = rest;
+                    Item::Saved(layout, &entry.2)
+                }))
+            }
+            Self::Matches(layout, rows) => {
+                Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
+            }
+            Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
+            Self::Generated(layout, rows, current) => {
+                *current = rows.next();
+                Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
+            }
+            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
+        }
+    }
+}
+
+enum Item<'a, T> {
+    Scan(T),
+    Saved(&'a RowLayout, &'a [Value]),
+}
+
+impl<T: Row> Row for Item<'_, T> {
+    fn layout(&self) -> &RowLayout {
+        match self {
+            Self::Scan(row) => row.layout(),
+            Self::Saved(layout, _) => layout,
+        }
+    }
+
+    fn value(&self, slot: usize) -> Result<ValueRef<'_>, row_data::Error> {
+        match self {
+            Self::Scan(row) => row.value(slot),
+            Self::Saved(_, row) => row
+                .get(slot)
+                .map(Value::as_ref)
+                .ok_or(row_data::Error::InvalidRow),
+        }
+    }
+}

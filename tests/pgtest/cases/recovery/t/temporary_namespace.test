@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE kept(id int PRIMARY KEY);
+INSERT INTO kept VALUES (1);
+CREATE TEMP TABLE kept(id int PRIMARY KEY);
+INSERT INTO kept VALUES (2);
+CREATE TEMP TABLE local_tree(k int) PARTITION BY LIST(k);
+CREATE TEMP TABLE local_leaf PARTITION OF local_tree DEFAULT;
+CREATE INDEX by_k ON local_leaf(k);
+INSERT INTO local_tree VALUES(4);
+CREATE TEMP TABLE local_serial(n serial PRIMARY KEY);
+INSERT INTO local_serial DEFAULT VALUES;
+COMMENT ON TABLE local_serial IS 'discard me';
+SELECT id FROM kept;
+SELECT k FROM local_leaf;
+--kill
+--start
+SELECT id FROM kept;
+SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'pg_temp_%';
+SELECT count(*) FROM pg_class WHERE relpersistence='t';
+SELECT count(*) FROM pg_type WHERE typname IN ('local_tree','local_leaf','local_serial');
+SELECT count(*) FROM pg_description WHERE description='discard me';
+CREATE TEMP TABLE local_tree(k int);
+INSERT INTO local_tree VALUES (9);
+--shutdown
+--start
+SELECT count(*) FROM pg_class WHERE relpersistence='t';
+SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'pg_temp_%';
+SELECT id FROM kept;
+DROP TABLE kept;

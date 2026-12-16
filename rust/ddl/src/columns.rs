@@ -12,81 +12,817 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::Ddl;
-use catalog::{CatalogEdit, TableChange, TableName};
-use catalog_types::{change::NotNullName, native_table::VersionedColumns};
+mod alter_table;
 
-pub enum NotNullCheck {
-    Existing(u64),
-    AddedWithoutDefault,
+use super::{rewrite::RowWork, Ddl, DropBehavior};
+use catalog::{
+    CatalogEdit, ConstraintTarget, ObjectAddress, RelationVersion, TableEdit, TableName,
+};
+use catalog_types::{change::NotNullName, native_table::VersionedColumns};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+pub enum ExpressionUse {
+    Check,
+    Index,
+    Assignment(sql_types::postgres::TypeRef),
 }
 
-impl<S: catalog_storage::SchemaChange> Ddl<S> {
-    /// Validate the latest rows after taking AccessExclusive. Keep that
-    /// lock through publication so a concurrent insert cannot invalidate the scan.
-    pub fn set_not_null(
-        &self,
-        name: TableName<'_>,
-        expected: catalog::RelationVersion,
-        schema: &VersionedColumns,
-        check: NotNullCheck,
-        names: &[NotNullName],
-    ) -> error::Result<()> {
-        self.execute(|catalog| {
-            let edit = catalog.table(name)?;
-            edit.require_identity(expected)?;
-            let table = edit.table().clone().into_descriptor()?;
-            let read = self.storage.read(table.leaf().base.tablet)?;
-            match check {
-                NotNullCheck::Existing(column) => row_store::require_non_null(table.codec(), &read, column)?,
-                NotNullCheck::AddedWithoutDefault => {
-                    if row_store::scan(table.codec(), &read, None, None)?.advance()?.is_some() {
-                        return Err(row_store::Error::NotNullViolation.into());
+type Rebind<'a> =
+    dyn Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a;
+
+/// A dropped CHECK or unique index changes dependencies without creating
+/// a new column layout. In particular, a leaf may drop its own CHECK.
+pub enum ConstraintDrop {
+    Missing,
+    Metadata,
+    Columns,
+}
+
+/// One target layout for the entire statement. Column IDs survive drops,
+/// renames and changes to the physical key.
+pub struct Alteration<'a> {
+    relation: alter_table::RelationChanges<'a>,
+    pub unique: Vec<catalog::InlineIndex>,
+    adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
+    removed: BTreeSet<Vec<u8>>,
+    pub rebind: Option<Box<Rebind<'a>>>,
+    pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
+    pub expressions: super::TableExpressions<'a>,
+    pub regenerated: BTreeSet<u64>,
+    pub restarts: BTreeSet<catalog::Oid>,
+    pub serials: Vec<(catalog::Oid, i64)>,
+    pub schema: VersionedColumns,
+    pub not_null: Vec<NotNullName>,
+    primary_name: Option<String>,
+    separate_primary: Option<u64>,
+    pub cascade: BTreeSet<u64>,
+    dependencies: catalog::RevisionDependencies,
+    deletions: Vec<(ObjectAddress, DropBehavior)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StorageAction {
+    Metadata,
+    Validate,
+    Backfill { first: usize },
+    Rewrite,
+}
+
+impl Alteration<'_> {
+    fn new(edit: catalog::ColumnTarget<'_>) -> error::Result<Self> {
+        let mut schema = edit.schema().clone();
+        schema.generation = schema
+            .generation
+            .checked_add(1)
+            .ok_or(catalog::Error::IdExhausted)?;
+        Ok(Self {
+            schema,
+            relation: Default::default(),
+            unique: Vec::new(),
+            adopted: Vec::new(),
+            removed: BTreeSet::new(),
+            rebind: None,
+            transforms: Default::default(),
+            expressions: Default::default(),
+            regenerated: BTreeSet::new(),
+            restarts: BTreeSet::new(),
+            serials: Vec::new(),
+            not_null: Vec::new(),
+            primary_name: None,
+            separate_primary: None,
+            cascade: BTreeSet::new(),
+            dependencies: Default::default(),
+            deletions: Vec::new(),
+        })
+    }
+
+    /// Both ADD PRIMARY KEY and a key declared on a new column replace
+    /// the physical locator. The final key identity determines the rewrite.
+    pub fn replace_row_id(&mut self, name: Option<&str>) -> error::Result<()> {
+        if self.schema.primary_key().is_some() {
+            return Err(catalog::Error::MultiplePrimaryKeys.into());
+        }
+        if self
+            .schema
+            .columns
+            .first()
+            .is_none_or(|c| c.definition.visible)
+        {
+            return Err(catalog::Error::InvalidCatalog.into());
+        }
+        self.schema.columns.remove(0);
+        self.primary_name = name.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_not_null_inheritance(&mut self, table: &LockedTable<'_>, name: &[u8], local: bool) -> error::Result<bool> {
+        let spec = table.catalog.not_null_inheritance(table.root, name, local)?;
+        if table.target.oid() == table.root.oid() {
+            self.not_null.push(spec);
+            return Ok(true);
+        }
+        if local { return Ok(false); }
+        self.add_not_null(table, spec)
+    }
+
+    pub fn local_not_null(&mut self, table: &LockedTable<'_>, name: &[u8], enabled: bool) -> error::Result<bool> {
+        if enabled {
+            table.catalog.check_local_requirement(table.target)?;
+            return self.add_not_null(table, NotNullName {
+                validated: true,
+                column: name.to_vec(), constraint: String::new(), no_inherit: table.target.ordinary(),
+            });
+        }
+        let slot = self.schema.columns.iter_mut()
+            .find(|c| c.lifetime.contains(self.schema.generation) && c.definition.name == name)
+            .ok_or_else(|| catalog::Error::UnknownAttribute(
+                String::from_utf8_lossy(name).into_owned(), table.target.name().into(),
+            ))?;
+        if table.catalog.primary_columns(table.target)?
+            .is_some_and(|(_, ids)| ids.contains(&slot.definition.storage.id))
+        {
+            return Err(catalog::Error::PrimaryColumnRequired(String::from_utf8_lossy(name).into()).into());
+        }
+        if slot.definition.key_position != 0 || slot.definition.identity.is_some() {
+            return Err(catalog::Error::RequiredByPrimaryKey.into());
+        }
+        if !table.target.ordinary() && table.has_descendants {
+            self.relation.retained_requirements.push(name.to_vec());
+        }
+        slot.definition.nullable = true;
+        Ok(true)
+    }
+
+    pub fn add_not_null(&mut self, table: &LockedTable<'_>, spec: NotNullName) -> error::Result<bool> {
+        let slot = self.schema.columns.iter_mut()
+            .find(|c| c.lifetime.contains(self.schema.generation) && c.definition.name == spec.column)
+            .ok_or_else(|| catalog::Error::UnknownAttribute(
+                String::from_utf8_lossy(&spec.column).into_owned(), table.target.name().into(),
+            ))?;
+        if !slot.definition.nullable {
+            table.catalog.check_not_null_inheritance(table.target, &spec)?;
+        } else {
+            slot.definition.not_null_enabled = true;
+            slot.definition.not_null_validated = spec.validated;
+        }
+        slot.definition.nullable = false;
+        self.not_null.push(spec);
+        Ok(true)
+    }
+
+    /// A missing conditional drop leaves the target definition untouched.
+    pub fn drop_constraint(
+        &mut self,
+        table: &LockedTable<'_>,
+        name: &[u8],
+        mode: DropBehavior,
+        if_exists: bool,
+        only: bool,
+        dropped_checks: &mut BTreeSet<catalog::Oid>,
+    ) -> error::Result<ConstraintDrop> {
+        let target = if self.removed.contains(name) {
+            Err(catalog::Error::ConstraintNotFound)
+        } else {
+            table.catalog.constraint_target(table.root, name)
+        };
+        if if_exists && matches!(target, Err(catalog::Error::ConstraintNotFound)) {
+            return Ok(ConstraintDrop::Missing);
+        }
+        let target = target?;
+        if only {
+            match target {
+                ConstraintTarget::Check(_, inherited) => {
+                    if table.root.oid() != table.target.oid() {
+                        return Ok(ConstraintDrop::Metadata);
+                    }
+                    if inherited && !table.root.ordinary() && table.has_descendants {
+                        self.relation.retained_checks.push(name.to_vec());
                     }
                 }
+                ConstraintTarget::NotNull(ref name, true) if table.has_descendants => {
+                    if table.root.oid() != table.target.oid() {
+                        return Ok(ConstraintDrop::Metadata);
+                    }
+                    if table.target.ordinary() {
+                        return Err(catalog::Error::UnsupportedConstraint.into());
+                    }
+                    self.local_not_null(table, name, false)?;
+                    return Ok(ConstraintDrop::Columns);
+                }
+                _ => {}
             }
-            self.apply_revision(catalog, edit, schema, None, names)
-        })
+        }
+        // Ordinary inheritance propagates CHECK and NOT NULL constraints.
+        // Local keys on a child may even have the same name as the parent's.
+        if table.target.ordinary() && table.target.oid() != table.root.oid()
+            && !matches!(target, ConstraintTarget::NotNull(_, true) | ConstraintTarget::Check(_, true))
+        {
+            return Ok(ConstraintDrop::Metadata);
+        }
+        let change = match target {
+            ConstraintTarget::NotNull(column, _) => {
+                let slot = self
+                    .schema
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.lifetime.dropped.is_none() && c.definition.name == column)
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                slot.definition.nullable = true;
+                ConstraintDrop::Columns
+            }
+            ConstraintTarget::Primary(address) => {
+                self.schema
+                    .use_row_id()
+                    .map_err(|_| catalog::Error::InvalidCatalog)?;
+                self.deletions.push((address, mode));
+                ConstraintDrop::Columns
+            }
+            ConstraintTarget::Check(address, _) => {
+                let address = if table.root.oid() == table.target.oid() {
+                    address
+                } else {
+                    let ConstraintTarget::Check(child, _) =
+                        table.catalog.constraint_target(table.target, name)?
+                    else {
+                        return Err(catalog::Error::InvalidCatalog.into());
+                    };
+                    child
+                };
+                if !table.catalog.check_follows_drop(table.target, address, dropped_checks)? {
+                    return Ok(ConstraintDrop::Metadata);
+                }
+                dropped_checks.insert(table.target.oid());
+                self.deletions.push((address, mode));
+                ConstraintDrop::Metadata
+            }
+            ConstraintTarget::ForeignKey(address, parent) => {
+                if parent != table.root.oid() {
+                    self.relation.dropped_foreign_parents.insert(parent);
+                }
+                self.deletions.push((address, mode));
+                ConstraintDrop::Metadata
+            }
+            ConstraintTarget::Metadata(address) => {
+                self.deletions.push((address, mode));
+                ConstraintDrop::Metadata
+            }
+        };
+        self.removed.insert(name.to_vec());
+        Ok(change)
     }
 
-    pub fn revise_table<'n>(
+    fn new_keys(&self) -> impl Iterator<Item = &catalog::InlineIndex> {
+        self.unique.iter().chain(self.adopted.iter().map(|(_, key)| key))
+    }
+
+    fn prepare_primary(&mut self, table: &LockedTable<'_>) -> error::Result<bool> {
+        let existing = table.catalog.primary_columns(table.target)?
+            .filter(|(name, _)| !self.removed.contains(name));
+        let mut has_primary = self.schema.primary_key().is_some();
+        if let Some((_, keys)) = existing {
+            if has_primary {
+                return Err(catalog::Error::MultiplePrimaryKeys.into());
+            }
+            has_primary = true;
+            for column in &self.schema.columns {
+                if column.lifetime.contains(self.schema.generation) && column.definition.nullable
+                    && keys.contains(&column.definition.storage.id)
+                {
+                    return Err(catalog::Error::RequiredByPrimaryKey.into());
+                }
+            }
+        }
+        let mut changed = false;
+        for index in self.unique.iter().chain(self.adopted.iter().map(|(_, key)| key)).filter(|i| i.primary) {
+            if has_primary {
+                return Err(catalog::Error::MultiplePrimaryKeys.into());
+            }
+            has_primary = true;
+            for key in &index.columns {
+                let column = self.schema.columns.iter_mut().find(|c| c.definition.visible
+                    && c.lifetime.contains(self.schema.generation) && c.definition.name == *key)
+                    .ok_or(catalog::Error::MissingColumn)?;
+                changed |= column.definition.nullable;
+                column.definition.nullable = false;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Decide once from the final layout. A rewrite also validates every
+    /// required column, even if several subcommands request a scan.
+    fn storage_action(&self, table: &catalog::Table) -> StorageAction {
+        let source = table.schema();
+        let key =
+            |schema: &VersionedColumns| schema.primary_key().map(|(_, c)| c.definition.storage.id);
+        let mut action = StorageAction::Metadata;
+        for generated in &self.expressions.generated {
+            let Some(target) = self.schema.columns.iter().find(|c| {
+                c.definition.name == generated.name && c.lifetime.contains(self.schema.generation)
+            }) else {
+                continue;
+            };
+            if !target.definition.storage.virtual_only {
+                return StorageAction::Rewrite;
+            }
+            if !target.definition.nullable {
+                action = StorageAction::Validate;
+            }
+        }
+        if !self.transforms.is_empty() || key(source) != key(&self.schema) {
+            return StorageAction::Rewrite;
+        }
+        let mut old = source.columns.iter().filter(|c| c.definition.visible);
+        for column in self.schema.columns.iter().filter(|c| c.definition.visible) {
+            let prior = old.next();
+            if !column.lifetime.contains(self.schema.generation) {
+                continue;
+            }
+            let def = &column.definition;
+            if prior.is_none() && def.identity.is_some() {
+                return StorageAction::Rewrite;
+            }
+            if prior.is_some_and(|p| {
+                let old = &p.definition;
+                let widening = def.logical_type.zip(old.logical_type)
+                    .is_some_and(|(new, old)| new.widens_varchar(old));
+                !widening && (old.data_type != def.data_type || old.logical_type != def.logical_type)
+            }) {
+                if !def.storage.virtual_only {
+                    return StorageAction::Rewrite;
+                }
+                if !def.nullable {
+                    action = StorageAction::Validate;
+                }
+            }
+            if !def.nullable
+                && !def.has_unvalidated_not_null()
+                && prior.map_or(!def.storage.has_original_default, |p| p.definition.nullable)
+            {
+                action = StorageAction::Validate;
+            }
+        }
+        if self.unique.is_empty() {
+            action
+        } else {
+            StorageAction::Backfill {
+                first: table.indexes.len(),
+            }
+        }
+    }
+}
+
+/// Ordered by the set of conflicting lock modes, not by the numeric
+/// storage lock codes. A batch takes its strongest mode before binding.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AlterMode {
+    /// Existing NOT VALID checks already protect concurrent writers.
+    Validate,
+    /// A new foreign key must fence writes to both relations, but allows reads.
+    ForeignKey,
+    Definition,
+}
+
+impl AlterMode {
+    fn lock(self) -> catalog_storage::ObjectLockMode {
+        match self {
+            Self::Validate => catalog_storage::ObjectLockMode::ShareUpdateExclusive,
+            Self::ForeignKey => catalog_storage::ObjectLockMode::ShareRowExclusive,
+            Self::Definition => catalog_storage::ObjectLockMode::AccessExclusive,
+        }
+    }
+}
+
+pub struct LockedTable<'a> {
+    catalog: &'a CatalogEdit<'a>,
+    root: catalog::ColumnTarget<'a>,
+    pub has_descendants: bool,
+    affected: &'a BTreeSet<catalog::Oid>,
+    pub target: catalog::ColumnTarget<'a>,
+}
+
+impl LockedTable<'_> {
+    pub fn use_index(
+        &self, plan: &mut Alteration<'_>, index: &str, name: Option<&str>, primary: bool,
+    ) -> error::Result<()> {
+        let key = self.catalog.lock_constraint_index(self.target, index, name, primary)?;
+        plan.adopted.push(key);
+        Ok(())
+    }
+
+    pub fn check_attribute_type(&self, oid: catalog::Oid) -> error::Result<()> {
+        Ok(self.catalog.check_attribute_type(self.target, oid)?)
+    }
+
+    pub fn inherited_requirement(&self, column: &[u8]) -> error::Result<bool> {
+        Ok(self.catalog.inherited_requirement(self.target, column)?)
+    }
+
+    pub fn drop_inherited_not_null(&self, column: &[u8]) -> error::Result<bool> {
+        Ok(self.catalog.local_requirement(self.target, column)? == Some(false))
+    }
+
+    pub fn follows_add(&self, added: &BTreeSet<catalog::Oid>) -> error::Result<bool> {
+        Ok(self.catalog.follows_add(self.target, added)?)
+    }
+
+    pub fn follows_drop(&self, name: &[u8], dropped: &BTreeSet<catalog::Oid>) -> error::Result<bool> {
+        Ok(self.catalog.column_follows_drop(self.target,name,dropped)?)
+    }
+
+    pub fn check_type_change(&self, name: &[u8]) -> error::Result<()> {
+        self.target.check_partition_key(name, false)?;
+        if self.target.ordinary() {
+            let column = std::str::from_utf8(name).map_err(|_| catalog::Error::MissingColumn)?;
+            self.catalog.check_column_parents(self.target.oid(), column, self.affected)?;
+        }
+        self.catalog
+            .check_generation_dependency(self.target, name)?;
+        Ok(())
+    }
+
+    fn plan<'bind>(
         &self,
-        name: impl Into<TableName<'n>>,
-        expected: catalog::RelationVersion,
-        schema: &VersionedColumns,
-        behavior: Option<super::DropBehavior>,
-        names: &[NotNullName],
+        mode: AlterMode,
+        inherit_checks: bool,
+        owner: Option<&VersionedColumns>,
+        primary: &[Vec<u8>],
+        prepare: &mut impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
+    ) -> error::Result<Option<Alteration<'bind>>> {
+        let mut plan = Alteration::new(self.target)?;
+        let mut columns = prepare(self, &mut plan)?;
+        for key in primary {
+            let column = plan.schema.columns.iter_mut().find(|c| c.definition.visible
+                && c.lifetime.contains(plan.schema.generation) && c.definition.name == *key)
+                .ok_or(catalog::Error::MissingColumn)?;
+            columns |= column.definition.nullable;
+            column.definition.nullable = false;
+        }
+        columns |= plan.prepare_primary(self)?;
+        if mode != AlterMode::Definition
+            && (columns
+                || !plan.expressions.generated.is_empty()
+                || !plan.deletions.is_empty()
+                || !plan.unique.is_empty() || !plan.adopted.is_empty()
+                || !plan.expressions
+                    .checks
+                    .iter()
+                    .all(|c| matches!(c, super::CheckChange::Validate(_))))
+        {
+            return Err(catalog::Error::InvalidCatalog.into());
+        }
+        if columns {
+            if let Some(owner) = owner {
+                self.catalog
+                    .retain_local_requirements(self.target, &mut plan.schema, owner)?;
+            }
+            if plan
+                .schema
+                .primary_key()
+                .is_some_and(|(_, key)| key.definition.storage.virtual_only)
+            {
+                return Err(catalog::Error::VirtualPrimary.into());
+            }
+            // A clustered integer key can become a type that is only
+            // supported by a secondary index. Keep its SQL identity while
+            // rewriting the base rows around a fresh hidden locator.
+            if let Some((_, key)) = plan.schema.primary_key() {
+                use catalog_types::column_history::ColumnKind;
+                let def = &key.definition;
+                if !matches!(def.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean) {
+                    if !def.data_type.supports_native_index_key()
+                        || self.target.schema().primary_key().is_none_or(|(_, old)| old.definition.storage.id != def.storage.id)
+                    {
+                        return Err(catalog::Error::UnsupportedConstraint.into());
+                    }
+                    plan.separate_primary = Some(def.storage.id);
+                    plan.schema.use_row_id().map_err(|_| catalog::Error::InvalidCatalog)?;
+                }
+            }
+            row_store::RowCodec::validate_columns(&plan.schema)?;
+            plan.dependencies = self.catalog.revision_dependencies(
+                self.target,
+                &plan.schema,
+                &plan.cascade,
+                |id| plan.transforms.contains_key(&id) || plan.regenerated.contains(&id),
+            )?;
+            plan.deletions.append(&mut plan.dependencies.deletions);
+        } else if !inherit_checks
+            && plan.expressions.checks.is_empty()
+            && plan.unique.is_empty() && plan.adopted.is_empty()
+            && plan.deletions.is_empty()
+        {
+            return Ok(None);
+        } else {
+            plan.schema.generation = self.target.schema().generation;
+        }
+        Ok(Some(plan))
+    }
+}
+
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn rename_column(
+        &self,
+        name: TableName<'_>,
+        expected: RelationVersion,
+        from: &str,
+        to: &str,
+        only: bool,
     ) -> error::Result<()> {
         self.execute(|catalog| {
-            let name = name.into();
-            let edit = catalog.table(name)?;
-            edit.require_identity(expected)?;
-            self.apply_revision(catalog, edit, schema, behavior, names)
+            for edit in catalog.lock_attributes(name, expected, from, catalog::AttributeOperation::Rename { only })? {
+                catalog.stage_column_rename(&edit, to)?;
+                if let Some((tablet, revision)) = catalog.publish_attribute(edit)? {
+                    self.storage
+                        .stage_revision(tablet, revision)?;
+                }
+            }
+            Ok(())
         })
     }
 
-    pub(super) fn apply_revision(
+    pub fn alter_default(
         &self,
-        catalog: CatalogEdit<'_>,
-        mut edit: catalog::TableEdit,
-        schema: &VersionedColumns,
-        behavior: Option<super::DropBehavior>,
-        names: &[NotNullName],
+        name: TableName<'_>,
+        expected: RelationVersion,
+        column: &str,
+        bind: impl Fn(&mut catalog_types::column_history::ColumnDefinition) -> error::Result<()>,
     ) -> error::Result<()> {
-        let roots = catalog.revision_deletions(&edit, schema)?;
-        self.delete_objects(
-            &catalog,
-            &roots,
-            behavior.unwrap_or(super::DropBehavior::Restrict),
-            std::slice::from_mut(&mut edit),
-        )?;
-        edit.revise(schema)?;
-        let table = edit.table();
-        self.storage
-            .stage_revision(table.tablet, table.revision)?;
-        self.stage_layout(table.tablet, schema)?;
-        catalog
-            .stage_table(edit, TableChange::Columns { not_null: names })
-            .map_err(error::Error::from)
+        self.execute(|catalog| {
+            for edit in catalog.lock_attributes(name, expected, column, catalog::AttributeOperation::Default)? {
+                let mut definition = catalog.default_column(&edit)?;
+                bind(&mut definition)?;
+                catalog.stage_column_default(&edit, &definition)?;
+                if let Some((tablet, revision)) = catalog.publish_attribute(edit)? {
+                    self.storage
+                        .stage_revision(tablet, revision)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Publish the logical layout before the children translate inherited
+    /// expressions. The parent has no data to validate or rewrite.
+    fn apply_parent<'bind>(
+        &self,
+        parent: &catalog::PartitionEdit,
+        plan: Alteration<'bind>,
+        namespace: &str,
+        mode: AlterMode,
+        plans: &mut [Option<Alteration<'bind>>],
+        inherited: Option<&[NotNullName]>,
+        merged: &mut Vec<String>,
+    ) -> error::Result<Option<Vec<NotNullName>>> {
+        let affected = if mode == AlterMode::Definition {
+            self.with_catalog(|catalog| {
+                let affected = if plan.rebind.is_some() {
+                    catalog
+                        .affected_expressions(parent.columns(), &plan.dependencies)?
+                        .checks
+                } else {
+                    Vec::new()
+                };
+                self.project_records(
+                    &catalog,
+                    catalog.table_record_change(parent.columns(), &plan.schema, |name| {
+                        plan.expressions.generated.iter().any(|g| g.name == name)
+                    })?,
+                )?;
+                catalog.stage_parent_columns(
+                    parent,
+                    &plan.schema,
+                    inherited.unwrap_or(&plan.not_null),
+                )?;
+                Ok(affected)
+            })?
+        } else {
+            Vec::new()
+        };
+        if !affected.is_empty() || !plan.expressions.checks.is_empty() {
+            let target = parent.binding_relation(&plan.schema)?.in_schema(namespace);
+            self.rebind_checks(&target, affected, &plan.rebind)?;
+            if parent.columns().inherited() {
+                // Root checks have already been queued for every descendant.
+                self.stage_checks(&target, plan.expressions.checks, false, &mut Vec::new(), merged)?;
+            } else {
+                self.stage_parent_checks(&target, plan.expressions.checks, plans)?;
+            }
+        }
+        if mode == AlterMode::Definition {
+            Ok(Some(self.with_catalog(|catalog| {
+                Ok(catalog.inherited_requirements(parent)?)
+            })?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn rebind_checks(
+        &self,
+        target: &catalog::Relation,
+        affected: Vec<catalog::StoredCheck>,
+        rebind: &Option<Box<Rebind<'_>>>,
+    ) -> error::Result<Vec<catalog::Check>> {
+        if affected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bind = rebind
+            .as_ref()
+            .ok_or(catalog::Error::UnsupportedConstraint)?;
+        self.with_catalog(|catalog| {
+            let mut checks = Vec::new();
+            for stored in affected {
+                let value = bind(target, &stored.sql, ExpressionUse::Check)?;
+                checks.extend(catalog.replace_check(target, stored, value)?);
+            }
+            Ok(checks)
+        })
+    }
+
+    fn stage_validation<'a>(
+        &self,
+        edit: TableEdit,
+        plan: Alteration<'a>,
+    ) -> error::Result<Option<RowWork<'a>>> {
+        let mut table = edit
+            .table()
+            .clone()
+            .into_descriptor()?
+            .in_schema(&edit.namespace);
+        let required = self.prepare_virtuals(&mut table)?;
+        let checks = self.stage_checks(&table, plan.expressions.checks, false, &mut Vec::new(), &mut Vec::new())?;
+        Ok((!checks.is_empty()).then(|| RowWork {
+            source: table.clone(),
+            target: table,
+            schema: plan.schema,
+            checks,
+            transforms: plan.transforms,
+            generated: required,
+            identities: Vec::new(),
+            action: StorageAction::Validate,
+            retired: Vec::new(),
+        }))
+    }
+
+    fn stage_alteration<'a>(
+        &self,
+        catalog: &CatalogEdit<'_>,
+        mut edit: TableEdit,
+        plan: Alteration<'a>,
+        inherited: Option<&[NotNullName]>,
+        merged: &mut Vec<String>,
+        check_names: &mut Vec<String>,
+    ) -> error::Result<Option<RowWork<'a>>> {
+        let layout_changed = plan.schema.generation != edit.table().schema().generation;
+        if layout_changed {
+            let mut replacements = std::collections::BTreeMap::new();
+            if !plan.restarts.is_empty() {
+                let tablets = catalog.new_tablets(plan.restarts.len())?;
+                self.storage.stage_roots(&tablets)?;
+                replacements.extend(plan.restarts.iter().copied().zip(tablets));
+            }
+            let (released, retired) =
+                catalog.revise_identities(edit.columns(), &plan.schema, &replacements)?;
+            if retired.len() != replacements.len() {
+                return Err(catalog::Error::InvalidCatalog.into());
+            }
+            if !retired.is_empty() {
+                self.retire(&retired)?;
+            }
+            if !released.is_empty() {
+                self.with_catalog(|catalog| {
+                    self.delete_objects(&catalog, &released, DropBehavior::Restrict, &mut [])
+                })?;
+            }
+            self.project_records(
+                catalog,
+                catalog.table_record_change(edit.columns(), &plan.schema, |name| {
+                        plan.expressions.generated.iter().any(|g| g.name == name)
+                    })?,
+            )?;
+        }
+        let action = plan.storage_action(edit.table());
+        let mut affected = if action == StorageAction::Rewrite || !plan.regenerated.is_empty() {
+            catalog.affected_expressions(edit.columns(), &plan.dependencies)?
+        } else {
+            catalog::AffectedExpressions::default()
+        };
+        let need_rows = action != StorageAction::Metadata
+            || plan.dependencies.has_domain_changes()
+            || !affected.checks.is_empty()
+            || !plan.expressions.is_empty();
+        let source = need_rows
+            .then(|| edit.table().clone().into_descriptor())
+            .transpose()?;
+        let retired = self.stage_altered_layout(catalog, &mut edit, &plan.schema, action)?;
+        if let Some(column) = plan.separate_primary {
+            let roots = catalog.new_tablets(1)?;
+            self.storage.stage_roots(&roots)?;
+            catalog.separate_primary(&mut edit, column, roots[0])?;
+        }
+        if !affected.indexes.is_empty() {
+            let target = edit.binding_relation()?;
+            let bind = plan
+                .rebind
+                .as_ref()
+                .ok_or(catalog::Error::UnsupportedConstraint)?;
+            for index in &mut affected.indexes {
+                let values = index
+                    .sql
+                    .iter()
+                    .map(|sql| bind(&target, sql, ExpressionUse::Index))
+                    .collect::<error::Result<Vec<_>>>()?;
+                index.bind(&mut edit, values)?;
+            }
+        }
+        let adding_indexes = !plan.unique.is_empty();
+        if adding_indexes {
+            self.add_unique_indexes(catalog, &mut edit, plan.unique)?;
+        }
+        let target = (need_rows && (layout_changed || adding_indexes))
+            .then(|| edit.table().clone());
+        let change = if layout_changed {
+            catalog::TableChange::Columns {
+                primary_name: plan.primary_name.as_deref(),
+                not_null: inherited.unwrap_or(&plan.not_null),
+            }
+        } else if !adding_indexes {
+            catalog::TableChange::Storage
+        } else {
+            catalog::TableChange::Index { constraint: true }
+        };
+        let namespace = edit.namespace.clone();
+        let identities = if layout_changed {
+            let target_columns = edit.columns();
+            let name = TableName {
+                schema: &edit.namespace,
+                table: target_columns.name(),
+            };
+            self.create_identities(name, &plan.schema)?
+        } else {
+            Vec::new()
+        };
+        let ordinary_child = edit.columns().inherited() && edit.columns().ordinary();
+        let table_id = edit.table().oid;
+        catalog.stage_table(edit, change)?;
+        for (oid, key) in plan.adopted {
+            self.with_catalog(|catalog| Ok(catalog.adopt_constraint_index(table_id, oid, &key)?))?;
+        }
+        if let Some(source) = source {
+            let mut target = if let Some(mut table) = target {
+                if action == StorageAction::Rewrite && plan.schema.primary_key().is_some() {
+                    self.with_catalog(|edit| Ok(edit.refresh_primary_name(&mut table)?))?;
+                }
+                table.into_descriptor()?
+            } else {
+                source.clone()
+            }.in_schema(&namespace);
+            if !affected.indexes.is_empty() {
+                self.with_catalog(|catalog| {
+                    for index in affected.indexes {
+                        catalog.replace_index_expressions(index)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            let mut checks = if plan.dependencies.has_domain_changes() {
+                catalog.revised_domain_checks(&target, &plan.dependencies)?
+            } else {
+                Vec::new()
+            };
+            let mut generated = self.stage_generated(&target, plan.expressions.generated)?;
+            if action != StorageAction::Metadata
+                || !checks.is_empty()
+                || !plan.expressions.checks.is_empty()
+                || !affected.checks.is_empty()
+            {
+                generated.extend(self.prepare_virtuals(&mut target)?);
+            }
+            if ordinary_child {
+                merged.extend(affected.checks.iter().filter_map(|check| check.merged_name().map(str::to_owned)));
+            }
+            checks.extend(self.rebind_checks(&target, affected.checks, &plan.rebind)?);
+            checks.extend(self.stage_checks(&target, plan.expressions.checks, ordinary_child, check_names, merged)?);
+            let action = match action {
+                StorageAction::Metadata if !checks.is_empty() => StorageAction::Validate,
+                other => other,
+            };
+            if action != StorageAction::Metadata {
+                return Ok(Some(RowWork {
+                    source,
+                    target,
+                    schema: plan.schema,
+                    checks,
+                    transforms: plan.transforms,
+                    generated,
+                    identities,
+                    action,
+                    retired,
+                }));
+            }
+        }
+        Ok(None)
     }
 }

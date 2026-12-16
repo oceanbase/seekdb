@@ -56,7 +56,9 @@ impl<'sql> AssignmentInput<'sql> {
         context: BindingContext<'_>,
     ) -> Option<Self> {
         Some(Self {
-            target: ordinary_column_path(target, false)
+            target: if context.catalog_types {
+                target.column_path().filter(|path| (1..=3).contains(&path.len()))
+            } else { ordinary_column_path(target, false) }
                 .or_else(|| context.unicode_column_names.then(|| unicode_column_path(target, false)).flatten())?,
             value: if value.kind() == NodeKind::Default {
                 None
@@ -77,6 +79,11 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             bind_column(self.target, scope, context, ColumnScope::FieldList)
         };
+        if context.catalog_types && matches!(target, Err(crate::namespace::LookupError::UnknownColumn(..))) {
+            if let ([field], [table]) = (self.target, scope.tables) {
+                return Err(crate::diagnostic::missing_target(table.relation.visible_name(), field));
+            }
+        }
         let ColumnRef::Column(target) = target? else {
             return Ok(None);
         };
@@ -89,7 +96,16 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             AssignmentValue::Default
         };
-        Ok(Some(BoundAssignment { target, value }))
+        let assignment = BoundAssignment { target, value };
+        if context.catalog_types && assignment.rejects_generated_write() {
+            let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
+            let name = String::from_utf8_lossy(name);
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::GENERATED_ALWAYS,
+                format!(r#"column "{name}" can only be updated to DEFAULT"#));
+            report.detail = Some(format!(r#"Column "{name}" is a generated column."#));
+            return Err(report.into());
+        }
+        Ok(Some(assignment))
     }
 }
 
@@ -130,7 +146,64 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let scope = from.write_namespace(frame);
     let mut assignments = Vec::with_capacity(inputs.len());
+    let mut records = Vec::<(Var, Vec<query::Expr>, Vec<bool>)>::new();
     for input in inputs {
+        // All field RHS expressions see the old tuple. Merge the assignments
+        // into one record constructor before building the write projection.
+        if let ([_, field], Some(types)) = (input.target, catalog.builtins()) {
+            if let Ok(ColumnRef::Column(parent)) = bind_catalog_column(
+                &input.target[..1],
+                &scope,
+                context,
+                ColumnScope::FieldList,
+                catalog,
+            ) {
+                if let Some(ty) = parent.logical_type.filter(|ty| ty.builtin().is_none()) {
+                    let fields = types.composite_fields(ty.oid)?;
+                    let slot = fields
+                        .iter()
+                        .position(|(name, _)| name.as_bytes() == field.as_text())
+                        .ok_or_else(|| {
+                            sql_error::Diagnostic::error(
+                                sql_error::SqlState::UNDEFINED_COLUMN,
+                                "unknown composite field",
+                            )
+                        })?;
+                    let index = records
+                        .iter()
+                        .position(|(v, _, _)| v.catalog_id() == parent.catalog_id());
+                    let index = match index {
+                        Some(i) => i,
+                        None => {
+                            let values = fields
+                                .iter()
+                                .enumerate()
+                                .map(|(slot, (_, ty))| {
+                                    crate::overload::call(
+                                        query::Function::Field(slot),
+                                        vec![query::Expr::Column(ColumnRef::Column(parent))],
+                                        *ty,
+                                    )
+                                })
+                                .collect::<error::Result<_>>()?;
+                            records.push((parent, values, vec![false; fields.len()]));
+                            records.len() - 1
+                        }
+                    };
+                    let (_, values, assigned) = &mut records[index];
+                    if std::mem::replace(&mut assigned[slot], true) {
+                        return Err(sql_error::syntax());
+                    }
+                    values[slot] = match input.value {
+                        Some(v) => v
+                            .bind(&scope, context, ColumnScope::FieldList, catalog)?
+                            .ok_or_else(sql_error::unsupported)?,
+                        None => query::Expr::Null,
+                    };
+                    continue;
+                }
+            }
+        }
         let assignment = input.bind(&scope, context, catalog);
         if state.deferred_child_checks.get()
             || (state.deferred_fulltext_checks.get() && assignment.is_err())
@@ -144,6 +217,23 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         }
         assignments.push(assignment);
+    }
+    for (target, fields, _) in records {
+        if assignments
+            .iter()
+            .any(|a| a.target.catalog_id() == target.catalog_id())
+        {
+            return Err(sql_error::syntax());
+        }
+        let value = crate::overload::call(
+            query::Function::Record,
+            fields,
+            sql_types::postgres::Builtin::Text.type_ref(),
+        )?;
+        assignments.push(BoundAssignment {
+            target,
+            value: AssignmentValue::Scalar(value),
+        });
     }
     let filter = match Conditions::read(update.filter().map(parser::AstExpr::as_node), context) {
         Some(filter) => filter.bind(&scope, context, ColumnScope::Where, catalog),

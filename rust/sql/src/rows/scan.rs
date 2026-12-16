@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Access, RelationVersion};
+use super::{Access, BindingId};
 use catalog::{Oid, Relation};
 use engine::TabletRead;
 use executor::plan::{AnnSearch, FulltextSearch};
@@ -24,13 +24,20 @@ use fulltext::{
     bm25::{CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
-use row_data::{Row, RowLayout, Value};
+use row_data::{OwnedRow, Row, RowLayout, Value};
 use row_store::IndexEncoding;
 use std::ops::RangeInclusive;
 
-pub(crate) struct BaseRead {
-    table: Relation,
-    read: TabletRead,
+pub(crate) enum BaseRead {
+    Stored {
+        table: Relation,
+        reads: Vec<(usize, TabletRead)>,
+        with_oid: Option<RowLayout>,
+    },
+    Virtual {
+        layout: RowLayout,
+        rows: Vec<Vec<Value>>,
+    },
 }
 
 pub(crate) enum Probe {
@@ -41,48 +48,144 @@ pub(crate) enum Probe {
 impl Access<'_> {
     fn open_base(
         &self,
-        version: &RelationVersion,
+        version: &BindingId,
         slots: Option<&[usize]>,
     ) -> error::Result<BaseRead> {
+        if let Some(view) = catalog::SystemView::from_oid(version.version.oid) {
+            let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
+            let rows = match view {
+                catalog::SystemView::Settings => {
+                    crate::Session::settings_rows(config, settings, self.owner)
+                }
+                catalog::SystemView::FileSettings => crate::system_view::file_settings(config)?,
+                _ => self.resolver()?.metadata(view)?,
+            };
+            return Ok(BaseRead::Virtual {
+                layout: crate::system_view::layout(view),
+                rows,
+            });
+        }
         let table = self.resolve(version)?;
-        let projection = match slots {
-            Some(slots) => table.codec().projection(slots)?,
-            None => None,
-        };
-        let read = self.instance.engine().read(
-            table.leaf().base.tablet,
-            &self.snapshot,
-            projection.as_deref(),
-        )?;
-        Ok(BaseRead { table, read })
+        let layout = table.codec().layout();
+        let with_oid = slots.is_none_or(|s| s.contains(&layout.len())).then(|| {
+            let columns = (0..layout.len()).map(|i| *layout.column(i).unwrap());
+            RowLayout::new(columns.chain([row_data::ColumnDesc {
+                ty: sql_types::postgres::Builtin::Oid.value_type(),
+                nullable: false,
+            }]).collect())
+        });
+        // Selected slots are ordered and deduplicated by the executor.
+        // Only pass real attributes through the parent-to-leaf mapping.
+        let slots = slots.map(|s| s.strip_suffix(&[layout.len()]).unwrap_or(s));
+        let reads = self.binding(version)?
+            .leaves()
+            .map(|(i, leaf)| {
+                let projection = match slots {
+                    Some(slots) => leaf.codec().projection(&leaf.leaf_slots(slots)?)?,
+                    None => None,
+                };
+                Ok((i, self.instance.engine().read(
+                    leaf.leaf()?.base.tablet,
+                    &self.snapshot,
+                    projection.as_deref(),
+                )?))
+            })
+            .collect::<error::Result<_>>()?;
+        Ok(BaseRead::Stored { table, reads, with_oid })
+    }
+}
+
+pub(super) struct LeafCursor<'a> {
+    parent: &'a RowLayout,
+    table: &'a Relation,
+    rows: crate::RowCursor<'a>,
+}
+
+impl<'a> LeafCursor<'a> {
+    pub(super) fn advance(&mut self) -> error::Result<Option<row_data::OwnedRow<'a>>> {
+        Ok(self
+            .rows
+            .advance()?
+            .map(|row| self.table.parent_row(self.parent, row))
+            .transpose()?)
     }
 }
 
 pub(super) fn scan<'a>(
+    parent: &'a Relation,
     table: &'a Relation,
     read: &'a TabletRead,
     selection: ScanBounds,
-) -> error::Result<crate::RowCursor<'a>> {
+) -> error::Result<LeafCursor<'a>> {
     let (first, last) = match selection {
         ScanBounds::Full => (None, None),
         ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
     };
-    Ok(row_store::scan(table.codec(), read, first, last)?)
+    Ok(LeafCursor {
+        parent: parent.codec().layout(),
+        table,
+        rows: row_store::scan(table.codec(), read, first, last)?,
+    })
 }
 
-pub(crate) struct QueryCursor<'a>(crate::RowCursor<'a>);
+pub(crate) enum QueryCursor<'a> {
+    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>),
+    Virtual {
+        layout: &'a RowLayout,
+        rows: std::slice::Iter<'a, Vec<Value>>,
+    },
+}
+
+/// A scan can expose the physical leaf identity without extending the
+/// stored row or growing its value buffer.
+struct ScanRow<'a> {
+    data: OwnedRow<'a>,
+    origin: Option<(&'a RowLayout, Oid)>,
+}
+
+impl Row for ScanRow<'_> {
+    fn layout(&self) -> &RowLayout {
+        self.origin.map_or(self.data.layout(), |(layout, _)| layout)
+    }
+
+    fn value(&self, slot: usize) -> Result<row_data::ValueRef<'_>, row_data::Error> {
+        if let Some((_, oid)) = self.origin.filter(|_| slot == self.data.layout().len()) {
+            return Ok(row_data::ValueRef::Signed(oid.into()));
+        }
+        self.data.value(slot)
+    }
+}
 
 impl Cursor for QueryCursor<'_> {
     type Error = error::Error;
 
     fn advance(&mut self) -> error::Result<Option<impl Row + '_>> {
-        Ok(self.0.advance()?)
+        match self {
+            Self::Stored(cursors, with_oid) => {
+                while let Some(cursor) = cursors.as_mut_slice().first_mut() {
+                    if let Some(row) = cursor.advance()? {
+                        return Ok(Some(ScanRow {
+                            data: row,
+                            origin: with_oid.map(|layout| (layout, cursor.table.oid())),
+                        }));
+                    }
+                    cursors.next();
+                }
+                Ok(None)
+            }
+            Self::Virtual { layout, rows } => rows
+                .next()
+                .map(|row| OwnedRow::new(layout, row.clone())
+                    .map(|data| ScanRow { data, origin: None })
+                    .map_err(|_| sql_error::invalid_row()))
+                .transpose(),
+        }
     }
 }
 
 impl ReadTypes for Access<'_> {
-    type Table = RelationVersion;
+    type Table = BindingId;
     type Error = error::Error;
 }
 
@@ -93,13 +196,13 @@ impl ScanReader for Access<'_> {
     where
         Self: 'a;
 
-    fn prepare(&self, table: &RelationVersion) -> error::Result<BaseRead> {
+    fn prepare(&self, table: &BindingId) -> error::Result<BaseRead> {
         self.open_base(table, None)
     }
 
     fn prepare_selected(
         &self,
-        table: &RelationVersion,
+        table: &BindingId,
         slots: &[usize],
     ) -> error::Result<BaseRead> {
         self.open_base(table, Some(slots))
@@ -110,7 +213,21 @@ impl ScanReader for Access<'_> {
         table: &'a BaseRead,
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
-        Ok(QueryCursor(scan(&table.table, &table.read, selection)?))
+        match table {
+            BaseRead::Stored { table, reads, with_oid } => {
+                let cursors = reads.iter()
+                    .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
+                    .collect::<error::Result<Vec<_>>>()?;
+                Ok(QueryCursor::Stored(cursors.into_iter(), with_oid.as_ref()))
+            }
+            BaseRead::Virtual { layout, rows } if matches!(selection, ScanBounds::Full) => {
+                Ok(QueryCursor::Virtual {
+                    layout,
+                    rows: rows.iter(),
+                })
+            }
+            _ => Err(sql_error::unsupported()),
+        }
     }
 }
 
@@ -123,8 +240,11 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn prepare_index(&self, base: &BaseRead, id: &Oid) -> error::Result<Probe> {
-        let target = base.table.index_target(*id)?;
-        if target.tablet == base.table.leaf().base.tablet {
+        let BaseRead::Stored { table, .. } = base else {
+            return Err(sql_error::invalid_row());
+        };
+        let target = table.index_target(*id)?;
+        if target.tablet == table.leaf()?.base.tablet {
             return Ok(Probe::Clustered);
         }
         let read = self
@@ -138,20 +258,33 @@ impl<'tx> IndexReader for Access<'tx> {
         &self,
         base: &BaseRead,
         probe: &Probe,
-        key: &Value,
+        key: &executor::plan::IndexSearch,
     ) -> error::Result<impl Iterator<Item = error::Result<i64>> + use<'tx>> {
+        let BaseRead::Stored { reads, .. } = base else {
+            return Err(sql_error::invalid_row());
+        };
         let (read, encoding) = match probe {
-            Probe::Clustered => (&base.read, IndexEncoding::PackedColumn),
+            Probe::Clustered => (
+                &reads.first().ok_or_else(sql_error::invalid_row)?.1,
+                IndexEncoding::PackedColumn,
+            ),
             Probe::Secondary(read, encoding) => (read, *encoding),
         };
-        Ok(row_store::lookup(read, encoding, key)?.map(|key| key.map_err(Into::into)))
+        use executor::plan::IndexSearch;
+        let cursor = match key {
+            IndexSearch::Point(value) => row_store::lookup(read, encoding, value)?,
+            IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
+                row_store::signed_range(read, *lower, *upper)?,
+            _ => return Err(sql_error::invalid_row()),
+        };
+        Ok(cursor.map(|key| key.map_err(Into::into)))
     }
 }
 
 impl AnnReader for Access<'_> {
     fn ann(
         &self,
-        _: &RelationVersion,
+        _: &BindingId,
         _: &AnnSearch,
     ) -> error::Result<(Vec<u64>, impl CandidateLookup<Error = error::Error>)> {
         Err::<(Vec<u64>, NoIndex), _>(sql_error::unsupported())
@@ -161,7 +294,7 @@ impl AnnReader for Access<'_> {
 impl FulltextReader for Access<'_> {
     fn fulltext(
         &self,
-        _: &RelationVersion,
+        _: &BindingId,
         _: &FulltextSearch,
     ) -> error::Result<impl FulltextSource<Error = error::Error>> {
         Err::<NoIndex, _>(sql_error::unsupported())
@@ -174,7 +307,10 @@ impl PartitionedReader for Access<'_> {
     }
 
     fn layout(storage: &BaseRead) -> &RowLayout {
-        storage.table.codec().layout()
+        match storage {
+            BaseRead::Stored { table, with_oid, .. } => with_oid.as_ref().unwrap_or_else(|| table.codec().layout()),
+            BaseRead::Virtual { layout, .. } => layout,
+        }
     }
     fn snapshot<'a>(
         &'a self,

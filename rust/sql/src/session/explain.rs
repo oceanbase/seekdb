@@ -1,0 +1,218 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Text plans use the same prepared scan and partition selection as execution.
+//! Only EXPLAIN retains SQL expressions for display.
+use super::{Access, Builtin, Parameters, QueryRows, Value};
+use crate::{select, system_view};
+use query::{Expr, Function, Predicate};
+
+pub(super) fn columns() -> Vec<crate::SelectColumn> {
+    vec![system_view::column(b"QUERY PLAN", Builtin::Text)]
+}
+
+pub(super) fn describe(
+    access: &Access<'_>,
+    query: crate::QuerySource<'_>,
+    types: Parameters<'_>,
+    verbose: bool,
+) -> error::Result<QueryRows> {
+    let resolver = access.resolver()?;
+    let analyzed = select::analyze_select(
+        Some(resolver),
+        b"",
+        query,
+        select::SelectPurpose::Execute(types),
+        || Ok(access),
+    )?;
+    let filters = analyzed.query.filter.clone();
+    let alias = match analyzed.query.relations.as_slice() {
+        [query::RangeTableEntry::Table(r)] => r
+            .alias
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(s).into_owned()),
+        _ => None,
+    };
+    let mut output = None;
+    let plan = select::plan_observing_rewrite(analyzed, |expanded| {
+        if verbose {
+            output = describe_output(resolver, expanded)?;
+        }
+        Ok(())
+    })?;
+    let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
+    let mut lines = Vec::new();
+    if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {
+        let root = access.resolve(scan)?;
+        let range = alias.as_deref().unwrap_or(&root.name);
+        let binding = access.binding(scan)?;
+        let leaves: Vec<_> = binding.leaves().map(|(_, leaf)| leaf).collect();
+        if leaves.is_empty() {
+            lines.push("Result".to_owned());
+            lines.push("  One-Time Filter: false".to_owned());
+        }
+        let append = leaves.len() > 1;
+        if append {
+            lines.push("Append".to_owned());
+        }
+        for (n, leaf) in leaves.into_iter().enumerate() {
+            let name = sql_types::postgres::identifier::quote(leaf.name.clone());
+            let name = match &output {
+                Some(o) => format!("{}.{name}", o.schema),
+                None => name,
+            };
+            let label = if append {
+                format!("{}_{}", range, n + 1)
+            } else {
+                range.to_owned()
+            };
+            let suffix = if label == leaf.name {
+                String::new()
+            } else {
+                format!(" {}", sql_types::postgres::identifier::quote(label))
+            };
+            let prefix = if append { "  ->  " } else { "" };
+            lines.push(format!("{prefix}Seq Scan on {name}{suffix}"));
+            if let Some(output) = &output {
+                let indent = if append { "        " } else { "  " };
+                lines.push(format!("{indent}Output: {}", output.columns.join(", ")));
+            }
+            if !filters.is_empty() {
+                let terms = filters
+                    .iter()
+                    .map(|p| filter(resolver, root.oid(), range, p))
+                    .collect::<error::Result<Vec<_>>>()?;
+                let condition = if terms.len() == 1 {
+                    terms.join("")
+                } else {
+                    format!("({})", terms.join(" AND "))
+                };
+                let indent = if append { "        " } else { "  " };
+                lines.push(format!("{indent}Filter: {condition}"));
+            }
+        }
+    } else {
+        let bindings = access.bindings.borrow();
+        let text = plan.explain_extended(
+            |table| {
+                bindings
+                    .iter()
+                    .find(|b| b.table.version() == table.version)
+                    .map_or(b"<virtual>", |b| b.table.name.as_bytes())
+            },
+            |id| {
+                bindings
+                    .iter()
+                    .flat_map(|b| b.table.indexes())
+                    .find(|i| i.oid == *id)
+                    .map_or(b"<unknown>", |index| index.name.as_slice())
+            },
+        );
+        lines.extend(text.lines().map(str::to_owned));
+    }
+    Ok((
+        columns(),
+        lines
+            .into_iter()
+            .map(|s| vec![system_view::text(s)])
+            .collect(),
+    ))
+}
+
+struct ScanOutput {
+    schema: String,
+    alias: Option<String>,
+    columns: Vec<String>,
+}
+
+fn describe_output(
+    resolver: catalog::Resolver<'_, '_>,
+    query: &query::Query<'_>,
+) -> error::Result<Option<ScanOutput>> {
+    use query::RangeTableEntry;
+    use sql_types::postgres::identifier::quote;
+
+    let [source] = query.relations.as_slice() else { return Ok(None) };
+    let Some(table) = source.named_table() else { return Ok(None) };
+    let string = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
+    let (mut scan, view) = match source {
+        RangeTableEntry::View { query: child, .. } => {
+            let Some(mut scan) = describe_output(resolver, child)? else { return Ok(None) };
+            let columns = std::mem::take(&mut scan.columns);
+            (scan, Some(columns))
+        }
+        _ => (ScanOutput {
+            schema: quote(string(&table.schema)),
+            alias: table.alias.as_deref().map(string),
+            columns: Vec::new(),
+        }, None),
+    };
+    let mut render = resolver.plan_renderer(table.id, &quote(string(source.visible_name())), view)?;
+    for target in &query.projection {
+        let expr = &target.expression;
+        let column = match select::constant_value(expr) {
+            Some(Value::Signed(n)) if expr.logical_type().and_then(|t| t.builtin()) == Some(Builtin::Bool) =>
+                (n != 0).to_string(),
+            Some(Value::Signed(n)) => n.to_string(),
+            _ => render(expr)?,
+        };
+        scan.columns.push(column);
+    }
+    Ok(Some(scan))
+}
+
+fn filter(
+    resolver: catalog::Resolver<'_, '_>,
+    oid: catalog::Oid,
+    range: &str,
+    predicate: &Predicate,
+) -> error::Result<String> {
+    let expression = |value: &Expr| -> error::Result<String> {
+        if let Expr::Call {
+            function, result, ..
+        } = value
+        {
+            if matches!(function, Function::WholeRow(_)) {
+                let ty = resolver.format_type(result.oid, None)?;
+                let range = sql_types::postgres::identifier::quote(range.to_owned());
+                return Ok(format!("({range}.*)::{ty}"));
+            }
+            if *function == Function::Record && result.builtin().is_none() {
+                if let Some(Value::Text(data, _)) = select::constant_value(value) {
+                    let ty = resolver.format_type(result.oid, None)?;
+                    let raw = std::str::from_utf8(&data).map_err(|_| sql_error::invalid_row())?;
+                    return Ok(format!("'{}'::{ty}", raw.replace('\'', "''")));
+                }
+            }
+        }
+        resolver
+            .render_expressions(oid, std::slice::from_ref(value))?
+            .pop()
+            .ok_or_else(sql_error::invalid_row)
+    };
+    match predicate {
+        Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } => Ok(format!(
+            "({} {} {})",
+            expression(left)?,
+            operator.symbol(),
+            expression(right)?
+        )),
+        other => expression(&Expr::Predicate(Box::new(other.clone()))),
+    }
+}

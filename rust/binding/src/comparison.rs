@@ -98,7 +98,7 @@ fn resolve_inputs<'a>(
 pub(crate) fn operand_type(ty: Builtin) -> Builtin {
     match ty {
         Builtin::Varchar => Builtin::Text,
-        Builtin::Regproc => Builtin::Oid,
+        Builtin::Regproc | Builtin::Regclass => Builtin::Oid,
         _ => ty,
     }
 }
@@ -106,8 +106,8 @@ pub(crate) fn operand_type(ty: Builtin) -> Builtin {
 fn common_type(left: Builtin, right: Builtin) -> Option<Builtin> {
     use Builtin::*;
     Some(match (left, right) {
-        (Oid | Regproc, Oid | Regproc | Int2 | Int4 | Int8)
-        | (Int2 | Int4 | Int8, Oid | Regproc) => Oid,
+        (Oid | Regproc | Regclass, Oid | Regproc | Regclass | Int2 | Int4 | Int8)
+        | (Int2 | Int4 | Int8, Oid | Regproc | Regclass) => Oid,
         (Bool, Bool | Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bool) => Bool,
         (Name, Name | Text | Varchar) | (Text | Varchar, Name) => Name,
         (Char, Char | Text | Varchar) | (Text | Varchar, Char) => Char,

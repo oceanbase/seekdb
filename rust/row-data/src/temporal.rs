@@ -81,6 +81,39 @@ const DAYS_BEFORE_EPOCH: i64 = 719_527;
 const MAX_TIME_MICROSECONDS: i64 = (838 * 3600 + 59 * 60 + 59) * MICROS_PER_SECOND;
 
 impl Temporal {
+    /// After canonical parsing fails, distinguish a valid field layout
+    /// with impossible values from a malformed date or timestamp.
+    pub fn field_overflow(text: &[u8]) -> bool {
+        let Some((day, rest)) = text.split_at_checked(10) else { return false };
+        let Some(date) = date_fields(day) else { return false };
+        let invalid_date = date.year == 0 || date.to_days().is_err();
+        if rest.is_empty() {
+            return invalid_date;
+        }
+        rest.strip_prefix(b" ")
+            .and_then(|clock| clock_fields(clock, 2))
+            .is_some_and(|(hour, minute, second, _)| {
+                invalid_date || hour > 23 || minute >= 60 || second >= 60
+            })
+    }
+
+    pub fn iso_text(self) -> Option<String> {
+        let micros = match self {
+            Self::Date(Some(days)) => i64::from(days).checked_mul(86_400_000_000)?,
+            Self::DateTime(Some(value)) => value,
+            _ => return None,
+        };
+        let t = CalendarDateTime::from_epoch(Some(micros))?;
+        let mut text = format!("{:04}-{:02}-{:02}", t.date.year, t.date.month, t.date.day);
+        if matches!(self, Self::DateTime(_)) {
+            text.push_str(&format!(" {:02}:{:02}:{:02}", t.hour, t.minute, t.second));
+            if t.microsecond != 0 {
+                text.push_str(format!(".{:06}", t.microsecond).trim_end_matches('0'));
+            }
+        }
+        Some(text)
+    }
+
     /// Parse canonical DATE, DATETIME and TIME literals. The full SQL conversion
     /// rules, including invalid-date modes, can be handled by the caller.
     pub fn parse_canonical_literal(
@@ -253,18 +286,27 @@ fn parse_digits(text: &[u8]) -> Option<u32> {
     Some(text.iter().fold(0, |value, digit| value * 10 + u32::from(digit - b'0')))
 }
 
-fn parse_date(text: &[u8]) -> Option<(CalendarDate, i64)> {
+fn date_fields(text: &[u8]) -> Option<CalendarDate> {
     let [_, _, _, _, b'-', _, _, b'-', _, _] = text else { return None };
     let date = CalendarDate {
         year: parse_digits(&text[..4])? as u16,
         month: parse_digits(&text[5..7])? as u8,
         day: parse_digits(&text[8..])? as u8,
     };
+    Some(date)
+}
+
+fn parse_date(text: &[u8]) -> Option<(CalendarDate, i64)> {
+    let date = date_fields(text)?;
     (date.year != 0).then_some(())?;
     Some((date, date.to_days().ok()?))
 }
 
 fn parse_clock(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)> {
+    clock_fields(text, max_hour_digits).filter(|&(_, minute, second, _)| minute < 60 && second < 60)
+}
+
+fn clock_fields(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)> {
     let mut parts = text.splitn(3, |&byte| byte == b':');
     let hour = parts.next()?;
     let minute = parts.next()?;
@@ -284,7 +326,7 @@ fn parse_clock(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)
     let hour = parse_digits(hour)? as u16;
     let minute = parse_digits(minute)? as u8;
     let second = parse_digits(second)? as u8;
-    (minute < 60 && second < 60).then_some((hour, minute, second, microsecond))
+    Some((hour, minute, second, microsecond))
 }
 
 fn local_datetime_from_time(duration: i64, context: TemporalInputs<'_>) -> Result<i64, Error> {

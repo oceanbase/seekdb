@@ -14,6 +14,7 @@
 
 mod diagnostic;
 mod overload;
+pub use overload::{can_assign, column_type};
 mod aggregate;
 mod statement;
 mod arithmetic;
@@ -49,6 +50,7 @@ mod sources;
 mod tail;
 mod temporal;
 mod type_rules;
+pub use type_rules::assignment_expression;
 pub use sql_types::column as types;
 mod update;
 mod values;
@@ -560,7 +562,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let has_sources = !query.sources().is_empty();
-    if !has_sources && parent.is_none() && filter.references_column() {
+    // Catalog binding diagnoses missing references even without a FROM
+    // clause. Keep the early fallback for the non-catalog binder.
+    let no_column_scope = !context.catalog_types && !has_sources && parent.is_none();
+    if no_column_scope && filter.references_column() {
         return Ok(None);
     }
     let mut expressions = Vec::with_capacity(query.projections().len());
@@ -570,8 +575,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
         {
             expressions.push(ProjectionInput::ExistsStar);
+        } else if let Some(base) = node.record_star().filter(|_| context.catalog_types && item.alias().is_none()) {
+            let Some(value) = OperandInput::read(base, context) else { return Ok(None) };
+            expressions.push(ProjectionInput::RecordStar(value));
         } else if let Some(operand) = OperandInput::read(node, context) {
-            if !has_sources && parent.is_none() && operand.references_column() {
+            if no_column_scope && operand.references_column() {
                 return Ok(None);
             }
             expressions.push(ProjectionInput::Expression(operand));
@@ -692,6 +700,27 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 };
                 (value, name)
             }
+            ProjectionInput::RecordStar(input) => {
+                let Some(value) = input.bind(&namespace, context, ColumnScope::FieldList, catalog)? else {
+                    return Ok(None);
+                };
+                let ty = value.logical_type().ok_or_else(sql_error::unsupported)?;
+                let fields = catalog.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid)?;
+                for (slot, (name, ty)) in fields.into_iter().enumerate() {
+                    let name: Cow<[u8]> = Cow::Owned(name.into_bytes());
+                    projection.push(TargetEntry {
+                        logical_type: Some(ty),
+                        expression: overload::call(query::Function::Field(slot), vec![value.clone()], ty)?,
+                        source_name: name.clone(),
+                        original_name: None,
+                        display_name: name,
+                        from_star: true,
+                        explicit_alias: false,
+                        parameter_template: None,
+                    });
+                }
+                continue;
+            }
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
                     return Err(sql_error::syntax());
@@ -743,7 +772,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                             0
                         },
                         context,
-                    )));
+                    ))
+                    .into());
                 }
                 continue;
             }
@@ -766,8 +796,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.explicit_alias
         } else if let Some(name) = column_name {
             name
-        } else if context.catalog_types && context.view_definition {
-            projection::view_name(item.expression().as_node(), &expression)
+        } else if context.catalog_types {
+            projection::target_name(item.expression().as_node(), &expression)
         } else {
             names.alias
         };
@@ -900,6 +930,8 @@ impl ScopedTable<'_> {
 }
 
 struct SourceName<'sql> {
+    only: bool,
+    offset: Option<usize>,
     schema: Vec<u8>,
     name: Vec<u8>,
     alias: Option<&'sql [u8]>,
@@ -1115,6 +1147,103 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     lookups
 }
 
+/// Schema expressions see exactly one table, without subquery scopes or parameters.
+pub fn bind_row_expression(
+    node: &Node,
+    table: catalog_types::Table,
+    name: &[u8],
+    mut context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    context.set_catalog_mode(true);
+    context.view_definition = true;
+    let mut tables = Vec::new();
+    let source = SourceName {
+        only: false,
+        offset: None,
+        schema: table.schema.clone(),
+        name: name.to_vec(),
+        alias: None,
+        schema_explicit: false,
+        index_hints: None,
+        sampling: None,
+    };
+    append_relation(
+        &mut tables,
+        source,
+        Ok(RelationLookup::Table(table)),
+        context,
+    )?
+    .ok_or_else(sql_error::unsupported)?;
+    bind_schema_expression(node, &tables, context, catalog)
+}
+
+pub fn bind_default(
+    node: &Node,
+    mut context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    context.set_catalog_mode(true);
+    context.view_definition = true;
+    defaults::bind_expression(node, context, catalog, defaults::ScalarUse::Default)
+}
+
+pub fn bind_partition_bound(
+    node: &Node,
+    mut context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    context.set_catalog_mode(true);
+    context.view_definition = true;
+    defaults::bind_expression(node, context, catalog, defaults::ScalarUse::PartitionBound)
+}
+
+pub fn bind_partition_key(
+    node: &Node,
+    table: catalog_types::Table,
+    name: &[u8],
+    context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    use sql_error::{Diagnostic, SqlState};
+    if node.window_call().is_some() {
+        return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,
+            "window functions are not allowed in partition key expressions").into());
+    }
+    if aggregate::AggregateInput::read(node, context, 0).is_some() {
+        return Err(Diagnostic::error(SqlState::GROUPING_ERROR,
+            "aggregate functions are not allowed in partition key expressions").into());
+    }
+    if node.contains_subquery() {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot use subquery in partition key expression").into());
+    }
+    let value = bind_row_expression(node, table, name, context, catalog)?;
+    if value.contains_set_returning_call() {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "set-returning functions are not allowed in partition key expressions").into());
+    }
+    if value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
+        return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+            "functions in partition key expression must be marked IMMUTABLE").into());
+    }
+    Ok(value)
+}
+
+fn bind_schema_expression(
+    node: &Node,
+    tables: &Scope<'_>,
+    context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    let scope = Namespace::from_tables(tables);
+    let operand = OperandInput::read(node, context).ok_or_else(sql_error::unsupported)?;
+    operand
+        .bind(&scope, context, ColumnScope::Where, catalog)
+        .map_err(|error| diagnostic::schema_lookup(error, tables))?
+        .ok_or_else(sql_error::unsupported)
+}
+
 fn append_relation<'sql>(
     scope: &mut Vec<ScopedTable<'sql>>,
     source: SourceName<'sql>,
@@ -1122,6 +1251,8 @@ fn append_relation<'sql>(
     context: BindingContext<'_>,
 ) -> error::Result<Option<RelationIndex>> {
     let SourceName {
+        only,
+        offset,
         schema,
         name,
         alias,
@@ -1131,7 +1262,7 @@ fn append_relation<'sql>(
     } = source;
     let table = match lookup? {
         RelationLookup::Table(table) => table,
-        RelationLookup::Missing => return Err(LookupError::MissingTable(name).into()),
+        RelationLookup::Missing => return Err(LookupError::MissingTable(name, offset).into()),
         RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
     let schema = if table.schema.is_empty() { schema } else { table.schema };
@@ -1153,6 +1284,7 @@ fn append_relation<'sql>(
     scope.push(ScopedTable {
         id,
         relation: RangeTableEntry::Table(RelationRef {
+            only,
             id: table.id,
             version: table.version,
             schema,
@@ -1192,6 +1324,8 @@ fn source_names<'sql>(
         (schema.to_vec(), name.to_vec())
     };
     Some(SourceName {
+        only: source.only,
+        offset: Some(source.schema.unwrap_or(source.name).span().start),
         schema,
         name,
         alias,
@@ -1203,6 +1337,7 @@ fn source_names<'sql>(
 
 enum ProjectionInput<'a> {
     Expression(OperandInput<'a>),
+    RecordStar(OperandInput<'a>),
     Star(&'a [Node]),
     ExistsStar,
 }

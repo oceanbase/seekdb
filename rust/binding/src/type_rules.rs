@@ -115,6 +115,16 @@ fn comparison_input_type(expression: &Expr) -> Option<(SqlType, TypeRef)> {
     Some((ty, operand.type_ref()))
 }
 
+/// DDL conversions follow the same assignment cast rules as row writes.
+pub fn assignment_expression(
+    catalog: &dyn crate::catalog::Builtins,
+    value: Expr,
+    target: TypeRef,
+) -> error::Result<Expr> {
+    crate::overload::coerce(catalog, value, TypeRef { typmod: -1, ..target },
+        sql_types::postgres::routines::Coercion::Assignment)
+}
+
 pub(crate) fn bind_assignment(
     catalog: &impl crate::catalog::CatalogSnapshot,
     column: crate::CatalogColumnId,
@@ -129,9 +139,15 @@ pub(crate) fn bind_assignment(
         if let (Some(catalog), Some(ty)) = (catalog.builtins(), logical_type) {
             // The storage assignment enforces the length without the truncation
             // that PostgreSQL permits for an explicit varchar(n) cast.
+            // Row literals are checked against pg_attribute by the destination
+            // relation. Keep the input as text until the descriptor is known.
+            let ty = if ty.builtin().is_some() {
+                ty
+            } else {
+                Builtin::Text.type_ref()
+            };
             let input = std::mem::replace(expression, Expr::Null);
-            *expression = crate::overload::coerce(catalog, input, TypeRef { typmod: -1, ..ty },
-                sql_types::postgres::routines::Coercion::Assignment)?;
+            *expression = assignment_expression(catalog, input, ty)?;
         } else {
             constrain_parameter(expression, logical_type.map(|ty| (target_type, TypeRef { typmod: -1, ..ty })));
         }
@@ -216,6 +232,18 @@ pub(crate) fn common_text_collation<'a>(
         merge_string_collation(current, expression_text_collation(operand)?)
     })?;
     sql_types::TextCollation::from_catalog_id(id)
+}
+
+/// PostgreSQL casts and table columns may have different physical text
+/// metadata. The SQL collation belongs to the comparison operation.
+pub(crate) fn postgres_text_comparison(value: &Expr) -> Option<ComparisonType> {
+    value.logical_type()?.builtin().filter(|ty| ty.category() == "S")
+        .map(|_| ComparisonType::Text(sql_types::TextCollation::Utf8mb4Bin))
+}
+
+pub(crate) fn postgres_comparison_type(left: &Expr, right: &Expr) -> ComparisonType {
+    postgres_text_comparison(left).and(postgres_text_comparison(right))
+        .unwrap_or_else(|| comparison_type(left, right))
 }
 
 pub(crate) fn comparison_type(left: &Expr, right: &Expr) -> ComparisonType {

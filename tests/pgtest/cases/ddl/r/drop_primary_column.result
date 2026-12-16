@@ -9,6 +9,12 @@ v	id	note
 conname
 entries_v_key
 attnum	attisdropped	attnotnull	atthasdef
+-6	f	t	f
+-5	f	t	f
+-4	f	t	f
+-3	f	t	f
+-2	f	t	f
+-1	f	t	f
 1	f	f	f
 2	t	f	f
 3	f	f	f

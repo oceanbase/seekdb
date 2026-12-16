@@ -33,6 +33,7 @@ struct TableLayout {
 /// Column layout and value encoding independent of relation and tablet identity.
 pub struct RowCodec {
     primary_slot: usize,
+    virtual_slots: Vec<usize>,
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
@@ -41,6 +42,11 @@ pub struct RowCodec {
 
 impl RowCodec {
     pub fn new(schema: VersionedColumns, varchar_collation: TextCollation) -> Result<Self, Error> {
+        let virtual_slots = schema.columns.iter()
+            .filter(|c| c.lifetime.contains(schema.generation))
+            .enumerate()
+            .filter_map(|(slot, c)| c.definition.storage.virtual_only.then_some(slot))
+            .collect();
         let primary_slot = schema
             .columns
             .iter()
@@ -57,6 +63,7 @@ impl RowCodec {
         ) = Self::versioned_layout(schema, varchar_collation)?;
         Ok(Self {
             primary_slot,
+            virtual_slots,
             layout,
             columns,
             defaults,
@@ -64,9 +71,18 @@ impl RowCodec {
         })
     }
 
+    pub fn is_virtual(&self, slot: usize) -> bool {
+        !self.virtual_slots.is_empty() && self.virtual_slots.binary_search(&slot).is_ok()
+    }
+
+    pub fn has_virtual_columns(&self) -> bool {
+        !self.virtual_slots.is_empty()
+    }
+
     pub fn heap_bytes(&self) -> usize {
         const ARC: usize = 2 * size_of::<usize>();
         self.layout.heap_bytes()
+            + self.virtual_slots.capacity() * size_of::<usize>()
             + self.columns.capacity() * size_of::<Column>()
             + self
                 .columns
@@ -107,7 +123,7 @@ impl RowCodec {
         }
         let ids = slots
             .iter()
-            .filter(|&&slot| slot != self.primary_slot())
+            .filter(|&&slot| slot != self.primary_slot() && !self.is_virtual(slot))
             .map(|&slot| {
                 u32::try_from(self.columns().get(slot).ok_or(Error::InvalidRow)?.id)
                     .map_err(|_| Error::InvalidRow)
@@ -147,6 +163,66 @@ impl RowCodec {
         Self::layout_for(columns, TextCollation::Utf8mb4GeneralCi).map(|_| ())
     }
 
+    /// The destination of an ALTER rewrite uses the same assignment
+    /// type and typmod as a normal write to the new layout.
+    pub fn column_type(c: &ColumnDefinition, varchar_collation: TextCollation) -> Result<ColumnType, Error> {
+        let key = c.key_position == 1;
+        let (scalar, collation, chars) = match c.data_type {
+            ColumnKind::CatalogScalar(ty) => match ty.value_type() {
+                SqlType::Integer(integer) => (ScalarType::Integer(integer), 63, false),
+                SqlType::Decimal(_) => (ScalarType::Decimal, 63, false),
+                SqlType::Varchar(_) => (ScalarType::Varchar, 46, true),
+                _ => return Err(Error::Unsupported),
+            },
+            ColumnKind::Composite => (ScalarType::Varchar, 46, true),
+            ColumnKind::Date => (ScalarType::Date, 63, false),
+            ColumnKind::PgTimestamp => (ScalarType::DateTime, 63, false),
+            ColumnKind::Float32 => (ScalarType::Float32, 63, false),
+            ColumnKind::Float64 => (ScalarType::Float64, 63, false),
+            ColumnKind::Boolean => (
+                ScalarType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits8)),
+                63, false,
+            ),
+            ColumnKind::Signed(width) => {
+                (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
+            }
+            ColumnKind::Utf8mb4 => {
+                (ScalarType::Varchar, varchar_collation.catalog_id(), true)
+            }
+            ColumnKind::Utf8mb4Char => (ScalarType::Character, 45, true),
+            ColumnKind::Varbinary => (ScalarType::Varchar, 63, false),
+            ColumnKind::Text(kind) => (lob_scalar(kind), 45, false),
+            ColumnKind::Blob(kind) => (lob_scalar(kind), 63, false),
+            _ => return Err(Error::Unsupported),
+        };
+        if scalar == ScalarType::Decimal {
+            let modifier = c.logical_type.ok_or(Error::Unsupported)?.typmod;
+            let (precision, scale) = if modifier >= 4 {
+                (((modifier - 4) >> 16) as i16, ((modifier - 4) & 0xffff) as i16)
+            } else {
+                (sql_decimal::MAX_PRECISION.into(), sql_decimal::MAX_SCALE.into())
+            };
+            return Ok(ColumnType {
+                scalar, nullable: c.nullable, precision, scale, length: c.size as i32,
+                length_in_characters: false, collation,
+            });
+        }
+        let nullable = c.nullable && !key;
+        Ok(ColumnType {
+            scalar,
+            nullable,
+            precision: c.storage.precision,
+            scale: if c.data_type == ColumnKind::PgTimestamp {
+                c.size.min(6) as i16
+            } else {
+                c.storage.scale
+            },
+            length: i32::try_from(c.size).map_err(|_| Error::Unsupported)?,
+            length_in_characters: chars,
+            collation,
+        })
+    }
+
     fn layout_for<'a>(
         columns: impl IntoIterator<Item = &'a ColumnDefinition>,
         varchar_collation: TextCollation,
@@ -159,40 +235,16 @@ impl RowCodec {
             let key = c.key_position == 1;
             keys += usize::from(key);
             if !matches!(c.key_position, 0 | 1)
-                || c.generated
+                || (key && (c.storage.virtual_only
+                    || !matches!(c.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean)))
+                || (c.generated && !c.storage.current_default_is_expression)
                 || c.storage.autoincrement
                 || c.storage.descending
-                || c.storage.current_default_is_expression
             {
                 return Err(Error::Unsupported);
             }
-            let (scalar, collation, chars) = match c.data_type {
-                ColumnKind::Boolean => (
-                    ScalarType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits8)),
-                    63, false,
-                ),
-                ColumnKind::Signed(width) => {
-                    (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
-                }
-                ColumnKind::Utf8mb4 if !key => {
-                    (ScalarType::Varchar, varchar_collation.catalog_id(), true)
-                }
-                ColumnKind::Utf8mb4Char if !key => (ScalarType::Character, 45, true),
-                ColumnKind::Varbinary if !key => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind) if !key => (lob_scalar(kind), 45, false),
-                ColumnKind::Blob(kind) if !key => (lob_scalar(kind), 63, false),
-                _ => return Err(Error::Unsupported),
-            };
-            let nullable = c.nullable && !key;
-            let ty = ColumnType {
-                scalar,
-                nullable,
-                precision: c.storage.precision,
-                scale: c.storage.scale,
-                length: i32::try_from(c.size).map_err(|_| Error::Unsupported)?,
-                length_in_characters: chars,
-                collation,
-            };
+            let ty = Self::column_type(c, varchar_collation)?;
+            let nullable = ty.nullable || c.has_unvalidated_not_null();
             let sql_type = ty
                 .sql_type(CollationCoercibility::Implicit)
                 .ok_or(Error::Unsupported)?;
@@ -200,26 +252,9 @@ impl RowCodec {
                 ty: sql_type,
                 nullable,
             });
-            let default = if c.storage.has_current_default {
+            let default = if c.storage.has_current_default && !c.storage.current_default_is_expression {
                 let raw = &c.storage.current_default;
-                let value = match sql_type {
-                    // ALTER TYPE can narrow a column with a wider constant default.
-                    // Apply its target width on use, independently of existing rows.
-                    SqlType::Integer(_) => match decode_integer(
-                        IntegerType::Signed(sql_types::IntegerWidth::Bits64),
-                        raw,
-                    ) {
-                        Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
-                        _ => return Err(Error::Unsupported),
-                    },
-                    SqlType::Varchar(ty) | SqlType::Char(ty)
-                        if std::str::from_utf8(raw).is_ok() =>
-                    {
-                        Value::Text(raw.as_slice().into(), ty.text)
-                    }
-                    _ => return Err(Error::Unsupported),
-                };
-                Some(value)
+                Some(decode_default(sql_type, raw)?)
             } else {
                 None
             };
@@ -235,7 +270,7 @@ impl RowCodec {
                 },
                 not_null_for_read: !nullable,
                 auto_increment: false,
-                generated: false,
+                generated: c.generated,
                 ty,
             });
         }
@@ -302,10 +337,25 @@ impl RowCodec {
         }
     }
 
+    /// Before images must round-trip rows predating NOT VALID constraints.
+    /// Only a newly written row must satisfy every enabled constraint.
+    pub fn encode_before(&self, values: &[Value]) -> Result<Vec<u8>, Error> {
+        self.encode_image(values, None, false)
+    }
+
     pub fn encode(
         &self,
         values: &[Value],
         assigned: Option<&[u64]>,
+    ) -> Result<Vec<u8>, Error> {
+        self.encode_image(values, assigned, true)
+    }
+
+    fn encode_image(
+        &self,
+        values: &[Value],
+        assigned: Option<&[u64]>,
+        enforce: bool,
     ) -> Result<Vec<u8>, Error> {
         if values.len() != self.columns.len()
             || assigned.is_some_and(|ids| {
@@ -319,11 +369,43 @@ impl RowCodec {
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
         let mut size = storage_row::IMAGE_HEADER_BYTES;
         for (slot, value) in values.iter().enumerate() {
+            // Old images never carry virtual fields, even for NOT NULL.
+            if self.is_virtual(slot) {
+                continue;
+            }
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
+            let decimal;
+            let word;
             let bytes: Option<&[u8]> = match (column.ty, value) {
-                (_, Value::Null) if column.nullable => None,
+                (_, Value::Null) if column.nullable && (!enforce || self.columns[slot].ty.nullable) => None,
                 (_, Value::Null) => return Err(Error::NotNull { slot }),
+                (SqlType::Decimal(_), Value::Decimal(value)) => {
+                    decimal = value.to_sql_text();
+                    Some(decimal.as_bytes())
+                }
+                (SqlType::Floating(sql_types::FloatingType::SINGLE), Value::Float32(v)) => {
+                    word = v.to_le_bytes();
+                    Some(&word)
+                }
+                (SqlType::Floating(sql_types::FloatingType::DOUBLE), Value::Float64(v)) => {
+                    integer = v.to_le_bytes();
+                    Some(&integer)
+                }
+                (
+                    SqlType::Temporal(sql_types::TemporalType::Date),
+                    Value::Temporal(row_data::Temporal::Date(Some(days))),
+                ) => {
+                    word = days.to_le_bytes();
+                    Some(&word)
+                }
+                (
+                    SqlType::Temporal(sql_types::TemporalType::DateTime(_)),
+                    Value::Temporal(row_data::Temporal::DateTime(Some(micros))),
+                ) => {
+                    integer = micros.to_le_bytes();
+                    Some(&integer)
+                }
                 (SqlType::Integer(IntegerType::Signed(width)), Value::Signed(value))
                     if (*value << (64 - width as u32)) >> (64 - width as u32) == *value =>
                 {
@@ -409,9 +491,11 @@ impl RowCodec {
                 return None;
             }
             let column = self.layout.column(slot)?;
-            values
-                .set(slot, decode_value(bytes, column)?.into_owned())
-                .ok()?;
+            let value = match (bytes, column.ty) {
+                (Some(raw), SqlType::Decimal(_)) => decode_default(column.ty, raw).ok()?,
+                _ => decode_value(bytes, column)?.into_owned(),
+            };
+            values.set(slot, value).ok()?;
             slot += 1;
             Some(())
         };
@@ -439,11 +523,18 @@ impl RowCodec {
         use storage_row::{Column, Kind, Layout};
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
+            if column.definition.storage.virtual_only {
+                continue;
+            }
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
             let kind = match descriptor.ty {
                 SqlType::Integer(_) => Kind::Signed64,
                 SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Kind::Utf8,
-                SqlType::Blob(_) | SqlType::Varbinary(_) => Kind::Bytes,
+                SqlType::Floating(_)
+                | SqlType::Decimal(_)
+                | SqlType::Temporal(_)
+                | SqlType::Blob(_)
+                | SqlType::Varbinary(_) => Kind::Bytes,
                 _ => return Err(Error::Unsupported),
             };
             let storage = &column.definition.storage;
@@ -485,6 +576,7 @@ impl RowCodec {
         let key = schema
             .columns
             .iter()
+            .filter(|c| !c.definition.storage.virtual_only)
             .position(|c| c.definition.key_position == 1)
             .ok_or(Error::Unsupported)?;
         if key != 0 {
@@ -544,9 +636,78 @@ impl RowCodec {
     }
 }
 
+/// Materialize a fast default once. SET/DROP DEFAULT must never replace
+/// these bytes; they belong to the historical storage layout.
+pub fn set_missing_value(column: &mut ColumnDefinition, value: Value) -> Result<(), Error> {
+    use row_data::Temporal;
+    let storage = &mut column.storage;
+    storage.has_original_default = !matches!(&value, Value::Null);
+    storage.original_default = match value {
+        Value::Null => Vec::new(),
+        Value::Signed(n) => n.to_string().into_bytes(),
+        Value::Text(s, _) | Value::Binary(s) => s.to_vec(),
+        Value::Decimal(n) => n.to_sql_text().into_bytes(),
+        Value::Float32(n) => n.to_le_bytes().to_vec(),
+        Value::Float64(n) => n.to_le_bytes().to_vec(),
+        Value::Temporal(Temporal::Date(Some(n))) => n.to_le_bytes().to_vec(),
+        Value::Temporal(Temporal::DateTime(Some(n))) => n.to_le_bytes().to_vec(),
+        _ => return Err(Error::Unsupported),
+    };
+    Ok(())
+}
+
+pub fn decode_default(sql_type: SqlType, raw: &[u8]) -> Result<Value, Error> {
+    Ok(match sql_type {
+        SqlType::Decimal(_) => Value::Decimal(sql_decimal::Decimal::from_sql_text(raw).map_err(|_| Error::InvalidRow)?.into()),
+        // ALTER TYPE can narrow a column with a wider constant default.
+        // Apply its target width on use, independently of existing rows.
+        SqlType::Integer(_) => match decode_integer(
+            IntegerType::Signed(sql_types::IntegerWidth::Bits64),
+            raw,
+        ) {
+            Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
+            _ => return Err(Error::Unsupported),
+        },
+        SqlType::Floating(sql_types::FloatingType::SINGLE) => Value::Float32(
+            f32::from_le_bytes(raw.try_into().map_err(|_| Error::InvalidRow)?),
+        ),
+        SqlType::Floating(sql_types::FloatingType::DOUBLE) => Value::Float64(
+            f64::from_le_bytes(raw.try_into().map_err(|_| Error::InvalidRow)?),
+        ),
+        SqlType::Temporal(sql_types::TemporalType::Date) => Value::Temporal(
+            row_data::Temporal::Date(Some(i32::from_le_bytes(raw.try_into().map_err(|_| Error::InvalidRow)?))),
+        ),
+        SqlType::Temporal(sql_types::TemporalType::DateTime(_)) => Value::Temporal(
+            row_data::Temporal::DateTime(Some(i64::from_le_bytes(raw.try_into().map_err(|_| Error::InvalidRow)?))),
+        ),
+        SqlType::Blob(_) | SqlType::Varbinary(_) => Value::Binary(raw.into()),
+        SqlType::Text(ty) if std::str::from_utf8(raw).is_ok() => Value::Text(raw.into(), ty.text),
+        SqlType::Varchar(ty) | SqlType::Char(ty)
+            if std::str::from_utf8(raw).is_ok() =>
+        {
+            Value::Text(raw.into(), ty.text)
+        }
+        _ => return Err(Error::Unsupported),
+    })
+}
+
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
     Some(match (bytes, column.ty) {
         (None, _) if column.nullable => ValueRef::Null,
+        (Some(bytes), SqlType::Floating(sql_types::FloatingType::SINGLE)) => {
+            ValueRef::Float32(f32::from_le_bytes(bytes.try_into().ok()?))
+        }
+        (Some(bytes), SqlType::Floating(sql_types::FloatingType::DOUBLE)) => {
+            ValueRef::Float64(f64::from_le_bytes(bytes.try_into().ok()?))
+        }
+        (Some(bytes), SqlType::Temporal(sql_types::TemporalType::Date)) => ValueRef::Temporal(
+            row_data::Temporal::Date(Some(i32::from_le_bytes(bytes.try_into().ok()?))),
+        ),
+        (Some(bytes), SqlType::Temporal(sql_types::TemporalType::DateTime(_))) => {
+            ValueRef::Temporal(row_data::Temporal::DateTime(Some(i64::from_le_bytes(
+                bytes.try_into().ok()?,
+            ))))
+        }
         (Some(bytes), SqlType::Integer(_)) => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }

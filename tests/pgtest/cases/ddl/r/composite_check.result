@@ -1,0 +1,18 @@
+id	a
+1	10
+definition
+CHECK (((pos).a > 0))
+definition
+CHECK (((pos).x > 0))
+Warnings:
+NOTICE	00000	drop cascades to constraint markers_pos_check on table markers
+id	pos
+1	(a)
+id	x
+1	10
+Warnings:
+NOTICE	00000	drop cascades to constraint markers_pos_check on table markers
+relchecks
+0
+id	pos
+1	(a)

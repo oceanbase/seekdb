@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE p(id int PRIMARY KEY);
+CREATE TABLE c(pid int REFERENCES p(id) ON UPDATE CASCADE);
+CREATE TABLE parent_log (v p);
+CREATE TABLE child_log (v c);
+--delimiter //
+CREATE FUNCTION report_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO parent_log VALUES (NEW);
+  RETURN NEW;
+END $$//
+CREATE FUNCTION report_child() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO child_log VALUES (NEW);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER watch_parent AFTER UPDATE ON p FOR EACH ROW EXECUTE FUNCTION report_parent();
+CREATE TRIGGER watch_child AFTER UPDATE ON c FOR EACH ROW EXECUTE FUNCTION report_child();
+INSERT INTO p VALUES (1);
+INSERT INTO c VALUES (1),(1);
+UPDATE p SET id=2;
+SELECT * FROM parent_log;
+SELECT * FROM child_log;
+ALTER TABLE child_log ADD CONSTRAINT allowed CHECK ((v).pid < 3);
+--error 23514
+UPDATE p SET id=3;
+--kill
+--start
+SELECT * FROM p;
+SELECT * FROM c;
+SELECT * FROM parent_log;
+SELECT * FROM child_log;
+DROP TABLE child_log,parent_log;
+DROP TABLE c,p;
+DROP FUNCTION report_child();
+DROP FUNCTION report_parent();

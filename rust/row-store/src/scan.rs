@@ -17,21 +17,6 @@ use row_data::{OwnedRow, Value};
 use std::ops::Bound::{Included, Unbounded};
 use storage_row::{RowRead, ScanRange};
 
-pub fn require_non_null(codec: &RowCodec, read: &impl RowRead, column: u64) -> Result<(), Error> {
-    let slot = codec
-        .columns()
-        .iter()
-        .position(|c| c.id == column)
-        .ok_or(Error::InvalidRow)?;
-    let mut rows = scan(codec, read, None, None)?;
-    while let Some(row) = rows.advance()? {
-        if matches!(row.values()[slot], Value::Null) {
-            return Err(Error::NotNullViolation);
-        }
-    }
-    Ok(())
-}
-
 pub fn scan<'a, R: RowRead>(
     codec: &'a RowCodec,
     read: &'a R,
@@ -76,11 +61,25 @@ impl<'a, I: Iterator<Item = error::Result<storage_row::ScannedRow>>> RowCursor<'
     }
 }
 
-pub fn lookup(
-    read: &impl RowRead,
+/// Both unique (8-byte) and non-unique (16-byte) signed keys use
+/// the same order-preserving prefix. Include every locator at the upper bound.
+pub fn signed_range<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<IndexCursor<R::Rows>, Error> {
+    let mut end = [u8::MAX; 16];
+    end[..8].copy_from_slice(&key(upper));
+    let rows = read.scan(ScanRange {
+        lower: Included(&key(lower)),
+        upper: Included(&end),
+        reverse: false,
+        limit: usize::MAX,
+    }).map_err(Error::Engine)?;
+    Ok(IndexCursor { rows, encoding: IndexEncoding::Signed })
+}
+
+pub fn lookup<R: RowRead>(
+    read: &R,
     encoding: IndexEncoding,
     value: &Value,
-) -> Result<impl Iterator<Item = Result<i64, Error>>, Error> {
+) -> Result<IndexCursor<R::Rows>, Error> {
     let range = |lower: &[u8], upper: &[u8]| {
         read.scan(ScanRange {
             lower: Included(lower),
@@ -107,12 +106,23 @@ pub fn lookup(
             })
             .map_err(Error::Engine)?
         }
-        (IndexEncoding::Signed, Value::Signed(n)) => {
-            let prefix = key(*n);
-            let mut upper = [u8::MAX; 16];
-            upper[..8].copy_from_slice(&prefix);
-            range(&prefix, &upper).map_err(Error::Engine)?
+        (IndexEncoding::Tuple, value) => {
+            let mut prefix = Vec::new();
+            row_format::append_key(&mut prefix, value)?;
+            let mut end = prefix.clone();
+            while end.last() == Some(&255) {
+                end.pop();
+            }
+            let last = end.last_mut().ok_or(Error::InvalidRow)?;
+            *last += 1;
+            read.scan(ScanRange {
+                lower: Included(&prefix),
+                upper: std::ops::Bound::Excluded(&end),
+                reverse: false,
+                limit: usize::MAX,
+            }).map_err(Error::Engine)?
         }
+        (IndexEncoding::Signed, Value::Signed(n)) => return signed_range(read, *n, *n),
         (IndexEncoding::PackedColumn, Value::Signed(n)) => {
             let prefix = n << 16;
             range(&key(prefix), &key(prefix | 0xffff)).map_err(Error::Engine)?
@@ -127,14 +137,27 @@ pub fn lookup(
         }
         _ => return Err(Error::Unsupported),
     };
-    Ok(rows.map(move |row| {
-        let (key, row) = row.map_err(Error::Engine)?;
-        let locator: &[u8] = if encoding == IndexEncoding::PackedColumn {
-            key.as_ref()
-        } else {
-            row.as_ref()
-        };
-        let primary = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
-        Ok((primary ^ (1 << 63)) as i64)
-    }))
+    Ok(IndexCursor { rows, encoding })
+}
+
+pub struct IndexCursor<I> {
+    rows: I,
+    encoding: IndexEncoding,
+}
+
+impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for IndexCursor<I> {
+    type Item = Result<i64, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rows.next().map(|row| {
+            let (key, row) = row.map_err(Error::Engine)?;
+            let locator: &[u8] = if self.encoding == IndexEncoding::PackedColumn {
+                key.as_ref()
+            } else {
+                row.as_ref()
+            };
+            let primary = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
+            Ok((primary ^ (1 << 63)) as i64)
+        })
+    }
 }

@@ -1,0 +1,18 @@
+--disable_query_log
+--error 22023
+CREATE TABLE option_ctas WITH ("Fillfactor" = 10) AS SELECT 1 a;
+--error 42809
+CREATE TABLE option_root(a int) PARTITION BY LIST(a) WITH (fillfactor = 80);
+--error 0A000
+CREATE TABLE option_oids(a int) WITH (oids);
+--error 0A000
+CREATE TABLE option_oids(a int) WITH (oids = true);
+CREATE TABLE option_nooids(a int) WITH (oids=false);
+CREATE TABLE option_zero(a int) WITHOUT OIDS;
+--error 42P16
+CREATE TABLE option_bad (a int, CONSTRAINT check_a CHECK (a > 0) NO INHERIT) PARTITION BY RANGE (a);
+CREATE TABLE option_local (a int, CONSTRAINT check_a CHECK (a > 0) NO INHERIT);
+SELECT conname, connoinherit, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='option_local'::regclass AND contype='c';
+--error 23514
+INSERT INTO option_local VALUES (-1);
+DROP TABLE option_nooids, option_zero, option_local;

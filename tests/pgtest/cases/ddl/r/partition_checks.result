@@ -1,0 +1,25 @@
+relname	conname	conislocal	coninhcount	convalidated
+a	p_v_check	f	1	t
+b	p_v_check	f	1	t
+p	p_v_check	t	0	t
+relname	convalidated
+a	f
+b	f
+p	f
+relname	conname	conislocal	coninhcount	convalidated
+a	p_v_check	f	1	t
+a	small	f	1	t
+b	p_v_check	f	1	t
+b	small	f	1	t
+p	p_v_check	t	0	t
+p	small	t	0	t
+relname	conname	conislocal	coninhcount	convalidated
+a	p_v_check	f	1	t
+b	p_v_check	t	0	t
+b	small	t	0	t
+p	p_v_check	t	0	t
+k	v	score
+1	10	9
+3	15	5
+1	22	9
+conname

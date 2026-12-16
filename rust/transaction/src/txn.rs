@@ -92,6 +92,25 @@ pub(crate) enum Decision {
     Abort,
 }
 
+/// An active transaction's claim on an object, observed under the state lock.
+#[derive(Clone, Copy, Debug)]
+pub struct LockActivity {
+    pub id: TxId,
+    pub client_id: u32,
+    pub object: LockObject,
+    pub mode: ObjectLockMode,
+    pub fast_path: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+/// The live owners and their object locks are captured under one state
+/// guard, including transactions that currently hold no relation lock.
+#[derive(Default)]
+pub struct LockSnapshot {
+    pub owners: Vec<(TxId, u32)>,
+    pub objects: Vec<LockActivity>,
+}
+
 /// An observation of one undecided transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransactionActivity {
@@ -1218,6 +1237,21 @@ impl TxEntry {
             end_scn: None,
             workspace: OnceLock::new(),
         }
+    }
+
+    fn pending_sequence_bound(&self, tablet: TabletId, kind: log::EffectKind) -> Result<Option<u64>> {
+        if !self.creates_tablet(tablet) {
+            return Ok(None);
+        }
+        let id = tablet.0.to_be_bytes();
+        let mut bound = 1;
+        for effect in self.workspace().effects.iter().flat_map(|batch| batch.iter()) {
+            if effect.kind == kind && effect.payload.starts_with(&id) {
+                let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
+                bound = bound.max(u64::from_be_bytes(end));
+            }
+        }
+        Ok(Some(bound))
     }
 
     fn creates_tablet(&self, tablet: TabletId) -> bool {
@@ -3454,34 +3488,34 @@ impl Engine {
         }))
     }
 
-    /// Apply a new default isolation to a transaction that has only taken read snapshots.
-    /// Statement and explicit savepoint admission fix the isolation for the rest of the transaction.
-    pub fn update_idle_isolation(&self, tx: &mut Transaction, isolation: Isolation) -> Result<()> {
+    /// Mode changes are admissible only before a snapshot, write, lock or savepoint.
+    /// Keep the client handle and activity metadata in sync under the operation lock.
+    pub fn try_set_mode(&self, tx: &mut Transaction, isolation: Isolation, read_only: bool) -> Result<bool> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.isolation == isolation {
-            return Ok(());
-        }
         let operation = self.lock_active_operation(tx)?;
-        let state = self.reader.state.read().unwrap();
+        let mut state = self.reader.state.write().unwrap();
         state.running()?;
         let entry = &state.transactions[&tx.id];
-            if entry.outcome() != Outcome::Active {
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let mut read = entry.read_state();
-        if entry.part == 0
-            && read.savepoints.is_none()
-            && entry.workspace().effects.is_none()
-            && !state.live.locks_by_transaction.contains_key(&tx.id)
-            && !state.live.schema_locks.contains_key(&tx.id)
-            && !state.live.transient_object_locks.contains_key(&tx.id)
-            && !state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id)
+        let read = entry.read_state();
+        if entry.part != 0 || entry.current_sequence() != 0
+            || read.reservation.is_some() || read.savepoints.is_some()
+            || entry.workspace().effects.is_some()
+            || state.live.locks_by_transaction.contains_key(&tx.id)
+            || state.live.schema_locks.contains_key(&tx.id)
+            || state.live.transient_object_locks.contains_key(&tx.id)
+            || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id)
         {
-            read.reservation = None;
-            drop(operation);
-            tx.isolation = isolation;
+            return Ok(false);
         }
-        Ok(())
+        drop(read);
+        state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?.workspace_mut().read_only = read_only;
+        drop(operation);
+        tx.isolation = isolation;
+        tx.read_only = read_only;
+        Ok(true)
     }
 
     pub fn snapshot(&self, transaction: Option<&Transaction>) -> Result<Snapshot> {
@@ -3950,7 +3984,11 @@ impl Engine {
                 let base_limit = reserved_version.unwrap_or(state.latest_version);
                 let discarded = state.discarded_through(tablet)?;
                 if state.required_root(tablet)?.is_some_and(|required| {
-                    let through = required.through.min(discarded.unwrap_or(base_limit));
+                    // Publishing pending images can advance the root beyond the
+                    // statement without discarding any committed row. The pinned
+                    // snapshot protects newer versions in the resident chains,
+                    // where stage still checks them for conflicts and duplicates.
+                    let through = required.through.min(discarded.unwrap_or(statement.snapshot.version()));
                     through > required.from_exclusive && (base.physical_after > required.from_exclusive
                         || base.physical_through < through)
                 }) {
@@ -4378,6 +4416,17 @@ impl Engine {
         Ok(())
     }
 
+    /// Inspect reservations on a root created by this transaction without
+    /// consuming a value or staging another effect.
+    pub fn pending_sequence_bound(
+        &self, tx: &Transaction, tablet: TabletId, kind: log::EffectKind,
+    ) -> Result<Option<u64>> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let state = self.reader.state.read().unwrap();
+        state.transactions[&tx.id].pending_sequence_bound(tablet, kind)
+    }
+
     /// A new root has no durable sequence yet. Install its high water mark
     /// after the root in the same commit, including during WAL replay.
     pub fn reserve_pending_sequence(
@@ -4387,17 +4436,10 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         let entry = &state.transactions[&tx.id];
-        if !entry.creates_tablet(tablet) {
+        let Some(start) = entry.pending_sequence_bound(tablet, kind)? else {
             return Ok(None);
-        }
+        };
         let id = tablet.0.to_be_bytes();
-        let mut start = 1;
-        for effect in entry.workspace().effects.iter().flat_map(|batch| batch.iter()) {
-            if effect.kind == kind && effect.payload.starts_with(&id) {
-                let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
-                start = start.max(u64::from_be_bytes(end));
-            }
-        }
         let end = start.checked_add(count.get()).ok_or(Error::InvalidBatch)?;
         let mut payload = [0; 16];
         payload[..8].copy_from_slice(&id);

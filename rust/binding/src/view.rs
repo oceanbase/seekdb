@@ -170,6 +170,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         ancestor = parent.parent;
     }
     let table = RelationRef {
+        only: source.only,
         id: view.id,
         version: view.version,
         schema: source.schema,
@@ -202,7 +203,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let Some(query) = (match query {
         Err(error) if matches!(
             error.downcast_ref(),
-            Some(LookupError::MissingTable(_) | LookupError::UnknownColumn(..) | LookupError::AmbiguousColumn(..))
+            Some(LookupError::MissingTable(..) | LookupError::UnknownColumn(..) | LookupError::AmbiguousColumn(..))
         ) => {
             return Err(crate::diagnostic::unsupported_relation(&table.name, "invalid view definition"));
         }

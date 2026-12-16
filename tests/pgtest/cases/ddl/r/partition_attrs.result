@@ -1,0 +1,18 @@
+relname	relreplident	attname	attislocal	attinhcount
+child	d	k	f	1
+child	d	v	f	1
+child	d	........pg.dropped.3........	f	1
+more	d	v	f	1
+more	d	k	f	1
+more	d	........pg.dropped.3........	f	1
+root	d	k	t	0
+root	d	v	t	0
+root	d	........pg.dropped.3........	t	0
+attname	attislocal	attinhcount
+v	t	0
+k	t	0
+........pg.dropped.3........	f	1
+attname	attislocal	attinhcount
+v	f	1
+k	f	1
+........pg.dropped.3........	f	1

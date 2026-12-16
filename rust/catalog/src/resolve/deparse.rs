@@ -1,0 +1,875 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Render stored definitions with names from the very snapshot that restored
+//! their OIDs and column identities. Never rebind an original SQL spelling.
+use super::{Class, Error, Oid, Resolver, Result};
+use query::{
+    ColumnIdentity, ColumnRef, Expr, Function, JoinKind, LiteralForm, LogicalOperator, Predicate, Query,
+    RangeTableEntry, SetInput, SortKey, Source, SourceId,
+};
+use sql_types::{
+    postgres::routines::{operators, routine},
+    query::SetOperator,
+};
+use std::collections::BTreeMap;
+
+impl<'s> Resolver<'s, '_> {
+    pub fn with_date_style(mut self, style: &str) -> Self {
+        self.date_style = match style.split_once(", ") {
+            Some(("German", _)) => super::DateStyle::German,
+            Some((format @ ("Postgres" | "SQL"), order)) => super::DateStyle::Numeric {
+                separator: if format == "SQL" { '/' } else { '-' },
+                day_first: order == "DMY",
+            },
+            _ => super::DateStyle::Iso,
+        };
+        self
+    }
+
+    pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
+        use crate::records::{Namespace, Rewrite};
+        use sql_types::postgres::identifier::quote;
+        let Some(rule) = self.reader.get::<Rewrite>(oid)? else { return Ok(None) };
+        let owner = self.reader.require::<Class>(rule.ev_class)?;
+        let target = if pretty {
+            self.relation_label(owner.oid)?.ok_or(Error::InvalidCatalog)?
+        } else {
+            let ns = self.reader.require::<Namespace>(owner.relnamespace)?;
+            format!("{}.{}", quote(ns.nspname), quote(owner.relname))
+        };
+        let (event, action) = match rule.ev_type.as_str() {
+            "1" => {
+                let Some(query) = self.view_sql(owner.oid, true)? else { return Ok(None) };
+                ("SELECT", query)
+            }
+            "2" | "3" => {
+                let insert = crate::rule::InsertAction::decode(&rule)?;
+                let relation = self.relation_label(insert.target)?.ok_or(Error::InvalidCatalog)?;
+                let fields = self.reader.attributes(insert.target)?;
+                let columns = insert.attributes.iter().map(|number| {
+                    let field = fields.iter().find(|a| a.attnum == *number && a.attisdropped == 0)
+                        .ok_or(Error::InvalidCatalog)?;
+                    Ok(quote(field.attname.clone()))
+                }).collect::<Result<Vec<_>>>()?;
+                let values = self.reader.attributes(owner.oid)?.into_iter()
+                    .filter(|a| a.attisdropped == 0).take(columns.len())
+                    .map(|a| format!("new.{}", quote(a.attname))).collect::<Vec<_>>();
+                if rule.ev_type == "2" {
+                    ("UPDATE", format!(" INSERT INTO {relation} ({})\n  VALUES ({});", columns.join(", "), values.join(", ")))
+                } else {
+                    ("INSERT", format!(" INSERT INTO {relation} ({})  SELECT {};", columns.join(", "), values.join(",\n            ")))
+                }
+            }
+            _ => return Err(Error::UnsupportedView),
+        };
+        let instead = if rule.is_instead != 0 { " INSTEAD" } else { "" };
+        Ok(Some(format!("CREATE RULE {} AS\n    ON {event} TO {target} DO{instead} {action}", quote(rule.rulename))))
+    }
+
+    pub fn view_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if class.relkind != "v" || super::SystemView::from_oid(oid).is_some() {
+            return Ok(None);
+        }
+        let (mut query, _) = self.reader.view_definition(&class)?;
+        let fields = self.reader.attributes(oid)?;
+        if fields.len() != query.projection.len() {
+            return Err(Error::InvalidCatalog);
+        }
+        // A column rename updates pg_attribute, not the stored SELECT list.
+        for (target, field) in query.projection.iter_mut().zip(fields) {
+            target.display_name = field.attname.into_bytes().into();
+        }
+        self.render_view(&query, pretty).map(Some)
+    }
+
+    pub(crate) fn render_view(self, query: &Query<'_>, pretty: bool) -> Result<String> {
+        let mut out = Definition::new(self, None);
+        out.pretty = pretty;
+        let mut sql = out.select(query, None)?;
+        if pretty { sql.insert(0, ' '); }
+        sql.push(';');
+        Ok(sql)
+    }
+
+    /// ALTER rebinds stored expressions against the replacement tuple layout.
+    /// Capture the original names before the catalog publishes new attributes.
+    pub(crate) fn row_renderer(
+        self,
+        table: crate::ColumnTarget<'_>,
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+        self.schema_renderer(table.schema(), name)
+    }
+
+    pub(crate) fn schema_renderer(
+        self,
+        schema: &crate::VersionedColumns,
+        identifier: fn(&[u8]) -> Result<String>,
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+        let mut fields = BTreeMap::new();
+        for column in &schema.columns {
+            let def = &column.definition;
+            if def.visible && column.lifetime.contains(schema.generation) {
+                fields.insert(def.storage.id, identifier(&def.name)?);
+            }
+        }
+        let resolver = self.reader.resolver();
+        Ok(move |expression: &Expr| Definition::new(resolver, Some(&fields)).expr(expression))
+    }
+
+    /// Bind base column names or the projected expressions of a view by
+    /// their catalog identifiers. Only EXPLAIN exposes the expanded row.
+    pub fn plan_renderer(
+        self, relation: Oid, range: &str, view: Option<Vec<String>>,
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+        let fields = if let Some(outputs) = view {
+            outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
+        } else {
+            let mut fields = BTreeMap::new();
+            for attr in self.reader.attributes(relation)? {
+                if attr.attisdropped == 0 {
+                    let name = super::identifier::quote(attr.attname);
+                    fields.insert(attr._id.try_into()?, format!("{range}.{name}"));
+                }
+            }
+            fields
+        };
+        let resolver = self.reader.resolver();
+        Ok(move |expr: &Expr| {
+            let mut sql = Definition::new(resolver, Some(&fields));
+            sql.expand_rows = true;
+            sql.expr(expr)
+        })
+    }
+
+    pub(super) fn render_domain_check(self, expr: &Expr) -> Result<String> {
+        let fields = BTreeMap::from([(1, "VALUE".into())]);
+        Definition::new(self, Some(&fields)).expr(expr)
+    }
+
+    pub fn render_expressions(self, relation: Oid, values: &[Expr]) -> Result<Vec<String>> {
+        self.render_row(relation, values, false)
+    }
+
+    pub(super) fn render_row(self, relation: Oid, values: &[Expr], pretty: bool) -> Result<Vec<String>> {
+        let mut fields = BTreeMap::new();
+        if values.iter().any(|expr| !matches!(expr, Expr::SignedInteger { .. } | Expr::Null)) {
+            for field in self.reader.attributes(relation)? {
+                if field.attisdropped == 0 {
+                    fields.insert(field._id.try_into()?, super::identifier::quote(field.attname));
+                }
+            }
+        }
+        let mut out = Definition::new(self, Some(&fields));
+        out.pretty = pretty;
+        out.show_operators = true;
+        values.iter().map(|value| out.expr(value)).collect()
+    }
+}
+
+struct Definition<'a, 's, 'p> {
+    resolver: Resolver<'s, 'p>,
+    scopes: Vec<&'a Query<'a>>,
+    fields: Option<&'a BTreeMap<u64, String>>,
+    pretty: bool,
+    expand_rows: bool,
+    show_operators: bool,
+    columns: BTreeMap<Oid, BTreeMap<u64, String>>,
+}
+
+fn utf8(b: &[u8]) -> Result<&str> {
+    std::str::from_utf8(b).map_err(|_| Error::InvalidCatalog)
+}
+
+fn name(b: &[u8]) -> Result<String> {
+    Ok(format!("\"{}\"", utf8(b)?.replace('"', "\"\"")))
+}
+
+fn display_name(b: &[u8], pretty: bool) -> Result<String> {
+    if pretty { Ok(sql_types::postgres::identifier::quote(utf8(b)?.to_owned())) } else { name(b) }
+}
+
+fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
+    if items.is_empty() {
+        return Ok(String::new());
+    }
+    let list = items.iter().map(|n| name(n.as_ref())).collect::<Result<Vec<_>>>()?;
+    Ok(format!("({})", list.join(", ")))
+}
+
+impl<'a, 's, 'p> Definition<'a, 's, 'p> {
+    fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
+        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, expand_rows: false, show_operators: false }
+    }
+
+    fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
+        self.scopes.push(q);
+        let mut sql = String::new();
+        if !q.common_tables.is_empty() {
+            let mut definitions = Vec::new();
+            for cte in &q.common_tables {
+                definitions.push(format!(
+                    "{}{} AS ({})",
+                    name(&cte.name)?,
+                    names(&cte.column_aliases)?,
+                    self.select(&cte.query, None)?
+                ));
+            }
+            sql.push_str(&format!("WITH {} ", definitions.join(", ")));
+        }
+        if let Some(set) = &q.set {
+            let op = match set.operator {
+                SetOperator::Union => " UNION ",
+                SetOperator::UnionAll => " UNION ALL ",
+                SetOperator::Intersect => " INTERSECT ",
+                SetOperator::Except => " EXCEPT ",
+                _ => return Err(Error::UnsupportedView),
+            };
+            match &set.input {
+                SetInput::Compound(branches) => {
+                    let mut parts = Vec::new();
+                    for (i, branch) in branches.iter().enumerate() {
+                        let child = &branch.query;
+                        let first = (i == 0).then_some(labels.unwrap_or(&q.projection));
+                        let part = self.select(child, first)?;
+                        parts.push(if child.set.is_some() || child.limit.is_some() || !child.order.is_empty() {
+                            format!("({part})")
+                        } else {
+                            part
+                        });
+                    }
+                    sql.push_str(&parts.join(op));
+                }
+                SetInput::Values { rows, .. } => {
+                    let targets = labels.unwrap_or(&q.projection);
+                    if targets.is_empty() {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    let mut parts = Vec::new();
+                    for cells in rows.chunks(targets.len()) {
+                        let mut fields = Vec::new();
+                        for (cell, target) in cells.iter().zip(targets) {
+                            fields.push(format!("{} AS {}", self.expr(cell)?, name(&target.display_name)?));
+                        }
+                        parts.push(format!("SELECT {}", fields.join(", ")));
+                    }
+                    sql.push_str(&parts.join(op));
+                }
+                _ => return Err(Error::UnsupportedView),
+            }
+        } else {
+            sql.push_str(if q.options.distinct { "SELECT DISTINCT " } else { "SELECT " });
+            let mut columns = Vec::new();
+            for (i, target) in q.projection.iter().enumerate() {
+                let mut text = self.expr(&target.expression)?;
+                if self.pretty && (matches!(&target.expression, Expr::Arithmetic(_))
+                    || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
+                {
+                    if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                        text = body.to_owned();
+                    }
+                }
+                let label = labels.and_then(|list| list.get(i)).unwrap_or(target);
+                let alias = display_name(&label.display_name, self.pretty)?;
+                if label.explicit_alias || text.rsplit('.').next() != Some(alias.as_str()) {
+                    text.push_str(&format!(" AS {alias}"));
+                }
+                columns.push(text);
+            }
+            sql.push_str(&columns.join(if self.pretty { ",\n    " } else { ", " }));
+            if !q.sources.roots.is_empty() {
+                sql.push_str(if self.pretty { "\n   FROM " } else { " FROM " });
+                let sources = q.sources.roots.iter().map(|id| self.source(*id)).collect::<Result<Vec<_>>>()?;
+                sql.push_str(&sources.join(", "));
+            }
+            if !q.filter.is_empty() {
+                sql.push_str(if self.pretty { "\n  WHERE " } else { " WHERE " });
+                sql.push_str(&self.conditions(&q.filter)?);
+            }
+            if let Some(group) = &q.grouping {
+                if group.rollup {
+                    return Err(Error::UnsupportedView);
+                }
+                sql.push_str(&format!(" GROUP BY {}", self.keys(&group.keys, false)?));
+            }
+            if !q.having.is_empty() {
+                sql.push_str(&format!(" HAVING {}", self.conditions(&q.having)?));
+            }
+        }
+        if !q.order.is_empty() {
+            sql.push_str(&format!(" ORDER BY {}", self.keys(&q.order, true)?));
+        }
+        if let Some(limit) = &q.limit {
+            sql.push_str(&format!(" LIMIT {}", self.expr(&limit.count.expression)?));
+            if let Some(offset) = &limit.offset {
+                sql.push_str(&format!(" OFFSET {}", self.expr(&offset.expression)?));
+            }
+        }
+        self.scopes.pop();
+        Ok(sql)
+    }
+
+    fn scope(&self, levels: usize) -> Result<&'a Query<'a>> {
+        self.scopes.iter().rev().nth(levels).copied().ok_or(Error::InvalidCatalog)
+    }
+
+    fn values(&mut self, rows: &'a [Expr], width: usize) -> Result<String> {
+        if width == 0 {
+            return Err(Error::InvalidCatalog);
+        }
+        let mut tuples = Vec::new();
+        for cells in rows.chunks(width) {
+            tuples.push(format!("({})", self.args(cells)?));
+        }
+        Ok(format!("VALUES {}", tuples.join(", ")))
+    }
+
+    fn source(&mut self, id: SourceId) -> Result<String> {
+        let q = self.scope(0)?;
+        match q.sources.get(id).ok_or(Error::InvalidCatalog)? {
+            Source::Table(index) => {
+                let entry = q.relations.get(index.0).ok_or(Error::InvalidCatalog)?;
+                let mut sql = match entry {
+                    RangeTableEntry::Table(t) if self.pretty && self.alias(0, index.0)?.is_none() => {
+                        let mut sql = self.resolver.relation_label(t.id)?.ok_or(Error::InvalidCatalog)?;
+                        if t.only { sql.insert_str(0, "ONLY "); }
+                        if let Some(alias) = &t.alias {
+                            sql.push(' ');
+                            sql.push_str(&display_name(alias, true)?);
+                        }
+                        sql
+                    }
+                    RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
+                    RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
+                    RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
+                    RangeTableEntry::Values { column_types, cells, .. } => {
+                        format!("({})", self.values(cells, column_types.len())?)
+                    }
+                    _ => return Err(Error::UnsupportedView),
+                };
+                if let Some(alias) = self.alias(0, index.0)? {
+                    sql.push_str(&format!(" AS {alias}"));
+                }
+                if let RangeTableEntry::Derived { column_aliases, .. } = entry {
+                    sql.push_str(&names(column_aliases)?);
+                }
+                Ok(sql)
+            }
+            Source::Join { kind, left, right, conditions, keys } => {
+                let left = self.source(*left)?;
+                let right_sql = self.source(*right)?;
+                let right = if matches!(q.sources.get(*right), Some(Source::Join { .. })) {
+                    format!("({right_sql})")
+                } else {
+                    right_sql
+                };
+                let op = match kind {
+                    JoinKind::Left => "LEFT JOIN",
+                    JoinKind::Right => "RIGHT JOIN",
+                    JoinKind::Full => "FULL JOIN",
+                    _ if conditions.is_empty() && keys.is_empty() => "CROSS JOIN",
+                    _ => "JOIN",
+                };
+                let mut sql = format!("{left} {op} {right}");
+                // Bound predicates survive a rename of only one side of USING.
+                if !conditions.is_empty() {
+                    sql.push_str(&format!(" ON {}", self.conditions(conditions)?));
+                }
+                Ok(sql)
+            }
+        }
+    }
+
+    // Give multi-relation and correlated scopes stable, unambiguous aliases
+    // even when a rename introduces a name shared by two different tables.
+    fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
+        let q = self.scope(levels)?;
+        if q.relations.len() > 1
+            || self.scopes.len() - levels > 1
+            || !q.subqueries.is_empty()
+            || !matches!(q.relations[index], RangeTableEntry::Table(_))
+        {
+            Ok(Some(format!("r{}_{}", self.scopes.len() - levels, index + 1)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
+        if let Some(fields) = self.fields {
+            let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
+            let ColumnIdentity::Catalog(id) = var.identity else { return Err(Error::InvalidCatalog) };
+            return fields.get(&id.0).cloned().ok_or(Error::InvalidCatalog);
+        }
+        let q = self.scope(levels)?;
+        let var = match c {
+            ColumnRef::Column(var) => var,
+            // A FULL JOIN USING column belongs to the join, not to either input alias.
+            ColumnRef::Coalesced { index, .. } => {
+                for (_, node) in &q.sources.nodes {
+                    if let Source::Join { keys, .. } = node {
+                        if let Some(key) =
+                            keys.iter().find(|k| k.coalesced.as_ref().is_some_and(|c| c.index == *index))
+                        {
+                            let column = key.coalesced.as_ref().ok_or(Error::InvalidCatalog)?;
+                            return Ok(format!("COALESCE({}, {})", self.column(&column.left, levels)?, self.column(&column.right, levels)?));
+                        }
+                    }
+                }
+                return Err(Error::InvalidCatalog);
+            }
+        };
+        let index = var.relation.0;
+        let entry = q.relations.get(index).ok_or(Error::InvalidCatalog)?;
+        let column = match (entry, var.identity) {
+            (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::TABLE_OID_COLUMN => {
+                name(crate::TABLE_OID_NAME.as_bytes())?
+            }
+            (RangeTableEntry::Table(table), ColumnIdentity::Catalog(id)) => {
+                if let std::collections::btree_map::Entry::Vacant(slot) = self.columns.entry(table.id) {
+                    let mut columns = BTreeMap::new();
+                    for attr in self.resolver.reader.attributes(table.id)? {
+                        if attr.attisdropped == 0 {
+                            columns.insert(attr._id.try_into()?, display_name(attr.attname.as_bytes(), self.pretty)?);
+                        }
+                    }
+                    slot.insert(columns);
+                }
+                self.columns[&table.id].get(&id.0).ok_or(Error::InvalidCatalog)?.clone()
+            }
+            (RangeTableEntry::Derived { query, column_aliases, .. }, ColumnIdentity::Output(i)) => {
+                let label = column_aliases
+                    .get(i.0)
+                    .or_else(|| query.projection.get(i.0).map(|t| &t.display_name))
+                    .ok_or(Error::InvalidCatalog)?;
+                name(label)?
+            }
+            (RangeTableEntry::CommonTable { reference, .. }, ColumnIdentity::Output(i)) => {
+                let cte = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .skip(levels)
+                    .filter(|q| !q.common_tables.is_empty())
+                    .nth(reference.levels)
+                    .and_then(|q| q.common_tables.get(reference.index))
+                    .ok_or(Error::InvalidCatalog)?;
+                name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name)?
+            }
+            (RangeTableEntry::Values { .. }, ColumnIdentity::Output(i)) => format!("column{}", i.0 + 1),
+            (RangeTableEntry::Generator { .. } | RangeTableEntry::Unnest { .. } | RangeTableEntry::JsonTable(_), _) =>
+                return Err(Error::UnsupportedView),
+            _ => return Err(Error::InvalidCatalog),
+        };
+        Ok(match self.alias(levels, index)? {
+            Some(prefix) => format!("{prefix}.{column}"),
+            None => column,
+        })
+    }
+
+    fn args(&mut self, args: &'a [Expr]) -> Result<String> {
+        self.list(args, ", ")
+    }
+
+    fn list(&mut self, args: &'a [Expr], separator: &str) -> Result<String> {
+        Ok(args.iter().map(|a| self.expr(a)).collect::<Result<Vec<_>>>()?.join(separator))
+    }
+
+    fn keys(&mut self, keys: &'a [SortKey], order: bool) -> Result<String> {
+        let mut parts = Vec::new();
+        for key in keys {
+            let mut text = self.expr(&key.expression)?;
+            if order {
+                if key.descending {
+                    text.push_str(" DESC");
+                }
+                if key.nulls_first != key.descending {
+                    text.push_str(if key.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
+                }
+            }
+            parts.push(text);
+        }
+        Ok(parts.join(", "))
+    }
+
+    fn conditions(&mut self, filters: &'a [Predicate]) -> Result<String> {
+        Ok(filters.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>>>()?.join(" AND "))
+    }
+
+    fn predicate(&mut self, p: &'a Predicate) -> Result<String> {
+        use Predicate::*;
+        let not = |negated: bool| if negated { "NOT " } else { "" };
+        Ok(match p {
+            Truth(e) => self.expr(e)?,
+            Not(e) => format!("NOT ({})", self.expr(e)?),
+            Compare { left, right, operator, .. } => {
+                let mut rhs = self.expr(right)?;
+                if matches!(right, Expr::Literal(l) if matches!(l.form, LiteralForm::Text))
+                    && left.logical_type().and_then(|ty| ty.builtin()) == Some(sql_types::postgres::Builtin::Bpchar)
+                {
+                    rhs.push_str("::bpchar");
+                }
+                format!("({} {} {rhs})", self.expr(left)?, operator.symbol())
+            }
+            NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
+            Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
+            Logical { operator, operands } => {
+                let separator = match operator {
+                    LogicalOperator::And => " AND ",
+                    LogicalOperator::Or => " OR ",
+                    _ => return Err(Error::UnsupportedView),
+                };
+                let mut terms = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let text = self.expr(operand)?;
+                    let simple = matches!(operand, Expr::Predicate(p)
+                        if matches!(p.as_ref(), Compare { .. } | NullTest { .. }));
+                    if self.pretty && simple {
+                        if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                            terms.push(inner.to_owned());
+                            continue;
+                        }
+                    }
+                    terms.push(text);
+                }
+                format!("({})", terms.join(separator))
+            }
+            Between { subject, lower, upper, negated, operators, .. } => {
+                let subject = self.expr(subject)?;
+                let low = format!("{subject} {} {}", operators[0].symbol(), self.expr(lower)?);
+                let high = format!("{subject} {} {}", operators[1].symbol(), self.expr(upper)?);
+                let bounds = if self.pretty { format!("({low} AND {high})") }
+                    else { format!("(({low}) AND ({high}))") };
+                format!("{}{bounds}", not(*negated))
+            }
+            Membership { subject, values, negated, .. } => {
+                format!("({} {}IN ({}))", self.expr(subject)?, not(*negated), self.args(values)?)
+            }
+            Like([left, right, escape]) => {
+                if self.show_operators && (matches!(escape, Expr::Null)
+                    || matches!(escape, Expr::Literal(l) if l.bytes.as_ref() == b"\\"))
+                {
+                    let cast = if matches!(right, Expr::Literal(l) if matches!(l.form, LiteralForm::Text)) {
+                        "::text"
+                    } else { "" };
+                    return Ok(format!("({} ~~ {}{cast})", self.expr(left)?, self.expr(right)?));
+                }
+                let mut sql = format!("{} LIKE {}", self.expr(left)?, self.expr(right)?);
+                if !matches!(escape, Expr::Null) {
+                    sql.push_str(&format!(" ESCAPE {}", self.expr(escape)?));
+                }
+                format!("({sql})")
+            }
+            _ => return Err(Error::UnsupportedView),
+        })
+    }
+
+    fn expr(&mut self, e: &'a Expr) -> Result<String> {
+        Ok(match e {
+            Expr::Null => "NULL".into(),
+            Expr::Boolean(b) => b.to_string(),
+            Expr::SignedInteger { value, .. } => value.to_string(),
+            Expr::UnsignedInteger { value, .. } => value.to_string(),
+            Expr::Literal(literal) => {
+                let raw = utf8(&literal.bytes)?;
+                match literal.form {
+                    LiteralForm::Text => format!("'{}'", raw.replace('\'', "''")),
+                    LiteralForm::Hex => format!("X'{raw}'"),
+                    _ => raw.into(),
+                }
+            }
+            Expr::TemporalLiteral(literal) => temporal(literal)?,
+            Expr::StatementTimestamp { with_zone, precision, .. } => {
+                let keyword = if *with_zone { "CURRENT_TIMESTAMP" } else { "LOCALTIMESTAMP" };
+                format!("{keyword}({})", precision.digits())
+            }
+            Expr::Column(c) => self.column(c, 0)?,
+            Expr::OuterColumn { value, levels } => self.column(value, *levels)?,
+            Expr::OutputRef { index, .. } => (index.0 + 1).to_string(),
+            Expr::Predicate(p) => self.predicate(p)?,
+            Expr::Negate(arg) => format!("(-{})", self.expr(arg)?),
+            Expr::Row(values) => format!("({})", self.args(values)?),
+            Expr::Subquery { index, kind, .. } => {
+                let q = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidCatalog)?;
+                format!(
+                    "{}({})",
+                    if *kind == query::SubqueryKind::Array { "ARRAY" } else { "" },
+                    self.select(q, None)?
+                )
+            }
+            Expr::Quantified { query, any } => {
+                format!("{} {}", if *any { "ANY" } else { "ALL" }, self.expr(query)?)
+            }
+            Expr::Case(c) => {
+                let mut sql = String::from("CASE");
+                if let Some(arg) = &c.operand {
+                    sql.push_str(&format!(" {}", self.expr(arg)?));
+                }
+                for [test, value] in &c.arms {
+                    sql.push_str(&format!(" WHEN {} THEN {}", self.expr(test)?, self.expr(value)?));
+                }
+                format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
+            }
+            Expr::Call { function, operands, result, .. } => match function {
+                Function::Sql(oid) => format!("{}({})", self.resolver.function_label(*oid)?, self.args(operands)?),
+                Function::Field(slot) => {
+                    let [value] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
+                    let oid = value.logical_type().ok_or(Error::InvalidCatalog)?.oid;
+                    let (field, _) = self.resolver.composite_fields(oid)?.into_iter()
+                        .nth(*slot).ok_or(Error::InvalidCatalog)?;
+                    format!("({}).{}", self.expr(value)?, super::identifier::quote(field))
+                }
+                Function::Record => format!("ROW({})::{}", self.args(operands)?,
+                    self.resolver.format_type(result.oid, None)?),
+                Function::WholeRow(_) if self.expand_rows => format!("ROW({})", self.args(operands)?),
+                Function::WholeRow(relation) => {
+                    // Partition and index expressions have a row descriptor,
+                    // but no query scope or range-table aliases.
+                    if self.fields.is_none() {
+                        if let Some(alias) = self.alias(0, relation.0)? {
+                            return Ok(format!("{alias}.*"));
+                        }
+                        if self.pretty {
+                            if let Some(RangeTableEntry::Table(table)) = self.scope(0)?.relations.get(relation.0) {
+                                if let Some(alias) = &table.alias {
+                                    return Ok(format!("{}.*", display_name(alias, true)?));
+                                }
+                            }
+                        }
+                    }
+                    let ty = self.resolver.reader.require::<super::Type>(result.oid)?;
+                    let table = self.resolver.reader.require::<Class>(ty.typrelid)?;
+                    format!("{}.*", super::identifier::quote(table.relname))
+                }
+                Function::RegprocLiteral => {
+                    let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
+                        return Err(Error::InvalidCatalog);
+                    };
+                    let name = self.resolver.procedure_label(Oid::try_from(*value)?)?;
+                    format!("'{}'::regproc", name.replace('\'', "''"))
+                }
+                Function::RegclassLiteral => {
+                    let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
+                        return Err(Error::InvalidCatalog);
+                    };
+                    let oid = Oid::try_from(*value)?;
+                    let name = self.resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
+                    format!("'{}'::regclass", name.replace('\'', "''"))
+                }
+                Function::AssignmentCast => {
+                    self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
+                }
+                Function::EnumCast(_) | Function::Cast => {
+                    if result.builtin() == Some(sql_types::postgres::Builtin::Date) {
+                        if let [Expr::Literal(literal)] = operands.as_ref() {
+                            if let Some(text) = self.resolver.date_style.literal(&literal.bytes) {
+                                return Ok(format!("'{text}'::date"));
+                            }
+                        }
+                    }
+                    let ty = self.resolver.format_type(result.oid, Some(result.typmod))?;
+                    let input = operands.first().ok_or(Error::InvalidCatalog)?;
+                    let text = self.expr(input)?;
+                    match input {
+                        Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
+                        | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
+                        Expr::Call { function: Function::Sql(_), .. } => format!("{text}::{ty}"),
+                        Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() => format!("{text}::{ty}"),
+                        _ => format!("({text})::{ty}"),
+                    }
+                }
+                Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
+                Function::TypeOf(_) => format!("pg_catalog.pg_typeof({})", self.args(operands)?),
+                Function::Procedure(p) => {
+                    if let Some(oid) = p.operator {
+                        let (_, op, _) = operators().find(|(id, _, _)| *id == oid).ok_or(Error::InvalidCatalog)?;
+                        match operands.as_ref() {
+                            [a] => format!("({op}{})", self.expr(a)?),
+                            [a, b] => format!("({} {op} {})", self.expr(a)?, self.expr(b)?),
+                            _ => return Err(Error::InvalidCatalog),
+                        }
+                    } else {
+                        let proc = routine(p.oid).ok_or(Error::InvalidCatalog)?;
+                        match proc.name {
+                            "current_user" | "session_user" => proc.name.into(),
+                            "substring" => match operands.as_ref() {
+                                [s, start] => format!("SUBSTRING({} FROM {})", self.expr(s)?, self.expr(start)?),
+                                [s, start, len] => format!("SUBSTRING({} FROM {} FOR {})", self.expr(s)?, self.expr(start)?, self.expr(len)?),
+                                _ => return Err(Error::InvalidCatalog),
+                            },
+                            n => {
+                                let prefix = if self.fields.is_some() || self.pretty { "" } else { "pg_catalog." };
+                                let name = super::identifier::quote(n.into());
+                                format!("{prefix}{name}({})", self.args(operands)?)
+                            }
+                        }
+                    }
+                }
+            },
+            Expr::Arithmetic(a) => {
+                use query::ArithmeticOperator::*;
+                let op = match a.operator {
+                    Add => "+",
+                    Subtract => "-",
+                    Multiply => "*",
+                    Divide => "/",
+                    Modulo => "%",
+                    IntegerDivide => return Err(Error::UnsupportedView),
+                };
+                format!("({} {op} {})", self.expr(&a.left)?, self.expr(&a.right)?)
+            }
+            Expr::Aggregate(a) => {
+                let n = a.function.name();
+                let mut args = if a.arguments.is_empty() { "*".into() } else { self.args(&a.arguments)? };
+                if !a.order.is_empty() {
+                    args.push_str(&format!(" ORDER BY {}", self.keys(&a.order, true)?));
+                }
+                format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" })
+            }
+            Expr::Window(w) => {
+                use query::WindowFunction::*;
+                let n = match w.function {
+                    RowNumber => "row_number",
+                    Rank => "rank",
+                    DenseRank => "dense_rank",
+                    PercentRank => "percent_rank",
+                    CumeDist => "cume_dist",
+                    Ntile => "ntile",
+                    FirstValue => "first_value",
+                    LastValue => "last_value",
+                    NthValue => "nth_value",
+                    Lead => "lead",
+                    Lag => "lag",
+                    Aggregate(a) => a.name(),
+                };
+                let mut parts = Vec::new();
+                if !w.specification.partition.is_empty() {
+                    parts.push(format!("PARTITION BY {}", self.args(&w.specification.partition)?));
+                }
+                if !w.specification.order.is_empty() {
+                    parts.push(format!("ORDER BY {}", self.keys(&w.specification.order, true)?));
+                }
+                if w.frame_written {
+                    use sql_types::query::{FrameBound, FrameUnit};
+                    let unit = match w.frame.unit {
+                        FrameUnit::Rows => "ROWS",
+                        FrameUnit::Range => "RANGE",
+                    };
+                    let mut bound = |kind, slot: usize| -> Result<String> {
+                        Ok(match kind {
+                            FrameBound::CurrentRow => "CURRENT ROW".into(),
+                            FrameBound::UnboundedPreceding => "UNBOUNDED PRECEDING".into(),
+                            FrameBound::UnboundedFollowing => "UNBOUNDED FOLLOWING".into(),
+                            FrameBound::Preceding | FrameBound::Following => {
+                                let offset = w.frame_offsets[slot].as_ref().ok_or(Error::InvalidCatalog)?;
+                                if offset.interval_unit.is_some() {
+                                    return Err(Error::UnsupportedView);
+                                }
+                                let direction =
+                                    if kind == FrameBound::Preceding { "PRECEDING" } else { "FOLLOWING" };
+                                format!("{} {direction}", self.expr(&offset.value)?)
+                            }
+                        })
+                    };
+                    parts.push(format!(
+                        "{unit} BETWEEN {} AND {}",
+                        bound(w.frame.start, 0)?,
+                        bound(w.frame.end, 1)?
+                    ));
+                }
+                let args = if w.arguments.is_empty()
+                    && matches!(w.function, Aggregate(query::AggregateFunction::Count))
+                {
+                    "*".into()
+                } else {
+                    self.args(&w.arguments)?
+                };
+                format!("{n}({args}) OVER ({})", parts.join(" "))
+            }
+            Expr::Coalesce { operands, .. } | Expr::IfNull { operands, .. } => {
+                format!("COALESCE({})", self.args(operands)?)
+            }
+            Expr::NullIf { operands, .. } => format!("NULLIF({})", self.args(operands)?),
+            Expr::Concat { syntax, operands, .. } => match syntax {
+                query::ConcatSyntax::Function(_) => format!("concat({})", self.args(operands)?),
+                query::ConcatSyntax::WithSeparator(_) => format!("concat_ws({})", self.args(operands)?),
+                query::ConcatSyntax::Operator => format!("({})", self.list(operands, " || ")?),
+            },
+            Expr::Truncate { operands, .. } => format!("trunc({})", self.args(operands)?),
+            Expr::Bitwise { operator, operands, .. } => {
+                use query::BitwiseOperator::*;
+                let symbol = match operator {
+                    And => " & ",
+                    Or => " | ",
+                    Xor => " # ",
+                    ShiftLeft => " << ",
+                    ShiftRight => " >> ",
+                    Not => "~",
+                };
+                if *operator == Not {
+                    format!("(~{})", self.args(operands)?)
+                } else {
+                    format!("({})", self.list(operands, symbol)?)
+                }
+            }
+            Expr::Numeric { name, operands, .. }
+            | Expr::Round { name, operands, .. }
+            | Expr::Power { name, operands, .. }
+            | Expr::Logarithm { name, operands, .. }
+            | Expr::StringLength { name, operands, .. }
+            | Expr::CaseConversion { name, operands, .. }
+            | Expr::StringEdit { name, operands, .. } => format!("{}({})", utf8(name)?, self.args(operands)?),
+            _ => return Err(Error::UnsupportedView),
+        })
+    }
+}
+
+impl super::DateStyle {
+    fn literal(self, bytes: &[u8]) -> Option<String> {
+        use row_data::{DateRepresentation, FractionalSecondsMode, Temporal};
+        let day = Temporal::parse_canonical_literal(bytes, sql_types::TemporalType::Date,
+            DateRepresentation::Epoch, FractionalSecondsMode::Truncate)?.iso_text()?;
+        let (year, rest) = day.split_once('-')?;
+        let (month, date) = rest.split_once('-')?;
+        Some(match self {
+            Self::Iso => day,
+            Self::German => format!("{date}.{month}.{year}"),
+            Self::Numeric { separator: sep, day_first: true } => format!("{date}{sep}{month}{sep}{year}"),
+            Self::Numeric { separator: sep, day_first: false } => format!("{month}{sep}{date}{sep}{year}"),
+        })
+    }
+}
+
+fn temporal(literal: &query::BoundTemporalLiteral) -> Result<String> {
+    use query::{TemporalKind, TemporalLiteralValue};
+    let TemporalLiteralValue::Encoded(value) = literal.value else { return Err(Error::UnsupportedView) };
+    let micros = match literal.kind {
+        TemporalKind::Date => value.checked_mul(86_400_000_000).ok_or(Error::InvalidCatalog)?,
+        TemporalKind::DateTime => value,
+        _ => return Err(Error::UnsupportedView),
+    };
+    let t = row_data::CalendarDateTime::from_epoch(Some(micros)).ok_or(Error::InvalidCatalog)?;
+    let day = format!("{:04}-{:02}-{:02}", t.date.year, t.date.month, t.date.day);
+    if literal.kind == TemporalKind::Date {
+        return Ok(format!("DATE '{day}'"));
+    }
+    let mut time = format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
+    if literal.scale > 0 {
+        let fraction = format!("{:06}", t.microsecond);
+        time.push('.');
+        time.push_str(fraction.get(..literal.scale as usize).ok_or(Error::InvalidCatalog)?);
+    }
+    Ok(format!("TIMESTAMP '{day} {time}'"))
+}

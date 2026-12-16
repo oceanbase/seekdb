@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE TABLE owned_key(k int PRIMARY KEY);
+INSERT INTO owned_key VALUES(1);
+BEGIN;
+CREATE TEMP TABLE owned_key(k int PRIMARY KEY);
+INSERT INTO owned_key VALUES(2);
+SELECT k FROM owned_key;
+SELECT k FROM pg_temp.owned_key;
+SELECT k FROM public.owned_key;
+ROLLBACK;
+SELECT k FROM owned_key;
+CREATE TABLE pg_temp.owned_key(k int PRIMARY KEY);
+INSERT INTO owned_key VALUES(3);
+SELECT k FROM pg_temp.owned_key;
+SELECT relname, relpersistence FROM pg_class WHERE relname IN ('owned_key','owned_key_pkey') ORDER BY relname,relpersistence;
+CREATE TEMP TABLE tmp_parent(k int) PARTITION BY RANGE(k);
+--error 42809
+CREATE TABLE wrong_child PARTITION OF tmp_parent DEFAULT;
+--error 42809
+CREATE TABLE bad_type PARTITION OF tmp_parent FOR VALUES FROM ('wrong') TO (42);
+CREATE TEMP TABLE good_child PARTITION OF tmp_parent DEFAULT;
+INSERT INTO tmp_parent VALUES(4);
+SELECT k FROM good_child;
+DROP TABLE tmp_parent;
+DROP TABLE owned_key;
+SELECT k FROM owned_key;
+DROP TABLE owned_key;
+--error 42P16
+CREATE TEMP TABLE public.forbidden (a int);
+--error 42P16
+CREATE UNLOGGED TABLE pg_temp.forbidden (a int);
+CREATE TEMP TABLE pg_temp.explicit_temp (a int PRIMARY KEY);
+--error 42P16
+ALTER TABLE explicit_temp SET LOGGED;
+--error 42P16
+ALTER TABLE explicit_temp SET UNLOGGED;
+CREATE TABLE permanent_parent(a int) PARTITION BY LIST(a);
+--error 42809
+CREATE TEMP TABLE bad_child PARTITION OF permanent_parent DEFAULT;
+--error 42809
+ALTER TABLE permanent_parent ATTACH PARTITION explicit_temp DEFAULT;
+CREATE TEMPORARY TABLE derived AS SELECT 88 AS a;
+SELECT a FROM pg_temp.derived;
+CREATE TEMP TABLE numbered(id serial PRIMARY KEY);
+INSERT INTO numbered DEFAULT VALUES;
+SELECT id FROM pg_temp.numbered;
+SELECT relname,relpersistence FROM pg_class WHERE relname IN ('numbered', 'numbered_id_seq','numbered_pkey', 'derived') ORDER BY relname;
+DROP TABLE numbered, derived, explicit_temp, permanent_parent;

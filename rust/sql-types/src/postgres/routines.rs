@@ -82,8 +82,11 @@ casts! {
     10027: Numeric => Int4, Assignment, 1744;
     10028: Numeric => Float4, Implicit, 1745;
     10029: Numeric => Float8, Implicit, 1746;
+    10032: Int4 => Money, Assignment, 3811;
+    10033: Int8 => Money, Assignment, 3812;
     10034: Int4 => Bool, Explicit, 2557;
     10035: Bool => Int4, Explicit, 2558;
+    10036: Xid8 => Xid, Explicit, 5071;
     10037: Int8 => Oid, Implicit, 1287;
     10038: Int2 => Oid, Implicit, 313;
     10039: Int4 => Oid, Implicit, 0;
@@ -96,6 +99,20 @@ casts! {
     10046: Int4 => Regproc, Implicit, 0;
     10047: Regproc => Int8, Assignment, 1288;
     10048: Regproc => Int4, Assignment, 0;
+    10074: Oid => Regclass, Implicit, 0;
+    10075: Regclass => Oid, Implicit, 0;
+    10076: Int8 => Regclass, Implicit, 1287;
+    10077: Int2 => Regclass, Implicit, 313;
+    10078: Int4 => Regclass, Implicit, 0;
+    10079: Regclass => Int8, Assignment, 1288;
+    10080: Regclass => Int4, Assignment, 0;
+    10118: Oid => Regnamespace, Implicit, 0;
+    10119: Regnamespace => Oid, Implicit, 0;
+    10120: Int8 => Regnamespace, Implicit, 1287;
+    10121: Int2 => Regnamespace, Implicit, 313;
+    10122: Int4 => Regnamespace, Implicit, 0;
+    10123: Regnamespace => Int8, Assignment, 1288;
+    10124: Regnamespace => Int4, Assignment, 0;
     10088: Oid => Regtype, Implicit, 0;
     10089: Regtype => Oid, Implicit, 0;
     10090: Int8 => Regtype, Implicit, 1287;
@@ -103,6 +120,8 @@ casts! {
     10092: Int4 => Regtype, Implicit, 0;
     10093: Regtype => Int8, Assignment, 1288;
     10094: Regtype => Int4, Assignment, 0;
+    10109: Text => Regclass, Implicit, 1079;
+    10110: Varchar => Regclass, Implicit, 1079;
     10137: Text => Bpchar, Implicit, 0;
     10138: Text => Varchar, Implicit, 0;
     10139: Bpchar => Text, Implicit, 401;
@@ -129,6 +148,7 @@ casts! {
     10160: Bytea => Int8, Explicit, 6372;
     10163: Char => Int4, Explicit, 77;
     10164: Int4 => Char, Explicit, 78;
+    10181: TimestampTz => Timestamp, Assignment, 2027;
     10211: Bool => Text, Assignment, 2971;
     10216: Bool => Varchar, Assignment, 2971;
     10221: Bool => Bpchar, Assignment, 2971;
@@ -158,13 +178,140 @@ impl Arithmetic {
     }
 }
 
+/// Resolved at bind time, evaluated against the executing session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionFunction {
+    ObjectName(Builtin),
+    ObjectId(Builtin),
+    ToRegclass,
+    ToRegnamespace,
+    PartitionRoot,
+    PartitionKey,
+    PartitionConstraint,
+    GenerateSeries,
+    AvailableExtensions,
+    Unnest(Builtin),
+    CurrentSchemas,
+    Block { oid: Oid, strict: bool },
+    ToJson(Option<super::TypeRef>),
+    TrimBoth,
+    TrimLeft,
+    TrimRight,
+    StartsWith,
+    Replace,
+    PartitionAncestors,
+    Publishable,
+    StatisticsColumns,
+    Version,
+    Database,
+    User,
+    SessionUser,
+    UserById,
+    TableVisible,
+    FunctionVisible,
+    FunctionResult,
+    FunctionArguments,
+    RuleDefinition,
+    ObjectDescription,
+    ColumnDescription,
+    TableSize,
+    RelationFilenode,
+    FilenodeRelation,
+    SizePretty,
+    EncodingName,
+    TypeVisible,
+    FormatType,
+    IndexDef,
+    ConstraintDef,
+    TriggerDef,
+    ExpressionDef,
+    CurrentSchema,
+    CurrentXactId,
+    EnumInput(Oid),
+    BackendPid,
+    CurrentSetting,
+    SetConfig,
+    IsBlocked,
+}
+
+impl Implementation {
+    pub fn strict(self) -> bool {
+        match self {
+            Self::ArrayConcat | Self::ArrayAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::Session(function) => function.strict(),
+            _ => true,
+        }
+    }
+
+    pub fn volatility(self) -> Volatility {
+        match self {
+            Self::Session(function) => function.volatility(),
+            Self::ReferentialTrigger | Self::Random | Self::NextValue => Volatility::Volatile,
+            Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
+            _ => Volatility::Immutable,
+        }
+    }
+}
+
+impl SessionFunction {
+    /// OUT columns of set functions, in declaration order.
+    pub fn output_fields(self) -> &'static [(&'static str, Builtin)] {
+        match self {
+            Self::PartitionAncestors => &[("relid", Builtin::Regclass)],
+            Self::AvailableExtensions => &[("name", Builtin::Name), ("default_version", Builtin::Text),
+                ("location", Builtin::Text), ("comment", Builtin::Text)],
+            _ => &[],
+        }
+    }
+
+    pub fn returns_set(self) -> bool {
+        matches!(self, Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+    }
+
+    pub fn strict(self) -> bool {
+        !matches!(self, Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+    }
+
+    pub fn volatility(self) -> Volatility {
+        match self {
+            Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            _ => Volatility::Stable,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrayPredicate {
+    Overlap,
+    Contains,
+    ContainedBy,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Implementation {
+    ReferentialTrigger,
+    ArrayConcat,
+    ArrayPredicate(ArrayPredicate),
+    ArrayToString,
+    ArrayUpper,
+    ArrayLength,
+    ArrayAgg,
+    StringAgg,
     NullIf(super::Comparison),
     Concat,
-    CurrentSchema,
+    ConcatWithCast,
+    IntegerToMoney,
+    FormatInteger,
+    RelationOid,
+    NextValue,
+    SerialSequence,
+    Random,
+    ViewDefinition,
+    Regex { insensitive: bool, negate: bool },
+    Session(SessionFunction),
     TypeOf,
-    TypeOfValue(Builtin),
+    TypeOfValue(Oid),
     Identity,
     Negate,
     Compare(super::Comparison),
@@ -176,10 +323,30 @@ pub enum Implementation {
     Sign,
     Abs,
     Length,
+    Substring,
     Octets,
+    QuoteIdent,
     Lower,
     Upper,
     Convert,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Volatility {
+    #[default]
+    Immutable,
+    Stable,
+    Volatile,
+}
+
+impl Volatility {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Immutable => "i",
+            Self::Stable => "s",
+            Self::Volatile => "v",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,17 +360,116 @@ pub struct Routine {
     pub implementation: Implementation,
 }
 
+impl From<&'static super::Operator> for Routine {
+    fn from(op: &'static super::Operator) -> Self {
+        Self {
+            operator: None,
+            oid: op.proc_oid,
+            name: op.function,
+            args: &op.operands,
+            result: Builtin::Bool,
+            implementation: Implementation::Compare(op.operation),
+        }
+    }
+}
+
 macro_rules! routines {
-    ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident, $kind:ident;)+) => {
+    ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident, $kind:ident $(($session:ident $(($value:expr))?))?;)+) => {
         pub const FUNCTIONS: &[Routine] = &[$(Routine {
             operator: None, oid: Oid($id), name: stringify!($name), args: &[$(Builtin::$arg),*],
-            result: Builtin::$result, implementation: Implementation::$kind,
+            result: Builtin::$result, implementation: Implementation::$kind $((SessionFunction::$session $(($value))?))?,
         },)+];
     }
 }
 
 routines! {
-    1402: current_schema() -> Name, CurrentSchema;
+    1644: RI_FKey_check_ins() -> Trigger, ReferentialTrigger;
+    1645: RI_FKey_check_upd() -> Trigger, ReferentialTrigger;
+    1646: RI_FKey_cascade_del() -> Trigger, ReferentialTrigger;
+    1647: RI_FKey_cascade_upd() -> Trigger, ReferentialTrigger;
+    1648: RI_FKey_restrict_del() -> Trigger, ReferentialTrigger;
+    1649: RI_FKey_restrict_upd() -> Trigger, ReferentialTrigger;
+    1650: RI_FKey_setnull_del() -> Trigger, ReferentialTrigger;
+    1651: RI_FKey_setnull_upd() -> Trigger, ReferentialTrigger;
+    1652: RI_FKey_setdefault_del() -> Trigger, ReferentialTrigger;
+    1653: RI_FKey_setdefault_upd() -> Trigger, ReferentialTrigger;
+    1654: RI_FKey_noaction_del() -> Trigger, ReferentialTrigger;
+    1655: RI_FKey_noaction_upd() -> Trigger, ReferentialTrigger;
+    3811: money(Int4) -> Money, IntegerToMoney;
+    3812: money(Int8) -> Money, IntegerToMoney;
+    1773: to_char(Int4,Text) -> Text, FormatInteger;
+    1774: to_char(Int8,Text) -> Text, FormatInteger;
+    1640: pg_get_viewdef(Text) -> Text, ViewDefinition;
+    1641: pg_get_viewdef(Oid) -> Text, ViewDefinition;
+    2505: pg_get_viewdef(Text,Bool) -> Text, ViewDefinition;
+    2506: pg_get_viewdef(Oid,Bool) -> Text, ViewDefinition;
+    3159: pg_get_viewdef(Oid,Int4) -> Text, ViewDefinition;
+    1598: random() -> Float8, Random;
+    6339: random(Int4,Int4) -> Int4, Random;
+    6340: random(Int8,Int8) -> Int8, Random;
+    3495: to_regclass(Text) -> Regclass, Session(ToRegclass);
+    4086: to_regnamespace(Text) -> Regnamespace, Session(ToRegnamespace);
+    2335: array_agg(AnyNonArray) -> AnyArray, ArrayAgg;
+    3538: string_agg(Text,Text) -> Text, StringAgg;
+    3082: pg_available_extensions() -> Record, Session(AvailableExtensions);
+    2331: unnest(AnyArray) -> AnyElement, Session(Unnest(Builtin::AnyArray));
+    1403: current_schemas(Bool) -> NameArray, Session(CurrentSchemas);
+    3176: to_json(AnyElement) -> Json, Session(ToJson(None));
+    875: ltrim(Text,Text) -> Text, Session(TrimLeft);
+    876: rtrim(Text,Text) -> Text, Session(TrimRight);
+    881: ltrim(Text) -> Text, Session(TrimLeft);
+    882: rtrim(Text) -> Text, Session(TrimRight);
+    884: btrim(Text,Text) -> Text, Session(TrimBoth);
+    885: btrim(Text) -> Text, Session(TrimBoth);
+    3696: starts_with(Text,Text) -> Bool, Session(StartsWith);
+    2087: replace(Text,Text,Text) -> Text, Session(Replace);
+    1067: generate_series(Int4,Int4) -> Int4, Session(GenerateSeries);
+    3425: pg_partition_ancestors(Regclass) -> Regclass, Session(PartitionAncestors);
+    3352: pg_get_partkeydef(Oid) -> Text, Session(PartitionKey);
+    3408: pg_get_partition_constraintdef(Oid) -> Text, Session(PartitionConstraint);
+    3424: pg_partition_root(Regclass) -> Regclass, Session(PartitionRoot);
+    6121: pg_relation_is_publishable(Regclass) -> Bool, Session(Publishable);
+    395: array_to_string(AnyArray,Text) -> Text, ArrayToString;
+    2176: array_length(AnyArray,Int4) -> Int4, ArrayLength;
+    2081: pg_function_is_visible(Oid) -> Bool, Session(FunctionVisible);
+    2162: pg_get_function_arguments(Oid) -> Text, Session(FunctionArguments);
+    2165: pg_get_function_result(Oid) -> Text, Session(FunctionResult);
+    1573: pg_get_ruledef(Oid) -> Text, Session(RuleDefinition);
+    2504: pg_get_ruledef(Oid,Bool) -> Text, Session(RuleDefinition);
+    1215: obj_description(Oid,Name) -> Text, Session(ObjectDescription);
+    1348: obj_description(Oid) -> Text, Session(ObjectDescription);
+    1216: col_description(Oid,Int4) -> Text, Session(ColumnDescription);
+    2997: pg_table_size(Regclass) -> Int8, Session(TableSize);
+    2999: pg_relation_filenode(Regclass) -> Oid, Session(RelationFilenode);
+    3454: pg_filenode_relation(Oid, Oid) -> Regclass, Session(FilenodeRelation);
+    2288: pg_size_pretty(Int8) -> Text, Session(SizePretty);
+    1597: pg_encoding_to_char(Int4) -> Name, Session(EncodingName);
+    2092: array_upper(AnyArray,Int4) -> Int4, ArrayUpper;
+    6174: pg_get_statisticsobjdef_columns(Oid) -> Text, Session(StatisticsColumns);
+    89: version() -> Text, Session(Version);
+    745: current_user() -> Name, Session(User);
+    746: session_user() -> Name, Session(SessionUser);
+    861: current_database() -> Name, Session(Database);
+    1081: format_type(Oid,Int4) -> Text, Session(FormatType);
+    1642: pg_get_userbyid(Oid) -> Name, Session(UserById);
+    2079: pg_table_is_visible(Oid) -> Bool, Session(TableVisible);
+    2080: pg_type_is_visible(Oid) -> Bool, Session(TypeVisible);
+    1643: pg_get_indexdef(Oid) -> Text, Session(IndexDef);
+    2507: pg_get_indexdef(Oid,Int4,Bool) -> Text, Session(IndexDef);
+    1662: pg_get_triggerdef(Oid) -> Text, Session(TriggerDef);
+    2730: pg_get_triggerdef(Oid,Bool) -> Text, Session(TriggerDef);
+    1387: pg_get_constraintdef(Oid) -> Text, Session(ConstraintDef);
+    2508: pg_get_constraintdef(Oid,Bool) -> Text, Session(ConstraintDef);
+    1716: pg_get_expr(PgNodeTree,Oid) -> Text, Session(ExpressionDef);
+    2509: pg_get_expr(PgNodeTree,Oid,Bool) -> Text, Session(ExpressionDef);
+    1402: current_schema() -> Name, Session(CurrentSchema);
+    5059: pg_current_xact_id() -> Xid8, Session(CurrentXactId);
+    5071: xid(Xid8) -> Xid, Convert;
+    2026: pg_backend_pid() -> Int4, Session(BackendPid);
+    2077: current_setting(Text) -> Text, Session(CurrentSetting);
+    3294: current_setting(Text,Bool) -> Text, Session(CurrentSetting);
+    2078: set_config(Text,Text,Bool) -> Text, Session(SetConfig);
+    3378: pg_isolation_test_session_is_blocked(Int4,Int4Array) -> Bool, Session(IsBlocked);
     1619: pg_typeof(Any) -> Regtype, TypeOf;
     714: int2(Int8) -> Int2, Convert;
     480: int4(Int8) -> Int4, Convert;
@@ -237,6 +503,9 @@ routines! {
     1746: float8(Numeric) -> Float8, Convert;
     2557: bool(Int4) -> Bool, Convert;
     2558: int4(Bool) -> Int4, Convert;
+    1079: regclass(Text) -> Regclass, RelationOid;
+    1574: nextval(Regclass) -> Int8, NextValue;
+    1665: pg_get_serial_sequence(Text,Text) -> Text, SerialSequence;
     1287: oid(Int8) -> Oid, Convert;
     1288: int8(Oid) -> Int8, Convert;
     401: text(Bpchar) -> Text, Convert;
@@ -262,8 +531,13 @@ routines! {
     669: varchar(Varchar, Int4, Bool) -> Varchar, Convert;
     1703: numeric(Numeric, Int4) -> Numeric, Convert;
     720: octet_length(Bytea) -> Int4, Octets;
+    1282: quote_ident(Text) -> Text, QuoteIdent;
     870: lower(Text) -> Text, Lower;
     871: upper(Text) -> Text, Upper;
+    877: substr(Text,Int4,Int4) -> Text, Substring;
+    883: substr(Text,Int4) -> Text, Substring;
+    936: substring(Text,Int4,Int4) -> Text, Substring;
+    937: substring(Text,Int4) -> Text, Substring;
     1317: length(Text) -> Int4, Length;
     1318: length(Bpchar) -> Int4, Length;
     1372: char_length(Bpchar) -> Int4, Length;
@@ -387,6 +661,68 @@ unary! {
     Numeric: 1751, 1771, numeric_uminus, 1921, 1915, numeric_uplus;
 }
 
+macro_rules! regex_operators {
+    ($($oid:literal: $symbol:literal, $ty:ident, $proc:literal, $name:ident, $icase:literal, $negate:literal;)+) => {
+        pub const REGEX: &[(Oid, &str, Routine)] = &[$(
+            (Oid($oid), $symbol, Routine {
+                operator: None, oid: Oid($proc), name: stringify!($name),
+                args: &[Builtin::$ty, Builtin::Text], result: Builtin::Bool,
+                implementation: Implementation::Regex { insensitive: $icase, negate: $negate },
+            }),
+        )+];
+    }
+}
+
+regex_operators! {
+    639: "~", Name, 79, nameregexeq, false, false;
+    640: "!~", Name, 1252, nameregexne, false, true;
+    641: "~", Text, 1254, textregexeq, false, false;
+    642: "!~", Text, 1256, textregexne, false, true;
+    1055: "~", Bpchar, 1658, bpcharregexeq, false, false;
+    1056: "!~", Bpchar, 1659, bpcharregexne, false, true;
+    1226: "~*", Name, 1240, nameicregexeq, true, false;
+    1227: "!~*", Name, 1241, nameicregexne, true, true;
+    1228: "~*", Text, 1238, texticregexeq, true, false;
+    1229: "!~*", Text, 1239, texticregexne, true, true;
+    1234: "~*", Bpchar, 1656, bpcharicregexeq, true, false;
+    1235: "!~*", Bpchar, 1657, bpcharicregexne, true, true;
+}
+
+const fn array_predicate(oid: u32, name: &'static str, op: ArrayPredicate) -> Routine {
+    Routine {
+        operator: None,
+        oid: Oid(oid),
+        name,
+        args: &[Builtin::AnyArray, Builtin::AnyArray],
+        result: Builtin::Bool,
+        implementation: Implementation::ArrayPredicate(op),
+    }
+}
+
+const ARRAY_CONCAT: Routine = Routine {
+    operator: None,
+    oid: Oid(383),
+    name: "array_cat",
+    args: &[Builtin::AnyCompatibleArray, Builtin::AnyCompatibleArray],
+    result: Builtin::AnyCompatibleArray,
+    implementation: Implementation::ArrayConcat,
+};
+
+const TEXT_ANY_CAT: Routine = Routine {
+    oid: Oid(2003),
+    name: "textanycat",
+    args: &[Builtin::Text, Builtin::AnyNonArray],
+    implementation: Implementation::ConcatWithCast,
+    ..CONCAT
+};
+const ANY_TEXT_CAT: Routine = Routine {
+    oid: Oid(2004),
+    name: "anytextcat",
+    args: &[Builtin::AnyNonArray, Builtin::Text],
+    implementation: Implementation::ConcatWithCast,
+    ..CONCAT
+};
+
 pub const CONCAT: Routine = Routine {
     operator: None,
     oid: Oid(1258),
@@ -403,53 +739,42 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     if oid == Oid::INVALID {
         return Borrowed("-");
     }
-    let name = routine(oid).map(|p| p.name).or_else(|| {
-        super::SESSION_PROCEDURES
-            .iter()
-            .find(|p| p.oid == oid)
-            .map(|p| p.name)
-    });
-    let Some(name) = name else {
+    let Some(name) = routine(oid).map(|p| p.name) else {
         return Owned(oid.to_string());
     };
-    match name {
-        "current_schema" => Borrowed("\"current_schema\""),
-        "char" | "varchar" | "numeric" => Owned(format!("pg_catalog.\"{name}\"")),
-        // PostgreSQL also declares overloads on types outside the local seed.
-        "bool" | "lower" | "upper" => Owned(format!("pg_catalog.{name}")),
-        _ if FUNCTIONS.iter().filter(|p| p.name == name).nth(1).is_some()
-            || super::SESSION_PROCEDURES
-                .iter()
-                .filter(|p| p.name == name)
-                .nth(1)
-                .is_some() =>
-        {
-            Owned(format!("pg_catalog.{name}"))
-        }
-        _ => Borrowed(name),
+    let label = if super::identifier::unquoted(name) {
+        Borrowed(name)
+    } else {
+        Owned(super::identifier::quote(name.into()))
+    };
+    // Some names have additional PostgreSQL overloads outside the local seed.
+    if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
+        | "generate_series" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
+        || FUNCTIONS.iter().filter(|p| p.name == name).nth(1).is_some()
+    {
+        Owned(format!("pg_catalog.{label}"))
+    } else {
+        label
     }
 }
 
+/// All operator procedures, shared by bootstrap, binding and stored queries.
+pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
+    super::OPERATORS.iter().map(|op| (op.oid, op.operation.symbol(), Routine::from(op)))
+        .chain(ARITHMETIC.iter().map(|(oid,op,p)| (*oid,op.symbol(),*p)))
+        .chain([(Oid(654), "||", CONCAT), (Oid(375), "||", ARRAY_CONCAT),
+            (Oid(2779), "||", TEXT_ANY_CAT), (Oid(2780), "||", ANY_TEXT_CAT)])
+        .chain([
+            (Oid(2750), "&&", array_predicate(2747, "arrayoverlap", ArrayPredicate::Overlap)),
+            (Oid(2751), "@>", array_predicate(2748, "arraycontains", ArrayPredicate::Contains)),
+            (Oid(2752), "<@", array_predicate(2749, "arraycontained", ArrayPredicate::ContainedBy)),
+        ])
+        .chain(REGEX.iter().copied())
+        .chain(UNARY.iter().copied())
+}
+
 pub fn routine(oid: Oid) -> Option<Routine> {
-    if let Some(op) = super::OPERATORS.iter().find(|op| op.proc_oid == oid) {
-        return Some(Routine {
-            operator: None,
-            oid,
-            name: op.function,
-            args: &op.operands,
-            result: Builtin::Bool,
-            implementation: Implementation::Compare(op.operation),
-        });
-    }
-    if oid == CONCAT.oid {
-        return Some(CONCAT);
-    }
-    FUNCTIONS
-        .iter()
-        .chain(UNARY.iter().map(|(_, _, p)| p))
-        .chain(ARITHMETIC.iter().map(|(_, _, p)| p))
-        .find(|p| p.oid == oid)
-        .copied()
+    FUNCTIONS.iter().copied().chain(operators().map(|(_, _, p)| p)).find(|p| p.oid == oid)
 }
 
 #[derive(Clone, Copy)]

@@ -263,6 +263,7 @@ impl JoinRow {
                 .map(|column| column.value),
             || name.to_vec(),
             ColumnScope::From,
+            None,
         )
     }
 
@@ -369,7 +370,7 @@ impl<'sql> SourceInput<'sql> {
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Values(rows)));
                         } else if let Some(table) = node.as_generator_table()
-                            .filter(|table| table.alias.is_some() || context.generated_source_sequence.is_some())
+                            .filter(|table| table.function_source || table.alias.is_some() || context.generated_source_sequence.is_some())
                         {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -582,11 +583,22 @@ impl<'sql> SourceInput<'sql> {
                     if rows.is_some() {
                         return Ok(None);
                     }
-                    let Some(input) = generator_argument(table.argument, context) else {
+                    let input = if table.function_source {
+                        OperandInput::read(table.argument, context)
+                    } else {
+                        generator_argument(table.argument, context)
+                    };
+                    let Some(input) = input else { return Ok(None) };
+                    // PostgreSQL function arguments can refer to preceding FROM items.
+                    let previous = if table.function_source { scope.as_slice() } else { &[] };
+                    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
+                    let Some(argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
-                    let Some(argument) = input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog)? else {
-                        return Ok(None);
+                    let logical_type = if table.function_source {
+                        argument.logical_type().ok_or_else(sql_error::unsupported)?
+                    } else {
+                        sql_types::postgres::Builtin::Int8.type_ref()
                     };
                     let (alias, generated_id) = if let Some(alias) = table.alias {
                         let alias = alias.as_text();
@@ -595,25 +607,49 @@ impl<'sql> SourceInput<'sql> {
                         }
                         check_table_alias(&scope, &[], alias, context)?;
                         (Cow::Borrowed(alias), None)
+                    } else if table.function_source {
+                        (Cow::Borrowed(table.name), None)
                     } else {
                         let Some((id, name)) = context.generated_source_sequence.and_then(|sequence| {
                             allocate_scoped_source_name(GeneratedSourceKind::Function, sequence, &scope)
                         }) else { return Ok(None) };
                         (Cow::Owned(name), Some(id))
                     };
+                    let fields = argument.output_fields();
+                    let width = fields.len().max(1) + usize::from(table.ordinality);
+                    if table.columns.len() > width { return Err(sql_error::unsupported()); }
+                    let mut columns = Vec::with_capacity(width);
+                    for i in 0..width {
+                        let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };
+                        let (name, ty) = if table.ordinality && i + 1 == width {
+                            (b"ordinality".as_slice(), sql_types::postgres::Builtin::Int8.type_ref())
+                        } else {
+                            fields.get(i).map_or((default, logical_type),
+                                |(name, ty)| (name.as_bytes(), ty.type_ref()))
+                        };
+                        columns.push(Column {
+                            logical_type: Some(ty),
+                            id: i as u64,
+                            name: table.columns.get(i).map_or(name, |col| col.as_text()).to_vec(),
+                            visibility: ColumnVisibility::Visible,
+                            generated: false,
+                            not_null_for_read: false,
+                            auto_increment: false,
+                            ty: crate::overload::column_type(ty, true)?,
+                        });
+                    }
                     let relation = RelationIndex(scope.len());
                     scope.push(ScopedTable {
                         id: relation,
-                        relation: RangeTableEntry::Generator { argument, alias, name: table.name, generated_id },
-                        columns: vec![Column {
-                            logical_type: Some(sql_types::postgres::Builtin::Int8.type_ref()),
-                            id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
-                            generated: false, not_null_for_read: false,
-                            auto_increment: false,
-                            ty: ColumnType { scalar: ScalarType::Integer(sql_types::IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
-                                nullable: true, precision: 20, scale: 0, length: 0,
-                                length_in_characters: false, collation: crate::types::BINARY_COLLATION },
-                        }],
+                        relation: RangeTableEntry::Generator {
+                            argument,
+                            function_source: table.function_source,
+                            ordinality: table.ordinality,
+                            alias: alias.clone(),
+                            name: table.name,
+                            generated_id,
+                        },
+                        columns,
                         has_triggers: false, null_extended: false,
                     });
                     Source::Table(relation)

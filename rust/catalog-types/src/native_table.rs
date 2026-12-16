@@ -100,21 +100,47 @@ impl VersionedColumns {
 #[derive(Debug)]
 pub struct InvalidDefinition;
 
-pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
-    Ok(match kind {
+/// Positive codes describe storage layouts. A catalog scalar uses its
+/// negated built-in OID so a dropped attribute remains decodable after
+/// pg_attribute.atttypid is cleared.
+pub fn encode_kind(kind: ColumnKind) -> Result<i64, InvalidDefinition> {
+    let code = match kind {
         ColumnKind::Signed(width) => width as u8,
+        ColumnKind::CatalogScalar(ty) => {
+            ColumnKind::catalog_scalar(ty).ok_or(InvalidDefinition)?;
+            return Ok(-i64::from(ty.oid()));
+        }
+        ColumnKind::Float32 => 5,
+        ColumnKind::Float64 => 6,
+        ColumnKind::Composite => 10,
+        ColumnKind::Date => 7,
+        ColumnKind::PgTimestamp => 9,
         ColumnKind::Boolean => 4,
         ColumnKind::Varbinary => 1,
         ColumnKind::Utf8mb4 => 2,
         ColumnKind::Utf8mb4Char => 3,
         ColumnKind::Text(tier) => 40 + lob_code(tier),
         ColumnKind::Blob(tier) => 44 + lob_code(tier),
-        _ => return Err(InvalidDefinition),
-    })
+        ColumnKind::Timestamp | ColumnKind::MysqlDateTime | ColumnKind::Other => return Err(InvalidDefinition),
+    };
+    Ok(code.into())
 }
 
-pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
+pub fn decode_kind(code: i64) -> Result<ColumnKind, InvalidDefinition> {
+    if code < 0 {
+        use sql_types::postgres::{Builtin, Oid};
+        let oid = Oid::try_from(code.checked_neg().ok_or(InvalidDefinition)?)
+            .map_err(|_| InvalidDefinition)?;
+        let ty = Builtin::from_oid(oid).ok_or(InvalidDefinition)?;
+        return ColumnKind::catalog_scalar(ty).map(|(kind, _)| kind).ok_or(InvalidDefinition);
+    }
+    let code = u8::try_from(code).map_err(|_| InvalidDefinition)?;
     Ok(match code {
+        5 => ColumnKind::Float32,
+        6 => ColumnKind::Float64,
+        7 => ColumnKind::Date,
+        10 => ColumnKind::Composite,
+        9 => ColumnKind::PgTimestamp,
         4 => ColumnKind::Boolean,
         1 => ColumnKind::Varbinary,
         2 => ColumnKind::Utf8mb4,

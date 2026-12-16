@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE measures (k int, v int) PARTITION BY RANGE(k);
+CREATE TABLE early PARTITION OF measures FOR VALUES FROM (0) TO (10);
+CREATE TABLE late PARTITION OF measures (CONSTRAINT positive CHECK (v<>0)) FOR VALUES FROM (10) TO (20);
+INSERT INTO measures VALUES (1,-2),(11,2);
+--error 42710
+ALTER TABLE measures ADD CONSTRAINT positive CHECK(v>0);
+SELECT r.relname,c.conname,c.conislocal,c.coninhcount FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE c.conname='positive' ORDER BY 1;
+ALTER TABLE late DROP CONSTRAINT positive;
+--error 23514
+ALTER TABLE measures ADD CONSTRAINT positive CHECK(v>0);
+SELECT count(*) FROM pg_constraint WHERE conname='positive';
+UPDATE measures SET v=1 WHERE k=1;
+ALTER TABLE measures ADD CONSTRAINT positive CHECK(v>0);
+SELECT r.relname,c.conname,c.conislocal,c.coninhcount FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE c.conname='positive' ORDER BY 1;
+DROP TABLE measures;

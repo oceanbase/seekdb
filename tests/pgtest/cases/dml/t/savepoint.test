@@ -16,6 +16,8 @@ SELECT id, amount FROM events ORDER BY id;
 
 INSERT INTO events VALUES (1, 10);
 --connect reader
+-- A concurrent update must invalidate this transaction's original snapshot.
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 START TRANSACTION;
 SELECT amount FROM events WHERE id=1;
 --switch default

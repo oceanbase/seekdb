@@ -1,0 +1,19 @@
+--disable_query_log
+SELECT s FROM pg_catalog.generate_series(1,3) s ORDER BY 1;
+SELECT count(*) FROM generate_series(2,1) x;
+SELECT array_upper('{1,2}'::int2[],1), '{0}'::_oid = '{0}' AS same_array, 3 = ANY('{2,3}'::_oid) AS member_found;
+SELECT ('1 5'::int2vector)[0] AS key_0, ('1 5'::int2vector)[1] AS key_1, ('1 5'::int2vector)[2] AS key_2, array_upper('1 5'::int2vector::int2[],1);
+SELECT c.relname, (SELECT string_agg(attname, ', ') FROM pg_catalog.generate_series(0, pg_catalog.array_upper(i.indkey::pg_catalog.int2[], 1)) s, pg_catalog.pg_attribute WHERE attrelid=i.indrelid AND attnum=indkey[s]) AS cols FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE i.indrelid='pg_attribute'::regclass ORDER BY 1;
+SELECT array_to_string(array(SELECT rolname FROM pg_roles WHERE oid=ANY('{10}'::_oid) ORDER BY 1),',') AS roles FROM pg_namespace WHERE nspname='public';
+SELECT string_agg(attname,',') FROM pg_attribute WHERE attrelid=0;
+SELECT relname FROM pg_class WHERE oid IN (SELECT pg_partition_ancestors('pg_attribute') UNION ALL VALUES ('pg_attribute'::regclass));
+SELECT string_agg(v, ',') AS joined FROM (SELECT 'a'::text AS v UNION ALL SELECT NULL UNION ALL SELECT 'b'::text) t;
+SELECT 1 AS n UNION SELECT 1 UNION SELECT 2 ORDER BY 1;
+SELECT pg_function_is_visible(1081) AS visible, pg_get_function_result(1081) AS result_type, pg_get_function_arguments(1081) AS args, pg_function_is_visible(0) AS missing;
+SELECT pg_size_pretty(10240::bigint) AS size_label, pg_encoding_to_char(6) AS enc, array_length('[0:1]={3,4}'::int2[],1) AS elements;
+SELECT x FROM pg_catalog.unnest('{one,NULL,three}'::text[]) u(x);
+SELECT ('{a,b}'::text[] || '{c}'::text[])[3] AS last_element, (current_schemas(true))[1] AS first_schema;
+SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' ORDER BY nspname;
+SELECT attname, nullif(attidentity,'') AS identity_code FROM pg_attribute WHERE attrelid='pg_type'::regclass AND attnum=1;
+SELECT n.nspname, EXISTS(SELECT 1 FROM pg_class r WHERE r.relnamespace=n.oid) AS populated FROM pg_namespace n WHERE n.nspname='pg_catalog';
+SELECT array(SELECT array_to_string(array(SELECT r.rolname FROM pg_roles r WHERE r.oid = c.relowner),',') FROM pg_class c WHERE c.relnamespace=n.oid AND c.relname='pg_type') AS owner_names FROM pg_namespace n WHERE n.nspname='pg_catalog';

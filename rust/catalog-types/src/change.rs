@@ -22,6 +22,8 @@ pub const FIRST_USER_COLUMN_ID: i64 = 16;
 /// A constraint name supplied with a CREATE TABLE or ADD COLUMN declaration.
 /// The name is persisted exclusively in pg_constraint.
 pub struct NotNullName {
+    pub validated: bool,
+    pub no_inherit: bool,
     pub column: Vec<u8>,
     pub constraint: String,
 }
@@ -53,16 +55,29 @@ pub enum DropBehavior {
     Cascade,
 }
 
+/// A validated scalar assignment, or a RESET when the value is absent.
+#[derive(Clone, Copy)]
+pub struct RelationOption<'a> {
+    pub name: &'a str,
+    pub value: Option<&'a str>,
+}
+
+/// A column referenced by an inline declaration may be added by this
+/// very statement. Resolve its storage ID only against the final layout.
+#[derive(Clone)]
 pub struct InlineIndex {
-    pub generated: bool,
+    pub only: bool,
+    pub columns: Vec<Vec<u8>>,
+    pub primary: bool,
     pub name: Vec<u8>,
-    /// Zero-based position among the declared columns, excluding hidden keys.
-    pub slot: usize,
+    pub generated: bool,
     pub unique: bool,
 }
 
 /// Names are scoped to this definition, never to the transaction.
 pub struct TableDefinition<'a> {
+    pub options: &'a [RelationOption<'a>],
+    pub unlogged: bool,
     pub schema: &'a VersionedColumns,
     pub primary_name: Option<&'a str>,
     pub indexes: &'a [InlineIndex],
@@ -73,6 +88,8 @@ impl<'a> From<&'a VersionedColumns> for TableDefinition<'a> {
     fn from(schema: &'a VersionedColumns) -> Self {
         Self {
             schema,
+            options: &[],
+            unlogged: false,
             primary_name: None,
             indexes: &[],
             not_null: &[],

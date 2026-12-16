@@ -69,7 +69,7 @@ pub(super) fn run_in<T>(
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    match statement(::ddl::Ddl::in_transaction(catalog.database_oid(), engine.catalog_transaction(&tx))) {
+    match statement(::ddl::Ddl::in_transaction(catalog, engine.catalog_transaction(&tx))) {
         Ok(value) => {
             engine.commit(&tx)?;
             Ok(value)
@@ -83,7 +83,7 @@ pub(super) fn run_in<T>(
 
 pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<Value>>, error::Error> {
     let mut rows = Vec::new();
-    session.query(sql.as_bytes(), None, false, |_, batch| {
+    session.query(sql.as_bytes(), None, false, |_, batch, _| {
         rows.extend(batch);
         Ok(())
     })?;
@@ -128,6 +128,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         write("INSERT INTO events VALUES (1, 10)");
         write("CREATE UNIQUE INDEX by_amount ON events(amount)");
         write("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)");
+        read("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").unwrap();
         read("START TRANSACTION").unwrap();
         assert_eq!(
             read("SELECT amount FROM events WHERE id=1").unwrap(),
@@ -141,7 +142,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         for id in 1..=20 {
             let values = [Value::Signed(id), payload.clone()];
             writer
-                .query(insert, Some((&prepared, &values)), false, |_, _| Ok(()))
+                .query(insert, Some((&prepared, &values)), false, |_, _, _| Ok(()))
                 .unwrap();
         }
         assert!(
@@ -188,7 +189,7 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
     assert_eq!(engine.allocate_object_id().unwrap().get(), before.get() + 1);
     query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
     let mut emitted = false;
-    reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch| {
+    reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch, _| {
         if !batch.is_empty() {
             assert_eq!(batch, [vec![Value::Signed(42)]]);
             for name in ["alice", "bob"] {
@@ -221,10 +222,10 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
     query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
     for (sql, expected) in [
-        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200),
-        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2),
-        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259),
-        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65),
+        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", &[2200][..]),
+        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", &[2][..]),
+        ("SELECT indexrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", &[2663, 3455][..]),
+        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", &[65][..]),
     ] {
         let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
         let crate::Statement::Select { query: source, .. } =
@@ -232,7 +233,12 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
-        assert_eq!(query(&mut session, sql).unwrap(), [vec![Value::Signed(expected)]]);
+        let mut rows = query(&mut session, sql).unwrap();
+        rows.sort_by_key(|row| match row[0] {
+            Value::Signed(oid) => oid,
+            _ => panic!("expected a catalog integer"),
+        });
+        assert_eq!(rows, expected.iter().map(|&n| vec![Value::Signed(n)]).collect::<Vec<_>>());
     }
 }
 

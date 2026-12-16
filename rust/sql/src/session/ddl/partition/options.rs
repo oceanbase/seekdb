@@ -1,0 +1,102 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PARTITION OF supplies options for existing parent columns, without
+//! declaring their types again. Bind defaults using the inherited type.
+use super::*;
+use catalog_types::{change::NotNullName, native_table::VersionedColumns};
+use parser::NodeKind;
+
+impl Session {
+    pub(super) fn partition_options<'a>(
+        &'a self,
+        target: TableName<'a>,
+        resolver: Resolver<'a, 'a>,
+        schema: &mut VersionedColumns,
+        options: &'a [Node],
+    ) -> error::Result<::ddl::PartitionOptions<'a>> {
+        let mut result = ::ddl::PartitionOptions::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let context = self
+            .compile_settings()
+            .binding(target.schema.as_bytes(), false);
+        for element in options {
+            if let Some(check) = element.check_constraint() {
+                result
+                    .checks
+                    .push(self.prepare_check(target, resolver, check)?);
+                continue;
+            }
+            let attrs = element
+                .partition_column_options()
+                .ok_or_else(sql_error::syntax)?;
+            let name = element.as_text();
+            let label = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
+            if !seen.insert(name) {
+                return Err(Diagnostic::error(
+                    SqlState::DUPLICATE_COLUMN,
+                    format!(r#"column "{label}" specified more than once"#),
+                )
+                .into());
+            }
+            let column = schema
+                .columns
+                .iter_mut()
+                .map(|c| &mut c.definition)
+                .find(|c| c.visible && c.name == name)
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        SqlState::UNDEFINED_COLUMN,
+                        format!(r#"column "{label}" does not exist"#),
+                    )
+                })?;
+            let mut default = None;
+            let mut required = None;
+            // PARTITION OF inherits the parent's type and collation. Only
+            // check the syntax of a local COLLATE option, as PostgreSQL does.
+            crate::ddl::column_collation(attrs)?;
+            for attr in attrs {
+                if let Some(check) = attr.check_constraint() {
+                    result
+                        .checks
+                        .push(self.prepare_check(target, resolver, check)?);
+                    continue;
+                }
+                match attr.kind() {
+                    NodeKind::Collation => (),
+                    NodeKind::ColumnDefault if default.is_none() => default = Some(attr),
+                    NodeKind::ColumnDefault => return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                        format!(r#"multiple default values specified for column "{label}" of table "{}""#, target.table)).into()),
+                    NodeKind::NotNull if required.is_none() => {
+                        required = Some(true);
+                        column.nullable = false;
+                        result.not_null.push(NotNullName {
+                            validated: true,
+                            no_inherit: attr.not_null_no_inherit(),
+                            column: name.to_vec(),
+                            constraint: std::str::from_utf8(attr.as_text()).map_err(|_| sql_error::syntax())?.into(),
+                        });
+                    }
+                    NodeKind::Nullable if required.is_none() => required = Some(false),
+                    NodeKind::Nullable | NodeKind::NotNull => return Err(sql_error::syntax()),
+                    _ => return Err(sql_error::unsupported()),
+                }
+            }
+            if let Some(value) = default {
+                crate::ddl::defaults::set(resolver, context, column, Some(value), None)?;
+            }
+        }
+        Ok(result)
+    }
+}

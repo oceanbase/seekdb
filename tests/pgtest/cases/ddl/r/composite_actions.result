@@ -1,0 +1,12 @@
+attnum	attname	atttypid
+1	x	integer
+2	label	character varying
+3	rank	integer
+Warnings:
+NOTICE	42703	column "unknown_col" of relation "cursor_pos" does not exist, skipping
+attnum	attname	atttypid
+1	x	integer
+2	tag	text
+attnum	attname	atttypid
+2	n	integer
+3	active	boolean

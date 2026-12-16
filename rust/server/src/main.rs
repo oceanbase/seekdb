@@ -16,6 +16,7 @@ mod command_line;
 mod instance;
 mod postgres;
 mod shutdown;
+mod unlogged;
 
 use std::env;
 use std::io;
@@ -93,6 +94,9 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     let database = &instance.main;
     database.initialize()
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
+    database.discard_orphan_namespaces()
+        .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
+    let running = unlogged::Running::start(data_directory, database)?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = listen(address)?;
@@ -122,7 +126,7 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     if !drained {
         return Err(io::Error::other("transaction engine did not drain"));
     }
-    Ok(())
+    running.clean_shutdown()
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpListener> {

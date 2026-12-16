@@ -75,13 +75,16 @@ impl Drop for Reservation<'_> {
 
 pub(super) fn row_bytes(row: &Vec<Value>) -> usize {
     row.iter().fold(row.capacity().saturating_mul(size_of::<Value>()), |bytes, value| {
-        let payload = match value {
-            Value::Text(value, _) | Value::Binary(value) | Value::Json(value) | Value::Geometry(value) => value.len(),
-            // SQL decimals have at most 65 digits. Charge space for the coefficient allocation.
-            Value::Decimal(_) => size_of::<scalar::Decimal>() + 64,
-            Value::EnumSetInner(value) => size_of::<row_data::EnumSetInner>() + value.label.len(),
-            _ => 0,
-        };
-        bytes.saturating_add(payload)
+        bytes.saturating_add(payload_bytes(value))
     })
+}
+
+pub(super) fn payload_bytes(value: &Value) -> usize {
+    match value {
+        Value::Text(value, _) | Value::Binary(value) | Value::Json(value) | Value::Geometry(value) => value.len(),
+        // SQL decimals have at most 65 digits. Charge space for the coefficient allocation.
+        Value::Decimal(_) => size_of::<scalar::Decimal>() + 64,
+        Value::EnumSetInner(value) => size_of::<row_data::EnumSetInner>() + value.label.len(),
+        _ => 0,
+    }
 }

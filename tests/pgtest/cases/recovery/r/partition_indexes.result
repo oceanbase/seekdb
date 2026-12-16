@@ -1,0 +1,13 @@
+relname	relkind	relispartition
+active_flag	I	f
+items	p	f
+one_active	I	f
+sale	r	t
+sale_expr_idx	i	t
+sale_k_idx	i	t
+k	active
+1	0
+1	0
+1	0
+1	1
+1	1

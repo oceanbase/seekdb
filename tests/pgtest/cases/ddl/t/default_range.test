@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT oid,oid::regproc AS proc,provolatile FROM pg_proc WHERE proname='random' AND oid IN (1598,6339,6340) ORDER BY oid;
+SELECT random(4,4) AS fixed, random(NULL::int,4) AS absent, random(4000000000::bigint,4000000000::bigint) AS large;
+--error 22023
+SELECT random(3,2);
+CREATE TABLE ranges(i int);
+INSERT INTO ranges VALUES (1),(2);
+--error 22023
+ALTER TABLE ranges ADD n int DEFAULT random(3,2);
+ALTER TABLE ranges ADD n int DEFAULT random(-2,1), ADD m bigint DEFAULT random(4::bigint,5::bigint);
+--kill
+--start
+INSERT INTO ranges(i) VALUES (3);
+SELECT i,n>=-2 AND n<=1 AS small_ok,m>=4 AND m<=5 AS big_ok,random(i,i) AS copy FROM ranges ORDER BY i;
+DROP TABLE ranges;

@@ -637,18 +637,19 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.revise_table(
-                "events",
-                old.version(),
-                &schema(b"new metadata"),
-                None, &[]
-            )),
+            run_ddl(&instance, |ddl| ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
+                plan.schema.columns[0].definition.name = b"new metadata".to_vec();
+                Ok(true)
+            })),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         run_ddl(&instance, |ddl| {
-            ddl.revise_table("events", old.version(), &schema(b"new metadata"), None, &[])
+            ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
+                plan.schema.columns[0].definition.name = b"new metadata".to_vec();
+                Ok(true)
+            })
         })
         .unwrap();
         let previous = database(&instance)
@@ -661,12 +662,10 @@ fn catalog_revision_fences_old_writers_after_replay() {
         );
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.revise_table(
-                "events",
-                old.version(),
-                &schema(b"lost update"),
-                None, &[]
-            )),
+            run_ddl(&instance, |ddl| ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
+                plan.schema.columns[0].definition.name = b"lost update".to_vec();
+                Ok(true)
+            })),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());
@@ -731,7 +730,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
         "DELETE FROM events WHERE id=1",
     ];
     let mut projected = 0;
-    Ddl::in_transaction(database(engine).database_oid(), engine.catalog_transaction(&tx))
+    Ddl::in_transaction(database(engine), engine.catalog_transaction(&tx))
         .create_index_with(
             "events",
             table.version(),
@@ -807,7 +806,7 @@ fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
         )
         .unwrap();
     instance.end_statement(&writer, &statement, false).unwrap();
-    Ddl::in_transaction(database(&instance).database_oid(), instance.catalog_transaction(&writer))
+    Ddl::in_transaction(database(&instance), instance.catalog_transaction(&writer))
         .create_index_with(
             "events",
             old.version(),
@@ -989,7 +988,7 @@ fn unique_backfill_observes_key_transfers_before_build() {
                 .unwrap();
             engine.end_statement(&tx, &statement, false).unwrap();
         }
-        Ddl::in_transaction(database(&instance).database_oid(), instance.catalog_transaction(&tx))
+        Ddl::in_transaction(database(&instance), instance.catalog_transaction(&tx))
             .create_index_with(
                 "events",
                 table.version(),
@@ -1109,7 +1108,7 @@ fn cached_lookups_match_cold_snapshots_across_ddl() {
         let cached = store.cache.open(database(engine), view, name.into()).unwrap();
         let cold = database(engine).find_table(view, name).unwrap();
         assert_eq!(
-            cached.map(|table| (table.version(), table.leaf().base.tablet)),
+            cached.map(|table| (table.version(), table.leaf().unwrap().base.tablet)),
             cold.as_ref().map(|t| (t.version(), t.tablet)),
         );
         cold
@@ -1198,7 +1197,7 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
             scope.spawn(move || {
                 let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
                 let column = table.codec().index_column(b"v").unwrap();
-                Ddl::in_transaction(database(engine).database_oid(), engine.catalog_transaction(&tx)).create_index_with(
+                Ddl::in_transaction(database(engine), engine.catalog_transaction(&tx)).create_index_with(
                     name, table.version(), format!("{name}_v").as_bytes(), column,
                     ::ddl::IndexKind::Ordinary,
                     |key, row| {

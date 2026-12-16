@@ -14,9 +14,7 @@
 
 use super::*;
 use sql_types::postgres::routines::{routine, CallName, Coercion, Routine};
-use sql_types::postgres::{
-    comparison_function, Builtin, Comparison, Procedure, SESSION_PROCEDURES,
-};
+use sql_types::postgres::{comparison_function, Builtin, Comparison};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
 /// binding. Compiled statements never own a snapshot or a cache reference.
@@ -24,10 +22,24 @@ use sql_types::postgres::{
 pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
+    date_style: DateStyle,
+}
+
+#[derive(Clone, Copy)]
+enum DateStyle {
+    Iso,
+    German,
+    Numeric { separator: char, day_first: bool },
 }
 
 mod definition;
+mod routine;
+use sql_types::postgres::identifier;
+mod deparse;
+mod describe;
+mod metadata;
 mod namespace;
+mod partition_def;
 pub use namespace::{ResolvedRelation, SearchPath};
 
 const PG_CATALOG: Oid = Oid(11);
@@ -57,6 +69,7 @@ impl<'s> Reader<'s> {
         Resolver {
             reader: self,
             path: SearchPath::empty(),
+            date_style: DateStyle::Iso,
         }
     }
 }
@@ -123,26 +136,11 @@ impl Resolver<'_, '_> {
     /// the name prefix of the index, under the same catalog snapshot.
     pub fn candidates(self, name: CallName<'_>, args: &[Option<Builtin>]) -> Result<Vec<Routine>> {
         match name {
-            CallName::Function(name) => {
-                if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
-                    let key = procedure_key(name, &argument_vector(&known), PG_CATALOG);
-                    if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
-                        if SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid) {
-                            return Ok(Vec::new());
-                        }
-                        return Ok(vec![function_row(row)?]);
-                    }
-                }
-                self.reader
-                    .named::<Proc>(Oid(2691), name)?
-                    .into_iter()
-                    .filter(|row| {
-                        row.pronargs == args.len() as i64
-                            && !SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid)
-                    })
-                    .map(function_row)
-                    .collect()
-            }
+            CallName::Function(name) => self.function_candidates(Some("pg_catalog"), name, args)?
+                .into_iter().map(|p| match p {
+                    query::Candidate::Builtin(p) => Ok(p),
+                    query::Candidate::Sql(_) => Err(Error::InvalidCatalog),
+                }).collect(),
             CallName::Operator(symbol) => {
                 if let &[Some(r)] = args {
                     let key = operator_key(symbol, Oid::INVALID, r.oid(), PG_CATALOG);
@@ -166,44 +164,6 @@ impl Resolver<'_, '_> {
                     .collect()
             }
         }
-    }
-
-    /// regproc has only a name, so every overload counts, including session functions.
-    pub fn procedure_oids(self, name: &str) -> Result<Vec<Oid>> {
-        Ok(self
-            .reader
-            .named::<Proc>(Oid(2691), name)?
-            .into_iter()
-            .filter(|p| p.pronamespace == PG_CATALOG)
-            .map(|p| p.oid)
-            .collect())
-    }
-
-    pub fn session_procedure(self, name: &str, arity: usize) -> Result<Option<&'static Procedure>> {
-        // Unresolved literals and parameters use the supported argument
-        // signatures. Only the catalog maps a SQL name to a procedure OID.
-        for signature in SESSION_PROCEDURES.iter().filter(|p| p.args.len() == arity) {
-            let args = argument_vector(signature.args);
-            let key = procedure_key(name, &args, PG_CATALOG);
-            let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? else {
-                continue;
-            };
-            if routine(row.oid).is_some() {
-                return Ok(None);
-            }
-            let implementation = SESSION_PROCEDURES
-                .iter()
-                .find(|p| p.oid == row.oid)
-                .ok_or(Error::InvalidCatalog)?;
-            if implementation.args != signature.args
-                || row.pronargs != arity as i64
-                || row.prorettype != implementation.result.oid()
-            {
-                return Err(Error::InvalidCatalog);
-            }
-            return Ok(Some(implementation));
-        }
-        Ok(None)
     }
 
     pub fn comparison(self, op: Comparison, operands: [Builtin; 2]) -> Result<Comparison> {
@@ -231,9 +191,12 @@ impl Resolver<'_, '_> {
 
 fn function_row(row: Proc) -> Result<Routine> {
     let p = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-    if row.prorettype != p.result.oid()
+    if row.provolatile != p.implementation.volatility().code()
+        || row.prorettype != p.result.oid()
         || row.proargtypes != argument_vector(p.args)
         || row.pronargs != p.args.len() as i64
+        || row.proisstrict != i64::from(p.implementation.strict())
+        || row.provolatile != p.implementation.volatility().code()
         || row.pronamespace != PG_CATALOG
     {
         return Err(Error::InvalidCatalog);
@@ -307,21 +270,10 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     for &ty in Builtin::ALL {
         assert_eq!(resolver.builtin_type(ty.name())?, Some(ty));
     }
-    for entry in SESSION_PROCEDURES {
-        let proc = resolver
-            .session_procedure(entry.name, entry.args.len())?
-            .unwrap();
-        assert_eq!(proc.oid, entry.oid);
-        let arity = entry.args.len() + 1;
-        let expected = SESSION_PROCEDURES
-            .iter()
-            .find(|other| other.name == entry.name && other.args.len() == arity);
-        assert_eq!(
-            resolver
-                .session_procedure(entry.name, arity)?
-                .map(|p| p.oid),
-            expected.map(|p| p.oid)
-        );
+    for entry in sql_types::postgres::routines::FUNCTIONS {
+        let args = entry.args.iter().copied().map(Some).collect::<Vec<_>>();
+        let found = resolver.candidates(CallName::Function(entry.name), &args)?;
+        assert_eq!(found, [*entry]);
     }
     for entry in sql_types::postgres::OPERATORS {
         assert_eq!(
@@ -363,9 +315,19 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     let changed = engine.catalog_snapshot(&tx)?;
     let local = db.resolver(&changed);
     assert_eq!(local.builtin_type("int4")?, None);
-    assert!(local.session_procedure("current_setting", 1)?.is_none());
+    assert!(local
+        .candidates(
+            CallName::Function("current_setting"),
+            &[Some(Builtin::Text)]
+        )?
+        .first()
+        .is_none());
     assert_eq!(
-        local.session_procedure("renamed", 1)?.unwrap().oid,
+        local
+            .candidates(CallName::Function("renamed"), &[Some(Builtin::Text)])?
+            .first()
+            .unwrap()
+            .oid,
         proc.oid
     );
     for operator in [Comparison::Eq, Comparison::Lt, Comparison::Gt] {
@@ -379,10 +341,17 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     let after = engine.snapshot(None)?;
     let resolver = db.resolver(&after);
     assert_eq!(resolver.builtin_type("int4")?, Some(Builtin::Int4));
-    assert!(resolver.session_procedure("renamed", 1)?.is_none());
+    assert!(resolver
+        .candidates(CallName::Function("renamed"), &[Some(Builtin::Text)])?
+        .first()
+        .is_none());
     assert_eq!(
         resolver
-            .session_procedure("current_setting", 1)?
+            .candidates(
+                CallName::Function("current_setting"),
+                &[Some(Builtin::Text)]
+            )?
+            .first()
             .unwrap()
             .oid,
         proc.oid
@@ -399,18 +368,56 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     engine.commit(&tx)?;
     let current = engine.snapshot(None)?;
     let published = db.resolver(&current);
-    assert!(published.session_procedure("current_setting", 1)?.is_none());
+    assert!(published
+        .candidates(
+            CallName::Function("current_setting"),
+            &[Some(Builtin::Text)]
+        )?
+        .first()
+        .is_none());
     assert_eq!(
-        published.session_procedure("renamed", 1)?.unwrap().oid,
+        published
+            .candidates(CallName::Function("renamed"), &[Some(Builtin::Text)])?
+            .first()
+            .unwrap()
+            .oid,
         proc.oid
     );
-    assert!(resolver.session_procedure("renamed", 1)?.is_none());
+    assert!(resolver
+        .candidates(CallName::Function("renamed"), &[Some(Builtin::Text)])?
+        .first()
+        .is_none());
     assert_eq!(
         resolver
-            .session_procedure("current_setting", 1)?
+            .candidates(
+                CallName::Function("current_setting"),
+                &[Some(Builtin::Text)]
+            )?
+            .first()
             .unwrap()
             .oid,
         proc.oid
     );
     Ok(())
+}
+
+impl Resolver<'_, '_> {
+    pub fn validated_checks(self, oid: Oid) -> Result<Vec<query::Expr>> {
+        self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
+            .filter(|c| c.contype == "c" && c.convalidated != 0 && c.conenforced != 0)
+            .map(|c| self.reader.check_expression(&c).map(|(expr, _)| expr))
+            .collect()
+    }
+
+    pub(crate) fn checks(self, oid: Oid) -> Result<Vec<(String, query::Expr)>> {
+        self.reader
+            .children::<Constraint>(Oid(2665), oid)?
+            .into_iter()
+            .filter(|row| row.contype == "c" && row.conenforced != 0)
+            .map(|row| {
+                let (expr, _) = self.reader.check_expression(&row)?;
+                Ok((row.conname, expr))
+            })
+            .collect()
+    }
 }

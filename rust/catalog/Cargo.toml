@@ -6,8 +6,11 @@ publish = false
 
 [dependencies]
 catalog-storage = { workspace = true }
+serde = { workspace = true }
+serde_json = "=1.0.151"
 thiserror = { workspace = true }
 error = { workspace = true }
+row-data = { workspace = true }
 row-store = { workspace = true }
 catalog-types = { workspace = true }
 query = { workspace = true }

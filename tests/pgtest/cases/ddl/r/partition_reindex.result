@@ -1,0 +1,21 @@
+stable	rebuilt
+t	t
+stable	restored
+t	t
+id	n	payload
+11	21	a
+12	22	b
+13	23	c
+relname	relpersistence	stable
+ordered_entries_pkey	u	t
+ordered_number	u	t
+relname	pg_filenode_relation
+ordered_entries	ordered_entries
+ordered_number	ordered_number
+id
+13
+k
+1
+2
+relpersistence	materialized	pg_filenode_relation
+t	t	NULL

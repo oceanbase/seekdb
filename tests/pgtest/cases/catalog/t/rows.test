@@ -28,3 +28,15 @@ INSERT INTO counters VALUES ('4 444');
 INSERT INTO counters VALUES ('100000');
 SELECT n FROM counters ORDER BY n;
 DROP TABLE counters;
+BEGIN;
+CREATE TABLE queued(n int);
+INSERT INTO queued VALUES(1),(2);
+INSERT INTO queued VALUES(3);
+INSERT INTO queued VALUES(4),(5);
+SELECT n FROM queued ORDER BY n;
+COMMIT;
+--kill
+--start
+INSERT INTO queued VALUES(6);
+SELECT n FROM queued ORDER BY n;
+DROP TABLE queued;

@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 catalog-types = { workspace = true }
 sql-error = { workspace = true }
+sql-types = { workspace = true }
 error = { workspace = true }
 fulltext = { workspace = true }
 row-data = { workspace = true }

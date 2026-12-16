@@ -28,6 +28,7 @@ pub trait TemporalConverter {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemporalConversionError {
+    Invalid,
     Unavailable,
     System(i32),
 }

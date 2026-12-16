@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE SCHEMA attrs;
+CREATE DOMAIN attrs.code AS varchar(8);
+CREATE TABLE items (id int, tag attrs.code);
+INSERT INTO items VALUES(1,'first');
+CREATE TABLE kinds (id int, tag attrs.code) PARTITION BY LIST(id);
+CREATE TABLE k1 PARTITION OF kinds FOR VALUES IN (1);
+INSERT INTO kinds VALUES(1,'first');
+--error 2BP01
+DROP DOMAIN attrs.code;
+SELECT id, tag FROM kinds;
+DROP DOMAIN attrs.code CASCADE;
+--kill
+--start
+SELECT * FROM kinds;
+SELECT * FROM items;
+INSERT INTO kinds VALUES(1);
+SELECT count(*) FROM k1;
+DROP TABLE items,kinds;
+DROP SCHEMA attrs;

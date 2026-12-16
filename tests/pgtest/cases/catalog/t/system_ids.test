@@ -1,0 +1,21 @@
+--disable_query_log
+SELECT '(4294967294,42)'::tid AS item,'4000000001'::xid AS tx,'123'::cid AS cmd;
+SELECT '(-1,0)'::tid AS item,'-1'::xid AS tx,'-1'::cid AS cmd;
+--error 22P02
+SELECT 'bad'::tid;
+--error 22P02
+SELECT '(1,65536)'::tid;
+--error 22P02
+SELECT '(1,-1)'::tid;
+CREATE TABLE system_values(k int PRIMARY KEY, loc tid, tx xid);
+INSERT INTO system_values VALUES (1,'(3,5)','4000000001');
+ALTER TABLE system_values ADD cmd cid DEFAULT '17';
+INSERT INTO system_values VALUES (2,'(1,4)','2','8');
+--kill
+--start
+SELECT * FROM system_values ORDER BY k;
+ALTER TABLE system_values DROP loc, ADD loc tid DEFAULT '(6,9)';
+--kill
+--start
+SELECT * FROM system_values ORDER BY k;
+DROP TABLE system_values;

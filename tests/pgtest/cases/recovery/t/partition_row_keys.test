@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE points(k int, v int) PARTITION BY LIST ((points));
+CREATE TABLE first_point PARTITION OF points FOR VALUES IN ('(1,2)');
+CREATE TABLE rest PARTITION OF points DEFAULT;
+INSERT INTO points VALUES (1,2),(2,3);
+BEGIN;
+ALTER TABLE points ADD COLUMN ignored int;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM points WHERE points='(1,2)'::points;
+ALTER TABLE points ADD COLUMN z int;
+--kill
+--start
+INSERT INTO points VALUES (1,2,NULL),(1,2,0);
+EXPLAIN (COSTS OFF) SELECT * FROM points WHERE points='(1,2,)'::points;
+SELECT tableoid::regclass,k,v,z FROM points ORDER BY k,z;
+ALTER TABLE points DROP COLUMN v;
+--shutdown
+--start
+SELECT * FROM points WHERE points='(1,)'::points;
+DROP TABLE points;

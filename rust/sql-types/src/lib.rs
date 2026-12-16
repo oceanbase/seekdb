@@ -192,8 +192,17 @@ impl BitType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "u8")]
 pub struct FractionalSecondsPrecision(u8);
+
+impl TryFrom<u8> for FractionalSecondsPrecision {
+    type Error = &'static str;
+
+    fn try_from(digits: u8) -> Result<Self, Self::Error> {
+        Self::new(digits.into()).ok_or("invalid fractional seconds precision")
+    }
+}
 
 impl FractionalSecondsPrecision {
     pub const MAX: u8 = 6;

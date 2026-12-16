@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE a (n int);
+CREATE TABLE b (n int);
+INSERT INTO a VALUES (1);
+INSERT INTO b VALUES (2);
+CREATE OR REPLACE VIEW v AS SELECT n FROM a;
+CREATE VIEW w AS SELECT * FROM v;
+--let $id = query_digest("SELECT c.oid,c.reltype,r.oid FROM pg_class c JOIN pg_rewrite r ON r.ev_class=c.oid WHERE c.relname='v'")
+BEGIN;
+SAVEPOINT s;
+CREATE OR REPLACE VIEW v AS SELECT n FROM b;
+SELECT * FROM w;
+ROLLBACK TO s;
+SELECT * FROM w;
+COMMIT;
+--error 42P16
+CREATE OR REPLACE VIEW v AS SELECT n::bigint FROM b;
+--error 42P16
+CREATE OR REPLACE VIEW v AS SELECT n AS x FROM b;
+CREATE OR REPLACE VIEW v AS SELECT n,n+1 AS extra FROM b;
+if ($id != query_digest("SELECT c.oid,c.reltype,r.oid FROM pg_class c JOIN pg_rewrite r ON r.ev_class=c.oid WHERE c.relname='v'")) {
+  --die replace changed identities
+}
+--error 42P16
+CREATE OR REPLACE VIEW v AS SELECT n FROM b;
+DROP TABLE a;
+--error 2BP01
+DROP TABLE b;
+CREATE SCHEMA report;
+--error 42701
+ALTER VIEW v RENAME COLUMN n TO extra;
+ALTER VIEW v RENAME COLUMN n TO x;
+ALTER VIEW v RENAME TO renamed;
+ALTER VIEW renamed SET SCHEMA report;
+SELECT * FROM report.renamed;
+SELECT * FROM w;
+--kill
+--start
+SELECT * FROM report.renamed;
+SELECT * FROM w;
+--error 2BP01
+DROP SCHEMA report;
+DROP SCHEMA report CASCADE;
+SELECT rulename FROM pg_rewrite;
+DROP TABLE b;

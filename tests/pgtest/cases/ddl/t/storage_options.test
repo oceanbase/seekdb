@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE opts(i int) WITH (fillfactor=70,autovacuum_enabled=off,parallel_workers=0);
+INSERT INTO opts VALUES(10);
+SELECT reloptions FROM pg_class WHERE relname='opts';
+BEGIN;
+ALTER TABLE opts SET (fillfactor=80);
+SELECT reloptions FROM pg_class WHERE relname='opts';
+ROLLBACK;
+SELECT reloptions FROM pg_class WHERE relname='opts';
+--error 22023
+ALTER TABLE opts SET (fillfactor=80,parallel_workers=-1);
+--error 22023
+CREATE TABLE bad(i int) WITH (fillfactor=9);
+--error 22023
+CREATE TABLE bad(i int) WITH (fillfactor=70,fillfactor=80);
+--error 22023
+CREATE TABLE bad(i int) WITH (autovacuum_enabled=maybe);
+ALTER TABLE opts RESET (parallel_workers,autovacuum_enabled);
+ALTER TABLE opts ADD COLUMN j int;
+CREATE TABLE copied WITH (autovacuum_enabled,autovacuum_analyze_scale_factor=0.2) AS SELECT i FROM opts;
+CREATE TABLE root_opts(i int) PARTITION BY LIST(i);
+CREATE TABLE leaf_opts PARTITION OF root_opts FOR VALUES IN (1) WITH (fillfactor=90);
+--kill
+--start
+SELECT relname,reloptions FROM pg_class WHERE relname IN ('opts','copied','root_opts','leaf_opts') ORDER BY relname;
+SELECT i FROM copied;
+ALTER TABLE opts RESET (fillfactor);
+SELECT reloptions IS NULL AS cleared FROM pg_class WHERE relname='opts';
+DROP TABLE opts,copied,root_opts;

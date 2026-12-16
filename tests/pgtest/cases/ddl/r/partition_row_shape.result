@@ -1,0 +1,22 @@
+objsubid	refclassid	deptype
+0	pg_type	n
+0	pg_namespace	n
+pg_get_partition_constraintdef
+(((origin.*)::loc IS DISTINCT FROM NULL) AND ((origin.*)::loc = '(0,0,)'::loc))
+pg_get_partition_constraintdef
+(((origin.*)::loc IS DISTINCT FROM NULL) AND ((origin.*)::loc = '(0,)'::loc))
+tableoid	x	z
+others	0	0
+others	0	0
+origin	0	NULL
+origin	0	NULL
+origin	0	NULL
+others	1	NULL
+others	NULL	NULL
+objsubid	refclassid	deptype
+0	pg_type	n
+0	pg_namespace	n
+1	pg_class	i
+2	pg_class	i
+pg_get_partition_constraintdef
+((ROW(y, x, NULL)::coords IS DISTINCT FROM NULL) AND (ROW(y, x, NULL)::coords = '(10,2,)'::coords))

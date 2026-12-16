@@ -697,7 +697,7 @@ impl Runtime {
                     return Ok(Event::HandlerBoundary);
                 }
                 Err(Fault::Scalar(error)) => {
-                    if let Some(condition) = conditions::scalar_condition(error) {
+                    if let Some(condition) = conditions::scalar_condition(&error) {
                         if frame.handle(condition, false).is_ok() {
                             return Ok(Event::HandlerBoundary);
                         }
@@ -746,7 +746,7 @@ impl Runtime {
             Err(error) => {
                 frame.ordinal = frame.ordinal.checked_add(1).ok_or(ProtocolError::IdentifierExhausted)?;
                 frame.pending = None;
-                if conditions::scalar_condition(error).is_some_and(|condition| frame.handle(condition, false).is_ok()) {
+                if conditions::scalar_condition(&error).is_some_and(|condition| frame.handle(condition, false).is_ok()) {
                     return Ok(Err(Event::HandlerBoundary));
                 }
                 self.frames.pop();

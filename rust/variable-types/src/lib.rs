@@ -15,7 +15,9 @@
 //! Values and snapshots shared by configuration storage and SQL sessions.
 
 mod settings;
-pub use settings::{Isolation, Key, SessionSettings, Settings, Value};
+mod session;
+pub use session::{SessionSettings, Source};
+pub use settings::{Isolation, Key, Settings, Value};
 
 use std::collections::BTreeMap;
 use std::io;
@@ -101,6 +103,7 @@ pub struct FileSetting {
 pub trait Configuration: Send + Sync {
     fn snapshot(&self) -> Arc<Snapshot>;
     fn update(&self, changes: &[Change]) -> io::Result<()>;
+    fn reset_all(&self) -> io::Result<()>;
     fn file_settings(&self) -> io::Result<(PathBuf, Vec<FileSetting>)>;
 }
 

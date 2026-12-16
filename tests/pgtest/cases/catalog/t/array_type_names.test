@@ -1,0 +1,37 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE sample (id int);
+CREATE TABLE other (id int);
+--let $array = `SELECT 'sample[]'::regtype::oid`
+--let $other = `SELECT 'other[]'::regtype::oid`
+BEGIN;
+ALTER TABLE other RENAME TO _sample;
+SELECT typname FROM pg_type WHERE oid='sample[]'::regtype;
+SELECT typname FROM pg_type WHERE oid='_sample[]'::regtype;
+ROLLBACK;
+SELECT typname FROM pg_type WHERE oid='sample[][]'::regtype;
+ALTER TABLE other RENAME TO _sample;
+--kill
+--start
+--let $new_array = `SELECT 'sample[]'::regtype::oid`
+--let $new_other = `SELECT '_sample[]'::regtype::oid`
+if ($array != $new_array) {
+  --die displaced type identity changed
+}
+if ($other != $new_other) {
+  --die renamed type identity changed
+}
+SELECT t.typname, a.typname, a.typelem=t.oid AS linked, a.oid::regtype AS label FROM pg_type t JOIN pg_type a ON a.oid=t.typarray WHERE t.typname IN ('sample','_sample') ORDER BY t.typname;
+DROP TABLE sample, _sample;
+CREATE TABLE sample (id int);
+ALTER TABLE sample RENAME TO _sample;
+SELECT typname FROM pg_type WHERE oid='_sample[]'::regtype;
+CREATE DOMAIN sample AS int;
+SELECT typname FROM pg_type WHERE oid='sample[]'::regtype;
+DROP DOMAIN sample;
+DROP TABLE _sample;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die array types or dependencies leaked
+}

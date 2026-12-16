@@ -20,8 +20,26 @@ mod diagnostic;
 mod point_read;
 
 mod rows;
+fn compile_row_expression(
+    expr: &query::Expr,
+    columns: &[u64],
+) -> Result<row_store::RowExpression, ::catalog::Error> {
+    let program = codegen::row_expression(expr, columns)
+        .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
+    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice| {
+        Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..Default::default() })?)
+    }))
+}
+
+fn row_transform<'a>(program: std::sync::Arc<scalar::PhysicalExpr>, context: scalar::EvalContext<'a>) -> row_store::RowTransform<'a> {
+    Box::new(move |row| Ok(program.evaluate_with_context(row, context)?))
+}
+
 mod select;
 mod session;
+mod relation_names;
+mod evaluation;
+pub use relation_names::RelationNames;
 mod settings;
 mod statement;
 mod system_view;
@@ -34,7 +52,6 @@ pub struct RowStore {
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
-    environment: session::environment::SessionEnvironment,
 }
 mod instance;
 pub use instance::RowDirectory;
@@ -43,10 +60,16 @@ pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 impl RowStore {
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
-            return Ok(connection.catalog().with_cache(&self.cache));
+            return Ok(connection
+                .catalog()
+                .with_cache(&self.cache)
+                .with_expression_compiler(compile_row_expression));
         }
         #[cfg(test)]
-        return Ok(::catalog::ClusterCatalog.database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
+        return Ok(::catalog::ClusterCatalog
+            .database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?
+            .with_cache(&self.cache)
+            .with_expression_compiler(compile_row_expression));
         #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())
     }
@@ -57,7 +80,8 @@ impl RowStore {
 }
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
-pub use session::{PreparedMetadata, Reply, Session};
+pub use session::{CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+
 
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};

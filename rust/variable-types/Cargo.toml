@@ -5,4 +5,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
+chrono-tz = "0.10"
 logger = { workspace = true }

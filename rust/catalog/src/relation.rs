@@ -12,15 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, Oid, RelationVersion, Result, Table};
+use crate::records::{Class, Record};
+use crate::storage::Reader;
+use crate::{Check, Error, Oid, RelationVersion, Result, Table};
 use storage_row::TabletId;
 use row_store::{IndexEncoding, IndexTarget, LeafStorage, RowCodec};
+use sql_types::postgres::TypeRef;
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone)]
 pub struct Index {
+    pub exclusion: bool,
+    pub primary: bool,
+    pub predicate: Option<Box<query::Expr>>,
+    pub parts: Vec<crate::IndexPart>,
     pub oid: Oid,
-    pub encoding: IndexEncoding,
+    /// Bootstrap indexes use the record codec's physical key format.
+    /// User index encoding is derived from the current row layout.
+    pub catalog_encoding: Option<IndexEncoding>,
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
@@ -32,6 +41,11 @@ pub struct Index {
 #[derive(Clone)]
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
+    virtuals: query::VirtualColumns,
+    pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
+    pub(crate) family: Option<Arc<[Relation]>>,
+    pub(crate) mapping: Option<Arc<crate::partition::AttributeMap>>,
+    pub(crate) ancestors: Option<Arc<[(Oid, crate::partition::PartitionMap)]>>,
     pub schema_name: Arc<str>,
 }
 
@@ -40,11 +54,92 @@ pub struct RelationDescriptor {
     pub primary_name: Option<String>,
     oid: Oid,
     revision: NonZeroU64,
+    checks: Vec<Check>,
+    defaults: Defaults,
+    records: Vec<(usize, Vec<TypeRef>)>,
     indexes: Vec<IndexDescriptor>,
-    leaf: LeafStorage,
+    storage: Storage,
+}
+
+/// Decode only on descriptor fill. Most tables have no defaults, so
+/// allocate slots only when the first expression is encountered.
+#[derive(Default)]
+pub(crate) struct Defaults {
+    values: Vec<Option<Arc<query::Expr>>>,
+    generated: Vec<(usize, row_store::RowExpression)>,
+    identities: Vec<(usize, bool, crate::SequenceCounter)>,
+    bytes: usize,
+}
+
+impl Defaults {
+    pub(crate) fn load(
+        owner: Oid,
+        schema: &catalog_types::native_table::VersionedColumns,
+        reader: Reader<'_>,
+    ) -> Result<(Self, query::VirtualColumns)> {
+        Self::load_columns(owner, schema, reader, false)
+    }
+
+    fn load_columns(
+        owner: Oid,
+        schema: &catalog_types::native_table::VersionedColumns,
+        reader: Reader<'_>,
+        virtual_only: bool,
+    ) -> Result<(Self, query::VirtualColumns)> {
+        let mut result = Self::default();
+        let live = schema.columns.iter().filter(|c| c.lifetime.contains(schema.generation));
+        let mut ids = None;
+        let mut virtuals = std::collections::BTreeMap::new();
+        for (slot, column) in live.clone().enumerate() {
+            if !virtual_only {
+                if let Some(identity) = &column.definition.identity {
+                    let sequence = reader.identity_sequence(**identity)?;
+                    result.bytes += sequence.heap_bytes();
+                    result.identities.push((slot, identity.always, sequence));
+                }
+            }
+            let storage = &column.definition.storage;
+            if !storage.current_default_is_expression || (virtual_only && !storage.virtual_only) {
+                continue;
+            }
+            if column.definition.generated {
+                let expr = reader.resolver().generation_expression(owner, &storage.current_default)?;
+                let expr = if storage.virtual_only {
+                    result.bytes += storage.current_default.len() + size_of::<query::Expr>();
+                    virtuals.insert(storage.id, expr);
+                    if column.definition.nullable {
+                        continue;
+                    }
+                    &virtuals[&storage.id]
+                } else { &expr };
+                let slots = ids.get_or_insert_with(|| live.clone().map(|c| c.definition.storage.id).collect::<Vec<_>>());
+                let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, slots)?;
+                result.bytes += program.heap_bytes();
+                result.generated.push((slot, program));
+                continue;
+            }
+            let expr = query::codec::decode_default(&storage.current_default, &reader.resolver())
+                .map_err(|_| Error::InvalidCatalog)?;
+            result.values.resize(slot + 1, None);
+            result.values[slot] = Some(Arc::new(expr));
+            result.bytes += storage.current_default.len() + size_of::<query::Expr>() + 2 * size_of::<usize>();
+        }
+        Ok((result, query::VirtualColumns::new(virtuals)))
+    }
+}
+
+enum Storage {
+    Leaf(LeafStorage),
+    Partitioned {
+        codec: RowCodec,
+        routing: Vec<crate::partition::Dispatch>,
+        leaves: Vec<Relation>,
+    },
 }
 
 pub struct IndexDescriptor {
+    pub exclusion: bool,
+    pub partial: bool,
     pub oid: Oid,
     pub name: Vec<u8>,
     pub column: u64,
@@ -57,49 +152,154 @@ impl std::ops::Deref for Relation {
     }
 }
 
+impl Reader<'_> {
+    pub(crate) fn cached_relation(
+        self,
+        class: &Class,
+        table: impl FnOnce() -> Result<Table>,
+    ) -> Result<Relation> {
+        let load = || table()?.descriptor(Some(self));
+        match self.cache {
+            Some(cache) => cache.load(
+                self.snapshot,
+                Class::DEF.tablet(self.db),
+                &row_store::key(i64::from(class.oid)),
+                load,
+            ),
+            None => load(),
+        }
+    }
+}
+
 impl Table {
+    /// Physical operations may use a layout whose attributes are not yet
+    /// published. Only SQL opens resolve stored expressions against pg_attribute.
     pub fn into_descriptor(self) -> Result<Relation> {
+        self.descriptor(None)
+    }
+
+    fn descriptor(self, reader: Option<Reader<'_>>) -> Result<Relation> {
         let base = self.write_target();
         i64::try_from(self.revision.get())?;
+        let (defaults, virtuals) = match reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
+            Some(reader) => Defaults::load(self.oid, &self.schema, reader)?,
+            None => Default::default(),
+        };
         let codec = RowCodec::new(self.schema, self.varchar_collation)
             .map_err(|_| Error::InvalidCatalog)?;
+        let mut checks = Vec::new();
+        let mut records = Vec::new();
+        if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
+            let resolver = reader.resolver();
+            checks = reader.domain_checks(&codec, |_| true)?;
+            for (name, expr) in resolver.checks(self.oid)? {
+                checks.push(Check::compile(
+                    self.compiler.ok_or(Error::UnsupportedConstraint)?,
+                    &codec,
+                    &virtuals,
+                    name,
+                    &expr,
+                )?);
+            }
+            for (slot, column) in codec.columns().iter().enumerate() {
+                if let Some(ty) = column.logical_type.filter(|ty| ty.builtin().is_none() && ty.domain_base.is_none()) {
+                    let fields = resolver.composite_fields(ty.oid)?;
+                    records.push((slot, fields.into_iter().map(|(_, ty)| ty).collect()));
+                }
+            }
+        }
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         for index in self.indexes {
-            if !codec.columns().iter().any(|c| c.id == index.column) {
-                return Err(Error::InvalidCatalog);
-            }
+            let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
+                (encoding, Vec::new())
+            } else if index.parts.is_empty() {
+                codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
+            } else {
+                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
+            };
             indexes.push(IndexDescriptor {
+                exclusion: index.exclusion,
+                partial: index.predicate.is_some(),
                 oid: index.oid,
                 name: index.name,
                 column: index.column,
             });
             targets.push(IndexTarget {
+                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec)?,
+                parts,
                 tablet: index.tablet,
                 column: index.column,
                 unique: index.unique,
-                encoding: index.encoding,
+                encoding,
             });
         }
         Ok(Relation {
+            virtuals,
             schema_name: "".into(),
+            ancestors: Default::default(),
+            triggers: None,
+            mapping: None,
+            family: None,
             descriptor: Arc::new(RelationDescriptor {
+                checks,
+                defaults,
+                records,
                 oid: self.oid,
                 revision: self.revision,
                 name: self.name,
                 primary_name: self.primary_name,
                 indexes,
-                leaf: LeafStorage {
+                storage: Storage::Leaf(LeafStorage {
                     base,
                     codec,
                     indexes: targets,
-                },
+                }),
             }),
         })
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(i64)]
+pub enum TriggerEvent {
+    Insert = 4,
+    Delete = 8,
+    Update = 16,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum TriggerProgram {
+    Statement(Vec<(usize, String)>),
+    UpdateRow(Vec<(String, bool)>),
+    TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
+}
+
+pub struct StatementTrigger {
+    pub(crate) kind: i64,
+    pub function: String,
+    pub program: TriggerProgram,
+}
+
+impl StatementTrigger {
+    pub fn before(&self) -> bool { self.kind & 2 != 0 }
+}
+
 impl Relation {
+    pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
+        self.triggers.as_deref().unwrap_or_default().iter()
+            .filter(move |t| t.kind & 1 != 0 && t.kind & (event as i64) != 0)
+    }
+
+    pub fn has_triggers(&self) -> bool {
+        self.triggers.as_ref().is_some_and(|t| !t.is_empty())
+    }
+
+    pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &StatementTrigger> {
+        self.triggers.as_deref().unwrap_or_default().iter()
+            .filter(move |t| t.kind & 1 == 0 && t.before() == before && t.kind & (event as i64) != 0)
+    }
+
     pub fn in_schema(mut self, schema: &str) -> Self {
         if self.schema_name.as_ref() != schema {
             self.schema_name = schema.into();
@@ -116,14 +316,133 @@ impl Relation {
             revision: self.revision,
         }
     }
+    /// Checks are bound to this revision's attribute identities. Adding,
+    /// validating or dropping a constraint publishes a new revision.
+    pub fn check_row(&self, row: &[row_data::Value], notice: &dyn Fn(String)) -> error::Result<()> {
+        for check in &self.checks {
+            check.verify(&self.name, row, Some(notice))?;
+        }
+        Ok(())
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        crate::temporary_schema(&self.schema_name)
+    }
+
+    pub fn record_fields(&self) -> &[(usize, Vec<TypeRef>)] {
+        &self.records
+    }
+
+    /// DDL constructs its storage descriptor before publishing pg_attrdef.
+    /// Refresh only generated virtual attributes in the new command snapshot,
+    /// leaving physical inputs and index programs untouched.
+    pub(crate) fn resolve_virtuals(&mut self, reader: Reader<'_>) -> Result<Vec<(usize, row_store::RowExpression)>> {
+        let class = reader.require::<Class>(self.oid())?;
+        let schema = reader.column_schema(&class)?;
+        let (values, virtuals) = Defaults::load_columns(self.oid(), &schema, reader, true)?;
+        self.virtuals = virtuals;
+        Ok(values.generated)
+    }
+
+    pub fn identity_sequence(&self, slot: usize) -> Option<(bool, &crate::SequenceCounter)> {
+        self.defaults.identities.iter().find(|(index, ..)| *index == slot).map(|(_, always, seq)| (*always, seq))
+    }
+
+    pub fn virtual_columns(&self) -> &query::VirtualColumns {
+        &self.virtuals
+    }
+
+    pub fn generated_columns(&self) -> &[(usize, row_store::RowExpression)] {
+        &self.defaults.generated
+    }
+
+    pub fn default_expression(&self, slot: usize) -> Option<Arc<query::Expr>> {
+        self.defaults.values.get(slot)?.clone()
+    }
+
     pub fn indexes(&self) -> &[IndexDescriptor] {
         &self.indexes
     }
-    pub fn leaf(&self) -> &LeafStorage {
-        &self.leaf
+    pub(crate) fn parent(
+        class: &crate::records::Class,
+        codec: RowCodec,
+        routing: Vec<crate::partition::Dispatch>,
+        leaves: Vec<Self>,
+        (defaults, virtuals): (Defaults, query::VirtualColumns),
+    ) -> Result<Self> {
+        Ok(Self {
+            virtuals,
+            schema_name: "".into(),
+            ancestors: Default::default(),
+            triggers: None,
+            mapping: None,
+            family: None,
+            descriptor: Arc::new(RelationDescriptor {
+                name: class.relname.clone(),
+                checks: Vec::new(),
+                defaults,
+                records: Vec::new(),
+                oid: class.oid,
+                primary_name: None,
+                indexes: Vec::new(),
+                revision: NonZeroU64::new(class._revision.try_into()?)
+                    .ok_or(Error::InvalidCatalog)?,
+                storage: Storage::Partitioned { codec, routing, leaves },
+            }),
+        })
+    }
+
+    pub fn is_partitioned(&self) -> bool {
+        matches!(self.storage, Storage::Partitioned { .. })
+    }
+
+    pub fn leaf(&self) -> Result<&LeafStorage> {
+        match &self.storage {
+            Storage::Leaf(leaf) => Ok(leaf),
+            Storage::Partitioned { .. } => Err(Error::WrongObjectType),
+        }
     }
     pub fn codec(&self) -> &RowCodec {
-        &self.leaf.codec
+        match &self.storage {
+            Storage::Leaf(leaf) => &leaf.codec,
+            Storage::Partitioned { codec, .. } => codec,
+        }
+    }
+    pub fn has_descendants(&self) -> bool {
+        self.family.is_some()
+    }
+
+    pub fn leaves(&self) -> &[Self] {
+        if let Some(family) = &self.family {
+            return family;
+        }
+        match &self.storage {
+            Storage::Leaf(_) => std::slice::from_ref(self),
+            Storage::Partitioned { leaves, .. } => leaves,
+        }
+    }
+    pub fn scan_partitions(
+        &self,
+        equal: &[(&query::Expr, crate::partition::Datum)],
+    ) -> Result<Option<Vec<usize>>> {
+        let Storage::Partitioned { routing, codec, leaves } = &self.storage else {
+            return Ok(None);
+        };
+        let selected = crate::partition::Dispatch::candidates(routing, codec, equal)?;
+        Ok((selected.len() < leaves.len()).then_some(selected))
+    }
+
+    pub fn route(&self, row: &[row_data::Value]) -> error::Result<&Self> {
+        for (child, map) in self.ancestors.as_deref().unwrap_or_default() {
+            if map.route(row)? != *child {
+                return Err(Error::PartitionViolation.into());
+            }
+        }
+        match &self.storage {
+            Storage::Leaf(_) => Ok(self),
+            Storage::Partitioned { routing, leaves, .. } =>
+                crate::partition::Dispatch::route(routing, leaves, row),
+        }
     }
 
     pub fn index_target(&self, id: Oid) -> Result<&IndexTarget> {
@@ -132,28 +451,53 @@ impl Relation {
             .iter()
             .position(|i| i.oid == id)
             .ok_or(Error::InvalidCatalog)?;
-        Ok(&self.leaf.indexes[slot])
+        Ok(&self.leaf()?.indexes[slot])
+    }
+
+    /// Resolve the physical conflict while the target relation still
+    /// describes the attempted write (including an unpublished rewrite).
+    pub fn unique_key(&self, tablet: TabletId) -> Option<(String, Option<Vec<usize>>)> {
+        if tablet == self.leaf().ok()?.base.tablet {
+            return Some((self.primary_name.clone()?, Some(vec![self.codec().primary_slot()])));
+        }
+        let index = self.index_for_tablet(tablet)?;
+        let slots = match self.index_target(index.oid) {
+            Ok(target) if !target.parts.is_empty() => target.parts.iter().map(|part| match part {
+                row_store::KeyPart::Column(i) => Some(*i),
+                row_store::KeyPart::Expression(_) => None,
+            }).collect(),
+            _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
+        };
+        Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
+    }
+
+    pub fn index_build_error(&self, error: row_store::Error, row: &[row_data::Value]) -> error::Error {
+        let row_store::Error::DuplicateKey { tablet } = error else { return error.into() };
+        let Some((name, slots)) = self.unique_key(tablet) else { return error.into() };
+        let key = slots.map(|slots| slots.into_iter().map(|i| {
+            let col = &self.codec().columns()[i];
+            (String::from_utf8_lossy(&col.name).into_owned(),
+                col.logical_type.and_then(|ty| ty.builtin()), row[i].clone())
+        }).collect());
+        if self.index_for_tablet(tablet).is_some_and(|index| index.exclusion) {
+            Error::ExclusionBuildConflict { name, key }.into()
+        } else {
+            Error::IndexBuildConflict { name, key }.into()
+        }
     }
 
     pub fn index_for_tablet(&self, tablet: TabletId) -> Option<&IndexDescriptor> {
-        let slot = self.leaf.indexes.iter().position(|i| i.tablet == tablet)?;
+        let slot = self
+            .leaf()
+            .ok()?
+            .indexes
+            .iter()
+            .position(|i| i.tablet == tablet)?;
         self.indexes.get(slot)
     }
 
     pub fn metadata(&self) -> catalog_types::Table {
-        catalog_types::Table {
-            schema: self.schema_name.as_bytes().to_vec(),
-            id: self.oid,
-            version: self.revision,
-            has_triggers: false,
-            columns: self
-                .codec()
-                .columns()
-                .iter()
-                .filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
-                .cloned()
-                .collect(),
-        }
+        binding_metadata(&self.schema_name, self.version(), self.codec())
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -169,7 +513,37 @@ impl Relation {
                 .iter()
                 .map(|i| i.name.capacity())
                 .sum::<usize>()
-            + self.leaf.indexes.capacity() * size_of::<IndexTarget>()
+            + self.leaf().map_or(0, |l| l.indexes.capacity()) * size_of::<IndexTarget>()
+            + self.defaults.values.capacity() * size_of::<Option<Arc<query::Expr>>>()
+            + self.defaults.identities.capacity() * size_of::<(usize, bool, crate::SequenceCounter)>()
+            + self.defaults.generated.capacity() * size_of::<(usize, row_store::RowExpression)>()
+            + self.defaults.bytes
+            + self.checks.capacity() * size_of::<Check>()
+            + self.checks.iter().map(Check::heap_bytes).sum::<usize>()
+            + self.records.capacity() * size_of::<(usize, Vec<TypeRef>)>()
+            + self
+                .records
+                .iter()
+                .map(|(_, fields)| fields.capacity() * size_of::<TypeRef>())
+                .sum::<usize>()
+            + self.leaf().map_or(0, |l| {
+                l.indexes
+                    .iter()
+                    .map(IndexTarget::expression_bytes)
+                    .sum::<usize>()
+            })
             + self.codec().heap_bytes()
+    }
+}
+
+pub(crate) fn binding_metadata(namespace: &str, version: RelationVersion, codec: &RowCodec) -> catalog_types::Table {
+    catalog_types::Table {
+        schema: namespace.as_bytes().to_vec(),
+        id: version.oid,
+        version: version.revision,
+        has_triggers: false,
+        columns: codec.columns().iter()
+            .filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
+            .cloned().collect(),
     }
 }

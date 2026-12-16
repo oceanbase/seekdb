@@ -164,6 +164,7 @@ impl DuplicateKeyScope<'_, '_> {
                     context,
                 ),
                 ColumnScope::FieldList,
+                Some(path[0].span().start),
             )
         };
         let alias_column = || {
@@ -297,9 +298,9 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let Some(explicit_columns) = columns
         .iter()
         .map(|column| match column.column_path()? {
-            [name] if (ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text()))
+            [name] if (context.catalog_types || ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text()))
                 && !name.as_text().starts_with(b"__") => {
-                Some(name.as_text())
+                Some(name)
             }
             _ => None,
         })
@@ -331,14 +332,20 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     }
 
     let explicit = !explicit_columns.is_empty();
-    let columns = if explicit {
+    let mut columns = if explicit {
         let mut seen = std::collections::HashSet::with_capacity(explicit_columns.len());
         explicit_columns
             .iter()
-            .map(|name| {
+            .map(|node| {
+                let name = node.as_text();
                 let column = table.columns.iter()
                     .find(|column| catalog.identifier_names_equal(&column.name, name))
-                    .ok_or_else(|| LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList))?;
+                    .ok_or_else(|| -> error::Error {
+                        if context.catalog_types {
+                            return crate::diagnostic::missing_target(table.relation.visible_name(), node);
+                        }
+                        LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList, None).into()
+                    })?;
                 if !seen.insert(column.id) {
                     return Err(crate::diagnostic::duplicate_column(&column.name));
                 }
@@ -352,6 +359,13 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
             .filter(|column| column.visibility == ColumnVisibility::Visible)
             .collect()
     };
+    // Without a target list PostgreSQL assigns the supplied prefix and
+    // leaves any trailing columns to their default or generation programs.
+    if context.catalog_types && !explicit {
+        if let Some(first) = syntax.insert_value_rows().and_then(|mut rows| rows.next()) {
+            columns.truncate(first.len());
+        }
+    }
     let source = syntax
         .insert_value_rows()
         .and_then(|rows| bind_rows(rows, &table, &columns, explicit, context, catalog))
@@ -496,7 +510,13 @@ fn bind_rows<'sql, C: BindingCatalog>(
         } else if values.len() != columns.len() {
             InsertRow::Error {
                 prefix: Vec::new(),
-                error: crate::diagnostic::insert_width(columns.len(), values.len()),
+                error: {
+                    let report = crate::diagnostic::insert_width(columns.len(), values.len());
+                    match values.get(columns.len()) {
+                        Some(extra) if context.catalog_types => report.at_offset(extra.span().start).into(),
+                        _ => report.into(),
+                    }
+                },
             }
         } else {
             let mut prefix = Vec::with_capacity(columns.len());
@@ -557,6 +577,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     match operand {
         OperandInput::Constant(_)
         | OperandInput::TemporalLiteral(..)
+        | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
         | OperandInput::DefaultColumn(_)
@@ -564,7 +585,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
+        OperandInput::Record(operands) | OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
         | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
         | OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)

@@ -101,14 +101,6 @@ impl WriteTarget<'_> {
                 let Some(BoundInsertSource::Rows(input)) = insert.source else {
                     return Ok(None);
                 };
-                if input
-                    .column_order
-                    .iter()
-                    .copied()
-                    .ne(0..insert.columns.len())
-                {
-                    return Ok(None);
-                }
                 let mut rows = Vec::with_capacity(input.rows.len());
                 for values in input.rows {
                     let assignments = match values {
@@ -117,7 +109,8 @@ impl WriteTarget<'_> {
                         InsertRow::Error { error, .. } => return Err(error),
                     };
                     let mut row = Vec::with_capacity(assignments.len());
-                    for (column, value) in insert.columns.iter().zip(assignments) {
+                    for (&position, value) in input.column_order.iter().zip(assignments) {
+                        let column = &insert.columns[position];
                         let Some(item) = bind_assignment(catalog, crate::CatalogColumnId(column.id),
                             column.ty, column.logical_type, value)? else { return Ok(None) };
                         row.push(item);

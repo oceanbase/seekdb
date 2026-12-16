@@ -1,0 +1,25 @@
+--disable_query_log
+PREPARE by_number AS SELECT 7 AS key_value;
+--error 42P05
+PREPARE by_number AS SELECT 2;
+EXECUTE by_number;
+CREATE TABLE saved_query AS EXECUTE by_number;
+--error 42P07
+CREATE TABLE saved_query AS EXECUTE by_number;
+CREATE TABLE IF NOT EXISTS saved_query AS EXECUTE by_number;
+SELECT * FROM saved_query;
+BEGIN;
+CREATE TABLE saved_copy (renamed) AS EXECUTE by_number WITH NO DATA;
+SELECT count(renamed) FROM saved_copy;
+ROLLBACK;
+DEALLOCATE by_number;
+--error 26000
+EXECUTE by_number;
+--error 26000
+CREATE TABLE missing_query AS EXECUTE by_number;
+PREPARE by_number AS SELECT * FROM saved_query;
+EXECUTE by_number;
+DEALLOCATE ALL;
+--error 26000
+DEALLOCATE PREPARE by_number;
+DROP TABLE saved_query;

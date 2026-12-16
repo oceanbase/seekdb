@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE FUNCTION route(k int) RETURNS int AS 'SELECT k+1' LANGUAGE SQL;
+SELECT 'public.route'::regproc AS qualified, 'route'::regproc::text AS label;
+CREATE VIEW function_ref AS SELECT 'route'::regproc AS p;
+SELECT p FROM function_ref;
+--error 2BP01
+DROP FUNCTION route(int);
+DROP VIEW function_ref;
+CREATE FUNCTION route(k bigint) RETURNS bigint AS 'SELECT k+1' LANGUAGE SQL;
+--error 42725
+SELECT 'route'::regproc;
+SELECT oid::regproc AS overloaded FROM pg_proc WHERE proname='route' ORDER BY prorettype;
+DROP FUNCTION route(bigint);
+SELECT oid::regproc AS visible FROM pg_proc WHERE proname='route';
+DROP FUNCTION route(integer);

@@ -1,0 +1,30 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE tree(n int);
+CREATE TABLE branch(t tree);
+CREATE TYPE twig AS (b branch);
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 42P16
+ALTER TABLE tree ADD COLUMN t tree;
+--error 42P16
+ALTER TABLE tree ADD COLUMN b branch;
+--error 42P16
+ALTER TABLE tree ADD COLUMN x twig;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die rejected column changed the catalog
+}
+DROP TYPE twig;
+ALTER TABLE branch DROP COLUMN t;
+ALTER TABLE tree ADD COLUMN b branch;
+--kill
+--start
+SELECT attname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='tree' ORDER BY attnum;
+DROP TABLE tree;
+DROP TABLE branch;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die composite dependency left catalog rows
+}

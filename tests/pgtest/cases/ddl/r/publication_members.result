@@ -1,0 +1,19 @@
+pubname	puballtables	puballsequences	pubinsert	pubupdate	pubdelete	pubtruncate	pubviaroot	pubgencols
+deliveries	f	f	t	t	t	t	f	n
+name	no_filter	all_columns	prexcept
+src.items	t	t	f
+members
+0
+pubname	name	nspname
+deliveries	dst.items	dst
+member	target	deptype
+pg_publication_rel	pg_class	a
+pg_publication_rel	pg_publication	a
+pg_publication_namespace	pg_namespace	a
+pg_publication_namespace	pg_publication	a
+members
+0
+schemas
+0
+publications
+0

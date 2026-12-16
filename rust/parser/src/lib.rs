@@ -66,10 +66,11 @@ pub use ast::{
     LiteralReference, };
 pub use access::{PrivilegeChangeSyntax, PrivilegeEntry, PrivilegeTargetSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
 pub use command::{RelationLock, RelationLockMode, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, GlobalAssignmentScope, GlobalVariableSyntax, CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
-pub use ddl::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, PartitionValueSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
+pub use query::IdentityOverride;
+pub use ddl::{IdentityChange, AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, ConstraintTiming, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, PartitionValueSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
 pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::AlterTableOptionSyntax;
-pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableRenameSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
+pub use ddl::{CommentTarget, CopyDirection, CopySyntax, TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
 pub use node::Node;
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
@@ -77,7 +78,8 @@ pub use select_into::{
     ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
     external_format_option, file_option,
 };
-pub use grammar::postgres_object_name;
+pub use grammar::{ScalarBody, scalar_body, RecordBody, record_body, postgres_object_name, trigger_program, row_trigger_inserts, transition_loop, TransitionLoop, anonymous_block, BlockStatement};
+pub use ddl::{PartitionAction, StatementTrigger, SupportCommand, SupportSyntax};
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;
 pub use inspect::{
@@ -93,7 +95,9 @@ pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
 pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, setting_target_value};
-pub use ddl::TablePrimaryKey;
+pub use ddl::{LikeClause, TablePrimaryKey, TableRenameSyntax};
+pub use ddl::{OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
+pub use ddl::{FunctionSyntax, SqlBodySyntax, FunctionVolatility};
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 pub use expression::{AstExpr, CollectionChildren};
@@ -102,3 +106,4 @@ mod type_parameter;
 pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};
 mod temporal_declaration;
 pub use temporal_declaration::temporal_declaration;
+pub use ddl::{PartitionBoundSyntax,PartitionDatumSyntax};

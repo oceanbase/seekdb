@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE ticket(id serial, manual int);
+ALTER TABLE ticket ALTER COLUMN manual SET DEFAULT nextval('ticket_id_seq'::regclass)::integer;
+SELECT pg_get_expr(adbin,adrelid,true) AS expr FROM pg_attrdef WHERE adrelid='ticket'::regclass ORDER BY adnum;
+SELECT quote_ident('public') AS plain, quote_ident('user') AS keyword, quote_ident('A"b') AS quoted;
+SELECT pg_relation_is_publishable('ticket_id_seq'::regclass) AS seq;
+DROP TABLE ticket;

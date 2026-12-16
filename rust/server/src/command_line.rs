@@ -138,26 +138,12 @@ fn print_help(name: &str) {
     );
     let defaults = Settings::default();
     for key in Key::all() {
-        let description = match key {
-            Key::Autocommit => "commit each statement automatically",
-            Key::DataDirectory => "data directory for the instance",
-            Key::Ipv6 => {
-                eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
-                continue;
-            }
-            Key::MaintenanceIntervalMs => "storage maintenance interval in milliseconds",
-            Key::MaintenanceWorkers => "number of storage maintenance workers",
-            Key::MaxSyslogFileCount => "maximum number of server log files",
-            Key::MaxSyslogFileSize => "maximum server log file size in bytes",
-            Key::QueryTimeout => "query timeout in microseconds",
-            Key::TransactionLockTimeout => "transaction lock timeout in microseconds",
-            Key::TransactionTimeout => "transaction timeout in microseconds",
-            Key::Port => "PostgreSQL port",
-            Key::SyslogLevel => "server log level",
-            Key::TransactionIsolation => "transaction isolation level",
-            Key::TransactionReadOnly => "start transactions in read-only mode",
-            Key::Version | Key::VersionComment => continue,
-        };
+        if key.context() == "internal" { continue; }
+        if key == Key::Ipv6 {
+            eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
+            continue;
+        }
+        let description = key.description();
         let option = format!("--{} <value>", key.name().replace('_', "-"));
         eprintln!(
             "  {option:<36}{description} (default {})",

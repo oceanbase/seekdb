@@ -1,0 +1,18 @@
+reltuples	pg_typeof
+-1	real
+reltuples
+1
+mode
+ShareUpdateExclusiveLock
+reltuples
+2
+id	label
+1	a
+2	b
+id	label
+1	a
+2	b
+reltuples
+1
+id	label
+1	a

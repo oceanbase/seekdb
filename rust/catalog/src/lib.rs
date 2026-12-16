@@ -18,6 +18,7 @@ use storage_row::TabletId;
 use std::num::NonZeroU64;
 
 mod bootstrap;
+pub use bootstrap::UnloggedRelation;
 mod cache;
 mod integrity;
 #[cfg(test)]
@@ -27,10 +28,19 @@ mod dependency;
 pub use dependency::ObjectAddress;
 use dependency::{DependencyEdge, DependencyKind};
 mod directory;
+mod temporary;
+pub use temporary::TemporaryNamespace;
+use temporary::temporary_schema;
+mod settings;
+pub use settings::LoginDefaults;
 pub use directory::{AdmissionGuard, Connection, Directory};
+pub mod partition;
 mod descriptor;
+pub use descriptor::{is_system_column, TABLE_OID_COLUMN, TABLE_OID_NAME};
 mod edit;
 mod records;
+mod opclass;
+pub use opclass::IndexMethod;
 mod resolve;
 pub use resolve::{Resolver, SearchPath, ResolvedRelation};
 mod storage;
@@ -38,13 +48,42 @@ use records::*;
 use storage::*;
 
 pub use edit::{
-    CatalogEdit, ClusterEdit, ConstraintTarget, DatabaseDrop, DependencyClosure, DropBehavior,
-    InlineIndex, TableChange, TableDefinition, TableEdit,
+    SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
+    AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
+    ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
+    FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
+    PersistenceChange, RecordChange, SequenceReplacement, StoredCheck, StoredIndex, TableChange,
+    RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;
+mod sequence;
+pub use sequence::SequenceCounter;
+mod index_keys;
+mod foreign_key;
+pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction};
+pub use index_keys::{IndexPart, compile_index_predicate, compile_parts};
+mod rule;
+pub use rule::{InsertField, InsertProjection};
 mod view;
+pub use view::SystemView;
 pub use catalog_types::Oid;
-pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TriggerEvent, TriggerProgram};
+mod expression;
+pub use expression::{Check, CheckState, RowExpressionCompiler};
+
+/// A user-visible dependency. Internal members are represented by their
+/// owner, so the immediate reference may differ from the original DROP root.
+#[derive(Debug)]
+pub struct Dependent {
+    pub object: String,
+    pub via: Option<String>,
+}
+
+impl From<String> for Dependent {
+    fn from(object: String) -> Self {
+        Self { object, via: None }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,8 +91,106 @@ pub enum Error {
     Transaction(#[source] error::transaction::Failure),
     #[error("catalog storage failure: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("type \"{0}\" already exists")]
+    TypeExists(String),
+    #[error("function \"{0}\" already exists with same argument types")]
+    FunctionExists(String),
+    #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
+    TriggerExists(String, String),
+    #[error("function {0} must return type trigger")]
+    InvalidTriggerFunction(String),
+    #[error(r#"cannot {0} "{1}" because it is being used by active queries in this session"#)]
+    ActiveRelation(&'static str, String),
+    #[error(r#"cannot {0} "{1}" because it has pending trigger events"#)]
+    PendingTriggers(&'static str, String),
+    #[error("operator class \"{0}\" for access method \"{1}\" already exists")]
+    OperatorClassExists(String, &'static str),
+    #[error("type \"{0}\" does not exist")]
+    TypeNotFound(String),
+    #[error(r#"enum label "{0}" used more than once"#)]
+    DuplicateEnumLabel(String),
+    #[error(r#"invalid enum label "{0}""#)]
+    InvalidEnumLabel(String),
+    #[error("cannot drop {0} because other objects depend on it")]
+    ObjectInUse(String, Vec<Dependent>),
     #[error("invalid catalog")]
     InvalidCatalog,
+    #[error("ALTER action {action} cannot be performed on relation \"{relation}\"")]
+    UnsupportedAlter { action: &'static str, relation: String, kind: &'static str },
+    #[error("invalid or overlapping partition bound")]
+    InvalidPartition,
+    #[error("{0}")]
+    PartitionComparison(error::Error),
+    #[error("circular inheritance not allowed")]
+    InheritanceCycle { child: String, parent: String },
+    #[error("relation \"{0}\" would be inherited from more than once")]
+    RepeatedParent(String),
+    #[error("relation \"{0}\" is not a parent of relation \"{1}\"")]
+    NotParent(String, String),
+    #[error("{0}")]
+    InheritanceMismatch(String),
+    #[error("{0}")]
+    TypedTable(String),
+    #[error("cannot alter type \"{0}\" because it is the type of a typed table")]
+    TypedDependents(String),
+    #[error("inherited column definitions are incompatible")]
+    InvalidColumnDefinition,
+    #[error("cannot drop inherited column \"{0}\"")]
+    InheritedColumn(String),
+    #[error(r#"cannot rename inherited column "{0}""#)]
+    RenameInheritedColumn(String),
+    #[error(r#"inherited column "{0}" must be renamed in child tables too"#)]
+    RenameColumnOnly(String),
+    #[error("cannot drop inherited constraint \"{0}\" of relation \"{1}\"")]
+    InheritedConstraint(String, String),
+    #[error("cannot rename inherited constraint \"{0}\"")]
+    RenameInheritedConstraint(String),
+    #[error("inherited constraint \"{0}\" must be renamed in child tables too")]
+    RenameConstraintOnly(String),
+    #[error("{0}")]
+    PartitionColumnMismatch(String),
+    #[error("child table \"{child}\" has different collation for column \"{column}\"")]
+    PartitionCollationMismatch { child: String, column: String },
+    #[error("table \"{table}\" contains column \"{column}\" not found in parent \"{parent}\"")]
+    ExtraPartitionColumn { table: String, column: String, parent: String },
+    #[error("{0}")]
+    PartitionMembership(String),
+    #[error("{0}")]
+    DetachConflict(String),
+    #[error(r#"cannot complete detaching partition "{0}""#)]
+    NoPendingDetach(String),
+    #[error("{0}")]
+    ForeignKeyPersistence(String),
+    #[error("partition constraint would be violated by some row")]
+    InvalidPartitionData(Oid),
+    #[error("cannot {action} column \"{column}\" because it is part of the partition key of relation \"{relation}\"")]
+    PartitionKeyChange { action: &'static str, column: String, relation: String },
+    #[error("partition would overlap an existing partition")]
+    PartitionOverlap(partition::Conflict),
+    #[error("updated partition constraint for default partition would be violated by some row")]
+    DefaultPartitionViolation(Oid),
+    #[error("\"{0}\" is not partitioned")]
+    NotPartitioned(String),
+    #[error("cannot add NO INHERIT constraint to partitioned table \"{0}\"")]
+    NonInheritableCheck(String),
+    #[error("not-null constraints on partitioned tables cannot be NO INHERIT")]
+    PartitionNotNull,
+    #[error(r#"not-null constraint "{0}" on partitioned table "{1}" cannot be NO INHERIT"#)]
+    PartitionNotNullChange(String, String),
+    #[error("constraint must be added to child tables too")]
+    OnlyPartitionConstraint,
+    #[error(r#"cannot change NO INHERIT status of NOT NULL constraint "{0}" on relation "{1}""#)]
+    NotNullInheritance(String, String),
+    #[error("cannot {action} a {child_kind} relation as partition of {parent_kind} relation \"{name}\"")]
+    PartitionPersistence {
+        action: &'static str, child_kind: &'static str, parent_kind: &'static str, name: String,
+    },
+    #[error("cannot change logged status of {kind} \"{name}\" because it is temporary")]
+    TemporaryPersistence { kind: &'static str, name: String },
+    #[error("row violates partition constraint")]
+    PartitionViolation,
+    #[error("no partition of relation \"{table}\" found for row")]
+    NoPartition { table: String, key: String, values: String },
     #[error("catalog identifier space exhausted")]
     IdExhausted,
     #[error("schema already exists")]
@@ -62,30 +199,161 @@ pub enum Error {
     SchemaNotFound,
     #[error("permission denied for schema")]
     ProtectedSchema,
+    #[error(r#"permission denied to create "{0}.{1}""#)]
+    ProtectedCreation(String, String),
     #[error("view definition is not supported")]
     UnsupportedView,
+    #[error(r#"rule "{0}" for relation "{1}" already exists"#)]
+    RuleExists(String,String),
+    #[error(r#"rule "{0}" for relation "{1}" does not exist"#)]
+    MissingRule(String,String),
+    #[error("cannot drop, rename or change type of existing view columns")]
+    InvalidViewReplacement,
+    #[error("composite type {0} cannot be made a member of itself")]
+    RecursiveType(String),
+    #[error("column does not exist")]
+    MissingColumn,
+    #[error(r#"column "{0}" does not exist"#)]
+    UndefinedColumn(String),
+    #[error(r#"column "{0}" named in key does not exist"#)]
+    MissingKeyColumn(String),
+    #[error(r#"column "{0}" of relation "{1}" contains null values"#)]
+    ExistingNull(String, String),
+    #[error(r#"could not create exclusion constraint "{name}""#)]
+    ExclusionBuildConflict {
+        name: String,
+        key: Option<Vec<(String, Option<sql_types::postgres::Builtin>, row_data::Value)>>,
+    },
+    #[error(r#"could not create unique index "{name}""#)]
+    IndexBuildConflict {
+        name: String,
+        key: Option<Vec<(String, Option<sql_types::postgres::Builtin>, row_data::Value)>>,
+    },
+    #[error(r#"column "{0}" of relation "{1}" does not exist"#)]
+    UnknownAttribute(String, String),
+    #[error(r#"column number {0} of relation "{1}" does not exist"#)]
+    UnknownAttributeNumber(i16, String),
+    #[error("cannot refer to non-index column by number")]
+    NumberedTableColumn,
+    #[error(r#"cannot alter statistics on non-expression column "{0}" of index "{1}""#)]
+    IndexColumnStatistics(String, String),
+    #[error(r#"column "{0}" referenced in foreign key constraint does not exist"#)]
+    MissingForeignColumn(String),
+    #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]
+    InvalidForeignKey(String),
+    #[error(r#"there is no primary key for referenced table "{0}""#)]
+    MissingPrimaryKey(String),
+    #[error("number of referencing and referenced columns for foreign key disagree")]
+    ForeignKeyArity,
+    #[error(r#"foreign key constraint "{constraint}" cannot be implemented"#)]
+    IncompatibleForeignKey {
+        constraint: String,
+        columns: Box<(String, String, sql_types::postgres::Builtin, sql_types::postgres::Builtin)>,
+    },
+    #[error(r#"insert or update on table "{table}" violates foreign key constraint "{constraint}""#)]
+    MissingReference {
+        table: String,
+        constraint: String,
+        key: Option<Box<(String, Vec<(String, Option<sql_types::postgres::Builtin>, row_data::Value)>)>>,
+    },
+    #[error("tables can have at most {0} columns")]
+    TooManyColumns(usize),
+    #[error("cannot use generated column \"{0}\" in column generation expression")]
+    GeneratedReference(String),
+    #[error("cannot use generated column in partition key")]
+    GeneratedPartitionKey,
+    #[error("cannot alter type of a column used by a generated column")]
+    GeneratedDependency,
+    #[error("nextval: reached {bound} value of sequence \"{name}\" ({limit})")]
+    SequenceLimit { name: String, bound: &'static str, limit: i64 },
+    #[error("indexes on virtual generated columns are not supported")]
+    VirtualIndex,
+    #[error("unique constraints on virtual generated columns are not supported")]
+    VirtualUnique,
+    #[error("primary keys on virtual generated columns are not supported")]
+    VirtualPrimary,
+    #[error("column already exists")]
+    DuplicateColumn,
     #[error("cannot alter type of a column used by a view or rule")]
     ColumnUsedByView,
+    #[error("cannot alter table \"{0}\" because {1} uses its row type")]
+    RowTypeInUse(String, String),
     #[error("dependent objects still exist")]
     DependentObjects,
+    #[error("cannot drop index {index} because constraint {constraint} on table {table} requires it")]
+    ConstraintIndex { index: String, constraint: String, table: String },
     #[error("database already exists")]
     DatabaseExists,
     #[error("database does not exist")]
     DatabaseNotFound,
+    #[error("role does not exist")]
+    RoleNotFound,
+    #[error("role \"{0}\" already exists")]
+    RoleExists(String),
+    #[error(r#"publication "{0}" already exists"#)]
+    PublicationExists(String),
+    #[error(r#"publication "{0}" does not exist"#)]
+    PublicationNotFound(String),
+    #[error(r#"{0} "{1}" already exists"#)]
+    MemberExists(&'static str, String),
+    #[error(r#"{0} "{1}" does not exist"#)]
+    MissingMember(&'static str, String),
+    #[error(r#"cannot use column list for relation "{0}.{1}" in publication "{2}""#)]
+    PublicationColumnList(String, String, String),
+    #[error(r#"{0} "{1}" is already member of publication "{2}""#)]
+    DuplicatePublicationMember(&'static str, String, String),
+    #[error("must be owner of {0} {1}")]
+    NotOwner(&'static str, String),
+    #[error("permission denied to {0}")]
+    PermissionDenied(&'static str),
     #[error("table already exists")]
     TableExists,
     #[error("index already exists")]
     IndexExists,
+    #[error(r#"relation "{0}" already exists"#)]
+    DuplicateRelation(String),
     #[error("index does not exist")]
     IndexNotFound,
+    #[error(r#"index "{0}" is already associated with a constraint"#)]
+    IndexAlreadyOwned(String),
+    #[error(r#""{0}" is not a unique index"#)]
+    IndexNotUnique(String),
+    #[error(r#"index "{0}" for table "{1}" does not exist"#)]
+    MissingTableIndex(String, String),
+    #[error(r#""{0}" is not an index for table "{1}""#)]
+    WrongTableIndex(String, String),
+    #[error(r#"cannot cluster on partial index "{0}""#)]
+    PartialClusterIndex(String),
+    #[error(r#"there is no previously clustered index for table "{0}""#)]
+    NoClusterIndex(String),
+    #[error(r#"cannot use non-unique index "{0}" as replica identity"#)]
+    ReplicaNotUnique(String),
+    #[error(r#"cannot use {0} index "{1}" as replica identity"#)]
+    InvalidReplicaIndex(&'static str, String),
+    #[error(r#"index "{0}" cannot be used as replica identity because column "{1}" is nullable"#)]
+    ReplicaNullable(String, String),
     #[error("constraint does not exist")]
     ConstraintNotFound,
+    #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]
+    CheckViolation { table: String, constraint: String },
+    #[error(r#"value for domain {domain} violates check constraint "{constraint}""#)]
+    DomainCheckViolation { domain: String, constraint: String },
+    #[error(r#"check constraint "{constraint}" of relation "{table}" is violated by some row"#)]
+    InvalidCheckData { table: String, constraint: String },
+    #[error("cannot validate NOT ENFORCED constraint")]
+    CheckNotEnforced,
     #[error("multiple primary keys are not allowed")]
     MultiplePrimaryKeys,
     #[error("primary key column must be not null")]
     RequiredByPrimaryKey,
+    #[error(r#"column "{0}" is in a primary key"#)]
+    PrimaryColumnRequired(String),
+    #[error(r#"column "{0}" is in index used as replica identity"#)]
+    ReplicaColumnRequired(String),
     #[error("constraint already exists")]
     ConstraintExists,
+    #[error(r#"constraint "{0}" for relation "{1}" already exists"#)]
+    DuplicateConstraint(String, String),
     #[error("relation has the wrong type")]
     WrongObjectType,
     #[error("constraint operation is not supported")]
@@ -110,6 +378,7 @@ pub struct ClusterCatalog;
 
 #[derive(Clone, Copy)]
 pub struct DatabaseCatalog<'a> {
+    compiler: Option<RowExpressionCompiler>,
     cache: Option<&'a Cache>,
     db: DatabaseId,
 }
@@ -127,6 +396,7 @@ fn check_name(name: &str) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Table {
+    compiler: Option<RowExpressionCompiler>,
     name: String,
     primary_name: Option<String>,
     pub oid: Oid,
@@ -165,9 +435,9 @@ impl Table {
 }
 
 impl ClusterCatalog {
-    #[cfg(any(test, feature = "catalog-test"))]
     pub fn database(&self, snapshot: &dyn View, name: &str) -> Result<DatabaseCatalog<'static>> {
         Ok(DatabaseCatalog {
+            compiler: None,
             cache: None,
             db: self.shared(snapshot).database(name)?.db,
         })
@@ -176,6 +446,7 @@ impl ClusterCatalog {
         Reader {
             snapshot,
             db: GLOBAL,
+            compiler: None,
             cache: None,
         }
     }
@@ -209,6 +480,7 @@ impl StatementReads {
 impl Connection {
     pub fn catalog(&self) -> DatabaseCatalog<'_> {
         DatabaseCatalog {
+            compiler: None,
             cache: None,
             db: self.db,
         }
@@ -216,13 +488,17 @@ impl Connection {
 }
 
 impl<'a> DatabaseCatalog<'a> {
+    pub fn with_expression_compiler(mut self, compiler: RowExpressionCompiler) -> Self {
+        self.compiler = Some(compiler);
+        self
+    }
     pub fn database_oid(self) -> Oid {
         Oid(self.db.0)
     }
 
     /// Resolve DDL against the selected database, without the session read cache.
     pub fn for_ddl(database: Oid) -> Self {
-        Self { db: DatabaseId(database.0), cache: None }
+        Self { db: DatabaseId(database.0), cache: None, compiler: None }
     }
 
     fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
@@ -232,6 +508,7 @@ impl<'a> DatabaseCatalog<'a> {
         Reader {
             db: self.db,
             snapshot,
+            compiler: self.compiler,
             cache: None,
         }
     }
@@ -255,7 +532,9 @@ impl<'a> DatabaseCatalog<'a> {
         snapshot: &dyn View,
         name: impl Into<TableName<'n>>,
     ) -> Result<Option<Table>> {
-        self.resolver(snapshot).relation(name.into())?
-            .map(|relation| relation.table()).transpose()
+        self.resolver(snapshot)
+            .relation(name.into())?
+            .map(|relation| relation.table())
+            .transpose()
     }
 }

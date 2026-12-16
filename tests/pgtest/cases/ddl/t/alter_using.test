@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE TABLE inputs(id int primary key,a int,b int);
+INSERT INTO inputs VALUES(1,2,3),(2,4,6);
+CREATE UNIQUE INDEX unique_a ON inputs(a);
+ALTER TABLE inputs ADD CONSTRAINT positive CHECK(a>0);
+ALTER TABLE inputs ALTER a TYPE bigint USING b+a, ALTER b SET DATA TYPE bigint USING a*10, ADD total int DEFAULT 8;
+SELECT * FROM inputs ORDER BY id;
+--error 23514
+ALTER TABLE inputs ALTER a TYPE bigint USING -a;
+--error 23505
+ALTER TABLE inputs ALTER a TYPE bigint USING 1;
+--error 42703
+ALTER TABLE inputs ALTER a TYPE bigint USING missing;
+--error 42804
+ALTER TABLE inputs ALTER a TYPE bigint USING (a<0);
+ALTER TABLE inputs ALTER a TYPE bigint USING b, DROP COLUMN b;
+--kill
+--start
+SELECT * FROM inputs ORDER BY id;
+ALTER TABLE inputs ADD CONSTRAINT small CHECK(a<2) NOT VALID;
+ALTER TABLE inputs ALTER a TYPE bigint USING a+1;
+SELECT * FROM inputs ORDER BY id;
+DROP TABLE inputs;
+CREATE TABLE cv(a int NOT NULL,b int);
+INSERT INTO cv VALUES(2,3),(4,5);
+--error 23502
+ALTER TABLE cv ALTER COLUMN a TYPE bigint USING NULL;
+--error 22003
+ALTER TABLE cv ALTER COLUMN a TYPE smallint USING b*20000;
+ALTER TABLE cv ALTER COLUMN a TYPE int USING b, ALTER COLUMN b TYPE int USING a;
+SELECT * FROM cv ORDER BY a;
+DROP TABLE cv;
+CREATE TABLE readings(k int,v int,n int) PARTITION BY LIST(k);
+CREATE TABLE south(n int,v int,k int);
+ALTER TABLE readings ATTACH PARTITION south FOR VALUES IN(1);
+CREATE TABLE north PARTITION OF readings DEFAULT;
+INSERT INTO readings VALUES(1,3,4),(2,8,9);
+ALTER TABLE readings ALTER v TYPE bigint USING n+v, ALTER n TYPE int USING v, ADD CONSTRAINT greater CHECK(v>n);
+SELECT * FROM readings ORDER BY k;
+SELECT * FROM south;
+--error 22012
+ALTER TABLE readings ALTER v TYPE int USING 100/(8-n);
+--kill
+--start
+SELECT * FROM readings ORDER BY k;
+DROP TABLE readings;

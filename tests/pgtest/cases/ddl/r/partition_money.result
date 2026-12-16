@@ -1,0 +1,12 @@
+price	debit	rounded
+$1,234.00	-$1,234.57	-$0.01
+exact_width	compact	padded
+ 12	12	-002
+constraint_sql
+((price IS NOT NULL) AND (price = ANY (ARRAY['$1.00'::money, '$2.00'::money, '$3.00'::money])))
+price
+$1.00
+$2.00
+$3.00
+price
+-$5.50

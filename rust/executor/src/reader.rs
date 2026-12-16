@@ -15,7 +15,7 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use crate::plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowLayout, Value};
+use row_data::{Row, RowLayout};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -114,7 +114,7 @@ pub trait IndexReader: ScanReader {
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
     fn lookup(
-        &self, base: &Self::Storage, probe: &Self::Probe, key: &Value,
+        &self, base: &Self::Storage, probe: &Self::Probe, key: &crate::plan::IndexSearch,
     ) -> Result<impl Iterator<Item = Result<i64, Self::Error>> + use<Self>, Self::Error>;
 }
 

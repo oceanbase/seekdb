@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve names in constant regtype and regproc inputs on the binding snapshot.
+//! Resolve names in constant regclass, regtype and regproc inputs on the binding snapshot.
 use super::{Expr, Builtin, Builtins, Diagnostic, LiteralForm, SqlState};
 use sql_types::postgres::Oid;
 
@@ -28,6 +28,9 @@ pub(super) fn literal(
         return Ok(None);
     }
     let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
+    if to == Builtin::Regclass {
+        return catalog.regclass_input(raw).map(Some);
+    }
     let name = raw.trim().to_ascii_lowercase();
     if name == "-" {
         return Ok(Some(Oid::INVALID));
@@ -37,11 +40,7 @@ pub(super) fn literal(
     }
     if to == Builtin::Regproc {
         let (schema, unqualified) = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
-        if !catalog.builtin_namespace(schema.as_deref())? {
-            return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
-                format!("function \"{raw}\" does not exist")).into());
-        }
-        return match catalog.procedure_oids(&unqualified)?.as_slice() {
+        return match catalog.procedure_oids(schema.as_deref(), &unqualified)?.as_slice() {
             [oid] => Ok(Some(*oid)),
             [] => Err(Diagnostic::error(
                 SqlState::UNDEFINED_FUNCTION,
@@ -50,13 +49,20 @@ pub(super) fn literal(
             .into()),
             _ => Err(Diagnostic::error(
                 SqlState::AMBIGUOUS_FUNCTION,
-                format!("function name \"{raw}\" is not unique"),
+                format!("more than one function named \"{raw}\""),
             )
             .into()),
         };
     }
+    // All dimensions of an array share the element's one pg_type row.
+    let mut base = raw.trim();
+    let mut array = false;
+    while let Some(element) = base.strip_suffix("[]") {
+        array = true;
+        base = element.trim_end();
+    }
     let object;
-    let (schema, canonical) = match name.as_str() {
+    let (schema, canonical) = match base.to_ascii_lowercase().as_str() {
         "any" => return Err(sql_error::syntax()),
         "int" | "integer" => (Some("pg_catalog"), "int4"),
         "smallint" => (Some("pg_catalog"), "int2"),
@@ -67,13 +73,16 @@ pub(super) fn literal(
         "real" => (Some("pg_catalog"), "float4"),
         "character varying" => (Some("pg_catalog"), "varchar"),
         "char" | "character" => (Some("pg_catalog"), "bpchar"),
-        "integer[]" => (Some("pg_catalog"), "_int4"),
         _ => {
-            object = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
+            object = parser::postgres_object_name(base).ok_or_else(sql_error::syntax)?;
             (object.0.as_deref(), object.1.as_str())
         }
     };
-    let oid = catalog.type_oid(schema, canonical)?.ok_or_else(|| {
+    let element = catalog.type_oid(schema, canonical)?;
+    let oid = match element {
+        Some(oid) if array => catalog.array_type_oid(oid)?,
+        other => other,
+    }.ok_or_else(|| {
         Diagnostic::error(
             SqlState::UNDEFINED_OBJECT,
             format!("type \"{raw}\" does not exist"),

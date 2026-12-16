@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE SCHEMA "App";
+CREATE TABLE "App"."Items"(id serial PRIMARY KEY, "Source ID" int GENERATED ALWAYS AS IDENTITY, tag text);
+SELECT pg_get_serial_sequence('"App"."Items"','id') AS seq;
+SET search_path TO "App",public;
+SELECT pg_get_serial_sequence('"Items"','Source ID') AS seq,pg_get_serial_sequence('"Items"','tag') AS missing;
+--error 42703
+SELECT pg_get_serial_sequence('"Items"','source id');
+--error 42P01
+SELECT pg_get_serial_sequence('absent','id');
+ALTER TABLE "Items" ALTER id DROP DEFAULT;
+ALTER TABLE "Items" RENAME COLUMN id TO number;
+ALTER TABLE "Items" RENAME TO renamed;
+SELECT pg_get_serial_sequence('renamed','number') AS seq;
+SELECT nextval(pg_get_serial_sequence('renamed','number')) AS v;
+CREATE SEQUENCE free;
+ALTER TABLE renamed ADD manual int DEFAULT nextval('free');
+SELECT pg_get_serial_sequence('renamed','manual') AS seq;
+--kill
+--start
+SET search_path TO "App",public;
+SELECT pg_get_serial_sequence('renamed','Source ID') AS seq;
+ALTER TABLE renamed ALTER "Source ID" DROP IDENTITY;
+SELECT pg_get_serial_sequence('renamed','Source ID') AS seq;
+DROP SCHEMA "App" CASCADE;

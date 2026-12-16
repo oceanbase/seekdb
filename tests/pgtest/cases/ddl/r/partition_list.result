@@ -1,0 +1,22 @@
+k	id
+red	1
+blue	2
+NULL	4
+k	id
+green	3
+partstrat	partnatts	partattrs
+l	1	1
+n
+0
+n
+4
+k	id
+green	3
+k	id
+gray	3
+d	k
+2024-02-29	1
+2024-04-01	4
+d	k
+2024-04-01	5
+2024-07-01	100

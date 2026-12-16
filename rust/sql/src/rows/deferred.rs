@@ -1,0 +1,140 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Deferred foreign keys are checked against the final state of the affected
+//! keys. A full validation here would also reject pre-existing NOT VALID rows.
+use catalog::{ForeignKey, Oid};
+use row_data::Value;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(crate) struct DeferredChecks {
+    events: Vec<Event>,
+    savepoints: Vec<(Vec<u8>, usize)>,
+}
+
+struct Event {
+    relation: Oid,
+    constraint: Oid,
+    key: Vec<u8>,
+    parent_change: bool,
+}
+
+fn identity(values: &[Value]) -> error::Result<Vec<u8>> {
+    // A partially null MATCH FULL key must also survive until the check.
+    let mut bytes = Vec::new();
+    for value in values {
+        match row_store::equality_key(std::slice::from_ref(value))? {
+            None => bytes.push(0),
+            Some(key) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&key.len().to_be_bytes());
+                bytes.extend(key);
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+impl ddl::PendingTriggers for DeferredChecks {
+    fn has_pending(&self, relation: Oid) -> bool {
+        self.events.iter().any(|event| event.relation == relation)
+    }
+}
+
+impl DeferredChecks {
+    pub(super) fn record(
+        &mut self,
+        fk: &ForeignKey,
+        values: &[Value],
+        parent_change: bool,
+    ) -> error::Result<()> {
+        self.events.push(Event {
+            relation: if parent_change { fk.parent } else { fk.child },
+            constraint: fk.oid,
+            key: identity(values)?,
+            parent_change,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn append(&mut self, mut statement: Self) {
+        self.events.append(&mut statement.events);
+    }
+
+    pub(crate) fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.events.len()));
+    }
+
+    pub(crate) fn rollback_to(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+            self.events.truncate(self.savepoints[i].1);
+            self.savepoints.truncate(i + 1);
+        }
+    }
+
+    pub(crate) fn release(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+            self.savepoints.truncate(i);
+        }
+    }
+
+    pub(crate) fn validate(
+        &self,
+        store: &crate::RowStore,
+        tx: &engine::Transaction,
+    ) -> error::Result<()> {
+        if self.events.is_empty() {
+            return Ok(());
+        }
+        let engine = store.engine();
+        let catalog = store.catalog()?;
+        let snapshot = engine.catalog_snapshot(tx)?;
+        let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
+        for event in &self.events {
+            affected
+                .entry(event.constraint)
+                .or_default()
+                .entry(&event.key)
+                .or_insert(event.parent_change);
+        }
+        for (oid, keys) in affected {
+            let Some(fk) = catalog.foreign_key_by_oid(&snapshot, oid)? else {
+                continue;
+            };
+            let child = catalog.key_relation(&snapshot, fk.child)?;
+            let parent = catalog.key_relation(&snapshot, fk.parent)?;
+            let slots = fk.slots(&child, false)?;
+            let base = engine.read(child.leaf()?.base.tablet, &snapshot, None)?;
+            let mut rows = row_store::scan(child.codec(), &base, None, None)?;
+            let probe = fk.probe(&parent)?;
+            let target = engine.read(probe.tablet, &snapshot, None)?;
+            while let Some(row) = rows.advance()? {
+                let values = super::references::project(row.values(), &slots);
+                let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
+                    continue;
+                };
+                if fk.needs_probe(&values, &child.name)? && !probe.contains(&target, &values)? {
+                    if parent_change {
+                        return Err(super::references::still_referenced(
+                            &fk, &parent, &child, &values,
+                        )?);
+                    }
+                    return Err(fk.missing_reference(&child, &parent, &slots, values).into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

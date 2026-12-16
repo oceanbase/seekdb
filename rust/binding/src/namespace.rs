@@ -34,15 +34,15 @@ use crate::{
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LookupError {
     #[error("unresolved column in {1:?}")]
-    UnknownColumn(Vec<u8>, ColumnScope),
+    UnknownColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("ambiguous column in {1:?}")]
     AmbiguousColumn(Vec<u8>, ColumnScope),
     #[error("missing column of a resolved table")]
-    MissingField(Vec<u8>),
+    MissingField(Vec<u8>, usize),
     #[error("ambiguous table")]
     AmbiguousTable(Vec<u8>),
     #[error("unresolved table")]
-    MissingTable(Vec<u8>),
+    MissingTable(Vec<u8>, Option<usize>),
     #[error("qualified USING column")]
     QualifiedUsingColumn,
     #[error("table qualifier in set ordering")]
@@ -52,7 +52,7 @@ pub(crate) enum LookupError {
 impl LookupError {
     pub(crate) fn missing(error: &error::Error) -> Option<&[u8]> {
         match error.downcast_ref() {
-            Some(Self::UnknownColumn(name, _)) => Some(name),
+            Some(Self::UnknownColumn(name, _, _)) => Some(name),
             _ => None,
         }
     }
@@ -63,7 +63,14 @@ impl LookupError {
 pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
     use sql_error::{Diagnostic, SqlState};
     match error.downcast::<LookupError>() {
-        Ok(LookupError::UnknownColumn(name, _) | LookupError::MissingField(name)) => sql_error::undefined_column(&name),
+        Ok(LookupError::UnknownColumn(name, _, Some(offset))) => {
+            crate::diagnostic::unknown_column(&name).at_offset(offset).into()
+        }
+        Ok(LookupError::UnknownColumn(name, _, None)) => sql_error::undefined_column(&name),
+        Ok(LookupError::MissingField(name, offset)) => Diagnostic::error(
+            SqlState::UNDEFINED_COLUMN,
+            format!("column {} does not exist", String::from_utf8_lossy(&name)),
+        ).at_offset(offset).into(),
         Ok(LookupError::AmbiguousColumn(name, _)) => Diagnostic::error(
             SqlState::AMBIGUOUS_COLUMN,
             format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
@@ -72,7 +79,13 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             SqlState::AMBIGUOUS_ALIAS,
             format!("table reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
         ).into(),
-        Ok(LookupError::MissingTable(name)) => crate::diagnostic::undefined_table(&name),
+        Ok(LookupError::MissingTable(name, offset)) => {
+            let report = crate::diagnostic::undefined_table(&name);
+            match offset {
+                Some(start) => report.at_offset(start).into(),
+                None => report.into(),
+            }
+        }
         Ok(LookupError::QualifiedUsingColumn) => sql_error::syntax(),
         Ok(LookupError::SetOrderTable(name)) => crate::diagnostic::unsupported_relation(
             &name, "table qualifiers are not supported in the result ordering",
@@ -283,7 +296,7 @@ pub(crate) fn bind_subquery<'sql>(
         index,
         width,
         ty,
-        set: usage != QueryUse::Scalar,
+        kind: if usage == QueryUse::Scalar { query::SubqueryKind::Scalar } else { query::SubqueryKind::Set },
     }))
 }
 
@@ -374,9 +387,19 @@ pub(crate) fn bind_outer_column(
         levels += 1;
     }
     if qualified {
-        return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context)).into());
+        return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context), None).into());
     }
-    Err(missing.into())
+    let missing = missing.into();
+    if context.catalog_types && !context.view_definition && scope.query.is_some() && levels == 1 {
+        if let Some(name) = LookupError::missing(&missing) {
+            if let Some(hint) = crate::diagnostic::column_hint(name, scope.tables) {
+                let mut report = crate::diagnostic::unknown_column(name);
+                report.hint = Some(hint);
+                return Err(report.at_offset(path[0].span().start).into());
+            }
+        }
+    }
+    Err(missing)
 }
 
 pub(crate) fn bind_column(
@@ -441,16 +464,17 @@ fn bind_column_matching(
                     .map(|column| column.value),
                 diagnostic,
                 location,
+                Some(path[0].span().start),
             );
         }
     }
     if context.catalog_types && !qualifier.is_empty() {
         let table = qualified_table(qualifier, scope, context)?
-            .ok_or_else(|| LookupError::UnknownColumn(diagnostic(), location))?;
+            .ok_or_else(|| LookupError::UnknownColumn(diagnostic(), location, Some(path[0].span().start)))?;
         let value = unique(table.columns.iter().filter(|column| names_equal(&column.name, name))
-            .map(|column| table.column_ref(column)), diagnostic, location)
+            .map(|column| table.column_ref(column)), diagnostic, location, Some(path[0].span().start))
             .map_err(|error| match error {
-                LookupError::UnknownColumn(name, _) => LookupError::MissingField(name),
+                LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
                 other => other,
             })?;
         return Ok(ColumnRef::Column(value));
@@ -472,7 +496,7 @@ fn bind_column_matching(
                     .take(limit)
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
-                        if matches!(table.relation, crate::RangeTableEntry::Generator { .. }) {
+                        if matches!(&table.relation, crate::RangeTableEntry::Generator { function_source: false, .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
                                     matches!(column.expression, Expr::Column(ColumnRef::Column(output))
@@ -487,6 +511,7 @@ fn bind_column_matching(
             }),
         diagnostic,
         location,
+        Some(path[0].span().start),
     )?;
     if !qualifier.is_empty() {
         scope.check_qualifier(table, name)?;
@@ -498,10 +523,11 @@ pub(crate) fn unique<T>(
     mut matches: impl Iterator<Item = T>,
     name: impl Fn() -> Vec<u8>,
     location: ColumnScope,
+    offset: Option<usize>,
 ) -> Result<T, LookupError> {
     let first = matches
         .next()
-        .ok_or_else(|| LookupError::UnknownColumn(name(), location))?;
+        .ok_or_else(|| LookupError::UnknownColumn(name(), location, offset))?;
     if matches.next().is_some() {
         return Err(LookupError::AmbiguousColumn(name(), location));
     }

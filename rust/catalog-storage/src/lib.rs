@@ -28,6 +28,13 @@ pub const LAYOUT_PREFIX: u8 = 3;
 pub enum ObjectLockKind {
     Table,
     Namespace,
+    Type,
+    Procedure,
+    OperatorClass,
+    OperatorFamily,
+    Publication,
+    SchemaMember,
+
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +55,24 @@ pub enum ObjectLockMode {
     AccessExclusive,
 }
 
+pub struct RelationLock {
+    pub id: u64,
+    pub client_id: u32,
+    pub relation: NonZeroU64,
+    pub mode: ObjectLockMode,
+    pub fast_path: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+pub struct LockSnapshot {
+    pub owners: Vec<(u64, u32)>,
+    pub objects: Vec<RelationLock>,
+}
+
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
+    fn lock_activity(&self) -> error::Result<LockSnapshot>;
+    fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn has_transaction_writes(&self) -> bool;
@@ -67,6 +90,8 @@ pub trait Edit {
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
+    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
     fn reserve(
         &self,
         tablet: TabletId,
@@ -97,6 +122,7 @@ pub trait NewIndex {
         revision: NonZeroU64,
         unique: bool,
         project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;
 }
 
@@ -109,5 +135,6 @@ pub trait SchemaChange: Edit {
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()>;
+    fn flush_and_reclaim(&self, tablet: TabletId) -> error::Result<()>;
     fn stage_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()>;
 }

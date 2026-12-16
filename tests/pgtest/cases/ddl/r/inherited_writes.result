@@ -1,0 +1,26 @@
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "note"
+attislocal	attinhcount
+t	1
+attislocal	attinhcount
+t	0
+remaining
+0
+Warnings:
+NOTICE	00000	merging definition of column "extra" for child "member"
+k	extra
+1	2
+2	3
+k	extra
+1	13
+2	13
+k	v	extra
+2	kept	13
+k	extra
+2	13
+remaining
+0
+attislocal	attinhcount
+t	0
+attislocal	attinhcount
+f	1

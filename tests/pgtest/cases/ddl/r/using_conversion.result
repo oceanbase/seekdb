@@ -1,0 +1,12 @@
+k	t	f	nt	nf	u
+1	t	f	f	t	f
+2	f	t	t	f	f
+3	f	f	t	t	t
+k	b
+1	yes
+2	no
+3	unknown
+k	b
+t	no
+f	unknown
+f	yes

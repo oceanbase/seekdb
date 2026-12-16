@@ -1,0 +1,47 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE pair_keys(a int, b int, c int, CONSTRAINT pair_pk PRIMARY KEY(b,a), UNIQUE(a,c));
+INSERT INTO pair_keys VALUES(1,1,NULL),(1,2,NULL),(2,1,3);
+--error 23505
+INSERT INTO pair_keys VALUES(1,1,4);
+--error 23505
+INSERT INTO pair_keys VALUES(2,2,3);
+--error 42P16
+ALTER TABLE pair_keys ALTER a DROP NOT NULL;
+--error 42P16
+ALTER TABLE pair_keys ADD PRIMARY KEY(c);
+--error 42701
+ALTER TABLE pair_keys ADD UNIQUE(a,a);
+SELECT conname, contype, conkey FROM pg_constraint WHERE conrelid='pair_keys'::regclass AND contype IN ('p','u') ORDER BY conname;
+--let $base = `SELECT relfilenode FROM pg_class WHERE relname='pair_keys'`
+REINDEX INDEX pair_pk;
+if ($base != `SELECT relfilenode FROM pg_class WHERE relname='pair_keys'`) {
+  --die composite primary reindex replaced table storage
+}
+--kill
+--start
+--error 23505
+UPDATE pair_keys SET b=1 WHERE a=1 AND b=2;
+ALTER TABLE pair_keys DROP CONSTRAINT pair_pk;
+INSERT INTO pair_keys VALUES(1,1,4);
+--error 23502
+INSERT INTO pair_keys VALUES(1,NULL,5);
+--error 23505
+ALTER TABLE pair_keys ADD PRIMARY KEY(a,b);
+--error 23502
+ALTER TABLE pair_keys ADD PRIMARY KEY(a,c);
+DELETE FROM pair_keys WHERE c=4;
+ALTER TABLE pair_keys ADD PRIMARY KEY(a,b), ADD d int DEFAULT 5, ADD UNIQUE(d,b,a);
+--error 23505
+INSERT INTO pair_keys VALUES(1,2,6,7);
+SELECT indkey FROM pg_index WHERE indrelid='pair_keys'::regclass ORDER BY indkey;
+ALTER TABLE pair_keys DROP a;
+--kill
+--start
+SELECT count(*) AS remaining FROM pg_index WHERE indrelid='pair_keys'::regclass;
+DROP TABLE pair_keys;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die composite key dependencies leaked
+}

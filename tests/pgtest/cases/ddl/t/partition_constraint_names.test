@@ -1,0 +1,5 @@
+--disable_query_log
+CREATE TABLE named (v integer NOT NULL, CONSTRAINT named_v_not_null CHECK (v IS NOT NULL), CONSTRAINT named_v_not_null1 CHECK (v>0));
+CREATE TABLE keyed_names(k integer NOT NULL, CONSTRAINT keyed_names_k_not_null CHECK (k>0)) PARTITION BY RANGE(k);
+SELECT conname,contype FROM pg_constraint WHERE conrelid IN ('named'::regclass,'keyed_names'::regclass) ORDER BY conname;
+DROP TABLE named,keyed_names;

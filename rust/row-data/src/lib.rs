@@ -14,6 +14,7 @@
 
 //! Shared typed values, borrowed rows and owned row images.
 
+pub mod record;
 mod row;
 mod temporal;
 mod value;

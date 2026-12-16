@@ -12,8 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod alter;
+pub(crate) mod alter;
 mod create;
+mod options;
+pub(crate) use options::{bind_alter_options, partition_options_error};
+pub(crate) mod defaults;
+pub(crate) mod definition;
 pub(crate) use create::CreateTable;
 use parser::{DatabaseDefinitionSyntax, Node, NodeKind, TableMutationSyntax, TableNameSyntax};
 
@@ -31,26 +35,78 @@ fn drop_behavior(node: &Node) -> DropBehavior {
 }
 
 pub(crate) enum DropKind {
+    Sequence,
     View,
     Table,
     Index,
 }
 
 pub(crate) enum DdlStatement<'sql> {
+    Support(parser::SupportSyntax<'sql>),
+    Rule { update: bool, view: TableReference<'sql>, name: &'sql str, target: Option<TableReference<'sql>> },
+    Maintenance { table: TableReference<'sql>, vacuum: bool, columns: Vec<&'sql str> },
+    CreateSequence {
+        target: TableReference<'sql>,
+        ty: sql_types::postgres::Builtin,
+        options: catalog_types::column_history::SequenceOptions,
+        if_not_exists: bool,
+        unlogged: bool,
+    },
+    ClusterTable(TableReference<'sql>, Option<&'sql str>),
+    ReindexIndex(TableReference<'sql>),
     TruncateTable(TableReference<'sql>),
+    CreatePartition {
+        storage: Vec<catalog::RelationOption<'sql>>,
+        partition: Option<(&'sql Node, &'sql [Node])>,
+        options: &'sql [Node],
+        unlogged: bool,
+        target: TableReference<'sql>,
+        parent: TableReference<'sql>,
+        bound: &'sql Node,
+    },
+    Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
+    OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
+    Block(&'sql [u8]),
+    Trigger(parser::StatementTrigger<'sql>),
+    Function(parser::FunctionSyntax<'sql>, DropBehavior),
+    CreateEnum(TableReference<'sql>, &'sql [Node]),
+    CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
+    DropDomain(TableReference<'sql>, DropBehavior, bool),
+    CreateComposite(CreateTable<'sql>),
+    MoveType { target: TableReference<'sql>, schema: &'sql str, domain: bool },
+    CreateTyped(TableReference<'sql>, TableReference<'sql>),
+    AlterComposite(TableReference<'sql>, Vec<alter::AttributeAction<'sql>>),
+    DropComposite(TableReference<'sql>, DropBehavior),
     CreateTable(CreateTable<'sql>),
+    AlterSequencePersistence {
+        target: TableReference<'sql>,
+        unlogged: bool,
+    },
+    CreateAs {
+        storage: Vec<catalog::RelationOption<'sql>>,
+        unlogged: bool,
+        target: TableReference<'sql>,
+        query: crate::QuerySource<'sql>,
+        aliases: &'sql [Node],
+        data: bool,
+        if_not_exists: bool,
+    },
+    AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
+    AlterView {
+        target: TableReference<'sql>,
+        change: ::catalog::ViewChange<'sql>,
+    },
     CreateView {
+        options: Vec<catalog::RelationOption<'sql>>,
+        replace: bool,
         target: TableReference<'sql>,
         columns: &'sql [Node],
         query: crate::QuerySource<'sql>,
     },
-    RenameTable {
-        from: TableReference<'sql>,
-        to: TableReference<'sql>,
-    },
-    AlterColumn {
+    AlterTable {
         table: TableReference<'sql>,
-        change: ColumnChange<'sql>,
+        actions: alter::AlterTable<'sql>,
     },
     DropRelations {
         kind: DropKind,
@@ -59,15 +115,6 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     CreateIndex(CreateIndex<'sql>),
-    AddUnique {
-        index: CreateIndex<'sql>,
-        generated: bool,
-    },
-    DropConstraint {
-        behavior: DropBehavior,
-        table: TableReference<'sql>,
-        name: &'sql [u8],
-    },
     DropIndex {
         table: TableReference<'sql>,
         name: &'sql [u8],
@@ -85,6 +132,15 @@ pub(crate) enum DdlStatement<'sql> {
         behavior: DropBehavior,
         if_exists: bool,
     },
+    CreatePublication {
+        name: &'sql str,
+        tables: Vec<(TableReference<'sql>, Vec<&'sql str>)>,
+        schemas: Vec<&'sql str>,
+        options: catalog::PublicationOptions,
+    },
+    DropPublication { names: Vec<&'sql str>, if_exists: bool },
+    CreateRole { name: &'sql str, login: bool },
+    DropRole { name: &'sql str, if_exists: bool },
     CreateDatabase {
         name: &'sql str,
         if_not_exists: bool,
@@ -95,17 +151,26 @@ pub(crate) enum DdlStatement<'sql> {
     },
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ColumnChange<'sql> {
-    Add(&'sql [u8], &'sql Node),
-    Drop(&'sql [u8], DropBehavior),
+    Identity { name: &'sql [u8], change: parser::IdentityChange<'sql> },
+    Add { name: &'sql [u8], definition: &'sql Node, if_not_exists: bool },
+    Drop { name: &'sql [u8], behavior: DropBehavior, if_exists: bool },
     Rename(&'sql [u8], &'sql [u8]),
-    Type(&'sql [u8], &'sql Node),
+    Type {
+        name: &'sql [u8],
+        data_type: &'sql Node,
+        collation: Option<&'sql Node>,
+        column: &'sql Node,
+        using: Option<&'sql Node>,
+    },
+    Storage { name: &'sql [u8], strategy: &'sql [u8], only: bool },
     NotNull(&'sql [u8], bool),
     Primary {
         column: &'sql [u8],
         name: Option<&'sql str>,
-        drop: Option<(&'sql [u8], DropBehavior)>,
     },
+    Generation { name: &'sql [u8], expression: Option<&'sql Node>, if_exists: bool },
     Default(&'sql [u8], Option<&'sql Node>),
 }
 
@@ -116,10 +181,193 @@ pub(crate) fn prepare_ddl<'a>(
     settings: crate::CompileSettings,
 ) -> error::Result<Option<DdlStatement<'a>>> {
     let ddl = match node.kind() {
+        NodeKind::PgCreatePublication => {
+            let mut tables = Vec::new();
+            for (table, columns) in node.publication_tables() {
+                let target = TableReference {
+                    schema: table.schema.map(Node::as_text),
+                    name: table.table.as_text(),
+                };
+                let columns = columns.iter().map(|col| std::str::from_utf8(col.as_text()))
+                    .collect::<Result<_, _>>()?;
+                tables.push((target, columns));
+            }
+            DdlStatement::CreatePublication {
+                name: std::str::from_utf8(node.as_text())?,
+                options: options::publication(node)?,
+                tables,
+                schemas: node.publication_schemas().map(std::str::from_utf8).collect::<Result<_, _>>()?,
+            }
+        }
+        NodeKind::PgDropPublication => DdlStatement::DropPublication {
+            names: node.dropped_publications().map(std::str::from_utf8).collect::<Result<_, _>>()?,
+            if_exists: node.drop_publication_if_exists(),
+        },
+        NodeKind::PgCreateRole | NodeKind::PgCreateUser => DdlStatement::CreateRole {
+            name: std::str::from_utf8(node.as_text())?,
+            login: node.kind() == NodeKind::PgCreateUser,
+        },
+        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {
+            name: std::str::from_utf8(node.as_text())?,
+            if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
+        },
+        NodeKind::AlterPersistence => {
+            let (name, unlogged, sequence) = node.alter_persistence().ok_or_else(sql_error::syntax)?;
+            let target = TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            };
+            if sequence {
+                DdlStatement::AlterSequencePersistence { target, unlogged }
+            } else {
+                alter::AlterTable::single(target, alter::AlterTableCmd::SetPersistence(unlogged))
+            }
+        }
+        NodeKind::AlterPartitionMembership => {
+            let (parent, child, action) = node.alter_membership().ok_or_else(sql_error::syntax)?;
+            let table = TableReference {
+                schema: parent.schema.map(Node::as_text),
+                name: parent.table.as_text(),
+            };
+            let child = TableReference {
+                schema: child.schema.map(Node::as_text),
+                name: child.table.as_text(),
+            };
+            alter::AlterTable::single(table, alter::AlterTableCmd::Partition { child, action })
+        }
+        NodeKind::CreatePartition => {
+            let (child, parent, bound, unlogged, temporary, options) = node.create_partition().ok_or_else(sql_error::syntax)?;
+            DdlStatement::CreatePartition {
+                storage: options::bind(node.partition_storage(), false, node.partition_by().is_some())?,
+                partition: node.partition_by(),
+                options,
+                unlogged,
+                target: create::table_target(child, temporary, unlogged)?,
+                parent: TableReference {
+                    schema: parent.schema.map(Node::as_text),
+                    name: parent.table.as_text(),
+                },
+                bound,
+            }
+        }
+        NodeKind::CommentRelation => {
+            let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;
+            DdlStatement::Comment(
+                TableReference {schema:name.schema.map(Node::as_text),name:name.table.as_text()},
+                match target {
+                    parser::CommentTarget::Table => catalog::CommentTarget::Table,
+                    parser::CommentTarget::Index => catalog::CommentTarget::Index,
+                    parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
+                    parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
+                },
+                text.map(std::str::from_utf8).transpose().map_err(|_|sql_error::syntax())?,
+            )
+        }
+        NodeKind::CreateOperator | NodeKind::TransferOperator | NodeKind::DropOperator => {
+            DdlStatement::BinaryOperator(node.binary_operator_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+        }
+        NodeKind::TransferOperatorClass | NodeKind::TransferOperatorFamily |
+        NodeKind::CreateOperatorClass | NodeKind::DropOperatorClass | NodeKind::DropOperatorFamily => {
+            DdlStatement::OperatorClass(node.operator_class().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+        }
+        NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop => {
+            DdlStatement::Support(node.support_object().ok_or_else(sql_error::syntax)?)
+        }
+        NodeKind::PgRule => {
+            fn table(t: TableNameSyntax<'_>) -> TableReference<'_> {
+                TableReference { schema: t.schema.map(Node::as_text), name: t.table.as_text() }
+            }
+            let (view, target, update) = node.pg_rule().ok_or_else(sql_error::syntax)?;
+            DdlStatement::Rule {
+                update, view: table(view), name: std::str::from_utf8(node.as_text())?, target: target.map(table),
+            }
+        }
+        NodeKind::PgMaintenance => {
+            let (name, vacuum, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
+            let table = TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            };
+            let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
+            DdlStatement::Maintenance { table, vacuum, columns }
+        }
+        NodeKind::PgDo => DdlStatement::Block(node.as_text()),
+        NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
+            DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
+        NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
+            DdlStatement::Function(node.sql_function().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+        }
+        NodeKind::CreateTypedTable => {
+            let (table, ty) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
+            DdlStatement::CreateTyped(
+                TableReference { schema: table.schema.map(Node::as_text), name: table.table.as_text() },
+                TableReference { schema: ty.schema.map(Node::as_text), name: ty.table.as_text() },
+            )
+        }
+        NodeKind::CreateEnum
+        | NodeKind::CreateDomain
+        | NodeKind::DropDomain
+        | NodeKind::CreateComposite
+        | NodeKind::DropComposite
+        | NodeKind::MoveComposite | NodeKind::MoveDomain | NodeKind::AlterComposite => {
+            let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
+            let target = TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            };
+            if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain) {
+                DdlStatement::MoveType {
+                    target, schema: std::str::from_utf8(elements[0].as_text())?,
+                    domain: node.kind() == NodeKind::MoveDomain,
+                }
+            } else if node.kind() == NodeKind::CreateEnum {
+                DdlStatement::CreateEnum(target, elements)
+            } else if node.kind() == NodeKind::CreateDomain {
+                DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
+            } else if node.kind() == NodeKind::DropDomain {
+                DdlStatement::DropDomain(target, drop_behavior(node), !elements.is_empty())
+            } else if node.kind() == NodeKind::CreateComposite {
+                DdlStatement::CreateComposite(CreateTable {
+                    storage: Vec::new(),
+                    inherits: Vec::new(),
+                    target,
+                    elements,
+                    unlogged: false,
+                    partition: None,
+                    if_not_exists: false,
+                })
+            } else if node.kind() == NodeKind::AlterComposite {
+                DdlStatement::AlterComposite(target, alter::attributes(elements)?)
+            } else {
+                DdlStatement::DropComposite(target, drop_behavior(node))
+            }
+        }
+        NodeKind::AlterView => {
+            use ::catalog::ViewChange;
+            let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
+            if let Some((reset, nodes)) = node.alter_view_options() {
+                let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+                return Ok(Some(DdlStatement::AlterViewOptions(target, bind_alter_options(nodes, reset, true)?)));
+            }
+            let dest = std::str::from_utf8(dest).map_err(|_| sql_error::syntax())?;
+            DdlStatement::AlterView {
+                target: TableReference {
+                    schema: name.schema.map(Node::as_text),
+                    name: name.table.as_text(),
+                },
+                change: match column {
+                    Some(column) => ViewChange::RenameColumn(
+                        std::str::from_utf8(column).map_err(|_| sql_error::syntax())?,
+                        dest,
+                    ),
+                    None if schema => ViewChange::SetSchema(dest),
+                    None => ViewChange::Rename(dest),
+                },
+            }
+        }
         NodeKind::CreateView => {
             let view = node.view_definition().ok_or_else(sql_error::unsupported)?;
             if view.alter
-                || view.replace
                 || !view.definer.is_empty()
                 || !matches!(view.check, parser::ViewCheck::None)
             {
@@ -127,10 +375,9 @@ pub(crate) fn prepare_ddl<'a>(
             }
             let name = TableNameSyntax::from_relation(view.relation);
             DdlStatement::CreateView {
-                target: TableReference {
-                    schema: name.schema.map(Node::as_text),
-                    name: name.table.as_text(),
-                },
+                options: bind_alter_options(view.options, false, true)?,
+                replace: view.replace,
+                target: create::table_target(name, view.temporary, false)?,
                 columns: view.columns,
                 query: crate::QuerySource {
                     node: view.query,
@@ -139,8 +386,50 @@ pub(crate) fn prepare_ddl<'a>(
                 },
             }
         }
-        NodeKind::CreateTable => DdlStatement::CreateTable(create::prepare(node)?),
+        NodeKind::CreateTable => {
+            let syntax = node.create_table().ok_or_else(sql_error::unsupported)?;
+            if let Some(as_query) = syntax.query {
+                if !syntax.options.is_empty()
+                    || !syntax.hints.is_empty()
+                    || syntax.partition.is_some()
+                    || !syntax.elements.is_empty()
+                    || !syntax.inherits.is_empty()
+                    || as_query.insert_mode != parser::TableSelectMode::Select
+                {
+                    return Err(sql_error::unsupported());
+                }
+                DdlStatement::CreateAs {
+                    storage: options::bind(syntax.storage, false, false)?,
+                    unlogged: syntax.unlogged,
+                    target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
+                    query: crate::QuerySource {
+                        node: as_query.statement,
+                        source,
+                        settings,
+                    },
+                    aliases: as_query.aliases,
+                    data: as_query.data,
+                    if_not_exists: syntax.if_not_exists,
+                }
+            } else {
+                DdlStatement::CreateTable(create::prepare(node)?)
+            }
+        }
         NodeKind::AlterTable => alter::prepare(node)?,
+        NodeKind::ClusterTable => {
+            let (name, index) = node.cluster_table().ok_or_else(sql_error::syntax)?;
+            DdlStatement::ClusterTable(TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            }, index.map(std::str::from_utf8).transpose()?)
+        }
+        NodeKind::ReindexIndex => {
+            let name = node.reindex_index().ok_or_else(sql_error::syntax)?;
+            DdlStatement::ReindexIndex(TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            })
+        }
         NodeKind::TruncateTable => {
             let Some(TableMutationSyntax::Truncate(name)) = node.table_mutation() else {
                 return Err(sql_error::unsupported());
@@ -150,10 +439,36 @@ pub(crate) fn prepare_ddl<'a>(
                 name: name.table.as_text(),
             })
         }
-        NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex => {
-            let (kind, relations, if_exists) = if node.kind() == NodeKind::DropNamedIndex {
+        NodeKind::CreateSequence => {
+            use sql_types::{postgres::Builtin, IntegerWidth};
+            let (name, if_not_exists, unlogged, entries) = node.create_sequence().ok_or_else(sql_error::syntax)?;
+            let mut width = None;
+            let mut options = Vec::new();
+            for (kind, n) in entries {
+                if kind == NodeKind::SequenceType {
+                    if width.replace(n).is_some() { return Err(sql_error::syntax()); }
+                } else {
+                    options.push((kind, n));
+                }
+            }
+            let (ty, width) = match width.unwrap_or(64) {
+                16 => (Builtin::Int2, IntegerWidth::Bits16),
+                32 => (Builtin::Int4, IntegerWidth::Bits32),
+                64 => (Builtin::Int8, IntegerWidth::Bits64),
+                _ => return Err(sql_error::syntax()),
+            };
+            let kind = catalog_types::column_history::ColumnKind::Signed(width);
+            DdlStatement::CreateSequence {
+                target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
+                ty, if_not_exists, unlogged,
+                options: binding::ddl::bind_sequence(options.into_iter(), kind).map_err(column_error)?,
+            }
+        }
+        NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
+            let (kind, relations, if_exists) = if matches!(node.kind(), NodeKind::DropNamedIndex | NodeKind::DropSequence) {
                 let (names, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
-                (DropKind::Index, names, optional)
+                let kind = if node.kind() == NodeKind::DropSequence { DropKind::Sequence } else { DropKind::Index };
+                (kind, names, optional)
             } else {
                 let Some(TableMutationSyntax::Drop {
                     relations,
@@ -260,28 +575,187 @@ pub(crate) fn prepare_ddl<'a>(
     Ok(Some(ddl))
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("type \"{name}\" does not exist")]
-pub(crate) struct MissingType {
-    name: String,
-    pub offset: usize,
+pub(crate) fn compile_assignment(
+    expression: &query::Expr,
+    input: &[u64],
+    column: &catalog_types::column_history::ColumnDefinition,
+) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+    let target = row_store::RowCodec::column_type(
+        column, sql_types::TextCollation::Utf8mb4GeneralCi,
+    )?.sql_type(sql_types::CollationCoercibility::Implicit)
+        .ok_or_else(sql_error::unsupported)?;
+    codegen::row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
+}
+
+pub(crate) fn column_collation(attributes: &[Node]) -> error::Result<Option<&Node>> {
+    let mut clauses = attributes.iter().filter(|attr| attr.kind() == NodeKind::Collation);
+    let first = clauses.next();
+    if let Some(duplicate) = clauses.next() {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::SYNTAX_ERROR,
+            "multiple COLLATE clauses not allowed",
+        ).at_offset(duplicate.span().start).into());
+    }
+    Ok(first)
+}
+
+pub(crate) fn resolve_column_declaration(
+    resolver: catalog::Resolver<'_, '_>,
+    target: &Node,
+    attributes: &[Node],
+    def: &mut catalog_types::column_history::ColumnDefinition,
+) -> error::Result<()> {
+    resolve_column_type(resolver, target, def)?;
+    for attr in attributes.iter().filter(|attr| attr.kind() == parser::NodeKind::PgStorage) {
+        set_column_storage(def, attr.as_text())?;
+    }
+    let Some(clause) = column_collation(attributes)? else {
+        return Ok(());
+    };
+    let ty = def.logical_type.as_mut().ok_or_else(sql_error::unsupported)?;
+    resolve_collation(resolver, clause, ty)
+}
+
+pub(crate) fn set_column_storage(
+    def: &mut catalog_types::column_history::ColumnDefinition,
+    strategy: &[u8],
+) -> error::Result<()> {
+    use catalog_types::column_history::StorageStrategy;
+    use sql_error::{Diagnostic, SqlState};
+    let strategy = std::str::from_utf8(strategy)?;
+    let value = match strategy.to_ascii_lowercase().as_str() {
+        "default" => None,
+        "plain" => Some(StorageStrategy::Plain),
+        "external" => Some(StorageStrategy::External),
+        "extended" => Some(StorageStrategy::Extended),
+        "main" => Some(StorageStrategy::Main),
+        _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            format!(r#"invalid storage type "{strategy}""#)).into()),
+    };
+    if let Some(ty) = def.logical_type.and_then(|t| t.builtin()) {
+        if ty.storage() == "p" && value.is_some_and(|v| v != StorageStrategy::Plain) {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!("column data type {} can only have storage PLAIN", ty.display_name())).into());
+        }
+    }
+    def.storage_strategy = value;
+    Ok(())
+}
+
+pub(crate) fn resolve_collation(
+    resolver: catalog::Resolver<'_, '_>,
+    clause: &Node,
+    ty: &mut sql_types::postgres::TypeRef,
+) -> error::Result<()> {
+    if ty.collation == catalog::Oid::INVALID {
+        let name = ty.builtin().map_or("this type", |t| t.display_name());
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATATYPE_MISMATCH,
+            format!("collations are not supported by type {name}"),
+        ).at_offset(clause.span().start).into());
+    }
+    let label = std::str::from_utf8(clause.as_text()).map_err(|_| sql_error::syntax())?;
+    let (schema, name) = label.split_once('.').map_or((None, label), |(ns, n)| (Some(ns), n));
+    ty.collation = resolver.collation_oid(schema, name)?.ok_or_else(|| {
+        sql_error::Diagnostic::error(
+            sql_error::SqlState::UNDEFINED_OBJECT,
+            format!(r#"collation "{label}" for encoding "UTF8" does not exist"#),
+        ).at_offset(clause.span().start)
+    })?;
+    Ok(())
+}
+
+pub(crate) fn storage_type(
+    ty: sql_types::postgres::TypeRef,
+) -> error::Result<(catalog_types::column_history::ColumnKind, u32)> {
+    catalog_types::column_history::ColumnKind::from_type(ty).ok_or_else(sql_error::unsupported)
+}
+
+pub(crate) fn declared_type_oid(
+    resolver: catalog::Resolver<'_, '_>,
+    target: &Node,
+) -> error::Result<Option<catalog::Oid>> {
+    let mut base = target;
+    while let Some(parser::CollectionChildren::Array(element)) = base.collection_children() {
+        base = element;
+    }
+    let Some((schema, name)) = parser::expression::declared_type_name(base) else {
+        if target.collection_children().is_some() {
+            return Err(sql_error::unsupported());
+        }
+        return Ok(None);
+    };
+    let oid = resolver
+        .type_oid(schema, name)?
+        .ok_or_else(|| sql_error::Diagnostic::error(
+            sql_error::SqlState::UNDEFINED_OBJECT,
+            format!("type \"{name}\" does not exist"),
+        ).at_offset(target.span().start))?;
+    let oid = if target.collection_children().is_some() {
+        resolver.array_type_oid(oid)?.ok_or_else(sql_error::unsupported)?
+    } else {
+        oid
+    };
+    Ok(Some(oid))
 }
 
 pub(crate) fn resolve_column_type(
     resolver: catalog::Resolver<'_, '_>,
     target: &Node,
+    def: &mut catalog_types::column_history::ColumnDefinition,
 ) -> error::Result<()> {
-    let Some((schema, name)) = parser::expression::declared_type_name(target) else {
-        return Ok(());
-    };
-    let oid = resolver
-        .type_oid(schema, name)?
-        .ok_or_else(|| MissingType {
-            name: name.to_owned(),
-            offset: target.span().start,
-        })?;
-    if sql_types::postgres::Builtin::from_oid(oid).is_none() {
-        return Err(sql_error::unsupported());
+    let Some(oid) = declared_type_oid(resolver, target)? else { return Ok(()) };
+    use catalog_types::column_history::ColumnKind;
+    if let Some(ty) = sql_types::postgres::Builtin::from_oid(oid) {
+        if ty.pseudo() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                format!(
+                    "column \"{}\" has pseudo-type {}",
+                    String::from_utf8_lossy(&def.name),
+                    ty.name()
+                ),
+            )
+            .into());
+        }
+        if def.data_type == ColumnKind::Composite {
+            if ty == sql_types::postgres::Builtin::Bytea {
+                let kind = sql_types::LobKind::Regular;
+                def.change_type(ColumnKind::Blob(kind), kind.max_bytes());
+            } else {
+                let (kind, width) =
+                    ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
+                def.change_type(kind, width);
+            }
+        }
+    } else if let Some(domain) = resolver.domain_type(oid)? {
+        let (kind, size) = storage_type(domain)?;
+        def.change_type(kind, size);
+        def.logical_type = Some(domain);
+    } else {
+        resolver.composite_fields(oid)?;
+        def.data_type = catalog_types::column_history::ColumnKind::Composite;
+        def.size = u16::MAX.into();
+        def.logical_type = Some(sql_types::postgres::TypeRef {
+            oid,
+            domain_base: None,
+            typmod: -1,
+            collation: catalog::Oid::INVALID,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn check_column_name(name: &[u8]) -> error::Result<()> {
+    if catalog::is_system_column(name) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::DUPLICATE_COLUMN,
+            format!(
+                "column name \"{}\" conflicts with a system column name",
+                String::from_utf8_lossy(name)
+            ),
+        )
+        .into());
     }
     Ok(())
 }
@@ -290,6 +764,14 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
     use binding::ddl::ColumnError;
     use catalog_types::integer_defaults::DecodeError;
     match error {
+        ColumnError::IdentityType => sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            "identity column type must be smallint, integer, or bigint",
+        ).into(),
+        ColumnError::IdentityOptions => sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            "invalid sequence options",
+        ).into(),
         ColumnError::Unsupported => sql_error::unsupported(),
         ColumnError::UnknownColumn => crate::diagnostic::unknown_column(),
         ColumnError::DuplicateColumn => crate::diagnostic::duplicate_column(),
@@ -308,8 +790,4 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
             scalar::Error::IntegerDomainOutOfRange.into()
         }
     }
-}
-
-fn unique_name(table: &[u8], column: &[u8], explicit: Option<&[u8]>) -> Vec<u8> {
-    explicit.map_or_else(|| [table, b"_", column, b"_key"].concat(), <[u8]>::to_vec)
 }

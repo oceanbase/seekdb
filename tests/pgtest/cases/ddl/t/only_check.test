@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE pa(i int CONSTRAINT positive CHECK (i>0 AND i<=10));
+CREATE TABLE pb(i int CONSTRAINT positive CHECK (i>0 AND i<=10));
+CREATE TABLE c() INHERITS(pa,pb);
+CREATE TABLE g() INHERITS(c);
+ALTER TABLE ONLY pa DROP CONSTRAINT positive;
+SELECT conrelid::regclass AS rel,conislocal,coninhcount,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conname='positive' ORDER BY conrelid::regclass::text;
+INSERT INTO pa VALUES (0);
+--error 23514
+INSERT INTO c VALUES (0);
+BEGIN;
+SAVEPOINT s;
+ALTER TABLE pb DROP CONSTRAINT positive;
+INSERT INTO g VALUES (0);
+ROLLBACK TO s;
+ALTER TABLE ONLY pb DROP CONSTRAINT positive;
+COMMIT;
+CREATE TABLE top(i int CONSTRAINT gt CHECK (i>0)) PARTITION BY LIST (i);
+CREATE TABLE leaf PARTITION OF top DEFAULT;
+ALTER TABLE ONLY top DROP CONSTRAINT gt;
+--kill
+--start
+SELECT conrelid::regclass AS rel,conislocal,coninhcount FROM pg_constraint WHERE conname IN ('gt','positive') ORDER BY conrelid::regclass::text;
+--error 23514
+INSERT INTO leaf VALUES (-1);
+--error 23514
+INSERT INTO g VALUES (0);
+DROP TABLE top,g,c,pb,pa;

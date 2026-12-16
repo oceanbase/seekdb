@@ -1,0 +1,42 @@
+--disable_query_log
+create table cc (id int primary key, a int not null, b text);
+insert into cc values (2,11,'z'),(1,10,null);
+create index cc_non on cc(a);
+create unique index cc_b on cc(b);
+create unique index cc_a on cc(a);
+create unique index cc_part on cc(a) where a>1;
+--error 42704
+cluster cc;
+--error 42809
+alter table cc replica identity using index cc_non;
+--error 0A000
+alter table cc replica identity using index cc_part;
+--error 42809
+alter table cc replica identity using index cc_b;
+alter table cc replica identity using index cc_a;
+--error 42P16
+alter table cc alter a drop not null;
+--error 42P16
+alter table cc drop constraint cc_a_not_null;
+cluster cc using cc_pkey;
+cluster cc;
+begin;
+alter table cc replica identity full;
+alter table cc set without cluster;
+rollback;
+select relname, indisclustered, indisreplident from pg_class c join pg_index i on c.oid=i.indexrelid where c.relname in ('cc_pkey','cc_a') order by relname;
+drop index cc_a;
+select relreplident from pg_class where relname='cc';
+alter table cc replica identity using index cc_pkey;
+alter table cc alter id type bigint;
+--kill
+--start
+select relname, indisclustered, indisreplident from pg_class c join pg_index i on c.oid=i.indexrelid where c.relname='cc_pkey';
+select * from cc order by id;
+alter table cc replica identity default;
+select relreplident from pg_class where relname='cc';
+alter table cc replica identity nothing;
+select relreplident from pg_class where relname='cc';
+alter table cc replica identity full;
+select relreplident from pg_class where relname='cc';
+drop table cc;

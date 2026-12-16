@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE TABLE source_nn (i int, CONSTRAINT local_nn NOT NULL i NO INHERIT);
+CREATE TABLE branch_nn () INHERITS (source_nn);
+INSERT INTO branch_nn VALUES (NULL);
+--error 23502
+INSERT INTO source_nn VALUES (NULL);
+SELECT conname,connoinherit,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='source_nn'::regclass;
+--kill
+--start
+ALTER TABLE source_nn DROP CONSTRAINT local_nn;
+--error 23502
+ALTER TABLE source_nn ADD CONSTRAINT shared_nn NOT NULL i;
+DELETE FROM branch_nn;
+ALTER TABLE source_nn ADD CONSTRAINT shared_nn NOT NULL i;
+SELECT conrelid::regclass AS owner,conname,coninhcount,conislocal FROM pg_constraint WHERE conname='shared_nn' ORDER BY conrelid;
+--error 23502
+INSERT INTO branch_nn VALUES (NULL);
+DROP TABLE source_nn,branch_nn;
+CREATE TABLE nn_top (a int);
+CREATE TABLE nn_mid (a int CONSTRAINT local_nn NOT NULL NO INHERIT);
+CREATE TABLE nn_low () INHERITS (nn_mid);
+ALTER TABLE nn_mid INHERIT nn_top;
+--error 55000
+ALTER TABLE nn_top ADD CONSTRAINT shared_nn NOT NULL a;
+ALTER TABLE nn_mid DROP CONSTRAINT local_nn;
+ALTER TABLE nn_top ADD CONSTRAINT shared_nn NOT NULL a;
+--kill
+--start
+--error 23502
+INSERT INTO nn_low VALUES(NULL);
+DROP TABLE nn_low,nn_mid,nn_top;
+--error 0A000
+CREATE TABLE bad_nn (i int NOT NULL NO INHERIT) PARTITION BY LIST (i);
+CREATE TABLE pa (a int);
+CREATE TABLE ch () INHERITS(pa);
+ALTER TABLE ONLY pa ALTER a SET NOT NULL;
+INSERT INTO ch VALUES(NULL);
+--error 23502
+ALTER TABLE pa ALTER CONSTRAINT pa_a_not_null INHERIT;
+DELETE FROM ch;
+ALTER TABLE pa ALTER CONSTRAINT pa_a_not_null INHERIT;
+BEGIN;
+ALTER TABLE pa ALTER CONSTRAINT pa_a_not_null NO INHERIT;
+ROLLBACK;
+SELECT conrelid::regclass AS owner,conislocal,coninhcount,connoinherit FROM pg_constraint WHERE conname='pa_a_not_null' ORDER BY conrelid;
+ALTER TABLE pa ALTER CONSTRAINT pa_a_not_null NO INHERIT;
+--kill
+--start
+SELECT conrelid::regclass AS owner,conislocal,coninhcount,connoinherit FROM pg_constraint WHERE conname='pa_a_not_null' ORDER BY conrelid;
+ALTER TABLE pa ALTER CONSTRAINT pa_a_not_null INHERIT;
+ALTER TABLE pa ALTER COLUMN a DROP NOT NULL;
+--error 23502
+INSERT INTO ch VALUES(NULL);
+INSERT INTO pa VALUES(NULL);
+DROP TABLE pa,ch;

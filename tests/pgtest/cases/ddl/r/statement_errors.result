@@ -1,5 +1,9 @@
+Warnings:
+NOTICE	42P07	relation "ddl_aux" already exists, skipping
 id	v
 1	42
 2	42
 3	NULL
 4	50000
+Warnings:
+NOTICE	00000	drop cascades to table ddl_app.owned

@@ -1,0 +1,12 @@
+tgname	tgtype
+save_new	17
+save_old	19
+definition
+CREATE TRIGGER save_new AFTER UPDATE ON objects FOR EACH ROW EXECUTE FUNCTION save_new()
+CREATE TRIGGER save_old BEFORE UPDATE ON objects FOR EACH ROW EXECUTE FUNCTION save_old()
+r
+(1,10,7,)
+(2,20,7,)
+r
+(1,11,7,)
+(2,21,7,)

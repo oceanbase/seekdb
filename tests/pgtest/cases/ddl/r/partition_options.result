@@ -1,0 +1,22 @@
+Warnings:
+NOTICE	00000	merging constraint "positive" with inherited definition
+conrelid	conname	conislocal	coninhcount
+one	cap	t	0
+one	one_k_not_null	t	0
+one	one_v_not_null	t	1
+one	positive	f	1
+two	parent_v_not_null	f	1
+two	positive	f	1
+two	two_note_check	t	0
+Warnings:
+NOTICE	00000	merging constraint "cap" with inherited definition
+Warnings:
+NOTICE	00000	merging constraint "cap" with inherited definition
+k	v	note
+1	8	parent
+1	9	leaf
+2	2	child
+conrelid	conname	conislocal	coninhcount
+one	one_k_not_null	t	0
+one	one_v_not_null	t	0
+two	two_note_check	t	0

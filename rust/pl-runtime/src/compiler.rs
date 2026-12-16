@@ -2140,6 +2140,7 @@ impl<'a> Binder<'a> {
                 position,
                 length,
             } => Expr::Substring {
+                standard: false,
                 input: self.bind_string_argument(input, binary)?,
                 position: self.bind_input(position, Some(SIGNED_BIGINT))?,
                 length: length

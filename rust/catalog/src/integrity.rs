@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+mod opclass;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn ensure(valid: bool) -> Result<()> {
@@ -22,16 +23,15 @@ fn ensure(valid: bool) -> Result<()> {
 impl Reader<'_> {
     pub(super) fn verify_ownership(self) -> Result<()> {
         let mut owners = self.all::<SharedDependency>()?;
-        ensure(
-            self.all::<Role>()?
-                == [Role {
-                    oid: Oid(10),
-                    rolname: "root".into(),
-                    rolsuper: 1,
-                    rolcanlogin: 1,
-                }]
-                && self.all::<Membership>()?.is_empty(),
-        )?;
+        let root = self.require::<Role>(Oid(10))?;
+        ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolcanlogin == 1)?;
+        for role in self.all::<Role>()? {
+            if role.oid != root.oid {
+                ensure(role.oid >= Oid(crate::FIRST) && role.rolsuper == 0)?;
+                crate::check_name(&role.rolname)?;
+            }
+        }
+        ensure(self.all::<Membership>()?.is_empty())?;
         for db in self.all::<Database>()? {
             ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
             let slot = owners
@@ -48,7 +48,22 @@ impl Reader<'_> {
                     && edge.deptype == "o",
             )?;
         }
-        ensure(owners.is_empty())
+        for row in self.all::<DbRoleSetting>()? {
+            if row.setdatabase != Oid::INVALID {
+                self.require::<Database>(row.setdatabase)?;
+            }
+            if row.setrole != Oid::INVALID {
+                self.require::<Role>(row.setrole)?;
+            }
+            row.settings()?;
+        }
+        for edge in owners {
+            let database = self.require::<Database>(edge.dbid)?;
+            let local = self.database(&database.datname)?;
+            let class = local.require::<Class>(edge.objid)?;
+            ensure(class.owner_dependency(edge.dbid) == Some(edge))?;
+        }
+        Ok(())
     }
 
     /// Consume complete edges, including subobject identity. Only the current
@@ -58,17 +73,27 @@ impl Reader<'_> {
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();
         let mut constraint_columns = BTreeMap::new();
+        let mut key_columns = BTreeMap::<Oid, Vec<i32>>::new();
         for row in self.all::<Dependency>()? {
             let edge = row.edge()?;
+            if edge.kind == Internal
+                && edge.dependent.class_id == Class::DEF.oid
+                && edge.dependent.sub_id > 0
+                && edge.referenced == edge.dependent.parent()
+            {
+                key_columns
+                    .entry(edge.dependent.object_id)
+                    .or_default()
+                    .push(edge.dependent.sub_id);
+                continue;
+            }
             if edge.dependent.class_id == Constraint::DEF.oid && edge.kind == Auto {
-                ensure(
-                    constraint_columns
-                        .insert(edge.dependent, edge.referenced)
-                        .is_none(),
-                )?;
+                constraint_columns.insert(edge.dependent, edge.referenced);
             }
             ensure(edges.insert(edge))?;
         }
+        self.verify_operator_classes(&mut edges)?;
+        self.verify_members(&mut edges)?;
         let edge = |dependent, referenced, kind| DependencyEdge {
             dependent,
             referenced,
@@ -79,34 +104,186 @@ impl Reader<'_> {
             .into_iter()
             .map(|c| (c.oid, c))
             .collect();
-        let mut required = BTreeSet::new();
+        for row in self.all::<Description>()? {
+            ensure(!row.description.is_empty())?;
+            let address = if row.classoid == Constraint::DEF.oid {
+                ensure(row.objsubid == 0 && self.get::<Constraint>(row.objoid)?.is_some())?;
+                Address::constraint(row.objoid)
+            } else {
+                ensure(row.classoid == Class::DEF.oid && classes.contains_key(&row.objoid))?;
+                if row.objsubid == 0 {
+                    Address::relation(row.objoid)
+                } else {
+                    let column = Address::column(row.objoid,row.objsubid)?;
+                    ensure(self.require::<Attribute>(column.description_key())?.attisdropped == 0)?;
+                    column
+                }
+            };
+            ensure(row._key == address.description_key())?;
+        }
+        let mut sequences: BTreeSet<_> = self.all::<Sequence>()?.into_iter().map(|s| s.seqrelid).collect();
+        let mut required = BTreeMap::new();
+        let mut partition_parents = BTreeMap::new();
+        let mut ordinary = BTreeMap::<Oid, Vec<Oid>>::new();
+        let mut inherited_columns = BTreeMap::<(Oid, String), i64>::new();
+        let mut inherited_checks = BTreeMap::<(Oid, String), i64>::new();
+        let mut inherited_required = BTreeMap::<(Oid, String), i64>::new();
+        let mut detaching = BTreeSet::new();
+        let mut partition_links = 0;
+        for link in self.all::<Inheritance>()? {
+            let child = classes.get(&link.inhrelid).ok_or(Error::InvalidCatalog)?;
+            let parent = classes.get(&link.inhparent).ok_or(Error::InvalidCatalog)?;
+            ensure(link._key == Inheritance::key(child.oid,link.inhseqno.try_into()?))?;
+            if link.inhdetachpending != 0 {
+                ensure(link.inhdetachpending == 1 && child.relispartition == 1
+                    && parent.relkind == "p" && detaching.insert(parent.oid)
+                    && self.require::<Partitioned>(parent.oid)?.partdefid == Oid::INVALID)?;
+            }
+            if child.relispartition != 0 {
+                ensure(link.inhseqno == 1)?;
+                partition_links += 1;
+                continue;
+            }
+            let parents = ordinary.entry(child.oid).or_default();
+            ensure(child.relkind == "r" && parent.relkind == "r" && parent.relhassubclass == 1
+                && link.inhseqno > 0 && !parents.contains(&parent.oid)
+                && edges.remove(&edge(Address::relation(child.oid),Address::relation(parent.oid),Normal)))?;
+            parents.push(parent.oid);
+            for attr in self.attributes(parent.oid)?.into_iter().filter(|a|a.attisdropped == 0) {
+                *inherited_columns.entry((child.oid,attr.attname)).or_default() += 1;
+            }
+            for c in self.children::<Constraint>(Oid(2665),parent.oid)? {
+                if c.contype == "n" && c.connoinherit == 0 {
+                    *inherited_required.entry((child.oid, self.required_column(&c)?.attname)).or_default() += 1;
+                }
+                if c.contype == "c" && c.connoinherit == 0 {
+                    *inherited_checks.entry((child.oid,c.conname)).or_default() += 1;
+                }
+            }
+        }
+        let mut parent_required: BTreeMap<Oid, BTreeSet<String>> = BTreeMap::new();
         let mut defaults = BTreeSet::new();
         let mut primary = BTreeSet::new();
         let mut indexes = BTreeSet::new();
         let mut attributes = 0;
         let mut views = 0;
+        let mut toast = BTreeMap::new();
+        for owner in classes.values().filter(|class| class.reltoastrelid != Oid::INVALID) {
+            ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
+        }
         let first = Oid(FIRST);
         for c in classes.values() {
             attributes += usize::try_from(c.relnatts)?;
+            for attr in c.system_attributes() {
+                attributes += 1;
+                if c.oid >= first {
+                    ensure(self.require::<Attribute>(attr._key)? == attr)?;
+                }
+            }
             ensure(c.relhasrules == i64::from(c.relkind == "v"))?;
             if c.oid < first {
-                ensure(TABLES.iter().any(|d| d.includes(c.oid)))?;
+                ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
                 continue;
+            }
+            if let Some(edge) = c.owner_dependency(Oid(self.db.0)) {
+                ensure(self.require::<SharedDependency>(edge._key)? == edge)?;
             }
             ensure(
-                c.relowner == Oid(10)
+                self.get::<Role>(c.relowner)?.is_some()
                     && c.relisshared == 0
-                    && c.relpersistence == "p"
-                    && c.relispartition == 0,
+                    && (c.relnamespace == edit::toast::NAMESPACE
+                        || temporary_schema(&self.require::<Namespace>(c.relnamespace)?.nspname)
+                            == (c.relpersistence == "t"))
+                    && (c.relpersistence == "p"
+                        || c.relpersistence == "t"
+                        || (c.relpersistence == "u" && matches!(c.relkind.as_str(), "r" | "i" | "S" | "t")))
+                    && (matches!(c.relkind.as_str(), "i" | "I")
+                        || c.relispartition == i64::from(c.relpartbound.is_some())),
             )?;
-            if c.relkind == "i" {
-                ensure(c.reltype == Oid::INVALID && c.relnatts == 1 && indexes.insert(c.oid))?;
+            if matches!(c.relkind.as_str(), "i" | "I") {
+                ensure(c.relpartbound.is_none() && c.relam == Oid(403)
+                    && (c.relkind != "I" || c.relfilenode.0 == 0))?;
+                ensure(c.reltype == Oid::INVALID && c.relnatts >= 1 && indexes.insert(c.oid))?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "v") && c.reltype >= first)?;
             let relation = Address::relation(c.oid);
+            if c.relkind == "t" {
+                let owner = toast.remove(&c.oid).ok_or(Error::InvalidCatalog)?;
+                let entries = self.children::<IndexEntry>(Oid(2678), c.oid)?;
+                let [entry] = entries.as_slice() else { return Err(Error::InvalidCatalog) };
+                let expected = edit::toast::Toast::new(owner, entry.indexrelid);
+                ensure(*c == expected.table && *entry == expected.entry
+                    && classes.get(&entry.indexrelid) == Some(&expected.index))?;
+                for class in [&expected.table, &expected.index] {
+                    ensure(self.attributes(class.oid)? == edit::toast::Toast::fields(class))?;
+                }
+                ensure(edges.remove(&edge(relation, Address::relation(owner.oid), Internal)))?;
+                for n in 1..=2 {
+                    ensure(edges.remove(&edge(Address::relation(entry.indexrelid), Address::column(c.oid, n)?, DependencyKind::Auto)))?;
+                }
+                continue;
+            }
+            ensure(c.relnamespace != edit::toast::NAMESPACE)?;
             ensure(edges.remove(&edge(relation, Address::namespace(c.relnamespace), Normal)))?;
+            if c.relkind == "S" {
+                let sequence = self.require::<Sequence>(c.oid)?;
+                let mut owned = false;
+                for dep in self.outgoing(relation)?.iter().filter(|d| d.deptype == "a") {
+                    let dep = dep.edge()?;
+                    let column = dep.referenced;
+                    ensure(!owned && column == Address::column(column.object_id, column.sub_id.into())?
+                        && classes.get(&column.object_id).is_some_and(|t| t.relnamespace == c.relnamespace
+                            && matches!(t.relkind.as_str(), "r" | "p"))
+                        && self.require::<Attribute>((i64::from(column.object_id) << 16) | i64::from(column.sub_id))?.attisdropped == 0
+                        && edges.remove(&dep))?;
+                    owned = true;
+                }
+                use sql_types::{postgres::Builtin, IntegerWidth};
+                let width = match Builtin::from_oid(sequence.seqtypid) {
+                    Some(Builtin::Int2) => IntegerWidth::Bits16,
+                    Some(Builtin::Int4) => IntegerWidth::Bits32,
+                    Some(Builtin::Int8) => IntegerWidth::Bits64,
+                    _ => return Err(Error::InvalidCatalog),
+                };
+                ensure(sequences.remove(&c.oid) && sequence.seqcache == 1
+                    && (c.relpersistence == "u" || sequence._reset_count == 0)
+                    && sequence.specification().valid(catalog_types::column_history::ColumnKind::Signed(width))
+                    && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
+                continue;
+            }
+            ensure(matches!(c.relkind.as_str(), "r" | "p" | "v" | "c") && c.reltype >= first)?;
+            let row = self.require::<Type>(c.reltype)?;
+            let mut expected = c.row_type();
+            expected.typarray = row.typarray;
+            ensure(row == expected && row.typarray >= first)?;
             ensure(edges.remove(&edge(Address::row_type(c.reltype), relation, Internal)))?;
+            if c.reloftype != Oid::INVALID {
+                let ty = self.require::<Type>(c.reloftype)?;
+                let owner = self.require::<Class>(ty.typrelid)?;
+                ensure(owner.reltype == ty.oid && self.inheritance_links(c.oid)?.is_empty())?;
+                self.validate_table_type(c, &owner)?;
+                ensure(edges.remove(&edge(relation, Address::row_type(ty.oid), Normal)))?;
+            }
+            if c.relkind == "c" {
+                ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
+                let attrs = self.attributes(c.oid)?;
+                ensure(attrs.len() == c.relnatts as usize)?;
+                for attr in attrs {
+                    if attr.attisdropped != 0 {
+                        continue;
+                    }
+                    ensure(attr.attnotnull == 0 && attr.atthasdef == 0)?;
+                    self.require::<Type>(attr.atttypid)?;
+                    if attr.atttypid >= first {
+                        ensure(edges.remove(&edge(
+                            Address::column(c.oid, attr.attnum)?,
+                            Address::row_type(attr.atttypid),
+                            Normal,
+                        )))?;
+                    }
+                }
+                continue;
+            }
             if c.relkind == "v" {
                 views += 1;
                 ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
@@ -118,26 +295,105 @@ impl Reader<'_> {
                 let attrs = self.attributes(c.oid)?;
                 ensure(attrs.len() == query.projection.len())?;
                 for (i, target) in query.projection.iter().enumerate() {
-                    ensure(attrs[i] == Attribute::view_output(c.oid, i, target)?)?;
+                    // ALTER VIEW RENAME COLUMN changes pg_attribute, not the SELECT target.
+                    let mut expected = Attribute::view_output(c.oid, i, target)?;
+                    check_name(&attrs[i].attname)?;
+                    expected.attname.clone_from(&attrs[i].attname);
+                    if attrs[i].atthasdef != 0 {
+                        expected.atthasdef = 1;
+                        ensure(defaults.insert((c.oid, expected.attnum)))?;
+                    }
+                    ensure(attrs[i] == expected)?;
                 }
                 continue;
             }
-            let table = self.open(c)?;
+            let schema = self.column_schema(c)?;
+            if c.relkind == "p" {
+                ensure(c.relfilenode.0 == 0)?;
+                let map = self.partition_map(c, &schema)?;
+                let partition = self.require::<Partitioned>(c.oid)?;
+                let classes = partition.partclass.split_ascii_whitespace()
+                    .map(|s| s.parse().map(Oid).map_err(|_| Error::InvalidCatalog))
+                    .collect::<Result<BTreeSet<_>>>()?;
+                for class in classes.into_iter().filter(|id| *id >= first) {
+                    ensure(edges.remove(&edge(relation, Address::opclass(class), Normal)))?;
+                }
+                if let Some(data) = partition.partexprs {
+                    let (expressions, refs) = query::codec::decode_expressions(c.oid, data.as_bytes(), &self.resolver())
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    let records = expressions.iter().filter_map(query::Expr::logical_type)
+                        .filter(|ty| ty.builtin().is_none()).map(|ty| ty.oid).collect::<BTreeSet<_>>();
+                    for oid in records {
+                        ensure(edges.remove(&edge(relation, Address::row_type(oid), Normal)))?;
+                    }
+                    for oid in refs.procedures {
+                        ensure(edges.remove(&edge(relation, Address::procedure(oid), Normal)))?;
+                    }
+                }
+                // Routing uses compact live slots. Dependencies use stable
+                // attnums, including gaps left by dropped attributes.
+                let mut actual = key_columns.remove(&c.oid).unwrap_or_default();
+                actual.sort_unstable();
+                let mut slots = map.slots.iter().copied().peekable();
+                let mut expected = Vec::new();
+                let mut number = 0;
+                let mut slot = 0;
+                for col in &schema.columns {
+                    number += i32::from(col.definition.visible);
+                    if col.lifetime.contains(schema.generation) {
+                        while slots.next_if_eq(&slot).is_some() {
+                            ensure(col.definition.visible)?;
+                            expected.push(number);
+                        }
+                        slot += 1;
+                    }
+                }
+                ensure(slots.next().is_none() && actual == expected)?;
+                self.partition_parents(c)?;
+            }
+            if c.relispartition != 0 {
+                let link = self.partition_link(c.oid)?;
+                partition_parents.insert(c.oid, link.inhparent);
+                let parent = classes.get(&link.inhparent).ok_or(Error::InvalidCatalog)?;
+                ensure(parent.relkind == "p")?;
+                crate::partition::AttributeMap::validate(&self.column_schema(parent)?, &schema, &parent.relname, &c.relname)
+                    .map_err(|_| Error::InvalidCatalog)?;
+                ensure(edges.remove(&edge(relation, Address::relation(parent.oid), Auto)))?;
+            }
             let mut key_count = 0;
-            for (i, column) in table
-                .schema
+            for (i, column) in schema
                 .columns
                 .iter()
                 .filter(|c| c.definition.visible)
                 .enumerate()
             {
-                let a = Attribute::new(c.oid, i + 1, column)?;
-                ensure(self.require::<Attribute>(a._key)? == a)?;
+                let stored = self.require::<Attribute>((i64::from(c.oid) << 16) | i64::try_from(i + 1)?)?;
+                let a = Attribute::table_column(c, i + 1, column, Some(&stored))?;
+                ensure(stored == a)?;
                 if a.attisdropped != 0 {
                     continue;
                 }
+                if c.relispartition == 0 {
+                    let count = inherited_columns.remove(&(c.oid,a.attname.clone())).unwrap_or_default();
+                    ensure(a.attinhcount == count && (count > 0 || a.attislocal == 1))?;
+                }
+                if let Some(identity) = &column.definition.identity {
+                    let owner = Address::column(c.oid, a.attnum)?;
+                    ensure(classes.get(&identity.sequence).is_some_and(|s| s.relkind == "S")
+                        && (c.relispartition != 0 || edges.remove(&edge(Address::relation(identity.sequence), owner, Internal))))?;
+                }
+                if a.atttypid >= first {
+                    ensure(edges.remove(&edge(
+                        Address::column(c.oid, a.attnum)?,
+                        Address::row_type(a.atttypid),
+                        Normal,
+                    )))?;
+                }
                 if a.attnotnull != 0 {
-                    required.insert((c.oid, a.attnum));
+                    if c.relkind == "p" {
+                        parent_required.entry(c.oid).or_default().insert(a.attname.clone());
+                    }
+                    required.insert((c.oid, a.attnum), a.attname);
                 }
                 if a.atthasdef != 0 {
                     defaults.insert((c.oid, a.attnum));
@@ -157,28 +413,281 @@ impl Reader<'_> {
                         ),
             )?;
         }
-        ensure(attributes == self.all::<Attribute>()?.len())?;
-        ensure(views == self.all::<Rewrite>()?.len())?;
+        ensure(
+            classes.values().filter(|c| c.relkind == "p").count()
+                == self.all::<Partitioned>()?.len(),
+        )?;
+        ensure(
+            classes.values().filter(|c| c.relispartition != 0).count()
+                == partition_links && inherited_columns.is_empty(),
+        )?;
+        let stored = self.all::<Attribute>()?;
+        ensure(toast.is_empty() && attributes == stored.len())?;
+        for attr in stored {
+            if let Some(target) = attr.attstattarget {
+                ensure((0..=10000).contains(&target) && attr.attnum > 0 && attr.attisdropped == 0)?;
+            }
+        }
+        let mut inserts = BTreeSet::new();
+        let rules = self.all::<Rewrite>()?;
+        for rule in rules.iter().filter(|r| r.ev_type != "1") {
+            ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.ev_type)))?;
+            ensure(self.require::<Class>(rule.ev_class)?.relkind == "v")?;
+            let action = crate::rule::InsertAction::decode(rule)?;
+            action.project(self, rule.ev_class)?;
+            for dep in action.dependencies(rule)? {
+                ensure(edges.remove(&dep))?;
+            }
+        }
+        ensure(views + inserts.len() == rules.len())?;
+        for entry in self.all::<PublicationRelation>()? {
+            let address = Address::whole(PublicationRelation::DEF.oid, entry.oid);
+            self.require::<Publication>(entry.prpubid)?;
+            let table = classes.get(&entry.prrelid).ok_or(Error::InvalidCatalog)?;
+            ensure(matches!(table.relkind.as_str(), "r" | "p") && table.relpersistence == "p")?;
+            ensure(edges.remove(&edge(address, Address::whole(Publication::DEF.oid, entry.prpubid), Auto)))?;
+            ensure(edges.remove(&edge(address, Address::relation(entry.prrelid), Auto)))?;
+            if let Some(columns) = entry.prattrs {
+                let mut last = 0;
+                for number in columns.split_ascii_whitespace() {
+                    let attnum: i64 = number.parse().map_err(|_| Error::InvalidCatalog)?;
+                    ensure(attnum > last && attnum <= i64::from(i16::MAX))?;
+                    let attr = self.require::<Attribute>((i64::from(entry.prrelid) << 16) | attnum)?;
+                    ensure(attr.attisdropped == 0)?;
+                    ensure(edges.remove(&edge(address, Address::column(entry.prrelid, attnum)?, Normal)))?;
+                    last = attnum;
+                }
+                ensure(last > 0)?;
+            }
+        }
+        for entry in self.all::<PublicationNamespace>()? {
+            let address = Address::whole(PublicationNamespace::DEF.oid, entry.oid);
+            self.require::<Publication>(entry.pnpubid)?;
+            self.require::<Namespace>(entry.pnnspid)?;
+            ensure(edges.remove(&edge(address, Address::whole(Publication::DEF.oid, entry.pnpubid), Auto)))?;
+            ensure(edges.remove(&edge(address, Address::namespace(entry.pnnspid), Auto)))?;
+        }
+        for t in self.all::<Trigger>()? {
+            let address = Address::whole(Trigger::DEF.oid, t.oid);
+            let table = classes.get(&t.tgrelid).ok_or(Error::InvalidCatalog)?;
+            if t.tgisinternal != 0 {
+                ensure(table.relhastriggers == 1 && self.require::<Constraint>(t.tgconstraint)?.contype == "f")?;
+                ensure(edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
+                continue;
+            }
+            ensure(table.relhastriggers == 1 && matches!(table.relkind.as_str(), "r" | "p")
+                && (4..=31).contains(&t.tgtype)
+                && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
+                && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
+            ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
+            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
+            ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
+        }
+        for p in self.all::<Proc>()?.into_iter().filter(Proc::user_defined) {
+            self.require::<Namespace>(p.pronamespace)?;
+            ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
+            if p.prorettype == sql_types::postgres::Builtin::Trigger.oid() {
+                p.trigger_program()?;
+            } else {
+                let address = Address::procedure(p.oid);
+                let (_, refs) = self.resolver().function_definition(p)?;
+                for dependency in DependencyEdge::references(address, &refs, None)? {
+                    ensure(edges.remove(&dependency))?;
+                }
+            }
+        }
+        for label in self.all::<EnumLabel>()? {
+            let position = label.enumsortorder.value();
+            ensure(label.oid >= first && label.enumlabel.len() <= 63
+                && position.is_finite() && position > 0.0
+                && self.require::<Type>(label.enumtypid)?.typtype == "e")?;
+        }
         for ty in self.all::<Type>()?.into_iter().filter(|t| t.oid >= first) {
+            if ty.typelem != Oid::INVALID {
+                let element = self.require::<Type>(ty.typelem)?;
+                ensure(element.oid >= first && element.typarray == ty.oid
+                    && ty == element.array_row(ty.typname.clone()))?;
+                ensure(edges.remove(&edge(
+                    Address::row_type(ty.oid), Address::row_type(ty.typelem), Internal,
+                )))?;
+                continue;
+            }
+            ensure(ty.typarray >= first && self.require::<Type>(ty.typarray)?.typelem == ty.oid)?;
+            if ty.typtype == "e" {
+                self.require::<Namespace>(ty.typnamespace)?;
+                let mut expected = Type::enumeration(ty.oid, &ty.typname, ty.typnamespace);
+                expected.typarray = ty.typarray;
+                ensure(ty == expected && edges.remove(&edge(
+                    Address::row_type(ty.oid), Address::namespace(ty.typnamespace), Normal,
+                )))?;
+                continue;
+            }
+            if ty.typtype == "d" {
+                let base = self.require::<Type>(ty.typbasetype)?;
+                self.require::<Namespace>(ty.typnamespace)?;
+                let mut expected = base.domain(ty.oid, &ty.typname, ty.typnamespace, ty.typtypmod);
+                expected.typarray = ty.typarray;
+                ensure(base.typtype == "b" && ty == expected)?;
+                if base.oid >= first {
+                    ensure(edges.remove(&edge(
+                        Address::row_type(ty.oid), Address::row_type(base.oid), Normal,
+                    )))?;
+                }
+                ensure(edges.remove(&edge(
+                    Address::row_type(ty.oid),
+                    Address::namespace(ty.typnamespace),
+                    Normal,
+                )))?;
+                continue;
+            }
             ensure(
                 classes
                     .get(&ty.typrelid)
-                    .is_some_and(|c| c.row_type() == ty),
+                    .is_some_and(|c| c.reltype == ty.oid && ty.typtype == "c"),
             )?;
         }
         for d in self.all::<DefaultExpr>()? {
+            let target = self.require::<Attribute>((i64::from(d.adrelid) << 16) | d.adnum)?;
+            let kind = if !target.attgenerated.is_empty() {
+                let (values, refs) = query::codec::decode_expressions(d.adrelid, d.adbin.as_bytes(), &self.resolver())
+                    .map_err(|_| Error::InvalidCatalog)?;
+                ensure(values.len() == 1)?;
+                let mut refs = refs;
+                let local = refs.relations.remove(&d.adrelid).ok_or(Error::InvalidCatalog)?;
+                for dependency in DependencyEdge::references(Address::default_expr(d.oid), &refs, None)? {
+                    ensure(edges.remove(&dependency))?;
+                }
+                for num in local {
+                    ensure(edges.remove(&edge(Address::default_expr(d.oid), Address::column(d.adrelid, num.into())?, Normal)))?;
+                }
+                Internal
+            } else {
+                let refs = d.dependencies(self.resolver())?;
+                for dependency in DependencyEdge::references(Address::default_expr(d.oid), &refs, None)? {
+                    ensure(edges.remove(&dependency))?;
+                }
+                Auto
+            };
             ensure(
                 defaults.remove(&(d.adrelid, d.adnum))
                     && edges.remove(&edge(
                         Address::default_expr(d.oid),
                         Address::column(d.adrelid, d.adnum)?,
-                        Auto,
+                        kind,
                     )),
             )?;
         }
         let mut owned = BTreeMap::new();
+        let mut check_counts = BTreeMap::<Oid, i64>::new();
+        let mut primary_owners = BTreeSet::new();
         for c in self.all::<Constraint>()? {
             let address = Address::constraint(c.oid);
+            if c.contypid != Oid::INVALID {
+                let ty = self.require::<Type>(c.contypid)?;
+                ensure(c.conrelid == Oid::INVALID && c.contype == "c" && ty.typtype == "d"
+                    && c.connamespace == ty.typnamespace && c.convalidated == 1 && c.conenforced == 1
+                    && edges.remove(&edge(address, Address::row_type(c.contypid), Auto)))?;
+                self.domain_check(&c)?;
+                continue;
+            }
+            if c.contype == "c" {
+                *check_counts.entry(c.conrelid).or_default() += 1;
+                let inherited = inherited_checks.remove(&(c.conrelid,c.conname.clone())).unwrap_or_default();
+                if ordinary.contains_key(&c.conrelid) {
+                    ensure(c.coninhcount == inherited && (inherited > 0 || c.conislocal == 1))?;
+                } else {
+                    ensure(matches!((c.conislocal, c.coninhcount), (1, 0) | (0, 1)))?;
+                }
+                if c.connoinherit != 0 {
+                    ensure(c.connoinherit == 1 && c.conislocal == 1
+                        && classes.get(&c.conrelid).is_some_and(|t| t.relkind == "r"))?;
+                }
+                if c.coninhcount == 1 && !ordinary.contains_key(&c.conrelid) {
+                    let parent = partition_parents.get(&c.conrelid).ok_or(Error::InvalidCatalog)?;
+                    ensure(self.children::<Constraint>(Oid(2665), *parent)?.iter().any(|p| {
+                        p.contype == "c" && p.conname == c.conname && p.convalidated <= c.convalidated
+                    }))?;
+                }
+            } else if c.conparentid != Oid::INVALID {
+                let p = self.require::<Constraint>(c.conparentid)?;
+                ensure(c.conislocal == 0 && c.coninhcount == 1 && c.contype == p.contype
+                    && partition_parents.get(&c.conrelid) == Some(&p.conrelid)
+                    && self.partition_link(c.conindid)?.inhparent == p.conindid
+                    && edges.remove(&edge(address, Address::constraint(p.oid), DependencyKind::PartitionPrimary))
+                    && edges.remove(&edge(address, Address::relation(c.conrelid), DependencyKind::PartitionSecondary)))?;
+            } else if c.contype != "n" {
+                ensure(c.conislocal == 1 && c.coninhcount == 0)?;
+            }
+            if c.contype == "c" {
+                ensure(
+                    c.conindid == Oid::INVALID
+                        && matches!((c.conenforced, c.convalidated), (0, 0) | (1, 0 | 1))
+                        && classes
+                            .get(&c.conrelid)
+                            .is_some_and(|t| matches!(t.relkind.as_str(), "r" | "p") && t.relnamespace == c.connamespace),
+                )?;
+                let (_, refs) = self.check_expression(&c)?;
+                for dependency in DependencyEdge::references(address, &refs, Some(c.conrelid))? {
+                    ensure(edges.remove(&dependency))?;
+                }
+                constraint_columns.remove(&address);
+                continue;
+            }
+            ensure(c.conenforced == 1 && c.conbin.is_none() && (c.convalidated == 1 || (matches!(c.contype.as_str(), "f" | "n") && c.convalidated == 0)))?;
+            if c.contype == "f" {
+                let fk = self.foreign_key(&c)?;
+                let child = self.require::<Class>(fk.child)?;
+                let parent = self.require::<Class>(fk.parent)?;
+                ensure(crate::foreign_key::persistence_error(&child.relpersistence, &parent.relpersistence).is_none())?;
+                let triggers = self.children::<Trigger>(Oid(2699), c.oid)?;
+                ensure(triggers.len() == 4)?;
+                for spec in c.foreign_triggers()? {
+                    ensure(triggers.iter().any(|t| *t == spec.row(&c, t.oid)))?;
+                }
+                let index = self.require::<IndexEntry>(c.conindid)?;
+                let keys = index.indkey.split_whitespace().map(|v| v.parse::<i64>().map_err(|_| Error::InvalidCatalog))
+                    .collect::<Result<BTreeSet<_>>>()?;
+                let target = crate::foreign_key::numbers(c.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
+                ensure(index.indrelid == fk.parent && index.indisunique == 1 && index.indpred.is_none()
+                    && index.indexprs.is_none() && keys.len() == target.len() && target.iter().all(|n| keys.contains(n)))?;
+                for dependency in c.foreign_dependencies()? {
+                    ensure(edges.remove(&dependency))?;
+                }
+                continue;
+            }
+            if c.contype == "x" {
+                let index = self.require::<IndexEntry>(c.conindid)?;
+                ensure(index.indrelid == c.conrelid && index.indisexclusion == 1
+                    && index.indisunique == 0 && index.indisprimary == 0 && index.is_tuple()
+                    && c.conkey == format!("{{{}}}", index.indkey.replace(' ', ","))
+                    && c.conexclop == Some(self.exclusion_operators(&self.attributes(c.conindid)?)?))?;
+                ensure(owned.insert(c.conindid, (c, 0)).is_none())?;
+                continue;
+            }
+            if matches!(c.contype.as_str(), "p" | "u") {
+                let index = self.require::<IndexEntry>(c.conindid)?;
+                let rel = c.conrelid;
+                ensure(index.indrelid == rel && index.indisunique == 1
+                    && index.indisprimary == i64::from(c.contype == "p")
+                    && index.indpred.is_none() && index.indexprs.is_none()
+                    && c.conkey == format!("{{{}}}", index.indkey.replace(' ', ","))
+                    && classes.get(&rel).is_some_and(|base| base.relnamespace == c.connamespace))?;
+                if c.contype == "p" {
+                    ensure(primary_owners.insert(rel))?;
+                }
+                let mut keys = Vec::new();
+                for key in index.indkey.split(' ') {
+                    let num = key.parse::<i64>().map_err(|_| Error::InvalidCatalog)?;
+                    ensure(num > 0 && edges.remove(&edge(address, Address::column(rel, num)?, Auto)))?;
+                    let attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
+                    ensure(attr.attisdropped == 0 && (c.contype != "p" || attr.attnotnull == 1))?;
+                    keys.push(num);
+                }
+                ensure(index.indnkeyatts == keys.len() as i64 && index.indnatts == index.indnkeyatts)?;
+                let first = *keys.first().ok_or(Error::InvalidCatalog)?;
+                ensure(owned.insert(c.conindid, (c, first)).is_none())?;
+                continue;
+            }
             let column = constraint_columns
                 .remove(&address)
                 .ok_or(Error::InvalidCatalog)?;
@@ -192,8 +701,16 @@ impl Reader<'_> {
                         .is_some_and(|base| base.relnamespace == c.connamespace),
             )?;
             match c.contype.as_str() {
-                "n" => ensure(c.conindid == Oid::INVALID && required.remove(&(rel, num)))?,
-                "p" | "u" => ensure(owned.insert(c.conindid, (c, num)).is_none())?,
+                "n" => {
+                    let name = required.remove(&(rel, num)).ok_or(Error::InvalidCatalog)?;
+                    let inherited = partition_parents.get(&rel).and_then(|id| parent_required.get(id))
+                        .is_some_and(|cols| cols.contains(&name));
+                    let count = inherited_required.remove(&(rel,name)).unwrap_or_else(||i64::from(inherited));
+                    ensure(c.connoinherit == 0 || (count == 0 && classes.get(&rel).is_some_and(|t| t.relkind == "r")))?;
+                    ensure(c.conindid == Oid::INVALID
+                        && c.coninhcount == count
+                        && (c.conislocal == 1 || (count > 0 && c.conislocal == 0)))?;
+                }
                 _ => return Err(Error::InvalidCatalog),
             }
         }
@@ -207,6 +724,52 @@ impl Reader<'_> {
             let idx = &classes[&id];
             let rel = entry.indrelid;
             let base = classes.get(&rel).ok_or(Error::InvalidCatalog)?;
+            if base.relkind == "t" {
+                // Checked as a pair against the owning relation above.
+                continue;
+            }
+            ensure(idx.relpersistence == base.relpersistence && (idx.relkind == "I") == (base.relkind == "p"))?;
+            if idx.relispartition != 0 {
+                let link = self.partition_link(idx.oid)?;
+                let parent = self.require::<IndexEntry>(link.inhparent)?;
+                ensure(partition_parents.get(&rel) == Some(&parent.indrelid))?;
+                ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(link.inhparent), DependencyKind::PartitionPrimary)))?;
+                ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(rel), DependencyKind::PartitionSecondary)))?;
+            }
+            if entry.is_tuple() {
+                ensure((idx.relkind == "I") == (idx.relfilenode.0 == 0))?;
+                let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
+                ensure(
+                    idx.relnatts == parts.len() as i64
+                        && idx.relnamespace == base.relnamespace
+                        && (entry.indisvalid == 1 || (entry.indisvalid == 0 && idx.relkind == "I"))
+                        && matches!(entry.indisunique, 0 | 1),
+                )?;
+                let attrs = self.attributes(id)?;
+                let mut expected = self.index_attributes(id, rel, &parts)?;
+                for ((attr, key), part) in attrs.iter().zip(&mut expected).zip(&parts) {
+                    if matches!(part, crate::IndexPart::Expression(_)) {
+                        key.attstattarget = attr.attstattarget;
+                    }
+                }
+                ensure(attrs == expected)?;
+                if let Some((c, _)) = owned.remove(&id) {
+                    ensure((entry.indisexclusion != 0) == (c.contype == "x"))?;
+                    if c.contype == "x" {
+                        for dep in DependencyEdge::references(Address::constraint(c.oid), &refs, Some(rel))? {
+                            ensure(edges.remove(&dep))?;
+                        }
+                    }
+                    ensure(c.conname == idx.relname
+                        && edges.remove(&edge(Address::relation(id), Address::constraint(c.oid), Internal)))?;
+                } else {
+                    ensure(entry.indisprimary == 0 && entry.indisexclusion == 0)?;
+                    for dependency in DependencyEdge::references(Address::relation(id), &refs, Some(rel))? {
+                        ensure(edges.remove(&dependency))?;
+                    }
+                }
+                continue;
+            }
             let num = entry
                 .indkey
                 .parse::<i64>()
@@ -221,34 +784,35 @@ impl Reader<'_> {
                     && matches!(entry.indisunique, 0 | 1)
                     && matches!(entry.indisprimary, 0 | 1),
             )?;
-            let mut attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
+            let attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
             ensure(attr.attisdropped == 0 && attr._id == entry._column)?;
-            attr.attrelid = id;
-            attr.attnum = 1;
-            attr._key = (i64::from(id) << 16) | 1;
-            attr.atthasdef = 0;
-            ensure(self.attributes(id)? == [attr])?;
-            let clustered = entry.indisprimary != 0;
+            ensure(self.attributes(id)? == [attr.into_index(id, 1)?])?;
+            let clustered = entry.is_clustered_key(idx);
             if clustered {
-                ensure(idx.relfilenode.0 == 0 && primary.remove(&(rel, num)))?;
+                ensure(primary.remove(&(rel, num)))?;
+            } else {
+                ensure(idx.relfilenode.0 != 0)?;
             }
             let owner = if let Some((c, slot)) = owned.remove(&id) {
                 ensure(
                     c.conrelid == rel
                         && slot == num
                         && c.conname == idx.relname
-                        && (c.contype == "p") == clustered
+                        && (c.contype == "p") == (entry.indisprimary != 0)
                         && entry.indisunique == 1,
                 )?;
                 edge(Address::relation(id), Address::constraint(c.oid), Internal)
             } else {
-                ensure(!clustered)?;
+                ensure(entry.indisprimary == 0)?;
                 edge(Address::relation(id), Address::column(rel, num)?, Auto)
             };
             ensure(edges.remove(&owner))?;
         }
         ensure(
-            edges.is_empty()
+            classes.values().all(|c| c.relchecks == check_counts.get(&c.oid).copied().unwrap_or_default())
+                && inherited_required.is_empty() && inherited_checks.is_empty() && key_columns.is_empty()
+                && edges.is_empty()
+                && sequences.is_empty()
                 && owned.is_empty()
                 && indexes.is_empty()
                 && required.is_empty()
@@ -276,8 +840,8 @@ impl Reader<'_> {
             let mut keys = BTreeMap::new();
             records(table.tablet).range(&[], None, |key, row| -> Result<()> {
                 if let Some(encoded) = descriptor
-                    .codec()
-                    .backfill_key(index.column, index.unique, key, row)
+                    .index_target(index.oid)?
+                    .backfill(descriptor.codec(), key, row)
                     .map_err(|_| Error::InvalidCatalog)?
                 {
                     ensure(keys.insert(encoded, key.to_vec()).is_none())?;

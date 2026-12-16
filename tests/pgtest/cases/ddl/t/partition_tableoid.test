@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE visits(k int, payload text) PARTITION BY LIST(k);
+CREATE TABLE morning PARTITION OF visits FOR VALUES IN (1);
+CREATE TABLE evening PARTITION OF visits DEFAULT;
+INSERT INTO visits VALUES (1,'a'),(2,'b');
+SELECT tableoid::regclass FROM visits ORDER BY k;
+SELECT s.tableoid::regclass AS source_table, s.* FROM visits AS s ORDER BY s.k;
+SELECT k FROM visits WHERE tableoid='evening'::regclass;
+SELECT tableoid::regclass AS source_table FROM morning;
+CREATE TABLE tags(k int PRIMARY KEY);
+INSERT INTO tags VALUES (1), (2);
+SELECT tags.tableoid::regclass AS t, visits.tableoid::regclass AS v, k FROM visits NATURAL JOIN tags ORDER BY k;
+SELECT tableoid::regclass AS t FROM tags WHERE k=1;
+CREATE VIEW visit_log AS SELECT tableoid AS origin,k FROM visits;
+SELECT origin::regclass AS original, k FROM visit_log ORDER BY k;
+DROP VIEW visit_log;
+DROP TABLE tags, visits;

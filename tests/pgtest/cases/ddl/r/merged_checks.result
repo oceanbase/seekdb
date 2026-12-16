@@ -1,0 +1,21 @@
+Warnings:
+NOTICE	00000	merging column "a" with inherited definition
+NOTICE	00000	merging constraint "positive" with inherited definition
+conname	conislocal	coninhcount	definition
+positive	t	1	CHECK (a > 0)
+relname	relchecks
+guard_child	1
+guard_leaf	1
+guard_parent	0
+conname	conislocal	coninhcount
+checked	t	0
+relname	relchecks
+guard_child	2
+guard_leaf	2
+guard_parent	0
+relname	relchecks
+guard_child	1
+guard_leaf	1
+guard_parent	0
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

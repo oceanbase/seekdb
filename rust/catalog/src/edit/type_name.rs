@@ -1,0 +1,113 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A user-defined type owns an array type. The two OIDs stay fixed even
+//! when an explicit name displaces the generated array name.
+use super::*;
+
+impl Type {
+    pub(crate) fn array_row(&self, name: String) -> Self {
+        Self {
+            oid: self.typarray,
+            typname: name,
+            typnamespace: self.typnamespace,
+            typtype: "b".into(),
+            typrelid: Oid::INVALID,
+            typlen: -1,
+            typcollation: self.typcollation,
+            typcategory: "A".into(),
+            typispreferred: 0,
+            typnotnull: 0,
+            typbasetype: Oid::INVALID,
+            typtypmod: -1,
+            typelem: self.oid,
+            typarray: Oid::INVALID,
+        }
+    }
+}
+
+impl Writer<'_> {
+    fn array_name(self, element: &str, namespace: Oid) -> Result<String, Error> {
+        // A previous rename in this statement may have claimed the first name.
+        let snapshot = self.tx.view()?;
+        let read = Reader {
+            snapshot: snapshot.as_ref(),
+            ..self.read
+        };
+        for n in 0..=u32::MAX {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("_{n}")
+            };
+            let end = element.floor_char_boundary(62 - suffix.len());
+            let name = format!("_{}{suffix}", &element[..end]);
+            if name != element
+                && read
+                    .lookup::<Type>(Oid(2704), &qualified(&name, namespace))?
+                    .is_none()
+            {
+                return Ok(name);
+            }
+        }
+        Err(Error::IdExhausted)
+    }
+
+    fn reserve_type_name(self, name: &str, ns: Oid) -> Result<Option<Oid>, Error> {
+        let Some(old) = self.read.lookup::<Type>(Oid(2704), &qualified(name, ns))? else {
+            return Ok(None);
+        };
+        if old.oid.0 < crate::FIRST
+            || old.typelem == Oid::INVALID
+            || self.read.require::<Type>(old.typelem)?.typarray != old.oid
+        {
+            return Err(Error::TypeExists(name.into()));
+        }
+        let mut moved = old.clone();
+        moved.typname = self.array_name(name, ns)?;
+        self.change(Some(&old), Some(&moved))?;
+        Ok(Some(old.oid))
+    }
+
+    pub(super) fn insert_type_pair(self, mut element: Type) -> Result<(), Error> {
+        self.reserve_type_name(&element.typname, element.typnamespace)?;
+        element.typarray = self.oid()?;
+        let array = element.array_row(self.array_name(&element.typname, element.typnamespace)?);
+        self.insert(&element)?;
+        self.insert(&array)?;
+        self.record_dependency(
+            ObjectAddress::row_type(array.oid),
+            ObjectAddress::row_type(element.oid),
+            DependencyKind::Internal,
+        )
+    }
+
+    pub(super) fn rename_row_type(self, class: &Class) -> Result<(), Error> {
+        let old = self.read.require::<Type>(class.reltype)?;
+        let mut next = class.row_type();
+        next.typarray = old.typarray;
+        self.update_type_pair(&old, &next)
+    }
+
+    pub(super) fn update_type_pair(self, old: &Type, next: &Type) -> Result<(), Error> {
+        let moved = self.reserve_type_name(&next.typname, next.typnamespace)?;
+        self.change(Some(old), Some(next))?;
+        if moved != Some(old.typarray) {
+            let before = self.read.require::<Type>(old.typarray)?;
+            let after = next.array_row(self.array_name(&next.typname, next.typnamespace)?);
+            self.change(Some(&before), Some(&after))?;
+        }
+        Ok(())
+    }
+}

@@ -18,9 +18,8 @@ mod ann;
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 pub(super) use ann::ann_search;
-use optimizer::Unsupported;
 use catalog_types::{AnnIndex, FulltextIndex};
-use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
+use executor::plan::{IndexSearch, PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use query::{
     BoundParameter, Var, Comparison, Expr, LiteralForm, Predicate, RelationIndex,
@@ -31,7 +30,7 @@ use sql_types::{CollationCoercibility, TextCollation, TextType};
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
-    Index { storage: I, value: Value },
+    Index { storage: I, value: IndexSearch },
     ParallelScan,
     Ann { index: AnnIndex, order: query::AnnOrder, output: u64 },
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
@@ -51,7 +50,7 @@ pub(super) fn read_access<I, E>(
     filter: &[Predicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
+    find_index: impl FnOnce(u64) -> Result<Option<(I, IndexSearch)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
@@ -131,7 +130,47 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
     })
 }
 
-pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
+pub(super) fn index_search_key(
+    filter: &[Predicate],
+    column_id: u64,
+    use_range: bool,
+) -> Option<IndexSearch> {
+    if let Some(value) = equality_key(filter, column_id) {
+        return Some(IndexSearch::Point(value));
+    }
+    if !use_range {
+        return None;
+    }
+    let column = |expr: &Expr| matches!(expr, Expr::Column(ColumnRef::Column(var))
+        if var.catalog_id() == Some(query::CatalogColumnId(column_id)));
+    let mut lower = i64::MIN;
+    let mut upper = i64::MAX;
+    let mut found = false;
+    for predicate in filter {
+        let Predicate::Compare { operator, left, right, .. } = predicate else { continue };
+        let (literal, reversed) = if column(left) {
+            (right, false)
+        } else if column(right) {
+            (left, true)
+        } else {
+            continue;
+        };
+        let Some(PrimaryKeyOperand::Signed(value)) = key_operand(literal) else { continue };
+        match (operator, reversed) {
+            (Comparison::Gt, false) | (Comparison::Lt, true) => lower = lower.max(value.saturating_add(1)),
+            (Comparison::Ge, false) | (Comparison::Le, true) => lower = lower.max(value),
+            (Comparison::Lt, false) | (Comparison::Gt, true) => upper = upper.min(value.saturating_sub(1)),
+            (Comparison::Le, false) | (Comparison::Ge, true) => upper = upper.min(value),
+            _ => continue,
+        }
+        found = true;
+    }
+    // The executor rechecks the predicates, including strict bounds at
+    // either end of the signed key space.
+    found.then_some(IndexSearch::SignedRange { lower, upper })
+}
+
+fn equality_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
         Expr::Literal(literal)
@@ -164,15 +203,56 @@ pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<V
     })
 }
 
-pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Result<Option<(Var, u64)>, Unsupported> {
-    let [Predicate::Compare {
+pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
+    fn available(expr: &Expr, width: usize) -> bool {
+        match expr {
+            Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
+            Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
+            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. } =>
+                operands.iter().all(|v| available(v, width)),
+            _ => false,
+        }
+    }
+    matches!(predicate, Predicate::Compare { left, right, .. }
+        if available(left, width) && available(right, width))
+}
+
+pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(Vec<Var>, u64)> {
+    // Every branch must probe the same attribute. Bound the number of ranges
+    // merged per outer row; wider disjunctions keep their normal scan.
+    fn collect(condition: &Predicate, inner: RelationIndex, keys: &mut Vec<Var>) -> Option<u64> {
+        if let Predicate::Logical { operator: query::LogicalOperator::Or, operands } = condition {
+            let mut column = None;
+            for operand in operands {
+                let Expr::Predicate(branch) = operand else { return None };
+                let id = collect(branch, inner, keys)?;
+                if column.replace(id).is_some_and(|prior| prior != id) {
+                    return None;
+                }
+            }
+            return column;
+        }
+        if keys.len() >= 16 {
+            return None;
+        }
+        let (outer, id) = join_equality(condition, inner)?;
+        keys.push(outer);
+        Some(id)
+    }
+    let mut keys = Vec::new();
+    let id = collect(condition, inner, &mut keys)?;
+    Some((keys, id))
+}
+
+fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(left)),
         right: Expr::Column(ColumnRef::Column(right)),
         ..
-    }] = conditions
+    } = condition
     else {
-        return Err(Unsupported.into());
+        return None;
     };
     let (outer_key, inner_key) = if left.relation != inner {
         (left, right)
@@ -184,13 +264,9 @@ pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Resul
         || outer_key.ty.scalar != inner_key.ty.scalar
         || outer_key.ty.collation != inner_key.ty.collation
     {
-        return Err(Unsupported.into());
+        return None;
     }
-    let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
+    let inner_column = inner_key.catalog_id()?;
     // Only the resolved equality operation permits an exact key probe.
-    match operator {
-        Comparison::Eq => Ok(Some((*outer_key, inner_column.0))),
-        Comparison::NullSafeEq => Err(Unsupported.into()),
-        _ => Ok(None),
-    }
+    (*operator == Comparison::Eq).then_some((*outer_key, inner_column.0))
 }
