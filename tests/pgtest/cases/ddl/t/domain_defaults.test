@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE DOMAIN amount AS integer DEFAULT 3+4 CHECK (value>0);
+CREATE TABLE items(i int, a amount, b amount DEFAULT 9, c amount DEFAULT NULL);
+INSERT INTO items(i) VALUES(1);
+INSERT INTO items VALUES(2,NULL,DEFAULT,DEFAULT);
+BEGIN;
+ALTER TABLE items ADD COLUMN more amount;
+SELECT i,a,b,c,more FROM items ORDER BY i;
+ROLLBACK;
+ALTER TABLE items ADD COLUMN more amount;
+INSERT INTO items(i) VALUES(3);
+--error 23514
+INSERT INTO items(i,a) VALUES(5,-1);
+UPDATE items SET b=DEFAULT,a=DEFAULT WHERE i=2;
+ALTER TABLE items ALTER b DROP DEFAULT;
+--kill
+--start
+INSERT INTO items(i) VALUES(4);
+SELECT i,a,b,c,more FROM items ORDER BY i;
+SELECT typdefault, pg_get_expr(typdefaultbin,0) AS parsed FROM pg_type WHERE typname='amount';
+SELECT attname,atthasdef FROM pg_attribute WHERE attrelid='items'::regclass AND attnum>0 ORDER BY attnum;
+DROP TABLE items;
+DROP DOMAIN amount;
