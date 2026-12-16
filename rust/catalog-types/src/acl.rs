@@ -344,39 +344,131 @@ pub fn acldefault(objtype: ObjectType, owner: Oid) -> Acl {
     acl
 }
 
-/// Add, remove, or replace one item in an ACL.
+/// Why [`aclupdate`] refused a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AclError {
+    /// A revoked grant option was already passed on to other roles.
+    /// PostgreSQL reports `dependent_objects_still_exist` and hints at
+    /// `CASCADE`.
+    DependentPrivileges,
+}
+
+impl std::fmt::Display for AclError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DependentPrivileges => write!(f, "dependent privileges exist"),
+        }
+    }
+}
+
+impl std::error::Error for AclError {}
+
+/// Add, remove, or replace one item in an ACL, as PostgreSQL's `aclupdate`
+/// does.
 ///
-/// `owner` and `behavior` are part of the PostgreSQL signature; recursive
-/// revoke and grant-option dependency checks live in the catalog layer.
+/// Revoking a grant option abandons whatever the grantee granted through
+/// it. Under [`AclDropBehavior::Restrict`] that is [`AclError::DependentPrivileges`];
+/// under [`AclDropBehavior::Cascade`] the downstream privileges are revoked
+/// too. `has_privs` answers "does the grantee hold the privileges of this
+/// OID?", so options it still holds through a membership are not abandoned.
 pub fn aclupdate(
     old: &Acl,
     item: AclItem,
     modechg: AclModeChg,
-    _owner: Oid,
-    _behavior: AclDropBehavior,
-) -> Acl {
+    owner: Oid,
+    behavior: AclDropBehavior,
+    has_privs: &dyn Fn(Oid) -> bool,
+) -> Result<Acl, AclError> {
     let mut new = old.clone();
     let existing = new
         .0
         .iter_mut()
         .find(|candidate| candidate.grantee == item.grantee && candidate.grantor == item.grantor);
+    let old_goptions;
+    let new_goptions;
     match (modechg, existing) {
-        (AclModeChg::Add, Some(existing)) => existing.rights |= item.rights,
-        (AclModeChg::Add, None) => new.push(item),
+        (AclModeChg::Add, Some(existing)) => {
+            old_goptions = existing.grant_options();
+            existing.rights |= item.rights;
+            new_goptions = existing.grant_options();
+        }
+        (AclModeChg::Add, None) => {
+            old_goptions = 0;
+            new_goptions = item.grant_options();
+            new.push(item);
+        }
         (AclModeChg::Del, Some(existing)) => {
+            old_goptions = existing.grant_options();
             existing.rights &= !item.rights;
+            new_goptions = existing.grant_options();
             if existing.is_empty() {
                 new.0.retain(|candidate| {
                     !(candidate.grantee == item.grantee && candidate.grantor == item.grantor)
                 });
             }
         }
-        (AclModeChg::Del, None) => {}
-        (AclModeChg::Eql, Some(existing)) => existing.rights = item.rights,
-        (AclModeChg::Eql, None) => new.push(item),
+        (AclModeChg::Del, None) => {
+            old_goptions = 0;
+            new_goptions = 0;
+        }
+        (AclModeChg::Eql, Some(existing)) => {
+            old_goptions = existing.grant_options();
+            existing.rights = item.rights;
+            new_goptions = existing.grant_options();
+        }
+        (AclModeChg::Eql, None) => {
+            old_goptions = 0;
+            new_goptions = item.grant_options();
+            new.push(item);
+        }
+    }
+    if (old_goptions & !new_goptions) != 0 {
+        recursive_revoke(
+            &mut new,
+            item.grantee,
+            old_goptions & !new_goptions,
+            owner,
+            behavior,
+            has_privs,
+        )?;
     }
     new.sort();
-    new
+    Ok(new)
+}
+
+/// Remove the privileges `grantee` granted through the grant options in
+/// `revoke_privs`, which it is losing. Mirrors PostgreSQL's
+/// `recursive_revoke`.
+fn recursive_revoke(
+    acl: &mut Acl,
+    grantee: Oid,
+    revoke_privs: AclMode,
+    owner: Oid,
+    behavior: AclDropBehavior,
+    has_privs: &dyn Fn(Oid) -> bool,
+) -> Result<(), AclError> {
+    // The owner can never truly lose grant options.
+    if grantee == owner {
+        return Ok(());
+    }
+    // Options the grantee still holds through another grantor or a
+    // membership are not abandoned.
+    let still_has = aclmask(acl, grantee, owner, revoke_privs << 32, has_privs) >> 32;
+    let revoke_privs = revoke_privs & !still_has;
+    if revoke_privs == 0 {
+        return Ok(());
+    }
+    while let Some(index) = acl.0.iter().position(|candidate| {
+        candidate.grantor == grantee && (candidate.privileges() & revoke_privs) != 0
+    }) {
+        if behavior == AclDropBehavior::Restrict {
+            return Err(AclError::DependentPrivileges);
+        }
+        let downstream = acl.0[index];
+        let change = AclItem::new(downstream.grantee, grantee, revoke_privs, revoke_privs);
+        *acl = aclupdate(acl, change, AclModeChg::Del, owner, behavior, has_privs)?;
+    }
+    Ok(())
 }
 
 /// Concatenate two ACLs and sort the result.
@@ -388,17 +480,20 @@ pub fn aclconcat(left: &Acl, right: &Acl) -> Acl {
 }
 
 /// Merge `right` into `left` with additive semantics.
-pub fn aclmerge(left: &Acl, right: &Acl, owner: Oid) -> Acl {
+///
+/// Adding never abandons privileges, so unlike [`aclupdate`] this cannot
+/// fail; `owner` is kept for signature parity with PostgreSQL.
+pub fn aclmerge(left: &Acl, right: &Acl, _owner: Oid) -> Acl {
     let mut acl = left.clone();
     for item in right.iter() {
-        acl = aclupdate(
-            &acl,
-            *item,
-            AclModeChg::Add,
-            owner,
-            AclDropBehavior::Restrict,
-        );
+        match acl.0.iter_mut().find(|candidate| {
+            candidate.grantee == item.grantee && candidate.grantor == item.grantor
+        }) {
+            Some(existing) => existing.rights |= item.rights,
+            None => acl.0.push(*item),
+        }
     }
+    acl.sort();
     acl
 }
 
@@ -554,6 +649,10 @@ fn unquote_identifier(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn no_memberships(_: Oid) -> bool {
+        false
+    }
+
     fn role(oid: u32) -> Oid {
         Oid(oid)
     }
@@ -703,7 +802,9 @@ mod tests {
             AclModeChg::Add,
             role(10),
             AclDropBehavior::Restrict,
-        );
+            &no_memberships,
+        )
+        .unwrap();
         assert_eq!(
             acl,
             Acl::from_iter([AclItem::new(
@@ -719,7 +820,9 @@ mod tests {
             AclModeChg::Del,
             role(10),
             AclDropBehavior::Restrict,
-        );
+            &no_memberships,
+        )
+        .unwrap();
         assert_eq!(
             acl,
             Acl::from_iter([AclItem::new(role(20), role(10), ACL_SELECT, 0)])
@@ -730,7 +833,9 @@ mod tests {
             AclModeChg::Eql,
             role(10),
             AclDropBehavior::Restrict,
-        );
+            &no_memberships,
+        )
+        .unwrap();
         assert_eq!(
             acl,
             Acl::from_iter([AclItem::new(role(20), role(10), ACL_UPDATE, 0)])
@@ -746,8 +851,118 @@ mod tests {
             AclModeChg::Del,
             role(10),
             AclDropBehavior::Restrict,
-        );
+            &no_memberships,
+        )
+        .unwrap();
         assert_eq!(acl, Acl::empty());
+    }
+
+    /// root granted SELECT with option to alice, who passed it to bob.
+    fn passed_on() -> Acl {
+        Acl::from_iter([
+            AclItem::new(role(10), role(10), ACL_ALL_RIGHTS_RELATION, 0),
+            AclItem::new(role(20), role(10), ACL_SELECT, ACL_SELECT),
+            AclItem::new(role(30), role(20), ACL_SELECT, 0),
+        ])
+    }
+
+    #[test]
+    fn revoke_restricted_refuses_to_abandon_passed_on_privileges() {
+        let error = aclupdate(
+            &passed_on(),
+            AclItem::new(role(20), role(10), ACL_SELECT, ACL_SELECT),
+            AclModeChg::Del,
+            role(10),
+            AclDropBehavior::Restrict,
+            &no_memberships,
+        )
+        .unwrap_err();
+        assert_eq!(error, AclError::DependentPrivileges);
+    }
+
+    #[test]
+    fn revoke_cascaded_drops_passed_on_privileges() {
+        let acl = aclupdate(
+            &passed_on(),
+            AclItem::new(role(20), role(10), ACL_SELECT, ACL_SELECT),
+            AclModeChg::Del,
+            role(10),
+            AclDropBehavior::Cascade,
+            &no_memberships,
+        )
+        .unwrap();
+        assert_eq!(
+            acl,
+            Acl::from_iter([AclItem::new(role(10), role(10), ACL_ALL_RIGHTS_RELATION, 0)])
+        );
+    }
+
+    #[test]
+    fn revoke_cascaded_keeps_what_the_grantee_still_holds_via_membership() {
+        // alice is also a member of carol, who holds the same option, so
+        // revoking root's grant does not abandon bob's privilege.
+        let memberships = |oid: Oid| oid == role(20) || oid == role(40);
+        let mut acl = passed_on();
+        acl.push(AclItem::new(role(40), role(10), ACL_SELECT, ACL_SELECT));
+        let acl = aclupdate(
+            &acl,
+            AclItem::new(role(20), role(10), ACL_SELECT, ACL_SELECT),
+            AclModeChg::Del,
+            role(10),
+            AclDropBehavior::Cascade,
+            &memberships,
+        )
+        .unwrap();
+        assert_eq!(
+            acl,
+            Acl::from_iter([
+                AclItem::new(role(10), role(10), ACL_ALL_RIGHTS_RELATION, 0),
+                AclItem::new(role(30), role(20), ACL_SELECT, 0),
+                AclItem::new(role(40), role(10), ACL_SELECT, ACL_SELECT),
+            ])
+        );
+    }
+
+    #[test]
+    fn revoking_from_the_owner_never_cascades() {
+        let acl = aclupdate(
+            &passed_on(),
+            AclItem::new(role(10), role(10), ACL_ALL_RIGHTS_RELATION, 0),
+            AclModeChg::Del,
+            role(10),
+            AclDropBehavior::Restrict,
+            &no_memberships,
+        )
+        .unwrap();
+        assert_eq!(
+            acl,
+            Acl::from_iter([
+                AclItem::new(role(20), role(10), ACL_SELECT, ACL_SELECT),
+                AclItem::new(role(30), role(20), ACL_SELECT, 0),
+            ])
+        );
+    }
+
+    #[test]
+    fn revoking_only_the_privilege_never_cascades() {
+        // Without the option bit nothing was abandoned, so RESTRICT is fine.
+        let acl = aclupdate(
+            &passed_on(),
+            AclItem::new(role(20), role(10), ACL_SELECT, 0),
+            AclModeChg::Del,
+            role(10),
+            AclDropBehavior::Restrict,
+            &no_memberships,
+        )
+        .unwrap();
+        assert_eq!(
+            acl,
+            Acl::from_iter([
+                AclItem::new(role(10), role(10), ACL_ALL_RIGHTS_RELATION, 0),
+                AclItem::new(role(20), role(10), 0, ACL_SELECT),
+                AclItem::new(role(30), role(20), ACL_SELECT, 0),
+            ])
+        );
     }
 
     #[test]

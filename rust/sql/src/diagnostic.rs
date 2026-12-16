@@ -155,7 +155,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DuplicateRole => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::UndefinedRole | Catalog::UndefinedObject => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::AttributeNotFound => Some(SqlState::UNDEFINED_COLUMN),
-            Catalog::DependentObjects => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            Catalog::DependentObjects | Catalog::DependentPrivileges => {
+                Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST)
+            }
             Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
@@ -335,6 +337,10 @@ mod tests {
         assert_eq!(state_of(Catalog::UndefinedRole), SqlState::UNDEFINED_OBJECT);
         assert_eq!(state_of(Catalog::UndefinedObject), SqlState::UNDEFINED_OBJECT);
         assert_eq!(state_of(Catalog::AttributeNotFound), SqlState::UNDEFINED_COLUMN);
+        assert_eq!(
+            state_of(Catalog::DependentPrivileges),
+            SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+        );
         assert_eq!(
             state_of(Catalog::InsufficientPrivilege),
             SqlState::INSUFFICIENT_PRIVILEGE

@@ -82,6 +82,8 @@ pub enum Error {
     AttributeNotFound,
     #[error("object does not exist")]
     UndefinedObject,
+    #[error("dependent privileges exist")]
+    DependentPrivileges,
     #[error("view definition is not supported")]
     UnsupportedView,
     #[error("cannot alter type of a column used by a view or rule")]

@@ -30,7 +30,7 @@ use std::num::NonZeroU64;
 
 pub use acl::{
     acl_in, acl_out, aclconcat, acldefault, aclequal, aclitem_in, aclitem_out, aclmask, aclmembers,
-    aclmerge, aclupdate, Acl, AclDropBehavior, AclItem, AclMode, AclModeChg, ObjectType,
+    aclmerge, aclupdate, Acl, AclDropBehavior, AclError, AclItem, AclMode, AclModeChg, ObjectType,
     ACL_ALL_RIGHTS_COLUMN, ACL_ALL_RIGHTS_DATABASE, ACL_ALL_RIGHTS_FDW,
     ACL_ALL_RIGHTS_FOREIGN_SERVER, ACL_ALL_RIGHTS_FUNCTION, ACL_ALL_RIGHTS_LANGUAGE,
     ACL_ALL_RIGHTS_LARGEOBJECT, ACL_ALL_RIGHTS_PARAMETER_ACL, ACL_ALL_RIGHTS_RELATION,

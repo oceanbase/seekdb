@@ -16,8 +16,9 @@
 
 use super::*;
 use crate::Result;
+use crate::RoleSet;
 use catalog_types::acl::{
-    Acl, AclDropBehavior, AclItem, AclModeChg, ObjectType, acldefault, aclupdate,
+    ACL_ID_PUBLIC, Acl, AclDropBehavior, AclItem, AclModeChg, ObjectType, acldefault, aclupdate,
 };
 
 impl crate::Reader<'_> {
@@ -59,16 +60,19 @@ impl AclChange {
 
     /// Apply the change the way PostgreSQL's `GRANT`/`REVOKE` does.
     ///
-    /// `aclupdate` handles the grantee/grantor item itself. A cascading
-    /// revoke additionally drops every privilege `grantee` granted onward,
-    /// which PostgreSQL identifies as the items whose grantor is `grantee`.
-    fn apply(self, old: &Acl) -> Acl {
-        let mut new = aclupdate(old, self.item, self.modechg, Oid(0), self.behavior);
-        if self.modechg == AclModeChg::Del && self.behavior == AclDropBehavior::Cascade {
-            new.0
-                .retain(|candidate| candidate.grantor != self.item.grantee);
-        }
-        new
+    /// A revoke that drops a grant option refuses under `Restrict` and
+    /// recurses under `Cascade`; `has_privs` says what the grantee still
+    /// holds through a membership, which is never abandoned.
+    fn apply(self, old: &Acl, owner: Oid, has_privs: &dyn Fn(Oid) -> bool) -> Result<Acl> {
+        aclupdate(
+            old,
+            self.item,
+            self.modechg,
+            owner,
+            self.behavior,
+            has_privs,
+        )
+        .map_err(|_| Error::DependentPrivileges)
     }
 
     /// Apply the change to a stored ACL, starting from the owner's default
@@ -76,13 +80,34 @@ impl AclChange {
     ///
     /// A null column means "the default ACL", so an empty result goes back to
     /// null rather than being stored as `{}`.
-    fn apply_stored(self, acl: Option<&Acl>, object_type: ObjectType, owner: Oid) -> Option<Acl> {
+    fn apply_stored(
+        self,
+        acl: Option<&Acl>,
+        object_type: ObjectType,
+        owner: Oid,
+        has_privs: &dyn Fn(Oid) -> bool,
+    ) -> Result<Option<Acl>> {
         let new = match acl {
-            Some(acl) => self.apply(acl),
-            None => self.apply(&acldefault(object_type, owner)),
+            Some(acl) => self.apply(acl, owner, has_privs)?,
+            None => self.apply(&acldefault(object_type, owner), owner, has_privs)?,
         };
-        if new.is_empty() { None } else { Some(new) }
+        Ok(if new.is_empty() { None } else { Some(new) })
     }
+}
+
+/// The grantee's role set, for the "does it still hold this grant option
+/// through another grantor or membership" test during a revoke.
+/// PUBLIC is never a member of anything.
+fn grantee_roles(engine: &engine::StorageEngine, tx: &Transaction, grantee: Oid) -> Result<RoleSet> {
+    if grantee == ACL_ID_PUBLIC {
+        return Ok(RoleSet::default());
+    }
+    let snapshot = engine.catalog_snapshot(tx)?;
+    let catalog = ClusterCatalog::new(engine);
+    if catalog.shared(&snapshot).get::<Role>(grantee)?.is_none() {
+        return Err(Error::UndefinedRole);
+    }
+    RoleSet::load(&catalog, &snapshot, grantee)
 }
 
 impl CatalogEdit<'_> {
@@ -105,7 +130,13 @@ impl CatalogEdit<'_> {
 
     fn change_table_acl(&self, name: TableName<'_>, change: AclChange) -> Result<()> {
         let class = self.lock_class_for_acl(name)?;
-        let acl = change.apply_stored(class.relacl.as_ref(), ObjectType::Table, class.relowner);
+        let roles = grantee_roles(self.catalog.engine, self.tx, change.item.grantee)?;
+        let acl = change.apply_stored(
+            class.relacl.as_ref(),
+            ObjectType::Table,
+            class.relowner,
+            &|oid| roles.has_privs_of(oid),
+        )?;
         let mut after = class.clone();
         after.relacl = acl;
         self.write_class(&class, after)
@@ -146,11 +177,13 @@ impl CatalogEdit<'_> {
             .into_iter()
             .find(|attribute| attribute.attname == column)
             .ok_or(Error::AttributeNotFound)?;
+        let roles = grantee_roles(self.catalog.engine, self.tx, change.item.grantee)?;
         let acl = change.apply_stored(
             attribute.attacl.as_ref(),
             ObjectType::Column,
             class.relowner,
-        );
+            &|oid| roles.has_privs_of(oid),
+        )?;
         let mut updated = attribute.clone();
         updated.attacl = acl;
         writer.change(Some(&attribute), Some(&updated))
@@ -179,7 +212,13 @@ impl CatalogEdit<'_> {
         };
         let oid = writer.read.namespace(name)?.ok_or(Error::SchemaNotFound)?;
         let before = writer.read.require::<Namespace>(oid)?;
-        let acl = change.apply_stored(before.nspacl.as_ref(), ObjectType::Schema, before.nspowner);
+        let roles = grantee_roles(self.catalog.engine, self.tx, change.item.grantee)?;
+        let acl = change.apply_stored(
+            before.nspacl.as_ref(),
+            ObjectType::Schema,
+            before.nspowner,
+            &|oid| roles.has_privs_of(oid),
+        )?;
         let mut after = before.clone();
         after.nspacl = acl;
         writer.change(Some(&before), Some(&after))
@@ -203,7 +242,16 @@ impl CatalogEdit<'_> {
             .as_ref()
             .map(|row| row.defaclacl.clone())
             .unwrap_or_default();
-        let new = aclupdate(&old, item, modechg, role, AclDropBehavior::Restrict);
+        let roles = grantee_roles(self.catalog.engine, self.tx, item.grantee)?;
+        let new = aclupdate(
+            &old,
+            item,
+            modechg,
+            role,
+            AclDropBehavior::Restrict,
+            &|oid| roles.has_privs_of(oid),
+        )
+        .map_err(|_| Error::DependentPrivileges)?;
         match existing {
             Some(row) => {
                 let mut updated = row.clone();
@@ -285,7 +333,13 @@ impl ClusterEdit<'_> {
             .read
             .lookup::<Database>(Oid(2671), name.as_bytes())?
             .ok_or(Error::DatabaseNotFound)?;
-        let acl = change.apply_stored(before.datacl.as_ref(), ObjectType::Database, before.datdba);
+        let roles = grantee_roles(self.catalog.engine, self.tx, change.item.grantee)?;
+        let acl = change.apply_stored(
+            before.datacl.as_ref(),
+            ObjectType::Database,
+            before.datdba,
+            &|oid| roles.has_privs_of(oid),
+        )?;
         let mut after = before.clone();
         after.datacl = acl;
         writer.change(Some(&before), Some(&after))
@@ -426,6 +480,10 @@ mod tests {
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let catalog = ClusterCatalog::new(&engine);
+        let alice = catalog
+            .edit(&tx, &snapshot)
+            .create_role("alice", crate::RoleOptions::default())
+            .unwrap();
         let db = catalog
             .database(&snapshot, crate::DEFAULT_DATABASE)
             .unwrap();
@@ -434,7 +492,7 @@ mod tests {
             Oid(10),
             Oid(0),
             'r',
-            AclItem::new(Oid(20), Oid(10), ACL_USAGE, 0),
+            AclItem::new(alice, Oid(10), ACL_USAGE, 0),
             AclModeChg::Add,
         )
         .unwrap();
@@ -442,7 +500,7 @@ mod tests {
             Oid(10),
             Oid(0),
             'r',
-            AclItem::new(Oid(20), Oid(10), ACL_CONNECT, 0),
+            AclItem::new(alice, Oid(10), ACL_CONNECT, 0),
             AclModeChg::Add,
         )
         .unwrap();
@@ -458,12 +516,12 @@ mod tests {
             .expect("default ACL row");
         assert_eq!(
             row.defaclacl,
-            Acl::from_iter([AclItem::new(Oid(20), Oid(10), ACL_USAGE | ACL_CONNECT, 0)])
+            Acl::from_iter([AclItem::new(alice, Oid(10), ACL_USAGE | ACL_CONNECT, 0)])
         );
     }
 
     #[test]
-    fn table_grant_then_revoke_restricted_keeps_downstream_grants() {
+    fn table_revoke_restricted_refuses_while_downstream_grants_exist() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
@@ -490,11 +548,20 @@ mod tests {
         db.edit(&tx, &snapshot)
             .grant_table(table, AclItem::new(bob, alice, ACL_SELECT, 0))
             .unwrap();
-        // A restricted revoke only touches alice's own item.
+        // PostgreSQL refuses to abandon bob's privilege without CASCADE.
+        assert!(matches!(
+            db.edit(&tx, &snapshot).revoke_table(
+                table,
+                AclItem::new(alice, Oid(10), ACL_SELECT, ACL_SELECT),
+                AclDropBehavior::Restrict,
+            ),
+            Err(Error::DependentPrivileges)
+        ));
+        // Revoking only the privilege, not the option, is fine.
         db.edit(&tx, &snapshot)
             .revoke_table(
                 table,
-                AclItem::new(alice, Oid(10), ACL_SELECT, ACL_SELECT),
+                AclItem::new(alice, Oid(10), ACL_SELECT, 0),
                 AclDropBehavior::Restrict,
             )
             .unwrap();
@@ -504,6 +571,7 @@ mod tests {
             class_row(&engine, table).relacl,
             Some(Acl::from_iter([
                 AclItem::new(Oid(10), Oid(10), ACL_ALL_RIGHTS_RELATION, 0),
+                AclItem::new(alice, Oid(10), 0, ACL_SELECT),
                 AclItem::new(bob, alice, ACL_SELECT, 0),
             ]))
         );
@@ -617,6 +685,23 @@ mod tests {
             .unwrap();
         engine.commit(&tx).unwrap();
         assert_eq!(column_acl(&engine), None);
+    }
+
+    #[test]
+    fn grant_to_an_undefined_role_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = store(tmp.path());
+        let snapshot = engine.snapshot(None).unwrap();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let catalog = ClusterCatalog::new(&engine);
+        assert!(matches!(
+            catalog.edit(&tx, &snapshot).grant_database(
+                "test",
+                AclItem::new(Oid(20), Oid(10), ACL_CONNECT, 0)
+            ),
+            Err(Error::UndefinedRole)
+        ));
+        engine.abort(&tx).unwrap();
     }
 
     #[test]
