@@ -146,6 +146,21 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&new))
     }
 
+    pub fn lock_concurrent_index_drop(&self, owner: TableName<'_>, index: ObjectAddress) -> Result<TableEdit, Error> {
+        use catalog_storage::ObjectLockMode;
+        let edit = self.lock_table(owner, ObjectLockMode::ShareUpdateExclusive)?;
+        let table = edit.table().oid;
+        let target = self.writer().read.require::<IndexEntry>(index.object_id)?;
+        if target.indrelid != table {
+            return Err(Error::IndexNotFound);
+        }
+        self.tx.wait_for_relation_holders(self.catalog.db.relation_lock(table)?)?;
+        // Storage revises the base tablet and retires its index atomically.
+        // Serialize that final publication against new writers, not readers.
+        self.catalog.lock_relation(self.tx, table, ObjectLockMode::Exclusive, false)?;
+        Ok(edit)
+    }
+
     pub fn lock_reindex(&self, name: TableName<'_>) -> Result<(TableEdit, Option<Oid>), Error> {
         let (owner, address) = self.index_owner(name)?;
         let edit = self.table(TableName { schema: name.schema, table: &owner })?;

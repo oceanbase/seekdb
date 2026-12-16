@@ -187,6 +187,11 @@ impl Session {
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
         );
+        if self.active.is_some() && matches!(&command, DdlStatement::DropRelations { concurrently: true, .. }) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "DROP INDEX CONCURRENTLY cannot run inside a transaction block",
+            ).into());
+        }
         if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
@@ -861,14 +866,23 @@ impl Session {
                 "DROP INDEX"
             }
             DropRelations {
+                concurrently,
                 relations,
                 kind,
                 if_exists,
                 behavior,
             } => {
                 use crate::ddl::DropKind;
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                if concurrently {
+                    if relations.len() != 1 {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "DROP INDEX CONCURRENTLY does not support dropping multiple objects").into());
+                    }
+                    if matches!(behavior, ::ddl::DropBehavior::Cascade) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "DROP INDEX CONCURRENTLY does not support CASCADE").into());
+                    }
+                }
                 let mut names = Vec::with_capacity(relations.len());
                 for relation in relations {
                     let name = table_name(relation)?;
@@ -903,7 +917,7 @@ impl Session {
                         "DROP TABLE"
                     }
                     DropKind::Index => {
-                        ddl.drop_indexes(names, if_exists, behavior)?;
+                        ddl.drop_indexes(names, concurrently, if_exists, behavior)?;
                         "DROP INDEX"
                     }
                 }

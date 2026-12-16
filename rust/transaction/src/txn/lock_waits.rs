@@ -478,6 +478,45 @@ impl Engine {
         Ok(())
     }
 
+    /// Drain only transactions that already held this relation. A queued
+    /// AccessExclusive request would also block subsequent readers and writers.
+    pub fn wait_for_relation_holders(&self, tx: &Transaction, relation: std::num::NonZeroU64) -> Result<()> {
+        let start = Instant::now();
+        self.reader.check_owner(&tx.owner)?;
+        let object = LockObject { kind: ObjectLockKind::Table, id: relation };
+        let holders = {
+            let state = self.reader.state.read().unwrap();
+            state.running()?;
+            let mut holders: BTreeSet<_> = state.first_readers(object).collect();
+            for (&owner, locks) in &state.live.transient_object_locks {
+                if locks.iter().any(|(held, _)| *held == object) {
+                    holders.insert(owner);
+                }
+            }
+            holders.remove(&tx.id);
+            holders
+        };
+        for holder in holders {
+            while let Some(watch) = self.watch_row_blocker(tx, |state| {
+                state.running()?;
+                let held = state.live.transient_object_locks.get(&holder)
+                    .is_some_and(|locks| locks.iter().any(|(held, _)| *held == object))
+                    || state.transactions.get(&holder).is_some_and(|entry| {
+                        entry.outcome() == Outcome::Active
+                            && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
+                    });
+                Ok(held.then_some(holder))
+            })? {
+                let (timeout, expired) = tx.wait_limit(start);
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() || !tx.wait_interruptible(remaining, |duration| watch.wait(duration))? {
+                    return Err(expired);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn watch_row_blocker(
         &self,
         tx: &Transaction,

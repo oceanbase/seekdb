@@ -154,6 +154,7 @@ pub(crate) enum DdlStatement<'sql> {
         actions: alter::AlterTable<'sql>,
     },
     DropRelations {
+        concurrently: bool,
         kind: DropKind,
         behavior: DropBehavior,
         relations: Vec<TableReference<'sql>>,
@@ -628,6 +629,7 @@ pub(crate) fn prepare_ddl<'a>(
             };
             let relations = target_names(relations);
             DdlStatement::DropRelations {
+                concurrently: node.drop_index_concurrently(),
                 kind,
                 behavior: drop_behavior(node),
                 relations,

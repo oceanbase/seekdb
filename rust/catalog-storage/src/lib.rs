@@ -116,6 +116,7 @@ pub trait View: Sync {
 pub trait Edit {
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
+    fn wait_for_relation_holders(&self, relation: NonZeroU64) -> error::Result<()>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
     fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;

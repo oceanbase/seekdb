@@ -113,9 +113,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn drop_indexes(
         &self,
         mut names: Vec<TableName<'_>>,
+        concurrently: bool,
         if_exists: bool,
         behavior: DropBehavior,
     ) -> error::Result<()> {
+        if concurrently && (names.len() > 1 || matches!(behavior, DropBehavior::Cascade)) {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        }
         names.sort_unstable_by_key(|n| (n.schema, n.table));
         names.dedup_by_key(|n| (n.schema, n.table));
         self.execute(|catalog| {
@@ -130,6 +134,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     result => result?,
                 };
+                if concurrently {
+                    let edit = catalog.lock_concurrent_index_drop(
+                        TableName { schema: name.schema, table: &owner }, address,
+                    )?;
+                    return self.remove_indexes(catalog, vec![edit], &[address], behavior);
+                }
                 owners.insert((name.schema, owner));
                 roots.push(address);
             }

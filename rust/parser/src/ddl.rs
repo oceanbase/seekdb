@@ -1591,6 +1591,10 @@ impl Node {
             .then(|| (&self.children[..], self.value & 1 != 0))
     }
 
+    pub fn drop_index_concurrently(&self) -> bool {
+        self.kind == Kind::DropNamedIndex && self.value & 4 != 0
+    }
+
     pub fn drop_cascade(&self) -> bool {
         self.value & 2 != 0
     }

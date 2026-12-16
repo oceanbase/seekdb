@@ -3406,9 +3406,10 @@ peg::parser! {
                 Ok(Node::new(Kind::DropIndex,vec![Node::name(name),Node::relation(table)?]))
             }
             / kw("drop") kind:(kw("index") { Kind::DropNamedIndex } / enabled(mode.postgres) kw("sequence") { Kind::DropSequence })
+                concurrent:(enabled(mode.postgres && kind == Kind::DropNamedIndex) kw("concurrently"))?
                 exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let targets=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::new(kind, targets).value(exists.is_some() as u64 | behavior))
+                Ok(Node::new(kind, targets).value(exists.is_some() as u64 | behavior | (u64::from(concurrent.is_some()) << 2)))
             }
             / kw("drop") kw("schema") exists:if_exists()? names:(ident() ++ ("," _)) behavior:drop_behavior() {
                 Node::new(Kind::DropSchema,names.into_iter().map(Node::name).collect()).value(exists.is_some() as u64 | behavior)
