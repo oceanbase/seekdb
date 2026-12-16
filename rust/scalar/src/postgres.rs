@@ -219,6 +219,20 @@ fn convert(
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
             }
+            // PG accepts single-digit month/day fields. Normalize at the
+            // SQL boundary so storage still consumes canonical literals.
+            if (8..10).contains(&literal.len()) {
+                let mut fields = literal.split('-');
+                if let (Some(y), Some(m), Some(d), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                {
+                    if y.len() == 4 && (1..=2).contains(&m.len()) && (1..=2).contains(&d.len())
+                        && [y, m, d].iter().all(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        literal = format!("{y}-{m:0>2}-{d:0>2}");
+                    }
+                }
+            }
             let ty = if target == Oid::DATE {
                 if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
                     literal.truncate(10);

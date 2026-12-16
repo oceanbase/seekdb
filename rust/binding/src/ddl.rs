@@ -643,6 +643,9 @@ pub fn serial_default(
 
 pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::column_history::Identity, ColumnError> {
     use catalog_types::column_history::Identity;
+    if catalog_types::column_history::SequenceOptions::bounds(kind).is_none() {
+        return Err(ColumnError::IdentityType);
+    }
     let (always, options) = node.identity_definition().ok_or(ColumnError::Unsupported)?;
     Ok(Identity {
         always,

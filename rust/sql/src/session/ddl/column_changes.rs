@@ -710,6 +710,8 @@ fn alter_identity(
             if column.identity.is_some() {
                 return Err(invalid("is already an identity column").into());
             }
+            let identity = binding::ddl::bind_identity(node, column.data_type)
+                .map_err(crate::ddl::column_error)?;
             if column.nullable {
                 return Err(
                     invalid("must be declared NOT NULL before identity can be added").into(),
@@ -718,10 +720,7 @@ fn alter_identity(
             if column.storage.has_current_default || column.generated {
                 return Err(invalid("already has a default value").into());
             }
-            column.identity = Some(Box::new(
-                binding::ddl::bind_identity(node, column.data_type)
-                    .map_err(crate::ddl::column_error)?,
-            ));
+            column.identity = Some(Box::new(identity));
         }
         IdentityChange::Drop { if_exists: true } if column.identity.is_none() => {
             notices.push((

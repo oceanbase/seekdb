@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE event_dates (day date, tag text, id integer GENERATED ALWAYS AS IDENTITY) PARTITION BY RANGE(day);
+CREATE TABLE events_spring PARTITION OF event_dates FOR VALUES FROM ('2024-02-01') TO ('2024-04-01');
+INSERT INTO event_dates(day,tag) VALUES('2024-2-9','root');
+INSERT INTO events_spring(day,tag) VALUES('2024-03-7','leaf');
+--error 22008
+INSERT INTO event_dates(day,tag) VALUES('2024-2-30','invalid');
+SELECT * FROM event_dates ORDER BY id;
+--error 22023
+ALTER TABLE event_dates ALTER COLUMN tag ADD GENERATED ALWAYS AS IDENTITY;
+DROP TABLE event_dates;
