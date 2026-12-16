@@ -33,6 +33,51 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+pub enum Subscript<'a> {
+    Field(&'a str),
+    Element(i64),
+}
+
+/// Read the original slice for a JSON result. The text form alone unquotes
+/// strings and converts a JSON null to a SQL NULL.
+pub fn extract(
+    input: &str,
+    key: Subscript<'_>,
+    text: bool,
+    jsonb: bool,
+) -> Result<Option<String>, Error> {
+    let root: &RawValue = serde_json::from_str(input)?;
+    let raw = root.get();
+    let child = match (raw.as_bytes()[0], key) {
+        (b'{', Subscript::Field(key)) => serde_json::Deserializer::from_str(raw)
+            .deserialize_map(ObjectFields)?
+            .into_iter()
+            .rev()
+            .find_map(|(name, value)| (name == key).then_some(value)),
+        (b'[', Subscript::Element(index)) => {
+            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+            let position = if index < 0 {
+                items.len() as i64 + index
+            } else {
+                index
+            };
+            usize::try_from(position)
+                .ok()
+                .and_then(|i| items.get(i))
+                .copied()
+        }
+        (b'{' | b'[', _) => None,
+        (_, Subscript::Element(0 | -1)) if jsonb => Some(root),
+        _ => None,
+    };
+    match child.map(RawValue::get) {
+        None => Ok(None),
+        Some("null") if text => Ok(None),
+        Some(s) if text && s.starts_with('"') => Ok(Some(serde_json::from_str(s)?)),
+        Some(s) => Ok(Some(s.to_owned())),
+    }
+}
+
 pub fn normalize(input: &str) -> Result<String, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let mut output = String::new();

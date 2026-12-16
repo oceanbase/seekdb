@@ -406,6 +406,7 @@ pub enum Implementation {
     ArrayConcat,
     ArrayRemove,
     ArrayPredicate(ArrayPredicate),
+    JsonField { subscript: Oid, text: bool, jsonb: bool },
     ArrayToString,
     ArrayUpper,
     ArrayLength,
@@ -849,6 +850,32 @@ unary! {
     NUMERIC: 1751, 1771, numeric_uminus, 1921, 1915, numeric_uplus;
 }
 
+macro_rules! json_fields {
+    ($($oid:literal: $symbol:literal, $ty:ident, $subscript:ident, $result:ident, $proc:literal, $name:ident;)+) => {
+        const JSON_FIELDS: &[(Oid, &str, Routine)] = &[$(
+            (Oid($oid), $symbol, Routine {
+                operator: None, oid: Oid($proc), name: stringify!($name),
+                args: &[Oid::$ty, Oid::$subscript], result: Oid::$result,
+                implementation: Implementation::JsonField {
+                    subscript: Oid::$subscript, text: matches!(Oid::$result, Oid::TEXT),
+                    jsonb: matches!(Oid::$ty, Oid::JSONB),
+                },
+            }),
+        )+];
+    }
+}
+
+json_fields! {
+    3962: "->",  JSON,  TEXT, JSON,  3947, json_object_field;
+    3963: "->>", JSON,  TEXT, TEXT,  3948, json_object_field_text;
+    3964: "->",  JSON,  INT4, JSON,  3949, json_array_element;
+    3965: "->>", JSON,  INT4, TEXT,  3950, json_array_element_text;
+    3211: "->",  JSONB, TEXT, JSONB, 3478, jsonb_object_field;
+    3477: "->>", JSONB, TEXT, TEXT,  3214, jsonb_object_field_text;
+    3212: "->",  JSONB, INT4, JSONB, 3215, jsonb_array_element;
+    3481: "->>", JSONB, INT4, TEXT,  3216, jsonb_array_element_text;
+}
+
 macro_rules! regex_operators {
     ($($oid:literal: $symbol:literal, $ty:ident, $proc:literal, $name:ident, $icase:literal, $negate:literal;)+) => {
         pub const REGEX: &[(Oid, &str, Routine)] = &[$(
@@ -914,6 +941,26 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     } else {
         label
     }
+}
+
+/// All operator procedures, shared by bootstrap, binding and stored queries.
+pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
+    super::OPERATORS.iter().map(|op| (op.oid, op.operation.symbol(), Routine::from(op)))
+        .chain(ARITHMETIC.iter().map(|(oid,op,p)| (*oid,op.symbol(),*p)))
+        .chain([(Oid(654), "||", CONCAT), (Oid(375), "||", ARRAY_CONCAT),
+            (Oid(2779), "||", TEXT_ANY_CAT), (Oid(2780), "||", ANY_TEXT_CAT)])
+        .chain([
+            (Oid(2750), "&&", array_predicate(2747, "arrayoverlap", ArrayPredicate::Overlap)),
+            (Oid(2751), "@>", array_predicate(2748, "arraycontains", ArrayPredicate::Contains)),
+            (Oid(2752), "<@", array_predicate(2749, "arraycontained", ArrayPredicate::ContainedBy)),
+        ])
+        .chain(JSON_FIELDS.iter().copied())
+        .chain(REGEX.iter().copied())
+        .chain(UNARY.iter().copied())
+}
+
+pub fn routine(oid: Oid) -> Option<Routine> {
+    FUNCTIONS.iter().copied().chain(operators().map(|(_, _, p)| p)).find(|p| p.oid == oid)
 }
 
 #[derive(Clone, Copy)]

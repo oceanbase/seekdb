@@ -449,6 +449,11 @@ impl<'a> Lowering<'a> {
                         self.expression(min)?,
                         self.expression(max)?,
                     ),
+                    (Implementation::JsonField { subscript, text, jsonb }, [document, key]) => PhysicalExprKind::Binary(
+                        BinaryOp::JsonField { subscript, text, jsonb },
+                        self.expression(document)?,
+                        self.expression(key)?,
+                    ),
                     (Implementation::ArrayPredicate(op), [a, b]) => {
                         let ty =
                             a.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;

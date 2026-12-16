@@ -690,6 +690,29 @@ pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Resul
     Ok(out)
 }
 
+pub(super) fn json_field(
+    document: &ScalarValue,
+    key: &ScalarValue,
+    subscript: Oid,
+    as_text: bool,
+    jsonb: bool,
+) -> Result<ScalarValue, Error> {
+    use json::postgres::Subscript;
+    let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)?;
+    let selector = match subscript {
+        Oid::INT4 => Subscript::Element(key.as_i64()?.ok_or(Error::TypeMismatch)?),
+        Oid::TEXT => Subscript::Field(
+            std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?,
+        ),
+        _ => return Err(Error::InvalidProgram),
+    };
+    Ok(json::postgres::extract(raw, selector, as_text, jsonb)
+        .map_err(|_| Error::InvalidText)?
+        .map_or(ScalarValue::NULL, text))
+}
+
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array { lower: 1, elements }.to_string())
 }

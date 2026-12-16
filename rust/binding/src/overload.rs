@@ -132,7 +132,8 @@ fn resolve_operator(
 pub(crate) fn call(function: Function, operands: Vec<Expr>, result: SqlType) -> error::Result<Expr> {
     let nullable = matches!(function, Function::NullIf(_)) || matches!(
         function.implementation(),
-        Some(Implementation::Session(_) | Implementation::ViewDefinition | Implementation::SerialSequence)
+        Some(Implementation::Session(_) | Implementation::ViewDefinition | Implementation::SerialSequence
+            | Implementation::JsonField { .. })
     ) || operands.iter().any(|v| v.nullable());
 
     Ok(Expr::Call { sql: None, function, operands: operands.into(), return_type: result, nullable })

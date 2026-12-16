@@ -247,7 +247,208 @@ fn cast_integer(
     value: ScalarValueView<'_>,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    Ok(conversion::cast_integer(target, value, overflow)?)
+    SqlType::integer(target).ok_or(Error::TypeMismatch)?;
+    match value {
+        ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
+        ScalarValueView::Text { bytes, .. } => {
+            let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidIntegerText)?;let text=input.trim_ascii();
+            let value = text.parse::<i128>().map_err(|e| match e.kind() {
+                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => Error::IntegerDomainOutOfRange,
+                _ => Error::InvalidIntegerLiteral(target, input.into()),
+            })?;
+            exact_to_integer(target, value, overflow)
+        }
+        ScalarValueView::Signed { value, .. } => exact_to_integer(target, i128::from(value), overflow),
+        ScalarValueView::Decimal { value, .. } => {
+            exact_to_integer(target, value.round_to_i128_saturating(), overflow)
+        }
+        ScalarValueView::Float32 { value, .. } => {
+            floating_to_integer(target, f64::from(value), overflow)
+        }
+        ScalarValueView::Float64 { value, .. } => floating_to_integer(target, value, overflow),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+fn exact_to_integer(
+    target: IntegerWidth,
+    value: i128,
+    overflow: OverflowPolicy,
+) -> Result<ScalarValue, Error> {
+    let (min, max) = target.bounds();
+    let clamped = value.clamp(min, max);
+    if clamped != value && overflow == OverflowPolicy::Error {
+        return Err(Error::SignedOutOfRange { width: target, value });
+    }
+    Ok(ScalarValue::signed_integer(target, clamped as i64)?)
+}
+
+fn floating_to_integer(
+    target: IntegerWidth,
+    value: f64,
+    overflow: OverflowPolicy,
+) -> Result<ScalarValue, Error> {
+    const I64_BOUND: f64 = 9_223_372_036_854_775_808.0;
+    let rounded = value.round_ties_even();
+    // A floating-point representation of INT64_MAX is exactly 2^63.
+    if !(-I64_BOUND..=I64_BOUND).contains(&rounded) && overflow == OverflowPolicy::Error {
+        return Err(Error::FloatOutOfRange);
+    }
+    exact_to_integer(target, i128::from(rounded as i64), overflow)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IntegerOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+impl IntegerOperation {
+    pub fn sql_operator(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "div",
+            Self::Mod => "mod",
+        }
+    }
+
+    pub fn checked_signed(self, left: i64, right: i64) -> Option<i64> {
+        match self {
+            Self::Add => left.checked_add(right),
+            Self::Sub => left.checked_sub(right),
+            Self::Mul => left.checked_mul(right),
+            Self::Div => left.checked_div(right),
+            Self::Mod if right == -1 => Some(0),
+            Self::Mod => left.checked_rem(right),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum DivisionByZero {
+    Null,
+    Error,
+    Statement,
+}
+
+impl DivisionByZero {
+    fn result(self) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Null | Self::Statement => Ok(ScalarValue::NULL),
+            Self::Error => Err(Error::DivisionByZero),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum BinaryOp {
+    RandomInteger,
+    LikePattern,
+    ArrayElement(sql_types::Oid),
+    ArrayConcat(sql_types::Oid),
+    ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
+    JsonField { subscript: sql_types::Oid, text: bool, jsonb: bool },
+    ArrayMember(sql_types::Oid),
+    FormatInteger,
+    ArrayToString(sql_types::Oid),
+    ArrayUpper(sql_types::Oid),
+    ArrayLength(sql_types::Oid),
+    AddSigned,
+    SubSigned,
+    MulSigned,
+    DivSigned(DivisionByZero),
+    ModSigned(DivisionByZero),
+    Floating(FloatingOperation, DivisionByZero),
+    RoundDecimal,
+    TruncateDecimal,
+    NullIf(Comparison),
+    Numeric(sql_types::postgres::routines::Arithmetic),
+    Decimal(DecimalOp, SqlType),
+    Compare(Comparison),
+    CompareText(Comparison, TextCollation),
+}
+
+pub use sql_types::postgres::Comparison;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum DecimalOp {
+    Add,
+    Sub,
+    Mul,
+    Div(DivisionByZero),
+    DivTruncate(DivisionByZero),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FloatingOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl FloatingOperation {
+    pub fn sql_operator(self) -> char {
+        match self {
+            Self::Add => '+',
+            Self::Sub => '-',
+            Self::Mul => '*',
+            Self::Div => '/',
+        }
+    }
+
+    fn apply(
+        self,
+        left: ScalarValueView<'_>,
+        right: ScalarValueView<'_>,
+        zero: DivisionByZero,
+    ) -> Result<ScalarValue, Error> {
+        let (single_precision, left_bits, right_bits) = match (left, right) {
+            (
+                ScalarValueView::Float32 { value: left, .. },
+                ScalarValueView::Float32 { value: right, .. },
+            ) => {
+                let value = match self {
+                    Self::Add => left + right,
+                    Self::Sub => left - right,
+                    Self::Mul => left * right,
+                    Self::Div => left / right,
+                };
+                if !value.is_infinite() {
+                    return Ok(ScalarValue::float(value));
+                }
+                (true, f64::from(left).to_bits(), f64::from(right).to_bits())
+            }
+            (
+                ScalarValueView::Float64 { value: left, .. },
+                ScalarValueView::Float64 { value: right, .. },
+            ) => {
+                let value = match self {
+                    Self::Add => left + right,
+                    Self::Sub => left - right,
+                    Self::Mul => left * right,
+                    Self::Div if right == 0.0 => {
+                        return match zero {
+                            DivisionByZero::Null | DivisionByZero::Statement => Ok(ScalarValue::NULL),
+                            DivisionByZero::Error => Err(Error::DivisionByZero),
+                        };
+                    }
+                    Self::Div => left / right,
+                };
+                if !value.is_infinite() {
+                    return Ok(ScalarValue::double(value));
+                }
+                (false, left.to_bits(), right.to_bits())
+            }
+            _ => return Err(Error::TypeMismatch),
+        };
+        Err(Error::FloatingOverflow { operation: self, single_precision, left_bits, right_bits })
+    }
 }
 
 fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
@@ -307,23 +508,89 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
     }
 }
 
-impl PreparedSubjectComparison {
-    fn test(
-        &self,
-        left: &ScalarValue,
-        right: impl FnOnce() -> Result<ScalarValue, Error>,
-        left_type: &SqlType,
-        right_type: &SqlType,
-        context: EvalContext<'_>,
-    ) -> Result<Truth, Error> {
-        let Some(cast) = &self.cast else {
-            return self.comparison.test(left, right()?, left_type, right_type, context);
-        };
-        let converted = match &cast.function {
-            Some(function) => function.invoke(std::slice::from_ref(left), &context.functions)?,
-            None => conversion::convert_value(&context.functions, left.clone(), left_type, &cast.target)?,
-        };
-        self.comparison.test(&converted, right()?, &cast.target, right_type, context)
+    fn apply(&self, left: EvalValue<'_>, right: EvalValue<'_>) -> Result<ScalarValue, Error> {
+        use BinaryOp::*;
+
+        let left_view = left.view()?;
+        let right = right.view()?;
+        match *self {
+            JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+                let (left,right)=(left.into_owned(),right.into_owned());
+                return match *self {
+                    ArrayConcat(_) if left.is_null()=>Ok(right),
+                    ArrayConcat(_) if right.is_null()=>Ok(left),
+                    ArrayMember(_) if !left.is_null()=>postgres::array(self.clone(),&left,&right),
+                    _ if left.is_null() || right.is_null()=>Ok(ScalarValue::NULL),
+                    RandomInteger=>match (left.as_i64()?,right.as_i64()?) {
+                        (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),
+                        _=>Err(Error::InvalidRandomBounds),
+                    },
+                    JsonField { subscript, text, jsonb } => postgres::json_field(&left, &right, subscript, text, jsonb),
+                    LikePattern=>postgres::like_pattern(&left,&right),
+                    FormatInteger=>postgres::format_integer(&left,&right),
+                    _=>postgres::array(self.clone(),&left,&right)
+                }
+            }
+            Compare(_) | CompareText(..) => self.compare(left_view, right),
+            NullIf(op) => match Compare(op).compare(left_view, right)?.truth()? {
+                Truth::True => Ok(ScalarValue::NULL),
+                _ => Ok(left.into_owned()),
+            },
+            _ if left_view.is_null() || right.is_null() => Ok(ScalarValue::NULL),
+            RoundDecimal | TruncateDecimal => {
+                use sql_types::postgres::routines::Implementation;
+                let op = if matches!(self, RoundDecimal) { Implementation::Round } else { Implementation::Trunc };
+                let (ScalarValueView::Decimal { value: n, .. }, ScalarValueView::Signed { value: places, .. }) = (left_view, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                postgres::quantize(op, n, places)
+            }
+            Floating(operation, zero) => operation.apply(left_view, right, zero),
+            Numeric(operation) => postgres::numeric(operation, left_view, right),
+            Decimal(operation, ref result_type) => {
+                let left = decimal_operand(left_view)?;
+                let right = decimal_operand(right)?;
+                let result = match operation {
+                    DecimalOp::Add => left.add(&right, result_type),
+                    DecimalOp::Sub => left.sub(&right, result_type),
+                    DecimalOp::Mul => left.mul(&right, result_type),
+                    DecimalOp::Div(zero) | DecimalOp::DivTruncate(zero) if right.is_zero() => {
+                        return zero.result();
+                    }
+                    DecimalOp::Div(_) => left.div(&right, result_type),
+                    DecimalOp::DivTruncate(_) => left.div_truncate(&right, result_type),
+                };
+                match result {
+                    Ok(value) => Ok(ScalarValue::decimal_with_type(result_type, value)?),
+                    Err(DecimalError::DivisionByZero) => Err(Error::DivisionByZero),
+                    Err(error) => Err(Error::Decimal(error)),
+                }
+            }
+            AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
+                let (
+                    ScalarValueView::Signed { value: left, .. },
+                    ScalarValueView::Signed { value: right, .. },
+                ) = (left_view, right)
+                else {
+                    return Err(Error::TypeMismatch);
+                };
+                let operation = match self {
+                    AddSigned => IntegerOperation::Add,
+                    SubSigned => IntegerOperation::Sub,
+                    MulSigned => IntegerOperation::Mul,
+                    DivSigned(policy) | ModSigned(policy) if right == 0 => {
+                        return policy.result();
+                    }
+                    DivSigned(_) => IntegerOperation::Div,
+                    ModSigned(_) => IntegerOperation::Mod,
+                    _ => unreachable!(),
+                };
+                operation
+                    .checked_signed(left, right)
+                    .map(ScalarValue::bigint)
+                    .ok_or(Error::Overflow { operation, left, right })
+            }
+        }
     }
 }
 
