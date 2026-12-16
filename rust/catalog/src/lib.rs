@@ -95,6 +95,8 @@ pub enum Error {
     TypeExists(String),
     #[error("function \"{0}\" already exists with same argument types")]
     FunctionExists(String),
+    #[error("cannot change {0} of existing function")]
+    InvalidFunctionReplacement(&'static str),
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
     #[error("function {0} must return type trigger")]

@@ -2772,7 +2772,7 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(kind,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("create") kw("function") name:relation_name()
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
                 options:sql_function_option()+ {?
                 let mut parallel = false;
@@ -2789,7 +2789,7 @@ peg::parser! {
                 }
                 let plpgsql = language.ok_or("LANGUAGE")? == 5;
                 let body = body.ok_or("function body")?;
-                let mode = u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()

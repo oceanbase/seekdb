@@ -177,12 +177,15 @@ impl Resolver<'_, '_> {
             _ => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
-        let mut delimiter = "function".to_owned();
-        while p.prosrc.contains(&format!("${delimiter}$")) { delimiter.push('_'); }
+        let body = if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
+            format!("'{}'", p.prosrc.replace('\'', "''"))
+        } else {
+            format!("$${0}$$", p.prosrc)
+        };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\nAS ${delimiter}${}${delimiter}$\n",
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\nAS {body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
-            identifier::quote(lang.lanname), p.prosrc,
+            identifier::quote(lang.lanname),
         )))
     }
 

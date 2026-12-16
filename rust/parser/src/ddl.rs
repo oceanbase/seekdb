@@ -2291,6 +2291,7 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
     pub source: &'a [u8],
@@ -2319,6 +2320,7 @@ impl Node {
                 (arg.children.get(1).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
