@@ -47,3 +47,27 @@ DROP TYPE bucket;
 if ($initial != $all_catalog_state) {
   --die DROP left composite expression index metadata
 }
+CREATE TYPE pair_key AS (n numeric, t text);
+CREATE TABLE ordering (id int, v pair_key) PARTITION BY RANGE(v);
+CREATE TABLE negative PARTITION OF ordering FOR VALUES FROM (MINVALUE) TO ('(0,a)'::pair_key);
+CREATE TABLE small PARTITION OF ordering FOR VALUES FROM ('(0,a)'::pair_key) TO ('(2.00,z)'::pair_key);
+CREATE TABLE large PARTITION OF ordering FOR VALUES FROM ('(2,z)'::pair_key) TO (MAXVALUE);
+INSERT INTO ordering VALUES (1,'(-10,z)'),(2,'(-2,x)'),(3,'(0,)'),(4,'(2.000,z)'),(5,'(1.20,x)'),(6,'(10,a)'),(7,'(,x)');
+SELECT id FROM negative ORDER BY id;
+SELECT id FROM small ORDER BY id;
+SELECT id FROM large ORDER BY id;
+DROP TABLE ordering;
+CREATE TABLE pairs (k int, n numeric, s text);
+INSERT INTO pairs VALUES (1,-1.00,'a'),(2,0,'x'),(3,-1,'a');
+CREATE UNIQUE INDEX partial_pair ON pairs((ROW(n,s)::pair_key)) WHERE k<3;
+--error 23505
+UPDATE pairs SET k=0 WHERE k=3;
+--error 23505
+INSERT INTO pairs VALUES (0,0.0,'x');
+SELECT * FROM pairs ORDER BY k;
+DROP TABLE pairs;
+DROP TYPE pair_key;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left composite range or partial index metadata
+}
