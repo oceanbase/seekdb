@@ -303,12 +303,10 @@ impl Resolver<'_, '_> {
         // signature. Other overloads stay eligible for implicit coercion.
         let mut rows = self.reader.procedures_named(name)?;
         rows.retain(|p| {
-            arity.is_none_or(|n| {
-                let count = n as i64;
-                count >= p.pronargs - p.pronargdefaults
-                    && (count <= p.pronargs || p.provariadic != Oid::INVALID)
+            path.contains(&p.pronamespace) && arity.is_none_or(|n| {
+                p.pronargs == n as i64 || (n > 0 && p.pronargs == 1
+                    && routine(p.oid).is_some_and(Routine::variadic_any))
             })
-                && path.contains(&p.pronamespace)
         });
         rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));
         let mut seen = std::collections::BTreeMap::new();

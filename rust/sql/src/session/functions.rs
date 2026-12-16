@@ -304,6 +304,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
+            (JsonBuildObject, args) => json::build_jsonb(args, true),
+            (JsonBuildArray, args) => json::build_jsonb(args, false),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let input = std::str::from_utf8(input).map_err(|_| sql_error::invalid_row())?;

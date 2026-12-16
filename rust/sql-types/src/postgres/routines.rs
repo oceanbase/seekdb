@@ -237,6 +237,9 @@ pub enum SessionFunction {
     CurrentSchemas,
     Block { oid: Oid, strict: bool, returns_set: bool },
     ToJson(Option<Oid>),
+    JsonKey(Oid),
+    JsonBuildObject,
+    JsonBuildArray,
     TrimBoth,
     TrimLeft,
     TrimRight,
@@ -377,7 +380,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::JsonBuildObject | Self::JsonBuildArray | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {
@@ -476,26 +479,25 @@ pub struct Routine {
 }
 
 impl Routine {
-    pub fn returns_set(self) -> bool {
-        matches!(self.implementation, Implementation::Session(f) if f.returns_set())
+    pub fn variadic_any(self) -> bool {
+        self.args == [Oid::ANY] && matches!(self.implementation,
+            Implementation::Session(SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray))
     }
 
-    pub fn accepts_arity(self, count: usize) -> bool {
-        count == self.args.len() || (self.expands_variadic() && count > self.args.len())
+    pub fn parameter(self, index: usize) -> Oid {
+        if self.variadic_any() { Oid::ANY } else { self.args[index] }
     }
+}
 
-    /// An operator always takes the arguments declared by pg_operator, even
-    /// if the underlying function accepts variadic calls by name.
-    pub fn expands_variadic(self) -> bool {
-        self.operator.is_none() && self.variadic != Oid::INVALID
-    }
-
-    /// Expand the trailing variadic type after checking the call's arity.
-    pub fn argument_type(self, index: usize) -> Oid {
-        if self.expands_variadic() && index + 1 >= self.args.len() {
-            self.variadic
-        } else {
-            self.args[index]
+impl From<&'static super::Operator> for Routine {
+    fn from(op: &'static super::Operator) -> Self {
+        Self {
+            operator: None,
+            oid: op.proc_oid,
+            name: op.function,
+            args: &op.operands,
+            result: Oid::BOOL,
+            implementation: Implementation::Compare(op.operation),
         }
     }
 }
@@ -542,6 +544,10 @@ routines! {
     3082: pg_available_extensions() -> RECORD, Session(AvailableExtensions);
     2331: unnest(ANYARRAY) -> ANYELEMENT, Session(Unnest(Oid::ANYARRAY));
     1403: current_schemas(BOOL) -> NAME_ARRAY, Session(CurrentSchemas);
+    3271: jsonb_build_array(ANY) -> JSONB, Session(JsonBuildArray);
+    3272: jsonb_build_array() -> JSONB, Session(JsonBuildArray);
+    3273: jsonb_build_object(ANY) -> JSONB, Session(JsonBuildObject);
+    3274: jsonb_build_object() -> JSONB, Session(JsonBuildObject);
     3176: to_json(ANYELEMENT) -> JSON, Session(ToJson(None));
     875: ltrim(TEXT,TEXT) -> TEXT, Session(TrimLeft);
     876: rtrim(TEXT,TEXT) -> TEXT, Session(TrimRight);

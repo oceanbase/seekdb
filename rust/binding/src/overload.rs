@@ -859,20 +859,101 @@ pub(super) fn bind_function(
     catalog: &dyn Builtins,
     syntax: &crate::function::CallInput<'_>,
     values: Vec<Expr>,
-) -> error::Result<BoundCall> {
-    let name = syntax.name;
-    let inputs = values.iter().map(|value| {
-        input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
-    }).collect::<Vec<_>>();
-    let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
-        .into_iter().filter(|candidate| {
-            let Candidate::Builtin(routine) = candidate else { return true };
-            routine.args.iter().zip(&values).all(|(&target, value)| {
-                target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
-            })
-        }).map(Signature).collect();
-    if let [Signature(Candidate::Builtin(proc))] = candidates.as_slice() {
-        if proc.implementation == Implementation::ReferentialTrigger {
+) -> error::Result<Expr> {
+    bind_at(catalog, schema, name, values, &[])
+}
+
+pub(crate) fn bind_at(
+    catalog: &dyn Builtins,
+    schema: Option<&str>,
+    name: CallName<'_>,
+    values: Vec<Expr>,
+    source: &[parser::Node],
+) -> error::Result<Expr> {
+    let inputs: Vec<_> = values.iter().map(input).collect();
+    let candidates = match name {
+        CallName::Function(name) => {
+            let mut candidates = catalog.function_candidates(schema, name, &inputs)?;
+            for candidate in &candidates {
+                let valid = match candidate {
+                    Candidate::Sql(f) => f.args.len() == values.len(),
+                    Candidate::Builtin(p) => {
+                        (p.args.len() == values.len() || p.variadic_any())
+                            && p.result.is_builtin()
+                            && p.args.iter().all(|arg| arg.is_builtin())
+                    }
+                };
+                if !valid {
+                    return Err(sql_error::unsupported());
+                }
+            }
+            candidates.retain(|candidate| {
+                values.iter().enumerate().all(|(i, v)| {
+                    let actual = v.sql_type().filter(|t| t.base_type().builtin().is_none());
+                    match candidate {
+                        Candidate::Sql(f) if f.args[i].builtin().is_none() => {
+                            actual.is_some_and(|t| t.oid() == f.args[i].oid()) || matches!(v, Expr::Null)
+                        }
+                        Candidate::Sql(_) => actual.is_none(),
+                        Candidate::Builtin(p) => {
+                            actual.is_none()
+                                || matches!(
+                                    p.parameter(i),
+                                    Oid::ANY | Oid::ANYELEMENT | Oid::ANYNONARRAY | Oid::RECORD
+                                )
+                        }
+                    }
+                })
+            });
+            candidates
+        }
+        CallName::Operator(_) => {
+            catalog.candidates(name, &inputs)?.into_iter().map(Candidate::Builtin).collect()
+        }
+    };
+    // Exact pg_proc signatures precede the type-name form of a cast.
+    if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
+        let exact = candidates.iter().any(|p| Some(p.category_type(0)) == *input);
+        if !exact && catalog.builtin_namespace(schema)? {
+            if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
+                let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
+                return coerce(
+                    catalog,
+                    values.into_iter().next().unwrap(),
+                    ty.sql_type(),
+                    Coercion::Explicit,
+                );
+            }
+        }
+    }
+    let proc = match select(catalog, name, &inputs, candidates)? {
+        Candidate::Builtin(p) => p,
+        Candidate::Sql(def) => {
+            let operands = values
+                .into_iter()
+                .zip(&def.args)
+                .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
+                .collect::<error::Result<_>>()?;
+            let result = def.result.clone();
+            return Ok(Expr::Call {
+                function: Function::Sql(def.oid),
+                return_type: result,
+                operands,
+                nullable: true,
+                sql: Some(def),
+            });
+        }
+    };
+    if proc.implementation == Implementation::ReferentialTrigger {
+        return Err(Diagnostic::error(
+            SqlState::TRIGGER_PROTOCOL_VIOLATED,
+            format!(r#"function "{}" was not called by trigger manager"#, proc.name),
+        )
+        .into());
+    }
+    if proc.implementation == Implementation::TypeOf {
+        let source = inputs[0].unwrap_or(Oid::UNKNOWN);
+        if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
             return Err(Diagnostic::error(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
                 format!(r#"function "{}" was not called by trigger manager"#, proc.name),
@@ -949,21 +1030,21 @@ fn apply_signature(
         }
         ty => ty,
     };
-    let result_type = if result == Oid::ANYENUM {
-        values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
-            .ok_or_else(sql_error::unsupported)?
-    } else {
-        match proc.collation {
-            ResultCollation::FromArguments => result_collation(result.sql_type(), values.iter())?,
-            ResultCollation::Default => result.sql_type(),
-        }
-    };
-    let arguments: Vec<_> = values.into_iter().enumerate()
+    let result_type = result_collation(result.sql_type(), values.iter())?;
+    let operands = values
+        .into_iter()
+        .enumerate()
         .map(|(i, value)| {
-            let target = &proc.argument_type(i);
-            if *target == Oid::ANYCOMPATIBLE {
-                let element = result.array_element().ok_or_else(sql_error::unsupported)?;
-                coerce(catalog, value, element.sql_type(), Coercion::Implicit)
+            let target = &proc.parameter(i);
+            if *target == Oid::ANY {
+                match value {
+                    Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Err(Diagnostic::error(
+                        SqlState::INDETERMINATE_DATATYPE,
+                        format!("could not determine data type of parameter ${}", index + 1),
+                    ).into()),
+                    Expr::Null => coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Implicit),
+                    _ => Ok(value),
+                }
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
                 coerce(catalog, value, result.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {

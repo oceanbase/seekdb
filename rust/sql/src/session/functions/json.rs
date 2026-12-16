@@ -13,14 +13,50 @@
 // limitations under the License.
 
 //! to_json uses type output for scalar values and the live row descriptor for records.
-use super::{Calls, ScalarValue};
+use super::{text_arg, Calls, Diagnostic, ScalarValue, SqlState};
 use sql_types::{postgres::Array, Oid, SqlType};
 
 fn quote(value: &str) -> error::Result<String> {
     serde_json::to_string(value).map_err(|_| sql_error::invalid_row())
 }
 
+pub(super) fn build_jsonb(args: &[ScalarValue], object: bool) -> error::Result<ScalarValue> {
+    if object && !args.len().is_multiple_of(2) {
+        return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            "argument list must have even number of elements").into());
+    }
+    let mut out = String::from(if object { "{" } else { "[" });
+    for (i, arg) in args.iter().enumerate() {
+        let key = object && i % 2 == 0;
+        if i != 0 {
+            out.push(if object && !key { ':' } else { ',' });
+        }
+        if arg.is_null() {
+            if key {
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                    format!("argument {}: key must not be null", i + 1)).into());
+            }
+            out.push_str("null");
+        } else {
+            out.push_str(text_arg(arg)?);
+        }
+    }
+    out.push(if object { '}' } else { ']' });
+    Ok(scalar::postgres_input(out, Oid::JSONB, -1)?)
+}
+
 impl Calls<'_> {
+    pub(super) fn json_key(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
+        if !ty.is_builtin() || ty.array_element().is_some() || matches!(ty, Oid::RECORD | Oid::JSON | Oid::JSONB) {
+            return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                "key value must be scalar, not array, composite, or json").into());
+        }
+        if ty == Oid::BOOL {
+            return quote(&self.to_json(value, ty)?);
+        }
+        quote(&scalar::postgres_text(value, ty).map_err(|_| sql_error::invalid_row())?)
+    }
+
     pub(super) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
         if value.is_null() {
             return Ok("null".to_owned());
@@ -49,7 +85,7 @@ impl Calls<'_> {
             {
                 Ok(text.to_owned())
             }
-            Some(Oid::JSON) => Ok(text.to_owned()),
+            Some(Oid::JSON | Oid::JSONB) => Ok(text.to_owned()),
             Some(array) if array.array_element().is_some() => {
                 let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
                 let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;

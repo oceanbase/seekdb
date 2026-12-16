@@ -17,6 +17,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use charset::TextCollation;
+use scalar::{
+    BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
+};
+use sql_types::postgres::routines::SessionFunction;
+use sql_types::{IntegerWidth, Oid, SqlType};
+
 use query::{
     BoundParameter, ColumnRef, ComparisonType, Expr, LiteralForm, LogicalOperator, Predicate,
 };
@@ -468,6 +475,22 @@ impl<'a> Lowering<'a> {
                         self.expression(a)?,
                         self.expression(b)?,
                     ),
+                    (Implementation::Session(function @ (SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray)), arguments) => {
+                        // Each variadic argument needs its own type output function.
+                        let arguments = arguments.iter().enumerate().map(|(i, arg)| {
+                            let ty = arg.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                            let conversion = if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
+                                SessionFunction::JsonKey(ty)
+                            } else {
+                                SessionFunction::ToJson(Some(ty))
+                            };
+                            Self::build(PhysicalExprKind::SessionCall {
+                                function: conversion,
+                                arguments: vec![self.expression(arg)?],
+                            }, Oid::TEXT.sql_type())
+                        }).collect::<Result<_, _>>()?;
+                        PhysicalExprKind::SessionCall { function, arguments }
+                    }
                     (Implementation::Session(function), arguments) => PhysicalExprKind::SessionCall {
                         function: match function {
                             sql_types::postgres::routines::SessionFunction::ToJson(_) => {
