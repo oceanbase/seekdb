@@ -228,10 +228,10 @@ impl ScanReader for Access<'_> {
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
         let statement = self.statement.ok_or_else(sql_error::unsupported)?;
         let target = self.resolve(table)?.leaf()?.base;
-        let locked = self.instance.engine().lock_row(
-            tx, statement, target, &row_store::key(key), policy == LockPolicy::Wait,
-        )?;
-        if !locked && policy == LockPolicy::NoWait {
+        let shared = matches!(policy, LockPolicy::KeyShare | LockPolicy::KeyShareNoWait | LockPolicy::KeyShareSkipLocked);
+        let wait = matches!(policy, LockPolicy::Wait | LockPolicy::KeyShare);
+        let locked = self.instance.engine().lock_row(tx, statement, target, &row_store::key(key), shared, wait)?;
+        if !locked && matches!(policy, LockPolicy::NoWait | LockPolicy::KeyShareNoWait) {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::LOCK_NOT_AVAILABLE,
                 "could not obtain lock on row in relation").into());
         }

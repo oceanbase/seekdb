@@ -498,14 +498,20 @@ impl StorageEngine {
         statement: &Statement,
         target: WriteTarget,
         key: &[u8],
+        key_share: bool,
         wait: bool,
     ) -> error::Result<bool> {
-        match self.engine.lock_statement_batch(&tx.0, &statement.0, target, &[key]) {
+        let result = if key_share {
+            self.engine.lock_statement_key_share(&tx.0, &statement.0, target, key)
+        } else {
+            self.engine.lock_statement_batch(&tx.0, &statement.0, target, &[key])
+        };
+        match result {
             Ok(()) => Ok(true),
             Err(transaction::Error::Outcome(TxFailure::Conflict)) => {
                 if !wait { return Ok(false); }
                 let release = self.engine
-                    .watch_statement_write_blocker(&tx.0, &statement.0, target, &[key])
+                    .watch_statement_lock(&tx.0, &statement.0, target, key, key_share)
                     .map_err(TransactionError::classify)?;
                 Err(RowConflict(release.map(LockRelease)).into())
             }

@@ -27,6 +27,7 @@ pub(crate) struct Writer<'a> {
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
     pub engine: &'a engine::StorageEngine,
     pub tx: &'a engine::Transaction,
+    pub statement: &'a engine::Statement,
     pub(crate) references: super::references::References,
     pub snapshot: &'a engine::Snapshot,
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
@@ -57,6 +58,14 @@ pub(crate) struct TransitionReport {
 }
 
 impl Writer<'_> {
+    fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+        let leaf = table.leaf()?;
+        let key = row[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
+            .ok_or_else(sql_error::invalid_row)?;
+        self.engine.lock_row(self.tx, self.statement, leaf.base, &row_store::key(key), false, true)?;
+        Ok(())
+    }
+
     /// None is a plain insert. An empty slice accepts any unique violation
     /// for untargeted DO NOTHING, otherwise only inferred indexes arbitrate.
     pub(crate) fn insert_with_arbiters(
@@ -108,6 +117,7 @@ impl Writer<'_> {
             rows: self.rows,
             engine: self.engine,
             tx: self.tx,
+            statement: self.statement,
             references: Default::default(),
             row_actions: Vec::new(),
             transitions: Vec::new(),
@@ -317,6 +327,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.capture_old(row)?;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
+        self.reserve_old_key(storage, &values)?;
         self.references.record(Some(row), None)?;
         self.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
@@ -367,9 +378,19 @@ impl StatementWriter for StatementRows<'_, '_> {
         let assigned = ids.as_ref();
         let normalized = self.writer.normalize(&values, dest, Some(assigned))?;
         let after = normalized.as_ref();
-        dest.check_row(after, self.writer.notice)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
-        self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
+        dest.check_row(after, self.notice)
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, dest, after))?;
+        // A key-share holder allows non-key changes. Use final values
+        // after BEFORE triggers and stored generated columns.
+        let primary = source.codec().primary_slot();
+        if source.oid() != dest.oid() || before[primary] != after[primary]
+            || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
+                .filter_map(|i| source.unique_key(i.tablet)?.1)
+                .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot]))
+        {
+            self.reserve_old_key(source, before)?;
+        }
+        self.references.record(Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         // Temporary heaps have no concurrent readers in other sessions.

@@ -420,6 +420,9 @@ fn generate_block<'sql, C: PlanCatalog>(
                 let pk = input.origin.primary_key.ok_or(Unsupported)?;
                 let slot = input.slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
                 spec.lock = Some((slot, match policy {
+                    QueryLock::KeyShare => LockPolicy::KeyShare,
+                    QueryLock::KeyShareNoWait => LockPolicy::KeyShareNoWait,
+                    QueryLock::KeyShareSkipLocked => LockPolicy::KeyShareSkipLocked,
                     QueryLock::DefaultWait => LockPolicy::Wait,
                     QueryLock::WaitMicros(0) => LockPolicy::NoWait,
                     QueryLock::SkipLocked => LockPolicy::SkipLocked,

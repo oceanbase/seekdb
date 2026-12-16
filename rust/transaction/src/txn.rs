@@ -1350,7 +1350,25 @@ pub(crate) fn insert_range(ranges: &mut BTreeMap<u64, u64>, after: u64, mut thro
 }
 
 type RowLockKey = (TabletId, Arc<[u8]>);
-type RowLocks = BTreeMap<TabletId, BTreeMap<Arc<[u8]>, TxId>>;
+type RowLocks = BTreeMap<TabletId, BTreeMap<Arc<[u8]>, RowOwners>>;
+
+/// An upgrade keeps the prior key share until its own undo entry is
+/// released. Rolling back to the point before FOR UPDATE restores it.
+#[derive(Default)]
+struct RowOwners {
+    exclusive: Option<TxId>,
+    key_shares: BTreeSet<TxId>,
+}
+
+impl RowOwners {
+    fn holders(&self) -> impl Iterator<Item = TxId> + '_ {
+        self.exclusive.into_iter().chain(self.key_shares.iter().copied())
+    }
+
+    fn blocker(&self, tx: TxId) -> Option<TxId> {
+        self.holders().find(|&holder| holder != tx)
+    }
+}
 
 /// Counts of committed logical row mutations. Monitoring can aggregate them
 /// without reading row images or extending WAL retention.
@@ -1577,7 +1595,7 @@ impl State {
         &self,
         tx: &Transaction,
         target: WriteTarget,
-        mut keys: impl Iterator<Item = &'a [u8]> + Clone,
+        keys: impl Iterator<Item = &'a [u8]> + Clone,
         statement_version: Option<u64>,
     ) -> Result<()> {
         self.check_write_admission(tx, target)?;
@@ -1586,7 +1604,8 @@ impl State {
         if keys.clone().any(|key| {
             locks
                 .and_then(|locks| locks.get(key))
-                .is_some_and(|&owner| owner != tx.id)
+                .and_then(|owners| owners.exclusive)
+                .is_some_and(|owner| owner != tx.id)
                 || self
                     .rows
                     .latest_writer(tablet, key)
@@ -1604,6 +1623,12 @@ impl State {
                 None
             }
         });
+        self.check_key_versions(tablet, keys, read_version)
+    }
+
+    fn check_key_versions<'a>(
+        &self, tablet: TabletId, mut keys: impl Iterator<Item = &'a [u8]>, read_version: Option<u64>,
+    ) -> Result<()> {
         // Own writes cannot hide a commit that invalidates the statement's read.
         if let Some(version) = read_version.filter(|&version| version < self.latest_version) {
             let latest_committed = ReadView {
@@ -1643,7 +1668,7 @@ impl State {
             || reservation.is_some_and(|r| r.owner != owner)
             || self.transactions.active_entries().any(|(&writer, e)|
                 blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().copied().any(blocks))
+            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(TxFailure::Conflict.into());
@@ -1658,7 +1683,7 @@ impl State {
         let locks = self.live.row_locks.get(&tablet);
         keys.iter().find_map(|key| {
             locks
-                .and_then(|locks| locks.get(*key).copied())
+                .and_then(|locks| locks.get(*key).and_then(|owners| owners.exclusive))
                 .filter(|&holder| holder != tx)
                 .or_else(|| {
                     let (holder, outcome) = self.rows.latest_writer(tablet, key)?;
@@ -1779,7 +1804,7 @@ impl State {
             })
             || (self.live.lock_waits.has_conflicting_request(tx, tablet, requested)
                 && !self.transactions.get(&tx).is_some_and(|e| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet_id))
-                && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|&owner| owner == tx))
+                && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|owners| owners.holders().any(|owner| owner == tx)))
                 && !self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
                     locks.iter().any(|&(object, mode)| object == tablet && mode.covers(requested))
                 }))
@@ -1805,7 +1830,7 @@ impl State {
                 || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx)
                 || (!mode.compatible(ObjectLockMode::RowExclusive)
                     && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-                        || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|&owner| owner != tx))))
+                        || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|owners| owners.blocker(tx).is_some()))))
             {
                 return Err(TxFailure::Conflict.into());
             }
@@ -1982,7 +2007,7 @@ impl State {
             return false;
         };
         let released = retained < held.get().len();
-        for (tablet, key) in held.get_mut().drain(retained..) {
+        for (tablet, key) in held.get_mut().drain(retained..).rev() {
             Self::unlink_row_lock(&mut self.live.row_locks, tx, tablet, &key);
         }
         if held.get().is_empty() {
@@ -1996,7 +2021,11 @@ impl State {
             return;
         }
         let held = self.live.locks_by_transaction.get_mut(&tx).unwrap();
-        held.retain(|key| !discarded.contains(key));
+        // A parallel acquisition may have upgraded a pre-existing share.
+        let mut removals = discarded.clone();
+        held.reverse();
+        held.retain(|key| !removals.remove(key));
+        held.reverse();
         if held.is_empty() {
             self.live.locks_by_transaction.remove(&tx);
         }
@@ -2009,8 +2038,16 @@ impl State {
         let Entry::Occupied(mut locks) = row_locks.entry(tablet) else {
             unreachable!("transaction owns a lock on this tablet");
         };
-        let owner = locks.get_mut().remove(key);
-        debug_assert_eq!(owner, Some(tx));
+        let owners = locks.get_mut().get_mut(key).expect("transaction owns a lock on this row");
+        if owners.exclusive == Some(tx) {
+            owners.exclusive = None;
+        } else {
+            let removed = owners.key_shares.remove(&tx);
+            debug_assert!(removed);
+        }
+        if owners.exclusive.is_none() && owners.key_shares.is_empty() {
+            locks.get_mut().remove(key);
+        }
         if locks.get().is_empty() {
             locks.remove();
         }
@@ -3898,12 +3935,54 @@ impl Engine {
             }
             if let Some(holder) = state.live.row_locks.get(&tablet).and_then(|locks| {
                 locks.range::<[u8], _>((range.lower, range.upper))
-                    .map(|(_, &holder)| holder)
-                    .find(|&holder| holder != tx.id)
+                    .find_map(|(_, owners)| owners.blocker(tx.id))
             }) {
                 return Ok(Some(holder));
             }
             state.rows.range_write_blocker(tablet, &range, tx.id, statement.snapshot.version())
+        })
+    }
+
+    /// A non-key update may coexist with a key share. Deletes and key
+    /// changes reserve the old row exclusively before publishing a write.
+    pub fn lock_statement_key_share(
+        &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8],
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        if tx.read_only { return Err(TxFailure::ReadOnly.into()); }
+        if key.is_empty() { return Err(Error::InvalidBatch); }
+        let _operation = self.lock_write_operation(tx, None)?;
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        if state.transactions[&tx.id].outcome() != Outcome::Active { return Err(Error::Finished); }
+        self.validate_statement(&state, tx.id, statement)?;
+        self.wal.check_local_append_enabled().map_err(Error::Wal)?;
+        state.check_write_admission(tx, target)?;
+        state.check_key_versions(target.tablet, std::iter::once(key), Some(statement.snapshot.version()))?;
+        let live = &mut state.live;
+        let locks = live.row_locks.entry(target.tablet).or_default();
+        let owners = locks.entry(Arc::from(key)).or_default();
+        if let Some(owner) = owners.exclusive {
+            return if owner == tx.id { Ok(()) } else { Err(TxFailure::Conflict.into()) };
+        }
+        if owners.key_shares.insert(tx.id) {
+            live.locks_by_transaction.entry(tx.id).or_default().push((target.tablet, Arc::from(key)));
+        }
+        Ok(())
+    }
+
+    pub fn watch_statement_lock(
+        &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8], key_share: bool,
+    ) -> Result<Option<LockRelease>> {
+        self.watch_row_blocker(tx, |state| {
+            state.running()?;
+            self.validate_statement(state, tx.id, statement)?;
+            let owners = state.live.row_locks.get(&target.tablet).and_then(|locks| locks.get(key));
+            if key_share {
+                return Ok(owners.and_then(|o| o.exclusive).filter(|&owner| owner != tx.id));
+            }
+            Ok(owners.and_then(|o| o.blocker(tx.id))
+                .or_else(|| state.write_blocker(tx.id, target.tablet, &[key])))
         })
     }
 
@@ -3955,13 +4034,17 @@ impl Engine {
             Some(statement.snapshot.version()),
         )?;
 
+        if state.live.row_locks.get(&target.tablet).is_some_and(|locks| keys.iter()
+            .any(|key| locks.get(*key).is_some_and(|owners| owners.blocker(tx.id).is_some()))) {
+            return Err(TxFailure::Conflict.into());
+        }
         let LiveState { row_locks, locks_by_transaction, .. } = &mut state.live;
         let locks = row_locks.entry(target.tablet).or_default();
         let held = locks_by_transaction.entry(tx.id).or_default();
         for &key in keys {
-            if !locks.contains_key(key) {
+            if locks.get(key).and_then(|owners| owners.exclusive).is_none() {
                 let key = Arc::from(key);
-                locks.insert(Arc::clone(&key), tx.id);
+                locks.entry(Arc::clone(&key)).or_default().exclusive = Some(tx.id);
                 if let Some(new_locks) = new_locks.as_deref_mut() {
                     new_locks.insert((target.tablet, Arc::clone(&key)));
                 }
@@ -4103,7 +4186,7 @@ impl Engine {
             self.pin_repeatable_read(&state, tx)?;
             let access = state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
-                if mutations.iter().any(|row| locks.get(row.key()).is_some_and(|owner| *owner != tx.id)) {
+                if mutations.iter().any(|row| locks.get(row.key()).and_then(|owners| owners.exclusive).is_some_and(|owner| owner != tx.id)) {
                     return Err(TxFailure::Conflict.into());
                 }
             }

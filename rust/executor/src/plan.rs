@@ -327,6 +327,9 @@ pub struct ScalarProbe<T, I> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LockPolicy {
+    KeyShare,
+    KeyShareNoWait,
+    KeyShareSkipLocked,
     Wait,
     NoWait,
     SkipLocked,

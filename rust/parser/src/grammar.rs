@@ -1311,6 +1311,10 @@ peg::parser! {
             }
         rule lock() -> Node
             = kw("for") kw("update") wait:lock_wait()? { wait.unwrap_or_else(|| Node::new(Kind::LockWait,vec![]).value(u64::MAX)) }
+            / kw("for") kw("key") kw("share") wait:(kw("nowait") { Node::new(Kind::LockWait,vec![]) }
+                / kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) })? {
+                Node::new(Kind::KeyShare, wait.into_iter().collect())
+            }
             / kw("lock") kw("in") kw("share") kw("mode") { Node::new(Kind::LockWait,vec![]).value(u64::MAX) }
         rule hint_string() -> Node
             = start:position!() text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {

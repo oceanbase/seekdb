@@ -18,6 +18,9 @@ pub use query::{QueryLock};
 
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
     Some(match query.lock()? {
+        LockClause::KeyShare => QueryLock::KeyShare,
+        LockClause::KeyShareNoWait => QueryLock::KeyShareNoWait,
+        LockClause::KeyShareSkipLocked => QueryLock::KeyShareSkipLocked,
         LockClause::Wait => QueryLock::DefaultWait,
         LockClause::NoWait => QueryLock::WaitMicros(0),
         LockClause::SkipLocked => QueryLock::SkipLocked,

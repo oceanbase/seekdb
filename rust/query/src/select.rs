@@ -214,6 +214,9 @@ pub struct SelectOptions {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueryLock {
+    KeyShare,
+    KeyShareNoWait,
+    KeyShareSkipLocked,
     DefaultWait,
     WaitMicros(i64),
     SkipLocked,

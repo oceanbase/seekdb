@@ -37,6 +37,9 @@ pub enum ExplainFormat {
 }
 
 pub enum LockClause<'a> {
+    KeyShare,
+    KeyShareNoWait,
+    KeyShareSkipLocked,
     Wait,
     NoWait,
     SkipLocked,
@@ -638,6 +641,11 @@ impl<'a> Query<'a> {
     pub fn lock(self) -> Option<LockClause<'a>> {
         let lock = &child(self.0, Kind::QueryLock)?.children[0];
         Some(match lock.kind {
+            Kind::KeyShare => match lock.children.first().map(Node::kind) {
+                None => LockClause::KeyShare,
+                Some(Kind::SkipLocked) => LockClause::KeyShareSkipLocked,
+                _ => LockClause::KeyShareNoWait,
+            },
             Kind::SkipLocked => LockClause::SkipLocked,
             _ if lock.value == u64::MAX && lock.text.is_empty() => LockClause::Wait,
             _ if lock.start == lock.end => LockClause::NoWait,
