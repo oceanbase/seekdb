@@ -25,11 +25,15 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
+mod conflict;
+use conflict::Conflict;
+
 /// When a query feeds a write it owns the user parameters. Projected rows
 /// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
+    conflict: Option<Conflict>,
     children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
 }
 
@@ -39,6 +43,12 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
+        if let Some((keys, insert)) = write.node.conflict_target() {
+            let mut plan = Self::compile(access, crate::WriteSource { node: &insert, ..write }, types)?;
+            let table = access.resolve(&plan.target.table)?;
+            plan.conflict = Some(Conflict::compile(access, write, &table, keys)?);
+            return Ok(plan);
+        }
         if let Some(target) = write.node.joined_write_target() {
             let kind = match write.node.kind() {
                 parser::NodeKind::Delete => crate::WriteKind::Delete,
@@ -55,7 +65,7 @@ impl WritePlan {
             let inputs = source_types(&select, &source);
             let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
-            return Ok(Self { target, source: Some(source), children: Vec::new() });
+            return Ok(Self { target, conflict: None, source: Some(source), children: Vec::new() });
         }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -84,7 +94,7 @@ impl WritePlan {
                     children.push(plan);
                 }
             }
-            return Ok(Self { target: root, source: None, children });
+            return Ok(Self { target: root, conflict: None, source: None, children });
         };
         let source = super::compile_read(access, crate::QuerySource {
             node: query, source: write.source, settings: write.settings,
@@ -93,7 +103,7 @@ impl WritePlan {
         let node = write.node.insert_parameter_row(types.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
             crate::catalog::Parameters::Prepared(&types))?;
-        Ok(Self {target, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -112,9 +122,19 @@ impl WritePlan {
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
     ) -> error::Result<u64> {
+        let mut affected = std::collections::HashSet::new();
+        let mut apply = |parameters: &[ScalarValue]| {
+            if let Some(conflict) = &self.conflict {
+                let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
+                    return Err(sql_error::unsupported());
+                };
+                return executor::execute_insert(rows, parameters, writer, table, eval, control,
+                    |writer, row| conflict.apply(writer, table, row, eval, control, &mut affected));
+            }
+            self.target.execute(writer, table, parameters, eval, control)
+        };
         let Some(source) = &self.source else {
-            return self.target.execute(writer, table, parameters, eval, control)
-                .map(|counts| self.target.affected(counts));
+            return apply(parameters).map(|(_,n)|n);
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
@@ -132,14 +152,14 @@ impl WritePlan {
                         }
                         continue;
                     }
-                    let (_, n) = self.target.execute(writer, table, &row, eval, control)?;
+                    let (_, n) = apply(&row)?;
                     changed += n;
                 }
             }
             Ok(())
         })?;
         for row in pending {
-            let (matched, written) = self.target.execute(writer, table, &row, eval, control)?;
+            let (matched, written) = apply(&row)?;
             changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
         }
         Ok(changed)

@@ -32,6 +32,7 @@ pub enum NodeKind {
     InsertAssignments,
     DuplicateKeyAssignments,
     OnConflictDoNothing,
+    ConflictTarget,
     DeleteTargets,
     TableAlias,
     DerivedColumns,

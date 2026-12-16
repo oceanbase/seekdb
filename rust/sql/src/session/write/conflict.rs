@@ -1,0 +1,161 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{Access, ExecContext, Writer, compile_write};
+use crate::rows::BindingId;
+use catalog::Relation;
+use sql_error::{Diagnostic, SqlState};
+use values::ScalarValue;
+
+pub(super) struct Conflict {
+    arbiters: Vec<engine::TabletId>,
+    keys: Vec<usize>,
+    update: Option<crate::CompiledWrite<BindingId>>,
+}
+
+impl Conflict {
+    pub(super) fn compile(
+        access: &Access<'_>,
+        write: crate::WriteSource<'_>,
+        table: &Relation,
+        names: &[parser::Node],
+    ) -> error::Result<Self> {
+        if table.has_descendants()
+            || table.is_partitioned()
+            || table.has_triggers()
+            || !table.generated_columns().is_empty()
+            || !table.record_fields().is_empty()
+        {
+            return Err(sql_error::unsupported());
+        }
+        let leaf = table.leaf()?;
+        let columns = leaf.codec.columns();
+        let mut keys = Vec::new();
+        for name in names {
+            let slot = columns
+                .iter()
+                .position(|c| {
+                    c.visibility == catalog_types::ColumnVisibility::Visible
+                        && c.name == name.as_text()
+                })
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        SqlState::UNDEFINED_COLUMN,
+                        format!(
+                            "column \"{}\" does not exist",
+                            String::from_utf8_lossy(name.as_text())
+                        ),
+                    )
+                })?;
+            keys.push(slot);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let arbiters = std::iter::once(leaf.base.tablet)
+            .chain(
+                leaf.indexes
+                    .iter()
+                    .filter(|i| i.unique && i.predicate.is_none())
+                    .map(|i| i.tablet),
+            )
+            .filter(|&tablet| {
+                table.unique_key(tablet).is_some_and(|(_, parts)| {
+                    parts.is_some_and(|mut slots| {
+                        slots.sort_unstable();
+                        slots == keys
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        if arbiters.is_empty() {
+            return Err(Diagnostic::error(
+                SqlState::INVALID_COLUMN_REFERENCE,
+                "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+            )
+            .into());
+        }
+        let names = columns
+            .iter()
+            .map(|c| c.name.as_slice())
+            .collect::<Vec<_>>();
+        let action = write
+            .node
+            .conflict_action(&names, &keys)
+            .ok_or_else(sql_error::unsupported)?;
+        let update = action
+            .map(|node| {
+                let params = columns
+                    .iter()
+                    .map(|c| Some(c.column_type.sql_type.clone()))
+                    .collect::<Vec<_>>();
+                compile_write(
+                    access,
+                    crate::WriteSource {
+                        node: &node,
+                        ..write
+                    },
+                    crate::catalog::Parameters::Prepared(&params),
+                )
+            })
+            .transpose()?;
+        Ok(Self {
+            arbiters,
+            keys,
+            update,
+        })
+    }
+
+    pub(super) fn apply(
+        &self,
+        writer: &mut Writer<'_>,
+        table: &Relation,
+        row: &[ScalarValue],
+        eval: scalar::EvalContext<'_>,
+        control: ExecContext<'_>,
+        affected: &mut std::collections::HashSet<Vec<u8>>,
+    ) -> error::Result<bool> {
+        let inserted = writer.insert_with_arbiters(table, row, Some(&self.arbiters))?;
+        let Some(update) = &self.update else {
+            return Ok(inserted);
+        };
+        let values = self
+            .keys
+            .iter()
+            .map(|&slot| row[slot].clone())
+            .collect::<Vec<_>>();
+        if let Some(key) = row_store::equality_key(&values)? {
+            if !affected.insert(key) {
+                return Err(Diagnostic::error(
+                    SqlState::CARDINALITY_VIOLATION,
+                    "ON CONFLICT DO UPDATE command cannot affect row a second time",
+                )
+                .into());
+            }
+        }
+        if !inserted {
+            let (matched, _) = update.execute(writer, table, row, eval, control)?;
+            if matched == 0 {
+                // A concurrent transaction committed after the statement snapshot.
+                return Err(engine::TransactionError::Outcome(
+                    error::transaction::Failure::StaleWrite,
+                )
+                .into());
+            }
+            if matched != 1 {
+                return Err(sql_error::invalid_row());
+            }
+        }
+        Ok(true)
+    }
+}

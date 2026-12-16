@@ -54,6 +54,40 @@ pub(crate) struct TransitionReport {
 }
 
 impl Writer<'_> {
+    /// None is a plain insert. An empty slice accepts any unique violation
+    /// for untargeted DO NOTHING, otherwise only inferred indexes arbitrate.
+    pub(crate) fn insert_with_arbiters(
+        &mut self, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
+    ) -> error::Result<bool> {
+        let storage = storage.route(row)
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
+        let values = storage.leaf_values(row)?;
+        let normalized = self.normalize(&values, storage, None)?;
+        let row = normalized.as_ref();
+        storage.check_row(row, self.notice)
+            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
+        let leaf = storage.leaf()?;
+        let insert = || self.rows.insert(leaf, row);
+        let diagnostic = |error| crate::diagnostic::write_failure(self.date_style, error, storage, row);
+        if let Some(targets) = arbiters {
+            // The base row and earlier index entries may already be staged
+            // when a later unique index reports a conflict.
+            let result = self.engine.with_savepoint(self.tx, || insert().map_err(error::Error::from));
+            if let Err(error) = result {
+                return match error.downcast::<row_store::Error>() {
+                    Ok(row_store::Error::DuplicateKey { tablet })
+                        if targets.is_empty() || targets.contains(&tablet) => Ok(false),
+                    Ok(other) => Err(diagnostic(other)),
+                    Err(other) => Err(other),
+                };
+            }
+        } else {
+            insert().map_err(diagnostic)?;
+        }
+        self.references.record(None, Some(&storage.parent_values(row)?))?;
+        Ok(true)
+    }
+
     /// Nested writes share the storage statement, never the outer relation's
     /// actions, pending FK changes or transition rows.
     pub(crate) fn nested(&self) -> Self {
@@ -259,32 +293,7 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
-        let storage = storage.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        let values = storage.leaf_values(row)?;
-        let normalized = self.writer.normalize(&values, storage, None)?;
-        let row = normalized.as_ref();
-        storage.check_row(row, self.notice)
-            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
-        let leaf = storage.leaf()?;
-        let insert = || self.rows.insert(leaf, row);
-        let diagnostic = |error| crate::diagnostic::write_failure(self.date_style, error, storage, row);
-        if on_conflict_do_nothing {
-            // The base row and earlier index entries may already be staged
-            // when a later unique index reports a conflict.
-            let result = self.engine.with_savepoint(self.tx, || insert().map_err(error::Error::from));
-            if let Err(error) = result {
-                return match error.downcast::<row_store::Error>() {
-                    Ok(row_store::Error::DuplicateKey { .. }) => Ok(false),
-                    Ok(other) => Err(diagnostic(other)),
-                    Err(other) => Err(other),
-                };
-            }
-        } else {
-            insert().map_err(diagnostic)?;
-        }
-        self.references.record(None, Some(&storage.parent_values(row)?))?;
-        Ok(true)
+        self.insert_with_arbiters(storage, row, on_conflict_do_nothing.then_some(&[]))
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {

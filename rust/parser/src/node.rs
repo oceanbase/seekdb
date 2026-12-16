@@ -527,6 +527,54 @@ impl Node {
         Some((Self::select(read).ok()?, Self::new(self.kind, write)))
     }
 
+    /// Separate target inference from the ordinary INSERT binding path.
+    pub fn conflict_target(&self) -> Option<(&[Self], Self)> {
+        let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
+        let mut insert = self.copy_subtree();
+        insert.children.retain(|n| n.kind != Kind::ConflictTarget);
+        Some((&clause.children[0].children, insert))
+    }
+
+    /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
+    /// The target row keeps its regular UPDATE namespace.
+    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize]) -> Option<Option<Self>> {
+        let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
+        let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
+            return Some(None);
+        };
+        let mut assignments = list.copy_subtree();
+        let parameter = |slot: usize| Self::new(Kind::Parameter, vec![])
+            .text(format!("${}", slot + 1)).value(slot as u64);
+        let mut todo = vec![&mut assignments];
+        while let Some(node) = todo.pop() {
+            if matches!(node.kind, Kind::Parameter | Kind::Select) { return None; }
+            if let Some([qualifier, field]) = node.column_path() {
+                if qualifier.as_text() == b"excluded" {
+                    *node = parameter(columns.iter().position(|&name| name == field.as_text())?);
+                    continue;
+                }
+            }
+            todo.extend(&mut node.children);
+        }
+        let mut table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.children[0].copy_subtree();
+        if let Some(alias) = clause.children.iter().find(|n| n.kind == Kind::TableAlias) {
+            table.children.push(alias.copy_subtree());
+        }
+        let mut predicate = None;
+        for &slot in keys {
+            let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(columns[slot]).ok()?.to_owned()).value(1);
+            let column = Self::new(Kind::Column, vec![name]);
+            let test = Self::binary("=".into(), column, parameter(slot)).ok()?;
+            predicate = Some(match predicate {
+                None => test,
+                Some(left) => Self::binary("and".into(), left, test).ok()?,
+            });
+        }
+        Some(Some(Self::new(Kind::Update, vec![
+            Self::new(Kind::FromList, vec![table]), assignments, Self::new(Kind::Where, vec![predicate?]),
+        ])))
+    }
+
     /// Reuse the VALUES assignment path for one row produced by a SELECT.
     /// Input slots are internal and independent of SQL parameter numbers.
     pub fn insert_parameter_row(&self, width: usize) -> Option<Self> {

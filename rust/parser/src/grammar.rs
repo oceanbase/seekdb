@@ -1708,8 +1708,10 @@ peg::parser! {
         }
         rule insert() -> Node = with:(enabled(mode.postgres) cte:with_clause(0) { cte })? replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
             (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
-            columns:("(" _ columns:((array_target() / insert_column()) ** ("," _)) ")" _ { columns })?
-            overriding:(enabled(mode.postgres && !replace) kind:identity_override() { kind })?
+            target_alias:(enabled(mode.postgres && !replace) kw("as") alias:ident() { alias })?
+            columns:("(" _ columns:(insert_column() ** ("," _)) ")" _ { columns })?
+            overriding:(enabled(mode.postgres && !replace) kw("overriding")
+                override_kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { override_kind })?
             values:((kw("values") / kw("value")) rows:(row() ++ ("," _)) { Node::new(Kind::ValueList, rows) }
                 / enabled(!replace && columns.is_none()) kw("default") kw("values") {
                     Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, vec![])])
@@ -1718,8 +1720,12 @@ peg::parser! {
                 / select(0))
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
-            skip:(enabled(mode.postgres && !replace) kw("on") kw("conflict") kw("do") kw("nothing"))?
-            duplicate:(enabled(!replace && skip.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
+            conflict:(enabled(mode.postgres && !replace) kw("on") kw("conflict")
+                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ { keys })? kw("do")
+                action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments() { Some(list) }) {
+                    (keys,action)
+                })?
+            duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
                 let mut values = values;
                 if let Some(cte) = with {
                     if replace || values.kind != Kind::Select || values.children.iter().any(|n| n.kind == Kind::WithClause) {
@@ -1731,7 +1737,20 @@ peg::parser! {
                 let table=Node::new(Kind::Table,children);
                 Node::insert(replace, ignore.is_some(), table, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
                     .map(|mut node| {
-                        if skip.is_some() { node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])); }
+                        match conflict {
+                            Some((Some(keys), action)) => {
+                                let mut parts = vec![Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect())];
+                                if let Some(assignments) = action {
+                                    parts.push(Node::new(Kind::AssignList, assignments));
+                                }
+                                if let Some(alias) = target_alias {
+                                    parts.push(Node::new(Kind::TableAlias, vec![Node::name(alias)]));
+                                }
+                                node.children.push(Node::new(Kind::ConflictTarget, parts));
+                            }
+                            Some((None, _)) => node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])),
+                            None => {}
+                        }
                         node.value(overriding.unwrap_or_default())
                     })
             }

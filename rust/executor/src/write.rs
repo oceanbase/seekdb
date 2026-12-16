@@ -93,21 +93,8 @@ pub fn execute_write<W: StatementWriter>(
     let eval = eval.with_control(&execution);
     match operation {
         WriteOperation::Insert { rows, on_conflict_do_nothing } => {
-            let mut count = 0;
-            let layout = W::layout(storage);
-            for (index, assignments) in rows.iter().enumerate() {
-                control.check()?;
-                let mut row = Row::nulls(layout);
-                for assignment in assignments {
-                    let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = evaluate_assignment(
-                        writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval },
-                    )?;
-                    row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
-                }
-                count += u64::from(writer.insert(storage, row.values(), *on_conflict_do_nothing)?);
-            }
-            Ok((count, count))
+            execute_insert(rows, parameters, writer, storage, eval, control,
+                |writer, row| writer.insert(storage, row, *on_conflict_do_nothing))
         }
         WriteOperation::Delete(input) => {
             let rows = read_images(input, writer, storage, parameters, eval, control)?;
@@ -145,6 +132,35 @@ pub fn execute_write<W: StatementWriter>(
             Ok((matched, changed))
         }
     }
+}
+
+/// Evaluate VALUES and defaults exactly once before choosing a conflict action.
+pub fn execute_insert<W: StatementWriter>(
+    rows: &[Vec<crate::plan::write::Assignment>],
+    parameters: &[ScalarValue],
+    writer: &mut W,
+    storage: &W::Storage,
+    eval: EvalContext<'_>,
+    control: ExecContext<'_>,
+    mut consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
+) -> Result<(u64, u64), W::Error> {
+    let eval = EvalContext { control: control.execution(), ..eval };
+    let mut count = 0;
+    let layout = W::layout(storage);
+    for (index, assignments) in rows.iter().enumerate() {
+        control.check()?;
+        let mut row = Row::nulls(layout);
+        for assignment in assignments {
+            let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
+            let value = match &assignment.value {
+                WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
+                WriteValue::Expression(value) => value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?,
+            };
+            row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
+        }
+        count += u64::from(consume(writer, row.values())?);
+    }
+    Ok((count, count))
 }
 
 fn read_images<W: StatementWriter>(
