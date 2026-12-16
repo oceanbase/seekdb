@@ -1,0 +1,44 @@
+--disable_query_log
+SELECT lower('ÉCOLE') AS lower_utf8, upper('Straße') AS upper_utf8,
+       pg_catalog.upper('中a') AS qualified_upper, upper('') AS empty_upper,
+       lower(NULL::text) AS null_lower;
+
+SELECT lower(CONVERT('ÉA' USING latin1)) AS lower_latin1,
+       upper(CONVERT('ßa' USING latin1)) AS upper_latin1,
+       collation(upper(CONVERT('éa' USING latin1))) AS case_collation;
+
+SELECT char_length('é') AS utf8_chars, octet_length('é') AS utf8_bytes,
+       length(CONVERT(X'C3A9' USING latin1)) AS latin1_length,
+       char_length(CONVERT(X'C3A9' USING latin1)) AS latin1_chars,
+       octet_length(CONVERT(X'C3A9' USING latin1)) AS latin1_bytes;
+
+SELECT length('é'::char(3)) AS utf8_char_length, octet_length('é'::char(3)) AS utf8_padded_bytes,
+       char_length(CAST(CONVERT('é' USING latin1) AS char(3))) AS latin1_char_length,
+       octet_length(CAST(CONVERT('é' USING latin1) AS char(3))) AS latin1_padded_bytes,
+       length(X'00FF'::bytea) AS binary_length, octet_length(X'00FF'::bytea) AS binary_bytes;
+
+SELECT substring('Aé🙂Z' FROM 2 FOR 2) AS utf8_slice, substr('é🙂Z', 2, 1) AS utf8_alias,
+       substring(CONVERT(X'C3A95A' USING latin1), 2, 1) AS latin1_slice,
+       charset(substr(CONVERT(X'C3A95A' USING latin1), 2, 1)) AS slice_charset,
+       octet_length(substring(CONVERT(X'C3A95A' USING latin1) FROM 2 FOR 1)) AS slice_bytes;
+
+SELECT concat('é', '中') AS utf8_concat,
+       concat(CONVERT('é' USING latin1), CONVERT('ß' USING latin1)) AS latin1_concat,
+       collation(concat(CONVERT('é' USING latin1), CONVERT('ß' USING latin1))) AS concat_collation;
+
+SELECT CONVERT('é' USING latin1) || CONVERT('ß' USING latin1) AS latin1_operator,
+       'é' || CONVERT('ß' USING latin1) AS mixed_operator,
+       octet_length('é' || CONVERT('ß' USING latin1)) AS mixed_bytes,
+       collation('é' || CONVERT('ß' USING latin1)) AS mixed_collation;
+
+SELECT CAST(CONVERT(X'E941' USING latin1) AS varchar(1)) AS clipped,
+       CAST(CONVERT(X'E941' USING latin1) AS text) AS as_text,
+       CONVERT(CONVERT('éA' USING latin1) USING utf8mb4) AS utf8_roundtrip,
+       charset(CONVERT(CONVERT('éA' USING latin1) USING utf8mb4)) AS roundtrip_charset;
+
+CREATE TABLE string_functions_input (id int PRIMARY KEY, v varchar(8) CHARACTER SET latin1);
+INSERT INTO string_functions_input VALUES (1, CONVERT('Éa' USING latin1)), (2, NULL);
+SELECT id, lower(v) AS lowered, upper(v) AS uppered, substring(v, 2, 1) AS sliced,
+       v || '!' AS suffixed, octet_length(upper(v)) AS upper_bytes
+FROM string_functions_input ORDER BY id;
+DROP TABLE string_functions_input;
