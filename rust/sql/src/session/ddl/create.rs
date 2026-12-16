@@ -18,12 +18,13 @@ use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
 impl Session {
-    pub(super) fn create_table(
+    pub(super) fn create_table<'sql>(
         &self,
         ddl: Ddl<'_>,
         tx: &engine::Transaction,
-        table: CreateTable<'_>,
+        table: CreateTable<'sql>,
         notices: &mut Notices,
+        references: Option<&mut Vec<crate::ddl::definition::ForeignKey<'sql>>>,
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot)
@@ -205,7 +206,12 @@ impl Session {
                 index.schema = Some(name.schema.as_bytes());
                 self.create_index(&ddl, index, ::ddl::IndexKind::Exclusion, notices)?;
             }
-            self.add_foreign_keys(&ddl, name, columns.foreign_keys)
+            if let Some(references) = references {
+                references.extend(columns.foreign_keys);
+                Ok(())
+            } else {
+                self.add_foreign_keys(&ddl, name, columns.foreign_keys)
+            }
         };
         match self.instance.engine().with_savepoint(tx, create) {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {

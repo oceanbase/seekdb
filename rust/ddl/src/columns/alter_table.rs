@@ -54,7 +54,10 @@ impl<'a> Alteration<'a> {
     pub fn validate_constraint(&mut self, table: &LockedTable<'_>, name: &'a [u8]) -> error::Result<()> {
         // A preceding ADD in the same command is not yet visible in pg_constraint.
         if let Some(key) = self.relation.foreign_keys.iter_mut().find(|k| k.name.map(str::as_bytes) == Some(name)) {
-            key.validated = true;
+            if !key.state.enforced() {
+                return Err(catalog::Error::CheckNotEnforced.into());
+            }
+            key.state = catalog::CheckState::Validated;
             return Ok(());
         }
         if self.expressions.checks.iter().any(|c| c.explicit_name().map(str::as_bytes) == Some(name)) {
@@ -296,7 +299,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             for key in changes.foreign_keys {
                 let fk = self.with_catalog(|edit| Ok(edit.stage_foreign_key(name, &key)?))?;
-                if key.validated {
+                if key.state.validated() {
                     work.foreign_keys.push(fk);
                 }
             }

@@ -94,7 +94,13 @@ pub(super) fn bind<'a>(
     Ok(ForeignKeySpec {
         match_full: key.match_full,
         timing: timing(key.timing),
-        validated: !key.not_valid,
+        state: if !key.enforced {
+            catalog::CheckState::NotEnforced
+        } else if key.not_valid {
+            catalog::CheckState::NotValid
+        } else {
+            catalog::CheckState::Validated
+        },
         name: key.name.map(text).transpose()?,
         columns,
         referenced: parent.name(),

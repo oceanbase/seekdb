@@ -23,7 +23,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<()> {
         self.execute(|edit| {
             let fk = edit.stage_foreign_key(child, &spec)?;
-            if spec.validated { self.validate_foreign_key(fk)?; }
+            if spec.state.validated() { self.validate_foreign_key(fk)?; }
             Ok(())
         })
     }

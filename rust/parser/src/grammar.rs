@@ -2008,11 +2008,13 @@ peg::parser! {
         rule reference_clause() -> ddl::ForeignKey
             = kw("references") table:relation_name() parent:("(" _ cols:(ident() ++ ("," _)) ")" _ {cols})?
                 full:(kw("match") value:(kw("simple") { false } / kw("full") { mode.postgres } / enabled(!mode.postgres) kw("partial") { false }) { value })?
-                options:reference_option()* timing:constraint_timing()? {?
+                options:reference_option()* timing:constraint_timing()?
+                state:(enabled(mode.postgres) state:check_state() { state })? {?
                 Ok(ddl::ForeignKey {
                     columns:Vec::new(), parent:Node::relation(table)?,
                     parent_columns:parent.unwrap_or_default().into_iter().map(Node::name).collect(),
                     timing, actions:options, constraint:None, index_name:None, match_full:full.unwrap_or(false),
+                    enforced:state != Some(Kind::NotEnforced),
                 })
             }
         rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key") index:ident()?

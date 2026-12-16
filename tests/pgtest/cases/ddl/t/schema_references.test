@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE SCHEMA rels
+ CREATE TABLE a(id int PRIMARY KEY, b_id int CONSTRAINT skip_b REFERENCES b ON DELETE CASCADE NOT ENFORCED)
+ CREATE TABLE b(id int PRIMARY KEY, a_id int REFERENCES a);
+SELECT conname,convalidated,conenforced FROM pg_constraint WHERE conrelid='rels.a'::regclass AND contype='f';
+SELECT count(*) AS triggers FROM pg_trigger t JOIN pg_constraint c ON c.oid=t.tgconstraint WHERE c.conname='skip_b';
+INSERT INTO rels.a VALUES(1,9);
+INSERT INTO rels.b VALUES(9,1);
+--kill
+--start
+DELETE FROM rels.b WHERE id=9;
+SELECT * FROM rels.a;
+--error 23503
+INSERT INTO rels.b VALUES(8,7);
+--error 55000
+ALTER TABLE rels.a VALIDATE CONSTRAINT skip_b;
+--error 2BP01
+DROP TABLE rels.b;
+ALTER TABLE rels.a DROP CONSTRAINT skip_b;
+DROP TABLE rels.b;
+DROP TABLE rels.a;
+DROP SCHEMA rels;

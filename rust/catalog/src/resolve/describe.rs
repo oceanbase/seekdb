@@ -604,7 +604,9 @@ impl Resolver<'_, '_> {
                         sql.push_str(" INITIALLY DEFERRED");
                     }
                 }
-                if c.convalidated == 0 {
+                if c.conenforced == 0 {
+                    sql.push_str(" NOT ENFORCED");
+                } else if c.convalidated == 0 {
                     sql.push_str(" NOT VALID");
                 }
                 sql

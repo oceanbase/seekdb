@@ -213,8 +213,8 @@ impl CatalogEdit<'_> {
             conindid: index,
             condeferrable,
             condeferred,
-            conperiod: 0, conenforced: 1,
-            convalidated: key.validated.into(),
+            conperiod: 0, conenforced: key.state.enforced().into(),
+            convalidated: key.state.validated().into(),
             conparentid: Oid::INVALID,
             confrelid: parent.oid,
             confkey: Some(array(&target)),
@@ -230,6 +230,9 @@ impl CatalogEdit<'_> {
         w.insert(&c)?;
         for edge in c.foreign_dependencies()? {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+        }
+        if !key.state.enforced() {
+            return w.read.foreign_key(&c);
         }
         for spec in c.foreign_triggers()? {
             let trigger = spec.row(&c, w.oid()?);
@@ -286,6 +289,9 @@ impl CatalogEdit<'_> {
         let row = w.read.require::<Constraint>(id)?;
         if row.contype != "f" {
             return Err(Error::WrongObjectType);
+        }
+        if row.conenforced == 0 {
+            return Err(Error::CheckNotEnforced);
         }
         if row.convalidated != 0 {
             return Ok(None);

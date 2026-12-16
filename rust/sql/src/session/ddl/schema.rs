@@ -90,6 +90,7 @@ impl Session {
         ordered.sort_by_key(|(order, _)| *order);
         let tx = ddl.storage().transaction();
         let notice = |message| self.function_notice(message);
+        let mut references = Vec::new();
         for (_, node) in ordered {
             let command = crate::ddl::prepare_ddl(node, source, self.compile_settings())?
                 .ok_or_else(sql_error::unsupported)?;
@@ -97,7 +98,22 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                     "CREATE INDEX CONCURRENTLY cannot run inside a transaction block").into());
             }
-            self.stage_utility(self.ddl_context(tx)?.with_notice(&notice), command, notices, &mut None, pending)?;
+            let context = self.ddl_context(tx)?.with_notice(&notice);
+            if let DdlStatement::CreateTable(table) = command {
+                let child = table.target;
+                let mut keys = Vec::new();
+                self.create_table(context, tx, table, notices, Some(&mut keys))?;
+                if !keys.is_empty() {
+                    references.push((child, keys));
+                }
+            } else {
+                self.stage_utility(context, command, notices, &mut None, pending)?;
+            }
+        }
+        // Both ends of a foreign key (including cycles) and all referenced
+        // unique indexes now exist in this command's transaction.
+        for (child, keys) in references {
+            self.add_foreign_keys(ddl, self.lookup_name(tx, child)?, keys)?;
         }
         Ok(())
     }

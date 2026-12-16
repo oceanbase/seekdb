@@ -644,15 +644,21 @@ impl Reader<'_> {
                 constraint_columns.remove(&address);
                 continue;
             }
-            ensure(c.conenforced == 1 && c.conbin.is_none() && (c.convalidated == 1 || (matches!(c.contype.as_str(), "f" | "n") && c.convalidated == 0)))?;
+            ensure(c.conbin.is_none() && match (c.conenforced, c.convalidated) {
+                (1, 1) => true,
+                (1, 0) => matches!(c.contype.as_str(), "f" | "n"),
+                (0, 0) => c.contype == "f",
+                _ => false,
+            })?;
             if c.contype == "f" {
                 let fk = self.foreign_key(&c)?;
                 let child = self.require::<Class>(fk.child)?;
                 let parent = self.require::<Class>(fk.parent)?;
                 ensure(crate::foreign_key::persistence_error(&child.relpersistence, &parent.relpersistence).is_none())?;
                 let triggers = self.children::<Trigger>(Oid(2699), c.oid)?;
-                ensure(triggers.len() == 4)?;
-                for spec in c.foreign_triggers()? {
+                let specs = c.foreign_triggers()?;
+                ensure(triggers.len() == specs.len())?;
+                for spec in specs {
                     ensure(triggers.iter().any(|t| *t == spec.row(&c, t.oid)))?;
                 }
                 let index = self.require::<IndexEntry>(c.conindid)?;

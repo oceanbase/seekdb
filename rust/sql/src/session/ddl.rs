@@ -641,7 +641,7 @@ impl Session {
                 "DROP TYPE"
             }
             CreateTable(table) => {
-                self.create_table(ddl, tx, table, notices)?;
+                self.create_table(ddl, tx, table, notices, None)?;
                 "CREATE TABLE"
             }
             ClusterTable(table, index) => {

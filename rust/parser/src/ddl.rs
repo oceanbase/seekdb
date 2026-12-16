@@ -987,6 +987,7 @@ impl ConstraintTiming {
 }
 
 pub(crate) struct ForeignKey {
+    pub enforced: bool,
     pub timing: Option<Node>,
     pub match_full: bool,
     pub columns: Vec<Node>,
@@ -1009,6 +1010,7 @@ impl ForeignKey {
         children.extend(self.constraint.filter(|name| name.children[0].kind != Kind::Missing));
         children.extend(self.index_name);
         children.extend(self.timing);
+        if !self.enforced { children.push(Node::new(Kind::NotEnforced, vec![])); }
         Node::new(Kind::ForeignKey, children)
     }
 }
@@ -1029,6 +1031,7 @@ pub enum ReferenceAction {
 }
 
 pub struct ForeignKeySyntax<'a> {
+    pub enforced: bool,
     pub timing: ConstraintTiming,
     pub match_full: bool,
     pub not_valid: bool,
@@ -1046,6 +1049,7 @@ impl Node {
         }
         let parent = child(self, Kind::ForeignKeyParent)?;
         Some(ForeignKeySyntax {
+            enforced: child(self, Kind::NotEnforced).is_none(),
             timing: child(self, Kind::ConstraintTiming)
                 .map_or(ConstraintTiming::Immediate, ConstraintTiming::from_node),
             match_full: parent.value != 0,
