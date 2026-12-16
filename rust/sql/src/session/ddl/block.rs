@@ -30,6 +30,8 @@ enum Datum {
     Text(String),
     Named(Oid, Vec<Datum>),
     Row(Vec<(String, SqlType, Datum)>),
+    // A missing transition row is SQL NULL, but its fields remain addressable.
+    AbsentRow(Vec<(String, SqlType, Datum)>),
 }
 
 impl Datum {
@@ -201,7 +203,7 @@ impl Variable {
             }
         }
         let valid = match &value {
-            Datum::Void | Datum::ReturnedRow { .. } => false,
+            Datum::Void | Datum::AbsentRow(_) | Datum::ReturnedRow { .. } => false,
             Datum::Null => true,
             Datum::Row(_) => self.ty == Oid::RECORD,
             Datum::Named(oid, _) => self.ty == *oid || self.ty == Oid::RECORD,
@@ -261,13 +263,17 @@ fn block_parameters(
 
 impl Session {
     fn bind_block_sql<'a>(
-        &self, source: &'a [u8], variables: &BTreeMap<String, Variable>,
+        &self, resolver: Resolver<'_, '_>, source: &'a [u8], variables: &BTreeMap<String, Variable>,
     ) -> error::Result<(crate::ParsedStatement<'a>, Vec<Option<SqlType>>, Vec<ScalarValue>)> {
         let mut parsed = parse(source, self.compile_settings())?;
         let mut names = Vec::new();
         let mut locals = Vec::new();
         for (name, var) in variables {
-            if let Datum::Row(fields) = &var.value {
+            if let Datum::Row(fields) | Datum::AbsentRow(fields) = &var.value {
+                if var.ty != Oid::RECORD {
+                    names.push((name.as_str(), None));
+                    locals.push((var.ty, &var.value));
+                }
                 for (field, ty, value) in fields {
                     names.push((name.as_str(), Some(field.as_str())));
                     locals.push((ty.oid(), value));
@@ -281,7 +287,18 @@ impl Session {
         let mut types = Vec::new();
         for index in parsed.bind_locals(&names)? {
             let (oid, value) = locals[index];
-            let (ty, value) = value.bind(oid)?;
+            let (ty, value) = match value {
+                Datum::Row(_) | Datum::AbsentRow(_) => {
+                    let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
+                    let raw = if matches!(value, Datum::AbsentRow(_)) {
+                        ScalarValue::NULL
+                    } else {
+                        ScalarValue::from_bytes(&ty, value.display(resolver)?.as_bytes()).map_err(|_| sql_error::invalid_row())?
+                    };
+                    (ty, raw)
+                }
+                _ => value.bind(oid)?,
+            };
             types.push(Some(ty));
             parameters.push(value);
         }
@@ -296,7 +313,7 @@ impl Session {
         control: executor::ExecContext<'_>,
         frame: &BlockFrame,
     ) -> error::Result<BlockRows> {
-        let (parsed, types, parameters) = self.bind_block_sql(source, &frame.variables)?;
+        let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, source, &frame.variables)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -474,7 +491,7 @@ impl Session {
         let [BlockStatement::ReturnQuery(sql)] = program.as_slice() else {
             return Err(sql_error::unsupported());
         };
-        let (parsed, types, parameters) = self.bind_block_sql(sql, &variables)?;
+        let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, sql, &variables)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
@@ -519,6 +536,7 @@ impl Session {
         old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>,
     ) -> error::Result<BTreeMap<String, Variable>> {
         let mut variables = BTreeMap::new();
+        let ty = resolver.relation_type_oid(table.oid())?;
         for (name, values) in [("old", old), ("new", new)] {
             let mut fields = Vec::new();
             for (slot, column) in table.codec().columns().iter().enumerate() {
@@ -528,7 +546,8 @@ impl Session {
                 let value = Datum::read(resolver, ty.clone(), raw)?;
                 fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
             }
-            variables.insert(name.to_owned(), Variable { ty: Oid::RECORD, value: Datum::Row(fields) });
+            let value = if values.is_some() { Datum::Row(fields) } else { Datum::AbsentRow(fields) };
+            variables.insert(name.to_owned(), Variable { ty, value });
         }
         Ok(variables)
     }
@@ -556,7 +575,7 @@ impl Session {
             snapshot: self.instance.engine().catalog_snapshot(tx)?,
         };
         let sql = format!("SELECT ({condition}\n)");
-        let (parsed, types, parameters) = self.bind_block_sql(sql.as_bytes(), records)?;
+        let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, sql.as_bytes(), records)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
@@ -645,6 +664,22 @@ impl Session {
                             .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
                         candidate.to_mut()[slot] = value;
                     }
+                }
+                Some(Datum::Named(oid, values)) if oid == resolver.relation_type_oid(table.oid())? => {
+                    let slots = resolver.composite_slots(oid)?;
+                    let mut fields = values.into_iter().zip(slots).filter_map(|(v, slot)| slot.map(|_| v));
+                    for (i, column) in table.codec().columns().iter().enumerate() {
+                        if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
+                        let value = fields.next().ok_or_else(sql_error::invalid_row)?;
+                        let ty = &column.column_type.sql_type;
+                        candidate.to_mut()[i] = match value {
+                            Datum::Null => ScalarValue::NULL,
+                            Datum::Text(text) => scalar::postgres_input(text,
+                                ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod())?,
+                            _ => return Err(sql_error::unsupported()),
+                        };
+                    }
+                    if fields.next().is_some() { return Err(sql_error::invalid_row()); }
                 }
                 Some(Datum::Null) => return Ok(None),
                 _ => return Err(sql_error::unsupported()),
@@ -841,7 +876,7 @@ impl Session {
                 }
                 BlockStatement::Write { query: source, into } => {
                     let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                    let (parsed, types, parameters) = self.bind_block_sql(source, &frame.variables)?;
+                    let (parsed, types, parameters) = self.bind_block_sql(resolver, source, &frame.variables)?;
                     let crate::Statement::Write(write) = parsed.classify()? else {
                         return Err(sql_error::unsupported());
                     };
@@ -990,7 +1025,7 @@ impl Session {
                 BlockStatement::ReturnRow { old } => {
                     let name = if *old { "old" } else { "new" };
                     let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
-                    return Ok(Some(if value.ty == Oid::RECORD && frame.variables.contains_key("tg_op") {
+                    return Ok(Some(if frame.variables.contains_key("tg_op") {
                         Datum::ReturnedRow {
                             old: *old, changes: frame.changes.remove(name).unwrap_or_default(),
                         }

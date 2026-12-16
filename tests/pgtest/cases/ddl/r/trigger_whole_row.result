@@ -1,0 +1,8 @@
+id	note
+5	second!
+op	prev_note	next_note	chosen
+DELETE	second!	NULL	5
+INSERT	NULL	p,q	5
+UPDATE	p,q	second!	5
+remaining
+0
