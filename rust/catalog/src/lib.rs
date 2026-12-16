@@ -278,6 +278,10 @@ pub enum Error {
     SequenceValue { name: String, value: i64, min: i64, max: i64 },
     #[error("nextval: reached {bound} value of sequence \"{name}\" ({limit})")]
     SequenceLimit { name: String, bound: &'static str, limit: i64 },
+    #[error(r#"virtual generated column "{0}" cannot have a domain type"#)]
+    VirtualDomain(String),
+    #[error(r#"virtual generated column "{0}" cannot have a user-defined type"#)]
+    VirtualType(String),
     #[error("indexes on virtual generated columns are not supported")]
     VirtualIndex,
     #[error("unique constraints on virtual generated columns are not supported")]

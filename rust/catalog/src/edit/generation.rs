@@ -107,6 +107,12 @@ impl CatalogEdit<'_> {
             if target.atthasdef != 0 || (target._virtual != 0 && target._key_position != 0) {
                 return Err(Error::UnsupportedConstraint);
             }
+            if target._virtual != 0 {
+                w.read.resolver().check_virtual_type(target.atttypid, target.attname.as_bytes())?;
+                if expr.virtual_dependency().is_some() {
+                    return Err(Error::UnsupportedConstraint);
+                }
+            }
             let program = w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &ids)?;
             let (bytes, refs) = codec::encode_expressions(rel, vec![expr], &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;

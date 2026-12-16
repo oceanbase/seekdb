@@ -44,7 +44,8 @@ impl Session {
             .into_iter()
             .map(|(name, expression)| ddl::GeneratedColumn {
                 name,
-                bind: Box::new(move |table, ty| {
+                bind: Box::new(move |table, slot| {
+                    let ty = table.codec().columns()[slot].column_type.sql_type.clone();
                     let value = self.bind_row_expression(
                         owner,
                         resolver,
@@ -60,6 +61,25 @@ impl Session {
                             "generation expression is not immutable",
                         )
                         .into());
+                    }
+                    if table.codec().is_virtual(slot) {
+                        if let Some(dependency) = value.virtual_dependency() {
+                            let kind = match dependency {
+                                query::VirtualDependency::Function => "function",
+                                query::VirtualDependency::Type => "type",
+                            };
+                            let mut error = sql_error::Diagnostic::error(
+                                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                                format!("generation expression uses user-defined {kind}"),
+                            );
+                            error.detail = Some(format!(
+                                "Virtual generated columns that make use of user-defined {kind}s are not yet supported."
+                            ));
+                            if expression.span().start > 0 {
+                                return Err(error.at_offset(expression.span().start).into());
+                            }
+                            return Err(error.into());
+                        }
                     }
                     Ok(value)
                 }),

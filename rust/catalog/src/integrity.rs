@@ -702,6 +702,9 @@ impl Reader<'_> {
                 let (values, refs) = query::codec::decode_expressions(d.adrelid, d.adbin.as_bytes(), &self.resolver())
                     .map_err(|_| Error::InvalidCatalog)?;
                 ensure(values.len() == 1)?;
+                if target.attgenerated == "v" {
+                    ensure(target.atttypid.is_builtin() && values[0].virtual_dependency().is_none())?;
+                }
                 let mut refs = refs;
                 let local = refs.relations.remove(&d.adrelid).ok_or(Error::InvalidCatalog)?;
                 for dependency in DependencyEdge::references(Address::default_expr(d.oid), &refs, None)? {

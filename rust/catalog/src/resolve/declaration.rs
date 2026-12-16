@@ -30,6 +30,43 @@ impl Resolver<'_, '_> {
         Ok(row)
     }
 
+    /// Check the declaration before asking for a storage codec. PostgreSQL
+    /// checks contained types first, including the subtype of a range.
+    pub fn check_virtual_type(self, oid: Oid, name: &[u8]) -> Result<()> {
+        if oid.is_builtin() {
+            return Ok(());
+        }
+        let mut name = String::from_utf8_lossy(name).into_owned();
+        let mut current = oid;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            if !seen.insert(current) {
+                return Err(Error::InvalidCatalog);
+            }
+            let ty = self.reader.require::<TypeDefinition>(current)?;
+            let inner = match ty.typtype.as_str() {
+                "d" => return Err(Error::VirtualDomain(name)),
+                "r" => self.reader.require::<RangeDefinition>(current)?.rngsubtype,
+                "m" => self.multirange_owner(current)?.ok_or(Error::InvalidCatalog)?,
+                "c" => {
+                    // Every user type is rejected. Only the first offending
+                    // field can determine the reported column and reason.
+                    let field = self.reader.attributes(ty.typrelid)?.into_iter()
+                        .find(|a| a.attisdropped == 0 && !a.atttypid.is_builtin());
+                    let Some(field) = field else { break };
+                    name = field.attname;
+                    field.atttypid
+                }
+                _ => ty.typelem,
+            };
+            if inner == Oid::INVALID || inner.is_builtin() {
+                break;
+            }
+            current = inner;
+        }
+        Err(Error::VirtualType(name))
+    }
+
     /// A complete declaration supplies the actual collation. In particular
     /// an indeterminate expression collation (0) must stay indeterminate.
     pub fn resolve_type(self, oid: Oid, typmod: i32, collation: Oid) -> Result<SqlType> {

@@ -870,6 +870,9 @@ pub(crate) fn resolve_column_type(
     def: &mut catalog_types::column_history::ColumnDefinition,
 ) -> error::Result<()> {
     let Some(oid) = declared_type_oid(resolver, target)? else { return Ok(()) };
+    if def.storage.virtual_only {
+        resolver.check_virtual_type(oid, &def.name)?;
+    }
     use catalog_types::column_history::ColumnKind;
     if let Some(ty) = sql_types::postgres::Oid::as_builtin(oid) {
         if ty.pseudo() {

@@ -17,7 +17,7 @@ use catalog::{Check, Relation};
 
 pub struct GeneratedColumn<'a> {
     pub name: &'a [u8],
-    pub bind: Box<dyn FnOnce(&catalog::Relation, sql_types::SqlType) -> error::Result<query::Expr> + 'a>,
+    pub bind: Box<dyn FnOnce(&catalog::Relation, usize) -> error::Result<query::Expr> + 'a>,
 }
 
 /// Bound once the relation has its final column identities. Both creation
@@ -142,15 +142,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         let mut expressions = Vec::with_capacity(declarations.len());
         for declaration in declarations {
-            let (slot, column) = target
+            let slot = target
                 .codec()
                 .columns()
                 .iter()
-                .enumerate()
-                .find(|(_, c)| c.name == declaration.name)
+                .position(|c| c.name == declaration.name)
                 .ok_or(catalog::Error::MissingColumn)?;
-            let ty = column.column_type.sql_type.clone();
-            expressions.push((slot, (declaration.bind)(target, ty)?));
+            expressions.push((slot, (declaration.bind)(target, slot)?));
         }
         self.with_catalog(|catalog| Ok(catalog.stage_generated(target, expressions)?))
     }

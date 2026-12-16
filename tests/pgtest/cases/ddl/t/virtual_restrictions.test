@@ -1,0 +1,50 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE DOMAIN pos AS int CHECK (VALUE > 0);
+CREATE TYPE pair AS (x int);
+CREATE TYPE color AS ENUM ('lime','orange');
+CREATE TYPE pos_range AS RANGE (subtype = pos);
+CREATE FUNCTION triple(x int) RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT x*3 $$;
+--error 0A000
+CREATE TABLE bad_domain(x int, y pos GENERATED ALWAYS AS (x+1) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_pair(x int, y pair GENERATED ALWAYS AS (ROW(x)::pair) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_range(x int, y pos_range GENERATED ALWAYS AS (pos_range(x, x+1)) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_enum(x color, y color GENERATED ALWAYS AS (x) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_array(x pair[], y pair[] GENERATED ALWAYS AS (x) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_function(x int, y int GENERATED ALWAYS AS (triple(x)) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_nested(x int, y int GENERATED ALWAYS AS (1+triple(x)) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_input(x pos, y int GENERATED ALWAYS AS (x + 1) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_record(x pair, y int GENERATED ALWAYS AS ((x).x) VIRTUAL);
+--error 0A000
+CREATE TABLE bad_common(x pos, z pos, y int GENERATED ALWAYS AS (greatest(x,z)) VIRTUAL);
+CREATE TABLE accepted(x int, y int GENERATED ALWAYS AS (triple(x)) STORED, z int GENERATED ALWAYS AS (x+1) VIRTUAL);
+INSERT INTO accepted(x) VALUES(2);
+--error 0A000
+ALTER TABLE accepted ADD COLUMN bad pos GENERATED ALWAYS AS (x) VIRTUAL;
+--error 0A000
+ALTER TABLE accepted ALTER COLUMN z TYPE pos;
+--error 0A000
+ALTER TABLE accepted ALTER COLUMN z SET EXPRESSION AS (triple(x));
+UPDATE accepted SET x=5;
+--kill
+--start
+SELECT x,y,z FROM accepted;
+SELECT count(*) FROM pg_class WHERE relname IN ('bad_domain','bad_pair','bad_range','bad_enum','bad_array','bad_function','bad_nested','bad_input','bad_record','bad_common');
+DROP TABLE accepted;
+DROP FUNCTION triple(int);
+DROP TYPE pos_range;
+DROP DOMAIN pos;
+DROP TYPE pair,color;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left metadata after rejected virtual column definitions
+}

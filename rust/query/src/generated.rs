@@ -15,6 +15,31 @@
 use crate::{ColumnRef, Expr, Var};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// User objects in a virtual expression would be invoked by readers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VirtualDependency {
+    Function,
+    Type,
+}
+
+impl Expr {
+    /// Visit the bound call itself before any inlining or expansion.
+    pub fn virtual_dependency(&self) -> Option<VirtualDependency> {
+        if matches!(self, Self::Call { function: crate::Function::Sql { .. }, .. }) {
+            return Some(VirtualDependency::Function);
+        }
+        if self.try_return_type().is_some_and(|ty| !ty.is_null() && !ty.oid().is_builtin()) {
+            return Some(VirtualDependency::Type);
+        }
+        let mut found = None;
+        self.any_operand(|input| {
+            found = input.virtual_dependency();
+            found.is_some()
+        });
+        found
+    }
+}
+
 /// Bound once per relation revision. Keys are local column identities, never
 /// SQL ordinals. A virtual expression may refer only to ordinary columns.
 #[derive(Clone, Default)]

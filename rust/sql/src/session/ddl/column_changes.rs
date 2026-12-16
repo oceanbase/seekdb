@@ -947,6 +947,7 @@ pub(super) fn change_type(
     let old = &mut column.definition;
     let mut next = binding::ddl::bind_column_type(old.id, &old.name, data_type, true, true)
         .map_err(crate::ddl::column_error)?;
+    next.storage.virtual_only = old.storage.virtual_only;
     crate::ddl::resolve_column_declaration(
         resolver, data_type, collation.map_or(&[], std::slice::from_ref), &mut next,
     )?;

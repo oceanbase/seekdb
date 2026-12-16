@@ -196,7 +196,7 @@ pub use ::sql_types::expression::{
 pub use function::{Candidate, Function, FunctionBody, FunctionNotice, ProcedureRef, SqlFunction};
 
 mod generated;
-pub use generated::VirtualColumns;
+pub use generated::{VirtualColumns, VirtualDependency};
 
 mod expression;
 pub use expression::*;

@@ -354,6 +354,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SequenceValue { .. } => Some(SqlState::NUMERIC_VALUE_OUT_OF_RANGE),
             Catalog::SequenceLimit { .. } => Some(SqlState::SEQUENCE_GENERATOR_LIMIT_EXCEEDED),
             Catalog::GeneratedReference(_) | Catalog::GeneratedPartitionKey => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::VirtualDomain(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::VirtualType(_) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("Virtual generated columns that make use of user-defined types are not yet supported.".into());
+                return Ok(report);
+            }
             Catalog::GeneratedDependency | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TooManyColumns(_) => Some(SqlState::TOO_MANY_COLUMNS),
             Catalog::IncompatibleForeignKey { columns, .. } => {
