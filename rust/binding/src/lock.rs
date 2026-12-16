@@ -16,6 +16,28 @@ use parser::query::{LockClause, Query};
 
 pub use query::{QueryLock};
 
+pub(super) fn check_targets(
+    query: Query<'_>, tables: &[super::ScopedTable<'_>], context: super::BindingContext<'_>,
+) -> error::Result<()> {
+    for target in query.lock_targets() {
+        if !tables.iter().any(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) {
+            let clause = match query.lock() {
+                Some(LockClause::KeyShare | LockClause::KeyShareSkipLocked | LockClause::KeyShareNoWait) => "KEY SHARE",
+                _ => "UPDATE",
+            };
+            let name = String::from_utf8_lossy(target.as_text());
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
+                format!(r#"relation "{name}" in FOR {clause} clause not found in FROM clause"#))
+                .at_offset(target.span().start).into());
+        }
+    }
+    // The current physical lock operator can identify rows of one scan.
+    if !query.lock_targets().is_empty() && tables.len() != 1 {
+        return Err(sql_error::unsupported());
+    }
+    Ok(())
+}
+
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
     Some(match query.lock()? {
         LockClause::KeyShare => QueryLock::KeyShare,

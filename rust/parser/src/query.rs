@@ -672,11 +672,16 @@ impl<'a> Query<'a> {
         query_windows(self.0)
     }
 
+    pub fn lock_targets(self) -> &'a [Node] {
+        child(self.0, Kind::QueryLock).and_then(|lock| child(&lock.children[0], Kind::Names))
+            .map_or(&[], |names| names.children.as_slice())
+    }
+
     pub fn lock(self) -> Option<LockClause<'a>> {
         let lock = &child(self.0, Kind::QueryLock)?.children[0];
         Some(match lock.kind {
             Kind::KeyShare => match lock.children.first().map(Node::kind) {
-                None => LockClause::KeyShare,
+                None | Some(Kind::Names) => LockClause::KeyShare,
                 Some(Kind::SkipLocked) => LockClause::KeyShareSkipLocked,
                 _ => LockClause::KeyShareNoWait,
             },

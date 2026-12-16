@@ -817,6 +817,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
+    lock::check_targets(query, &scope, context)?;
     Ok(Some(Query {
         options,
         hints,

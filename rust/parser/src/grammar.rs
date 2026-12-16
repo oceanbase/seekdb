@@ -1329,11 +1329,17 @@ peg::parser! {
                 value.kind=if matches!(value.kind,Kind::Int|Kind::Uint) { Kind::LockWait } else { Kind::LockWaitDecimal };
                 Ok(value)
             }
+        rule lock_targets() -> Node
+            = kw("of") names:(ident() ++ ("," _)) { Node::new(Kind::Names, names.into_iter().map(Node::name).collect()) }
         rule lock() -> Node
-            = kw("for") kw("update") wait:lock_wait()? { wait.unwrap_or_else(|| Node::new(Kind::LockWait,vec![]).value(u64::MAX)) }
-            / kw("for") kw("key") kw("share") wait:(kw("nowait") { Node::new(Kind::LockWait,vec![]) }
+            = kw("for") kw("update") targets:lock_targets()? wait:lock_wait()? {
+                let mut lock = wait.unwrap_or_else(|| Node::new(Kind::LockWait,vec![]).value(u64::MAX));
+                lock.children.extend(targets);
+                lock
+            }
+            / kw("for") kw("key") kw("share") targets:lock_targets()? wait:(kw("nowait") { Node::new(Kind::LockWait,vec![]) }
                 / kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) })? {
-                Node::new(Kind::KeyShare, wait.into_iter().collect())
+                Node::new(Kind::KeyShare, wait.into_iter().chain(targets).collect())
             }
             / kw("lock") kw("in") kw("share") kw("mode") { Node::new(Kind::LockWait,vec![]).value(u64::MAX) }
         rule hint_string() -> Node
