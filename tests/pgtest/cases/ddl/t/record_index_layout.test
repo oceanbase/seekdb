@@ -6,7 +6,7 @@ CREATE UNIQUE INDEX observation_key ON observations (((anchor()).n + v));
 INSERT INTO observations VALUES (1);
 --kill
 --start
---error 0A000
+--error 22P02
 ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
 SELECT (anchor()).n + v AS key_value FROM observations;
 --error 23505

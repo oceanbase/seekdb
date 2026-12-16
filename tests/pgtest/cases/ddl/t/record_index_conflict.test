@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TYPE payload AS (n numeric);
+CREATE TABLE events(v numeric);
+CREATE FUNCTION wrap_value(v numeric) RETURNS payload LANGUAGE sql IMMUTABLE AS $$SELECT ROW(v)::public.payload$$;
+CREATE INDEX doubled ON events ((((wrap_value(v)).n + (wrap_value(v)).n)));
+CREATE UNIQUE INDEX distinct_payload ON events (((wrap_value(v)).n));
+INSERT INTO events VALUES(1.1),(1.2);
+--error 23505
+ALTER TYPE payload ALTER ATTRIBUTE n TYPE bigint;
+--kill
+--start
+SELECT v, (wrap_value(v)).n AS key_value FROM events ORDER BY v;
+SELECT atttypid::regtype AS key_type FROM pg_attribute WHERE attrelid='distinct_payload'::regclass AND attnum=1;
+--error 23505
+INSERT INTO events VALUES (1.1);
+DELETE FROM events WHERE v=1.2;
+ALTER TYPE payload ALTER ATTRIBUTE n TYPE bigint;
+SELECT atttypid::regtype AS key_type FROM pg_attribute WHERE attrelid='distinct_payload'::regclass AND attnum=1;
+--kill
+--start
+SELECT v, (wrap_value(v)).n AS key_value FROM events ORDER BY v;
+--error 23505
+INSERT INTO events VALUES (1.2);
+SELECT count(*) AS kept FROM events;
+DROP TABLE events;
+DROP FUNCTION wrap_value;
+DROP TYPE payload;

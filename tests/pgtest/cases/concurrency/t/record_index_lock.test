@@ -9,7 +9,6 @@ INSERT INTO observations VALUES (1);
 BEGIN;
 CREATE UNIQUE INDEX observation_key ON observations (((anchor()).n + v));
 --switch waiter
---error 0A000
 --send
 ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
 --source include/wait_for_ddl_lock.inc
@@ -20,6 +19,7 @@ COMMIT;
 INSERT INTO observations VALUES (1);
 --switch default
 DROP INDEX observation_key;
+ALTER TABLE coordinate ALTER COLUMN n TYPE numeric;
 
 -- Committing ALTER first must discard the stale backfill and rebind the call.
 BEGIN;

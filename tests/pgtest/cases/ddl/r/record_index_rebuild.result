@@ -1,0 +1,10 @@
+key_value
+3
+key_value
+2.6
+key_value
+3
+def
+CREATE UNIQUE INDEX observation_key ON public.observations USING btree (((((anchor()).n)::numeric + (v)::numeric)))
+rows_kept
+1
