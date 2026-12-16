@@ -3094,6 +3094,9 @@ peg::parser! {
                 old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
                 row:(kw("for") kw("each")?
                     level:(kw("statement") {0} / kw("row") {1}) {level})?
+                condition:(kw("when") "(" _ value:syntax_text(<$(expr(0))>) ")" _ {
+                    Node::new(Kind::Where, vec![]).text(value.trim().to_owned())
+                })?
                 kw("execute") (kw("procedure") / kw("function")) function:relation_name() "(" _
                 args:((string() / number() / name:ident() { Node::name(name) }) ** ("," _)) ")" _ {?
                 let mut kind = timing | row.unwrap_or(0);
@@ -3106,6 +3109,7 @@ peg::parser! {
                 let mut children = vec![Node::name(name), Node::relation(table)?, Node::relation(function)?];
                 children.push(old.unwrap_or_else(|| Node::new(Kind::Missing, vec![])));
                 children.push(Node::new(Kind::ColumnList, columns));
+                children.push(Node::optional(condition));
                 children.extend(args);
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }

@@ -300,6 +300,7 @@ pub enum TriggerProgram {
 }
 
 pub struct StatementTrigger {
+    pub condition: Option<String>,
     /// Storage IDs of UPDATE OF columns. Other events ignore this list.
     pub columns: Vec<u64>,
     pub(crate) kind: i64,

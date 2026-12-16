@@ -663,6 +663,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 let function = self.reader.require::<Proc>(trigger.tgfoid)?;
                 triggers.push(crate::StatementTrigger {
                     kind: trigger.tgtype,
+                    condition: trigger.tgqual.clone(),
                     columns: trigger.update_attributes(self.reader)?.iter()
                         .map(|a| u64::try_from(a._id)).collect::<std::result::Result<Vec<_>, _>>()?,
                     arguments: std::str::from_utf8(&trigger.tgargs)

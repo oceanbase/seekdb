@@ -455,6 +455,70 @@ impl Session {
         Ok(())
     }
 
+    fn row_records(
+        resolver: Resolver<'_, '_>, table: &catalog::Relation,
+        old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>,
+    ) -> error::Result<BTreeMap<String, Variable>> {
+        let mut variables = BTreeMap::new();
+        for (name, values) in [("old", old), ("new", new)] {
+            let mut fields = Vec::new();
+            for (slot, column) in table.codec().columns().iter().enumerate() {
+                if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
+                let ty = column.column_type.sql_type.clone();
+                let raw = values.map_or(ScalarValue::NULL, |values| values[slot].clone());
+                let value = Datum::read(resolver, ty.clone(), raw)?;
+                fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
+            }
+            variables.insert(name.to_owned(), Variable { ty: Oid::RECORD, value: Datum::Row(fields) });
+        }
+        Ok(variables)
+    }
+
+    pub(super) fn validate_row_condition(
+        &self, tx: &engine::Transaction, table: &catalog::Relation, event: i64, condition: &str,
+    ) -> error::Result<()> {
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+        let mut records = Self::row_records(resolver, table, None, None)?;
+        if event & 8 != 0 { records.remove("new"); }
+        if event & 4 != 0 { records.remove("old"); }
+        self.row_condition(tx, condition, &records, true).map(|_| ())
+    }
+
+    // Bind against the transition records at CREATE time without executing
+    // volatile functions. Each firing sees the current candidate and GUCs.
+    fn row_condition(
+        &self, tx: &engine::Transaction, condition: &str,
+        records: &BTreeMap<String, Variable>, validate_only: bool,
+    ) -> error::Result<bool> {
+        let access = Access {
+            statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), &self.settings)),
+            bindings: Default::default(), common: &[], owner: Some(tx), reads: None, instance: &self.instance,
+            snapshot: self.instance.engine().catalog_snapshot(tx)?,
+        };
+        let sql = format!("SELECT ({condition}\n)");
+        let (parsed, types, parameters) = self.bind_block_sql(sql.as_bytes(), records)?;
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let plan = compile_read(&access, query, Parameters::Prepared(&types))?;
+        if plan.columns()[0].descriptor.sql_type.builtin() != Some(sql_types::Oid::BOOL) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                "argument of WHEN must be type boolean").into());
+        }
+        if validate_only { return Ok(false); }
+        let functions = functions::Calls::new(self, &access);
+        let mut matches = false;
+        functions.evaluate(|eval| {
+            plan.execute(&parameters, &access, Default::default(), eval, |mut batches| {
+                let batch = batches.next_batch(NonZeroUsize::MIN)?.ok_or_else(sql_error::invalid_row)?;
+                matches = batch[0][0].as_i64().map_err(scalar::Error::from)? == Some(1);
+                Ok(())
+            })
+        })?;
+        Ok(matches)
+    }
+
     /// BEFORE row blocks see typed transition records and can keep the
     /// proposed row, restore OLD or cancel the operation by returning NULL.
     pub(crate) fn before_row<'a>(
@@ -481,17 +545,9 @@ impl Session {
             }
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-            let mut variables = BTreeMap::new();
-            for (name, values) in [("old", Some(old)), ("new", new.map(|_| candidate.as_ref()))] {
-                let mut fields = Vec::new();
-                for (slot, column) in table.codec().columns().iter().enumerate() {
-                    if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
-                    let ty = column.column_type.sql_type.clone();
-                    let raw = values.map_or(ScalarValue::NULL, |values| values[slot].clone());
-                    let value = Datum::read(resolver, ty.clone(), raw)?;
-                    fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
-                }
-                variables.insert(name.to_owned(), Variable { ty: Oid::RECORD, value: Datum::Row(fields) });
+            let mut variables = Self::row_records(resolver, table, Some(old), new.map(|_| candidate.as_ref()))?;
+            if let Some(condition) = &trigger.condition {
+                if !self.row_condition(tx, condition, &variables, false)? { continue; }
             }
             let mut define = |name: String, text: &str| {
                 variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });

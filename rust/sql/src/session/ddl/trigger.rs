@@ -32,6 +32,8 @@ fn text(data: &[u8]) -> error::Result<&str> {
 }
 
 pub(super) fn execute(
+    session: &Session,
+    tx: &engine::Transaction,
     ddl: &Ddl<'_>,
     resolver: Resolver<'_, '_>,
     syntax: StatementTrigger<'_>,
@@ -73,6 +75,7 @@ pub(super) fn execute(
             event,
             columns,
             old_table,
+            condition,
             arguments,
         } => {
             let target = resolver
@@ -91,7 +94,12 @@ pub(super) fn execute(
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
             let columns = columns.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?, &columns)?;
+            let condition = condition.map(text).transpose()?;
+            if let Some(condition) = condition {
+                session.validate_row_condition(tx, &target.open()?, event, condition)?;
+            }
+            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments,
+                old_table.map(text).transpose()?, &columns, condition)?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {

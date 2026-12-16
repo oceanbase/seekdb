@@ -2731,7 +2731,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<&'a [u8]>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2745,7 +2745,9 @@ impl Node {
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2), event: self.value as i64,
                 old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
-                columns: &self.children[4].children, arguments: &self.children[5..],
+                columns: &self.children[4].children,
+                condition: (self.children[5].kind == Kind::Where).then(|| self.children[5].as_text()),
+                arguments: &self.children[6..],
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {
                 name: self.children[0].as_text(), table: relation(1), if_exists: self.children.len() > 2,

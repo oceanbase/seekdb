@@ -108,6 +108,7 @@ impl CatalogEdit<'_> {
         arguments: &[&str],
         old_table: Option<&str>,
         columns: &[&str],
+        condition: Option<&str>,
     ) -> Result<(), Error> {
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
@@ -128,7 +129,11 @@ impl CatalogEdit<'_> {
         if old_table.is_some() && !matches!(event, 8 | 16) {
             return Err(Error::UnsupportedConstraint);
         }
-        match proc.trigger_program_for(event)? {
+        let program = proc.trigger_program_for(event)?;
+        if condition.is_some() && (event & 3 != 3 || !matches!(program, crate::TriggerProgram::Block(_))) {
+            return Err(Error::UnsupportedConstraint);
+        }
+        match program {
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Block(_) if event & 3 == 3 && event & !(3 | 8 | 16) == 0 => {}
@@ -172,7 +177,7 @@ impl CatalogEdit<'_> {
             tgnargs: arguments.len() as i64,
             tgattr: attributes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
             tgargs: args,
-            tgqual: None,
+            tgqual: condition.map(str::to_owned),
             tgoldtable: old_table.map(str::to_owned),
             tgnewtable: None,
         })?;

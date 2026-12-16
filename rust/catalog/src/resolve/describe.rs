@@ -618,7 +618,11 @@ impl Resolver<'_, '_> {
         let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
             .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
             .collect::<Vec<_>>().join(", ");
-        sql.push_str(&format!(" FOR EACH {each} EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
+        sql.push_str(&format!(" FOR EACH {each}"));
+        if let Some(condition) = t.tgqual {
+            sql.push_str(&format!(" WHEN ({condition})"));
+        }
+        sql.push_str(&format!(" EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
         Ok(Some(sql))
     }
 
