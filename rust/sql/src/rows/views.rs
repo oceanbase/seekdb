@@ -18,9 +18,9 @@ use super::{Access, Relation};
 use catalog::ResolvedRelation;
 use engine::ObjectLockMode::RowExclusive;
 
-pub(super) struct ViewUpdate {
+pub(super) struct ViewWrite {
     pub base: Relation,
-    pub columns: Vec<(String, u64)>,
+    pub columns: Vec<catalog::InsertField>,
     pub actions: Vec<UpdateAction>,
 }
 
@@ -31,11 +31,12 @@ pub(crate) struct UpdateAction {
 }
 
 impl Access<'_> {
-    pub(super) fn update_view(
+    pub(super) fn writable_view(
         &self,
         view: ResolvedRelation<'_, '_>,
+        insert: bool,
         depth: usize,
-    ) -> error::Result<ViewUpdate> {
+    ) -> error::Result<ViewWrite> {
         let query = view.view_query()?;
         let [query::RangeTableEntry::Table(source)] = query.relations.as_slice() else {
             return Err(sql_error::unsupported());
@@ -44,7 +45,7 @@ impl Access<'_> {
             || query.options.distinct
             || query.grouping.is_some()
             || query.limit.is_some()
-            || !query.filter.is_empty()
+            || (!insert && !query.filter.is_empty())
             || !query.having.is_empty()
             || query.set.is_some()
             || !query.common_tables.is_empty()
@@ -65,7 +66,11 @@ impl Access<'_> {
                     .into());
                 }
                 if relation.is_view() {
-                    let view = self.update_view(relation, depth + 1)?;
+                    // Explicit INSERT rules have their own NEW row semantics.
+                    if insert && relation.insert_projection()?.is_some() {
+                        return Err(sql_error::unsupported());
+                    }
+                    let view = self.writable_view(relation, insert, depth + 1)?;
                     Ok((view.base, Some(view.columns), view.actions))
                 } else if relation.has_ordinary_children() {
                     Err(sql_error::unsupported())
@@ -76,23 +81,28 @@ impl Access<'_> {
             .ok_or(catalog::Error::TableNotFound)?;
 
         let mut columns = Vec::new();
-        for ((name, _), target) in view.view_columns()?.into_iter().zip(query.projection) {
+        let mut assigned = std::collections::BTreeSet::new();
+        for ((name, default), target) in view.view_write_columns(insert)?.into_iter().zip(query.projection) {
             let query::Expr::Column(query::ColumnRef::Column(var)) = target.expression else {
                 return Err(sql_error::unsupported());
             };
             let id = var.catalog_id().ok_or(catalog::Error::InvalidCatalog)?.0;
-            let id = match &inner {
-                None => id,
+            let (target_id, default) = match &inner {
+                None => (id, default),
                 Some(fields) => {
-                    fields
+                    let field = fields
                         .get(id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize)
-                        .ok_or(catalog::Error::InvalidCatalog)?
-                        .1
+                        .ok_or(catalog::Error::InvalidCatalog)?;
+                    (field.target_id, default.or_else(|| field.default.clone()))
                 }
             };
-            columns.push((name, id));
+            if insert && !assigned.insert(target_id) {
+                return Err(sql_error::unsupported());
+            }
+            columns.push(catalog::InsertField { name, target_id, default });
         }
-        if let Some(rule) = view.update_projection()? {
+        let rule = if insert { None } else { view.update_projection()? };
+        if let Some(rule) = rule {
             let name = catalog::TableName {
                 schema: &rule.schema,
                 table: &rule.name,
@@ -119,7 +129,7 @@ impl Access<'_> {
                 return Err(sql_error::unsupported());
             }
             let mut slots = Vec::new();
-            for ((_, id), dest) in columns.iter().zip(rule.columns) {
+            for (field, dest) in columns.iter().zip(rule.columns) {
                 let slot = |r: &Relation, id| {
                     r.codec()
                         .columns()
@@ -127,11 +137,11 @@ impl Access<'_> {
                         .position(|c| c.id == id)
                         .ok_or(catalog::Error::InvalidCatalog)
                 };
-                slots.push((slot(&base, *id)?, slot(&target, dest.target_id)?));
+                slots.push((slot(&base, field.target_id)?, slot(&target, dest.target_id)?));
             }
             actions.push(UpdateAction { target, slots });
         }
-        Ok(ViewUpdate {
+        Ok(ViewWrite {
             base,
             columns,
             actions,

@@ -1395,6 +1395,12 @@ impl Node {
         })
     }
 
+    pub fn alter_view_default(&self) -> Option<(&[u8], Option<&Node>)> {
+        (self.kind == Kind::AlterView && self.value == 4).then(|| {
+            (self.children[1].as_text(), self.children.get(2).filter(|n| n.kind != Kind::Missing))
+        })
+    }
+
     pub fn alter_view_options(&self) -> Option<(bool, &[Node])> {
         if self.kind != Kind::AlterView { return None; }
         self.children.get(1)?.alter_storage_options()

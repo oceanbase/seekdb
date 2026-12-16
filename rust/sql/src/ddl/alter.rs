@@ -25,10 +25,17 @@ fn column_name(node: &Node) -> error::Result<&[u8]> {
         _ => Err(sql_error::unsupported()),
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlterOrigin {
+    Table,
+    View,
+    Composite,
+}
+
 /// Each SQL subcommand has one owner. Stable sorting keeps source order
 /// within a pass, including repeated options and constraint names.
 pub(crate) struct AlterTable<'a> {
-    pub from_type: bool,
+    pub origin: AlterOrigin,
     pub only: bool,
     pub if_exists: bool,
     pub commands: Vec<AlterTableCmd<'a>>,
@@ -108,7 +115,7 @@ impl<'a> AlterTable<'a> {
         DdlStatement::AlterTable {
             table,
             actions: Self {
-                from_type: false,
+                origin: AlterOrigin::Table,
                 only: false,
                 if_exists: false,
                 commands: vec![command],
@@ -178,7 +185,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
     Ok(DdlStatement::AlterTable {
         table,
         actions: AlterTable {
-            from_type: false,
+            origin: AlterOrigin::Table,
             only: alter.only,
             if_exists: alter.if_exists,
             commands,

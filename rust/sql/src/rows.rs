@@ -229,13 +229,23 @@ impl Access<'_> {
         let name = table_name(source)?;
         let mode = engine::ObjectLockMode::RowExclusive;
         let insert = matches!(kind, crate::WriteKind::Insert);
-        let mut update = None;
+        let mut actions = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
-            if relation.is_view() && matches!(kind, crate::WriteKind::Update) {
+            if relation.is_view() && (insert || matches!(kind, crate::WriteKind::Update)) {
                 let schema = relation.name().schema.as_bytes().to_vec();
-                let route = self.update_view(relation, 0)?;
-                update = Some((schema, route.columns, route.actions));
-                return Ok((route.base, None));
+                if insert {
+                    if let Some(rule) = relation.insert_projection()? {
+                        let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
+                        let dest = self.locked_relation(target, mode, false, |r| Ok(r.open_for_write(self.path)?))?
+                            .filter(|r| r.oid() == rule.target).ok_or(
+                                engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
+                            )?;
+                        return Ok((dest, Some((schema, rule.columns, true))));
+                    }
+                }
+                let route = self.writable_view(relation, insert, 0)?;
+                actions = route.actions;
+                return Ok((route.base, Some((schema, route.columns, false))));
             }
             if !insert && relation.has_ordinary_children() {
                 if let Some(children) = descendants {
@@ -243,16 +253,7 @@ impl Access<'_> {
                     children.extend(family.leaves().iter().skip(1).cloned());
                 }
             }
-            if !insert || !relation.is_view() {
-                return Ok((relation.open_for_write(self.path)?, None));
-            }
-            let projection = relation.insert_projection()?.ok_or(catalog::Error::WrongObjectType)?;
-            let target = catalog::TableName { schema: &projection.schema, table: &projection.name };
-            let dest = self.locked_relation(target, mode, false, |r| Ok(r.open_for_write(self.path)?))?;
-            let dest = dest.filter(|r| r.oid() == projection.target).ok_or(
-                engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
-            )?;
-            Ok((dest, Some((relation.name().schema.as_bytes().to_vec(), projection))))
+            Ok((relation.open_for_write(self.path)?, None))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         if table.is_system() {
@@ -285,40 +286,30 @@ impl Access<'_> {
             })
             .collect();
         let mut catalog = table.metadata();
-        if let Some((view_schema, projection)) = projection {
-            // Binding sees the view names. Lowering uses target IDs and the
-            // physical slot order. NEW contains SQL null for omitted fields
-            // without a view default, even if the destination has a default.
-            catalog.schema = view_schema;
-            let mut visible = Vec::with_capacity(projection.columns.len());
-            for field in projection.columns {
+        if let Some((schema, fields, explicit_rule)) = projection {
+            catalog.schema = schema;
+            let mut visible = Vec::with_capacity(fields.len());
+            for field in fields {
                 let mut attr = catalog.columns.iter().find(|c| c.id == field.target_id)
                     .ok_or(catalog::Error::InvalidCatalog)?.clone();
                 attr.name = field.name.into_bytes();
                 visible.push(attr);
-                let dest = columns.iter_mut().find(|c| c.id == field.target_id)
-                    .ok_or(catalog::Error::InvalidCatalog)?;
-                dest.default = match field.default {
-                    Some(value) => ColumnDefault::Expression {
-                        value: value.into(), program: Default::default(),
-                    },
-                    None => ColumnDefault::Constant(values::ScalarValue::NULL),
-                };
+                if insert {
+                    let dest = columns.iter_mut().find(|c| c.id == field.target_id)
+                        .ok_or(catalog::Error::InvalidCatalog)?;
+                    // Automatic views inherit defaults and identity from the
+                    // underlying table. NEW in an explicit rule starts at NULL.
+                    if let Some(value) = field.default {
+                        dest.default = ColumnDefault::Expression {
+                            value: value.into(), program: Default::default(),
+                        };
+                    } else if explicit_rule {
+                        dest.default = ColumnDefault::Constant(values::ScalarValue::NULL);
+                    }
+                }
             }
             catalog.columns = visible;
         }
-        let actions = if let Some((schema, fields, actions)) = update {
-            catalog.schema = schema;
-            catalog.columns = fields.into_iter().map(|(name, id)| {
-                let mut attr = catalog.columns.iter().find(|c| c.id == id)
-                    .ok_or(catalog::Error::InvalidCatalog)?.clone();
-                attr.name = name.into_bytes();
-                Ok(attr)
-            }).collect::<error::Result<Vec<_>>>()?;
-            actions
-        } else {
-            Vec::new()
-        };
         Ok(WriteTable {
             virtuals: table.virtual_columns().clone(),
             catalog,

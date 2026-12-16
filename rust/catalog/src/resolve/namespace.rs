@@ -399,6 +399,13 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     /// Views have attribute numbers but no physical row layout.
+    pub fn view_write_columns(&self, insert: bool) -> Result<Vec<(String, Option<query::Expr>)>> {
+        self.reader.attributes(self.oid())?.into_iter().map(|attr| {
+            let default = if insert { self.reader.view_default(&attr)? } else { None };
+            Ok((attr.attname, default))
+        }).collect()
+    }
+
     pub fn view_columns(&self) -> Result<Vec<(String, sql_types::SqlType)>> {
         self.reader
             .attributes(self.oid())?

@@ -105,17 +105,7 @@ impl InsertAction {
             {
                 return Err(Error::InvalidCatalog);
             }
-            let default = if field.atthasdef == 0 {
-                None
-            } else {
-                let d = read
-                    .lookup::<DefaultExpr>(Oid(2656), &pair(view, field.attnum))?
-                    .ok_or(Error::InvalidCatalog)?;
-                Some(
-                    query::codec::decode_default(d.adbin.as_bytes(), &read.resolver())
-                        .map_err(|_| Error::InvalidCatalog)?,
-                )
-            };
+            let default = read.view_default(field)?;
             columns.push(InsertField {
                 name: field.attname.clone(),
                 target_id: dest._id.try_into()?,
@@ -128,5 +118,17 @@ impl InsertAction {
             name: target.relname,
             columns,
         })
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn view_default(self, field: &Attribute) -> Result<Option<query::Expr>> {
+        if field.atthasdef == 0 {
+            return Ok(None);
+        }
+        let d = self.lookup::<DefaultExpr>(Oid(2656), &pair(field.attrelid, field.attnum))?
+            .ok_or(Error::InvalidCatalog)?;
+        query::codec::decode_default(d.adbin.as_bytes(), &self.resolver())
+            .map(Some).map_err(|_| Error::InvalidCatalog)
     }
 }

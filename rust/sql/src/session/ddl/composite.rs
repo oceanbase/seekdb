@@ -157,7 +157,7 @@ impl Session {
                     .map(|a| AlterTableCmd::Column(a.change))
                     .collect();
                 let changes = AlterTable {
-                    from_type: true,
+                    origin: crate::ddl::alter::AlterOrigin::Composite,
                     only: false,
                     if_exists: false,
                     commands,

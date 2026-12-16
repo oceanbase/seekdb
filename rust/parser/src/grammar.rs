@@ -2942,7 +2942,11 @@ peg::parser! {
                 Ok(Node::new(Kind::MergeTable,vec![Node::relation(incoming)?,Node::relation(current)?]).value(strategy.unwrap_or(0)))
             }
             / kw("alter") kw("view") name:relation_name() action:(
-                options:pg_alter_options() { (3,vec![options]) }
+                enabled(mode.postgres) kw("alter") kw("column")? col:ident()
+                    value:(kw("set") kw("default") expr:expr(0) { expr } / kw("drop") kw("default") { Node::missing() }) {
+                        (4, vec![Node::name(col),value])
+                    }
+                / options:pg_alter_options() { (3,vec![options]) }
                 / kw("rename") kw("to") dest:ident() { (0,vec![Node::name(dest)]) }
                 / kw("rename") kw("column")? src:ident() kw("to") dest:ident() { (1,vec![Node::name(src),Node::name(dest)]) }
                 / kw("set") kw("schema") dest:ident() { (2,vec![Node::name(dest)]) }

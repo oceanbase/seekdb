@@ -48,6 +48,9 @@ impl Session {
             return Err(crate::diagnostic::missing_relation(std::str::from_utf8(table.name)?));
         };
 
+        if actions.origin == crate::ddl::alter::AlterOrigin::View && !relation.is_view() {
+            return Err(catalog::Error::WrongObjectType.into());
+        }
         if relation.is_system() {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"permission denied: "{}" is a system catalog"#, relation.name().table)).into());
@@ -79,7 +82,7 @@ impl Session {
         {
             ddl.check_pending_triggers(expected.oid, owner.table, "ALTER TABLE")?;
         }
-        if !actions.from_type && relation.of_type().is_some() {
+        if actions.origin != crate::ddl::alter::AlterOrigin::Composite && relation.of_type().is_some() {
             for cmd in &actions.commands {
                 let message = match cmd {
                     Cmd::Column(ColumnChange::Add { .. }) => "cannot add column to typed table",

@@ -383,6 +383,17 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::AlterView => {
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
+            if let Some((column, value)) = node.alter_view_default() {
+                return Ok(Some(DdlStatement::AlterTable {
+                    table: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
+                    actions: alter::AlterTable {
+                        origin: alter::AlterOrigin::View,
+                        if_exists: false,
+                        only: false,
+                        commands: vec![alter::AlterTableCmd::Column(crate::ColumnChange::Default(column, value))],
+                    },
+                }));
+            }
             if let Some((reset, nodes)) = node.alter_view_options() {
                 let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
                 return Ok(Some(DdlStatement::AlterViewOptions(target, bind_alter_options(nodes, reset, true)?)));

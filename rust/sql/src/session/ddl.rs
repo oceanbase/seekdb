@@ -676,8 +676,9 @@ impl Session {
                 let index = matches!(actions.commands.first(),
                     Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
                         | AlterTableCmd::Rename { index: true, .. }));
+                let view = actions.origin == crate::ddl::alter::AlterOrigin::View;
                 self.alter_table(&ddl, table, actions, notices, settings)?;
-                if index { "ALTER INDEX" } else { "ALTER TABLE" }
+                if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
             CreateIndex(index) => {
                 let kind = if index.nulls_not_distinct {
