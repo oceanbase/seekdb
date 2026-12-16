@@ -58,6 +58,14 @@ pub(crate) struct TransitionReport {
 }
 
 impl Writer<'_> {
+    // BEFORE INSERT runs before conflict arbitration. Its result is also
+    // the EXCLUDED image for DO UPDATE.
+    pub(crate) fn before_insert<'a>(
+        &mut self, table: &Relation, row: &'a [ScalarValue],
+    ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
+        self.session.before_row(self.tx, table, None, Some(row), &[], &mut self.trigger_checks)
+    }
+
     fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let leaf = table.leaf()?;
         let key = row[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
@@ -317,11 +325,12 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
-        self.insert_with_arbiters(storage, row, on_conflict_do_nothing.then_some(&[]))
+        let Some(row) = self.before_insert(storage, row)? else { return Ok(false) };
+        self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[]))
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.session.before_row(self.tx, storage, row, None, &[], &mut self.trigger_checks)?.is_none() {
+        if self.session.before_row(self.tx, storage, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
             return Ok(false);
         }
         self.writer.capture_old(row)?;
@@ -344,7 +353,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.session.before_row(self.tx, storage, before, Some(after), assigned, &mut self.trigger_checks)? else {
+        let Some(candidate) = self.session.before_row(self.tx, storage, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and

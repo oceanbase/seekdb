@@ -590,15 +590,20 @@ impl Session {
     /// proposed row, restore OLD or cancel the operation by returning NULL.
     pub(crate) fn before_row<'a>(
         &self, tx: &engine::Transaction, table: &catalog::Relation,
-        old: &'a [ScalarValue], new: Option<&'a [ScalarValue]>, assigned: &[u64],
+        old: Option<&'a [ScalarValue]>, new: Option<&'a [ScalarValue]>, assigned: &[u64],
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
         use catalog::{TriggerEvent, TriggerProgram};
         use std::borrow::Cow;
-        let (event, op) = if new.is_some() { (TriggerEvent::Update, "UPDATE") } else { (TriggerEvent::Delete, "DELETE") };
-        let mut candidate = Cow::Borrowed(new.unwrap_or(old));
+        let (event, op, input) = match (old, new) {
+            (Some(_), Some(row)) => (TriggerEvent::Update, "UPDATE", row),
+            (Some(row), None) => (TriggerEvent::Delete, "DELETE", row),
+            (None, Some(row)) => (TriggerEvent::Insert, "INSERT", row),
+            (None, None) => return Err(sql_error::invalid_row()),
+        };
+        let mut candidate = Cow::Borrowed(input);
         for trigger in table.row_triggers(event).filter(|trigger| trigger.before()) {
-            if new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
+            if old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
             }
             let TriggerProgram::Block(source) = &trigger.program else {
@@ -612,7 +617,7 @@ impl Session {
             }
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-            let mut variables = Self::row_records(resolver, table, Some(old), new.map(|_| candidate.as_ref()))?;
+            let mut variables = Self::row_records(resolver, table, old, new.map(|_| candidate.as_ref()))?;
             if let Some(condition) = &trigger.condition {
                 if !self.row_condition(tx, condition, &variables, false)? { continue; }
             }
@@ -637,7 +642,8 @@ impl Session {
                 Some(Datum::ReturnedRow { old: false, .. }) if new.is_none() => return Ok(None),
                 Some(Datum::ReturnedRow { old: restore, changes }) => {
                     if restore {
-                        candidate = Cow::Borrowed(old);
+                        let Some(original) = old else { return Ok(None) };
+                        candidate = Cow::Borrowed(original);
                     }
                     for (name, value) in changes {
                         let slot = table.codec().columns().iter()

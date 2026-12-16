@@ -34,7 +34,11 @@ impl Conflict {
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
-            || table.has_triggers()
+            // The insert path runs its own triggers before arbitration.
+            // An UPDATE action also needs its own statement-trigger phases.
+            || table.row_triggers(catalog::TriggerEvent::Update).next().is_some()
+            || [true, false].into_iter().any(|before|
+                table.statement_triggers(catalog::TriggerEvent::Update, before).next().is_some())
             || !table.generated_columns().is_empty()
             || !table.record_fields().is_empty()
         {
@@ -163,6 +167,8 @@ impl Conflict {
         control: ExecContext<'_>,
         affected: &mut std::collections::HashSet<Vec<u8>>,
     ) -> error::Result<bool> {
+        let Some(candidate) = writer.before_insert(table, row)? else { return Ok(false) };
+        let row = candidate.as_ref();
         let inserted = writer.insert_with_arbiters(table, row, Some(&self.arbiters))?;
         let Some(update) = &self.update else {
             return Ok(inserted);
