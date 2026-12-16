@@ -287,6 +287,10 @@ impl Node {
         (self.kind == Kind::Execute && self.children.is_empty()).then(|| self.as_text())
     }
 
+    pub fn alter_column_compression(&self) -> Option<(&[u8], &[u8])> {
+        (self.kind == Kind::PgCompression && self.children.len() == 1).then(|| (self.as_text(), self.children[0].as_text()))
+    }
+
     pub fn alter_column_storage(&self) -> Option<(&[u8], &[u8])> {
         (self.kind == Kind::PgStorage && self.children.len() == 1).then(|| (self.as_text(), self.children[0].as_text()))
     }
@@ -447,6 +451,8 @@ pub struct LikeClause<'a> {
     pub identity: bool,
     pub comments: bool,
     pub statistics: bool,
+    pub storage: bool,
+    pub compression: bool,
 }
 
 impl Node {
@@ -460,6 +466,8 @@ impl Node {
             identity: self.value & 16 != 0,
             comments: self.value & 32 != 0,
             statistics: self.value & 64 != 0,
+            storage: self.value & 128 != 0,
+            compression: self.value & 256 != 0,
         })
     }
 }

@@ -295,6 +295,8 @@ pub struct ColumnDefinition {
     pub identity: Option<Box<Identity>>,
     /// SQL storage preference. None selects the declared type's default.
     pub storage_strategy: Option<StorageStrategy>,
+    /// SQL compression preference persisted in pg_attribute.
+    pub compression: Option<CompressionMethod>,
     pub not_null_relied: bool,
     pub not_null_validated: bool,
     pub not_null_enabled: bool,
@@ -319,6 +321,11 @@ pub struct ColumnStorage {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompressionMethod {
+    Pglz,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageStrategy {
     Plain,
     External,
@@ -327,6 +334,15 @@ pub enum StorageStrategy {
 }
 
 impl StorageStrategy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "PLAIN",
+            Self::External => "EXTERNAL",
+            Self::Extended => "EXTENDED",
+            Self::Main => "MAIN",
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Self::Plain => "p",
@@ -369,6 +385,7 @@ impl ColumnDefinition {
             generated: false,
             identity: None,
             storage_strategy: None,
+            compression: None,
             not_null_relied: false,
             not_null_validated: false,
             not_null_enabled: false,

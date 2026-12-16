@@ -20,10 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Parents {
-    pub merged_columns: Vec<String>,
     pub copies: Vec<TableCopy>,
     pub columns: Vec<ColumnDefinition>,
-    pub required: Vec<NotNullName>,
+    required: Vec<NotNullName>,
+    local_required: BTreeSet<Vec<u8>>,
     pub local: BTreeSet<Vec<u8>>,
     direct: BTreeSet<Oid>,
     counts: BTreeMap<Vec<u8>, i64>,
@@ -49,6 +49,13 @@ impl Parents {
         false
     }
 
+    /// The local constraint supplies the name and comment. A parent still
+    /// contributes to coninhcount when both require the same column.
+    pub fn merge_requirements(&mut self, local: &mut Vec<NotNullName>) {
+        self.local_required.extend(local.iter().map(|n| n.column.clone()));
+        local.extend(self.required.drain(..).filter(|n| !self.local_required.contains(&n.column)));
+    }
+
     pub fn add(&mut self, mut copy: TableCopy) -> Result<(), Error> {
         if !self
             .direct
@@ -72,7 +79,6 @@ impl Parents {
                 {
                     return Err(Error::InvalidColumnDefinition);
                 }
-                self.merged_columns.push(String::from_utf8(def.name.clone()).map_err(|_| Error::InvalidCatalog)?);
                 old.nullable &= def.nullable;
                 if def.storage.has_current_default {
                     if old.storage.has_current_default
@@ -128,8 +134,8 @@ impl CatalogEdit<'_> {
         if parent.oid < Oid(crate::FIRST) {
             return Err(Error::WrongObjectType);
         }
-        self.copy_definition(
-            name,
+        self.copy_columns(
+            &parent,
             LikeOptions {
                 defaults: true,
                 constraints: true,
@@ -138,6 +144,8 @@ impl CatalogEdit<'_> {
                 identity: false,
                 comments: false,
                 statistics: false,
+                storage: true,
+                compression: true,
             },
         )
     }
@@ -196,7 +204,11 @@ impl CatalogEdit<'_> {
             if let Some(count) = count {
                 let mut next = old.clone();
                 next.coninhcount = *count;
-                next.conislocal = (old.contype == "c" && parents.local_checks.contains(&old.conname)).into();
+                next.conislocal = match old.contype.as_str() {
+                    "c" => parents.local_checks.contains(&old.conname),
+                    "n" => parents.local_required.contains(w.read.required_column(&old)?.attname.as_bytes()),
+                    _ => false,
+                }.into();
                 w.change(Some(&old), Some(&next))?;
             }
         }

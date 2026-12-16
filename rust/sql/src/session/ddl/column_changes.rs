@@ -195,7 +195,7 @@ impl Session {
                                 ColumnChange::NotNull(column, false) if !root && locked.target.ordinary() => {
                                     if !locked.drop_inherited_not_null(column)? { continue; }
                                 }
-                                ColumnChange::Storage { only: true, .. } if !root => continue,
+                                ColumnChange::Storage { only: true, .. } | ColumnChange::Compression { only: true, .. } if !root => continue,
                                 ColumnChange::Add { name, definition, .. } if root || locked.target.ordinary() => {
                                     if actions.only && locked.has_descendants {
                                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
@@ -473,6 +473,7 @@ fn apply_column<'a, 'eval>(
         | ColumnChange::NotNull(name, _)
         | ColumnChange::Identity { name, .. }
         | ColumnChange::Storage { name, .. }
+        | ColumnChange::Compression { name, .. }
         | ColumnChange::Generation { name, .. }
         | ColumnChange::Type { name, .. }
         | ColumnChange::Rename(name, _)
@@ -626,6 +627,9 @@ fn apply_column<'a, 'eval>(
             }
             check_type(data_type)?;
             return change_type(resolver, column, data_type, collation);
+        }
+        ColumnChange::Compression { method, .. } => {
+            crate::ddl::set_column_compression(&mut column.definition, method)?;
         }
         ColumnChange::Storage { strategy, .. } => {
             crate::ddl::set_column_storage(&mut column.definition, strategy)?;
@@ -851,31 +855,27 @@ pub(super) fn check_generation(
     name: &str,
     inherited: bool,
     virtual_only: bool,
-    local: &parser::ColumnDefinition<'_>,
+    generation: parser::ColumnGeneration,
+    conflict: Option<&str>,
 ) -> error::Result<()> {
-    use parser::{ColumnGeneration, NodeKind};
+    use parser::ColumnGeneration;
     use sql_error::{Diagnostic, SqlState};
     let invalid = |message| Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, message);
     if !inherited {
-        if local.generation != ColumnGeneration::None {
+        if generation != ColumnGeneration::None {
             let mut error = invalid(format!(r#"child column "{name}" specifies generation expression"#));
             error.hint = Some("A child table column cannot be generated unless its parent column is.".into());
             return Err(error.into());
         }
         return Ok(());
     }
-    if local.generation == ColumnGeneration::None {
-        for attr in local.attributes {
-            let conflict = match attr.kind() {
-                NodeKind::ColumnDefault => "default",
-                NodeKind::IdentityColumn => "identity",
-                _ => continue,
-            };
+    if generation == ColumnGeneration::None {
+        if let Some(conflict) = conflict {
             return Err(invalid(format!(
                 r#"column "{name}" inherits from generated column but specifies {conflict}"#,
             )).into());
         }
-    } else if (local.generation == ColumnGeneration::Virtual) != virtual_only {
+    } else if (generation == ColumnGeneration::Virtual) != virtual_only {
         let mut error = invalid(format!(r#"column "{name}" inherits from generated column of different kind"#));
         let (parent, child) = if virtual_only { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
         error.detail = Some(format!("Parent column is {parent}, child column is {child}."));
@@ -890,16 +890,26 @@ pub(super) fn check_merge(
     data_type: &parser::Node,
     attributes: &[parser::Node],
 ) -> error::Result<()> {
-    use sql_error::{Diagnostic, SqlState};
     let mut local = binding::ddl::bind_column_type(existing.id, &existing.name, data_type, true, true)
         .map_err(crate::ddl::column_error)?;
     crate::ddl::resolve_column_declaration(resolver, data_type, attributes, &mut local)?;
-    let parent = existing.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-    let child = local.sql_type.ok_or_else(sql_error::unsupported)?;
+    check_bound_merge(resolver, existing, &local, false)
+}
+
+pub(super) fn check_bound_merge(
+    resolver: catalog::Resolver<'_, '_>,
+    existing: &catalog_types::column_history::ColumnDefinition,
+    local: &catalog_types::column_history::ColumnDefinition,
+    inherited: bool,
+) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    let prefix = if inherited { "inherited column" } else { "column" };
+    let parent = existing.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
+    let child = local.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
     let name = std::str::from_utf8(&existing.name)?;
     if parent.oid() != child.oid() || parent.typmod() != child.typmod() {
         let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-            format!(r#"column "{name}" has a type conflict"#));
+            format!(r#"{prefix} "{name}" has a type conflict"#));
         report.detail = Some(format!("{} versus {}",
             resolver.format_type(parent.oid(), Some(parent.typmod()))?,
             resolver.format_type(child.oid(), Some(child.typmod()))?));
@@ -909,13 +919,21 @@ pub(super) fn check_merge(
         let label = |oid| sql_types::postgres::COLLATIONS.iter().find(|c| c.0 == oid)
             .map(|c| c.1).ok_or(catalog::Error::InvalidCatalog);
         let mut report = Diagnostic::error(SqlState::COLLATION_MISMATCH,
-            format!(r#"column "{name}" has a collation conflict"#));
+            format!(r#"{prefix} "{name}" has a collation conflict"#));
         report.detail = Some(format!(
             r#""{}" versus "{}""#,
             label(parent.collation_oid())?,
             label(child.collation_oid())?
         ));
         return Err(report.into());
+    }
+    if let (Some(left), Some(right)) = (existing.storage_strategy, local.storage_strategy) {
+        if left != right {
+            let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!(r#"{prefix} "{name}" has a storage parameter conflict"#));
+            report.detail = Some(format!("{} versus {}", left.name(), right.name()));
+            return Err(report.into());
+        }
     }
     Ok(())
 }
@@ -951,6 +969,7 @@ pub(super) fn change_type(
     old.storage.original_default.clear();
     old.storage.has_original_default = false;
     old.storage_strategy = None;
+    old.compression = None;
     old.data_type = next.data_type;
     old.sql_type = next.sql_type;
     old.size = next.size;

@@ -204,6 +204,7 @@ pub(crate) enum ColumnChange<'sql> {
         column: &'sql Node,
         using: Option<&'sql Node>,
     },
+    Compression { name: &'sql [u8], method: &'sql [u8], only: bool },
     Storage { name: &'sql [u8], strategy: &'sql [u8], only: bool },
     NotNull(&'sql [u8], bool),
     Primary {
@@ -706,11 +707,43 @@ pub(crate) fn resolve_column_declaration(
     for attr in attributes.iter().filter(|attr| attr.kind() == parser::NodeKind::PgStorage) {
         set_column_storage(def, attr.as_text())?;
     }
+    let mut compression = attributes.iter().filter(|attr| attr.kind() == parser::NodeKind::PgCompression);
+    if let Some(attr) = compression.next() {
+        if let Some(duplicate) = compression.next() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                r#"syntax error at or near "compression""#).at_offset(duplicate.span().start).into());
+        }
+        set_column_compression(def, attr.as_text())?;
+    }
     let Some(clause) = column_collation(attributes)? else {
         return Ok(());
     };
     let ty = def.sql_type.as_mut().ok_or_else(sql_error::unsupported)?;
     resolve_collation(resolver, clause, ty)
+}
+
+pub(crate) fn set_column_compression(
+    def: &mut catalog_types::column_history::ColumnDefinition,
+    method: &[u8],
+) -> error::Result<()> {
+    use catalog_types::column_history::CompressionMethod;
+    use sql_error::{Diagnostic, SqlState};
+    let method = std::str::from_utf8(method)?;
+    if let Some(ty) = def.sql_type.as_ref().and_then(|t| t.builtin()) {
+        if ty.storage() == "p" {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!("column data type {} does not support compression", ty.display_name())).into());
+        }
+    }
+    def.compression = match method {
+        "default" => None,
+        "pglz" => Some(CompressionMethod::Pglz),
+        "lz4" => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "compression method lz4 not supported").into()),
+        _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            format!(r#"invalid compression method "{method}""#)).into()),
+    };
+    Ok(())
 }
 
 pub(crate) fn set_column_storage(

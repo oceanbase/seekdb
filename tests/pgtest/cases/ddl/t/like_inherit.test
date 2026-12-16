@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE parent(a text STORAGE MAIN CONSTRAINT nn NOT NULL DEFAULT 'parent', b int, CONSTRAINT ck CHECK (b > 1));
+COMMENT ON CONSTRAINT ck ON parent IS 'checked';
+CREATE TABLE child(LIKE parent INCLUDING CONSTRAINTS INCLUDING COMMENTS) INHERITS(parent);
+SELECT attname,attstorage,attislocal,attinhcount FROM pg_attribute
+WHERE attrelid='child'::regclass AND attnum>0 ORDER BY attnum;
+SELECT conname,conislocal,coninhcount FROM pg_constraint WHERE conrelid='child'::regclass ORDER BY conname;
+SELECT obj_description(oid,'pg_constraint') AS label FROM pg_constraint WHERE conrelid='child'::regclass AND conname='ck';
+INSERT INTO child(b) VALUES (2);
+SELECT a FROM child;
+--error 23514
+INSERT INTO child(b) VALUES (0);
+CREATE TABLE alt(a text CONSTRAINT alt_nn NOT NULL DEFAULT 'other', c int);
+CREATE TABLE combined(LIKE alt INCLUDING DEFAULTS) INHERITS(parent);
+INSERT INTO combined(b,c) VALUES (3,4);
+SELECT a FROM combined;
+SELECT conname,conislocal,coninhcount FROM pg_constraint WHERE conrelid='combined'::regclass ORDER BY conname;
+--error 42804
+CREATE TABLE conflict1(LIKE alt INCLUDING STORAGE) INHERITS(parent);
+--error 42804
+CREATE TABLE conflict2() INHERITS(parent,alt);
+SELECT count(*) AS failed_tables FROM pg_class WHERE relname IN ('conflict1','conflict2');
+DROP TABLE child,combined,parent,alt;

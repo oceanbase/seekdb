@@ -375,6 +375,7 @@ pub enum NodeKind {
     PgSupportDrop,
     PgMaintenance,
     PgStorage,
+    PgCompression,
     PgWithoutOids,
     PgCluster,
     PgReplicaIdentity,

@@ -16,12 +16,8 @@ use super::{CheckChange, Ddl, GeneratedColumn, TableExpressions};
 use catalog::{LikeOptions, TableCopy, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn inherit_from(
-        &self,
-        parents: &mut catalog::Parents,
-        name: TableName<'_>,
-    ) -> error::Result<()> {
-        self.with_catalog(|edit| Ok(parents.add(edit.ordinary_parent(name)?)?))
+    pub fn inheritance_source(&self, name: TableName<'_>) -> error::Result<TableCopy> {
+        self.with_catalog(|edit| Ok(edit.ordinary_parent(name)?))
     }
 
     pub fn link_parents(
@@ -69,8 +65,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for (column, comment) in &copy.comments {
             self.comment(name, catalog::CommentTarget::Column(column), Some(comment))?;
         }
-        for index in &copy.indexes {
-            self.with_catalog(|edit| self.populate_indexes(edit.copy_index(name, *index)?))?;
+        for (constraint, comment) in &copy.constraint_comments {
+            self.comment(name, catalog::CommentTarget::Constraint(constraint), Some(comment))?;
+        }
+        for (index, comment) in &copy.indexes {
+            self.with_catalog(|edit| self.populate_indexes(edit.copy_index(name, *index, comment.as_deref())?))?;
         }
         self.with_catalog(|edit| Ok(edit.install_copied_statistics(name, copy)?))
     }

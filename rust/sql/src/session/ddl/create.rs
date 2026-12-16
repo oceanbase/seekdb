@@ -17,6 +17,8 @@ use crate::ddl::{CreateIndex, CreateTable};
 use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
+mod sources;
+
 impl Session {
     pub(super) fn create_table<'sql>(
         &self,
@@ -35,85 +37,7 @@ impl Session {
         if table.if_not_exists && resolver.relation(name)?.is_some() {
             return relation_exists(name.table, true, notices);
         }
-        let mut parents = catalog::Parents::default();
-        if !table.inherits.is_empty() {
-            use sql_error::{Diagnostic, SqlState};
-            if table.partition.is_some() {
-                return Err(Diagnostic::error(
-                    SqlState::INVALID_OBJECT_DEFINITION,
-                    "cannot create partitioned table as inheritance child",
-                ).into());
-            }
-            for &parent in &table.inherits {
-                let parent = crate::rows::table_name(parent)?;
-                let relation = resolver.relation(parent)?.ok_or_else(|| Diagnostic::error(
-                    SqlState::UNDEFINED_TABLE, format!(r#"relation "{}" does not exist"#, parent.table),
-                ))?;
-                if relation.is_partitioned_table() {
-                    return Err(Diagnostic::error(
-                        SqlState::WRONG_OBJECT_TYPE,
-                        format!(r#"cannot inherit from partitioned table "{}""#, parent.table),
-                    ).into());
-                }
-                ddl.inherit_from(&mut parents,relation.name())?;
-            }
-            for name in &parents.merged_columns {
-                notices.push((SqlState::SUCCESSFUL_COMPLETION,
-                    format!(r#"merging multiple inherited definitions of column "{name}""#)));
-            }
-            for (position, col) in table.elements.iter().filter_map(parser::Node::as_column_definition).enumerate() {
-                if let [name] = parser::name_parts(col.name) {
-                    let column = name.as_text();
-                    if let Some((index, parent)) = parents.columns.iter().enumerate().find(|(_, c)| c.name == column) {
-                        let name = std::str::from_utf8(column)?;
-                        if position == index {
-                            notices.push((SqlState::SUCCESSFUL_COMPLETION,
-                                format!(r#"merging column "{name}" with inherited definition"#)));
-                        } else {
-                            notices.detail(format!(r#"moving and merging column "{name}" with inherited definition"#),
-                                "User-specified column moved to the position of the inherited column.".into());
-                        }
-                        super::column_changes::check_merge(resolver, parent, col.data_type, col.attributes)?;
-                        let generated = parents.copies.iter().any(|copy| {
-                            copy.generated.iter().any(|(n, _)| n == column)
-                        });
-                        super::column_changes::check_generation(name, generated, parent.storage.virtual_only, &col)?;
-                        if col.generation != parser::ColumnGeneration::None {
-                            // A local generation expression replaces all inherited expressions.
-                            for copy in &mut parents.copies {
-                                copy.generated.retain(|(n, _)| n != column);
-                            }
-                        }
-                    }
-                    parents.local.insert(column.to_vec());
-                }
-            }
-        }
-        let mut copies = Vec::new();
-        for clause in table.elements.iter().filter_map(parser::Node::like_clause) {
-            let source = crate::rows::table_name(crate::TableReference {
-                schema: clause.source.schema.map(parser::Node::as_text),
-                name: clause.source.table.as_text(),
-            })?;
-            let source = resolver.relation(source)?.ok_or_else(|| {
-                let name = if source.schema.is_empty() {
-                    source.table.to_owned()
-                } else {
-                    format!("{}.{}", source.schema, source.table)
-                };
-                sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE, format!(r#"relation "{name}" does not exist"#))
-                    .at_offset(clause.source.schema.unwrap_or(clause.source.table).span().start)
-            })?;
-            copies.push(ddl.copy_definition(source.name(), catalog::LikeOptions {
-                defaults: clause.defaults,
-                constraints: clause.constraints,
-                indexes: clause.indexes,
-                identity: clause.identity,
-                generated: clause.generated,
-                comments: clause.comments,
-                statistics: clause.statistics,
-            })?);
-        }
+        let (mut parents, mut copies) = sources::expand(&ddl, resolver, &table, notices)?;
         let mut columns = crate::ddl::definition::TableElements::bind_expanded(
             table.target.name, table.elements, std::mem::take(&mut parents.columns), copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
         )?;
@@ -126,10 +50,15 @@ impl Session {
                 }
             }
         }
-        columns.not_null.append(&mut parents.required);
         for copy in &mut copies {
+            for check in &copy.checks {
+                if parents.merge_local_check(&check.name) {
+                    merged.push(check.name.clone());
+                }
+            }
             columns.not_null.append(&mut copy.not_null);
         }
+        parents.merge_requirements(&mut columns.not_null);
         for col in &columns.columns {
             crate::ddl::check_column_name(&col.name)?;
             if col.key_position != 0 && col.storage.virtual_only {

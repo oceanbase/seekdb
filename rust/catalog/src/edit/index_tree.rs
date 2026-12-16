@@ -26,6 +26,8 @@ pub struct IndexBuild {
 
 #[derive(Clone)]
 struct Definition {
+    // A copied index comment belongs to the new root only.
+    comment: Option<String>,
     // None for standalone indexes. The root has no parent constraint.
     constraint: Option<(bool, Oid)>,
     parent: Option<Oid>,
@@ -71,6 +73,7 @@ impl Definition {
             })
             .collect::<Result<_, Error>>()?;
         Ok(Self {
+            comment: None,
             parts,
             predicate: self.predicate.as_deref().map(project).transpose()?,
             constraint: self.constraint,
@@ -228,7 +231,7 @@ impl CatalogEdit<'_> {
         self.writer().object_name(&table, &index_label(&table.relname, fields, if exclusion { "excl" } else { "idx" }), true, NameScope::Relation)
     }
 
-    pub fn copy_index(&self, target: TableName<'_>, source: Oid) -> Result<Vec<IndexBuild>, Error> {
+    pub fn copy_index(&self, target: TableName<'_>, source: Oid, comment: Option<&str>) -> Result<Vec<IndexBuild>, Error> {
         let root = self.lock_definition(target,&["r","p"],catalog_storage::ObjectLockMode::Share)?;
         let r = self.writer().read;
         let index = r.require::<IndexEntry>(source)?;
@@ -239,7 +242,8 @@ impl CatalogEdit<'_> {
         let constraint = r.children::<Constraint>(Oid(2665),index.indrelid)?.iter()
             .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u"))
             .map(|c| (c.contype == "p", Oid::INVALID));
-        let definition = Definition {
+        let mut definition = Definition {
+            comment: None,
             parent: None,
             constraint,
             unique: index.indisunique != 0,
@@ -247,6 +251,7 @@ impl CatalogEdit<'_> {
             parts: keys.parts,
             predicate: keys.predicate,
         }.project(r,index.indrelid,root.oid)?;
+        definition.comment = comment.map(str::to_owned);
         self.build_indexes(root,vec![definition],None, false)
     }
 
@@ -266,6 +271,7 @@ impl CatalogEdit<'_> {
         }
         let requested = std::str::from_utf8(index_name).map_err(|_| Error::InvalidCatalog)?;
         let definition = Definition {
+            comment: None,
             constraint: None,
             parent: None,
             unique,
@@ -307,6 +313,7 @@ impl CatalogEdit<'_> {
         let requested = std::str::from_utf8(&key.name).map_err(|_| Error::InvalidCatalog)?;
         let requested = w.object_name(&root, requested, key.generated, NameScope::Both)?;
         let definition = Definition {
+            comment: None,
             constraint: Some((key.primary, Oid::INVALID)),
             parent: None,
             unique: true,
@@ -329,6 +336,7 @@ impl CatalogEdit<'_> {
         for index in r.children::<IndexEntry>(Oid(2678), parent)? {
             let stored = r.index_parts(&index)?;
             let original = Definition {
+                comment: None,
                 constraint: constraints
                     .iter()
                     .find(|c| {
@@ -485,6 +493,9 @@ impl CatalogEdit<'_> {
                     },
                 )?;
                 self.lock_references(&refs)?;
+                if let Some(text) = definition.comment.take() {
+                    w.set_comment(ObjectAddress::relation(id), Some(&text))?;
+                }
                 definition.parent = Some(id);
                 definition.constraint = constraint.map(|key| (key.primary, key.oid));
                 descendants.push(definition);

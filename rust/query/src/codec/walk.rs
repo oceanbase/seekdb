@@ -245,6 +245,12 @@ impl<C: Catalog> Context<'_, C> {
                 if routine.args.len() != operands.len()
                     || routine.result != result.oid()
                     || operands.iter().zip(routine.args).any(|(v, ty)| {
+                        if *ty == sql_types::postgres::Oid::ANYNONARRAY {
+                            // The binder inserts a text assignment cast on the
+                            // polymorphic side of textanycat and anytextcat.
+                            return routine.implementation != sql_types::postgres::routines::Implementation::ConcatWithCast
+                                || v.sql_type().and_then(|t| t.builtin()) != Some(sql_types::postgres::Oid::TEXT);
+                        }
                         if *ty == sql_types::postgres::Oid::ANYELEMENT {
                             return v.try_return_type().is_none();
                         }

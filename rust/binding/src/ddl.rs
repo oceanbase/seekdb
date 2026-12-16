@@ -372,6 +372,29 @@ pub fn bind_column_type(
     Ok(definition)
 }
 
+fn inherit_column(
+    local: &mut ColumnDefinition,
+    parent: &ColumnDefinition,
+    has_default: bool,
+    generated: bool,
+) -> Result<(), ColumnError> {
+    if parent.data_type != local.data_type || parent.size != local.size {
+        return Err(ColumnError::ConflictingAttributes);
+    }
+    local.nullable &= parent.nullable;
+    local.storage_strategy = parent.storage_strategy.or(local.storage_strategy);
+    local.compression = parent.compression.or(local.compression);
+    if !generated {
+        local.storage.virtual_only = parent.storage.virtual_only;
+    }
+    if !has_default && parent.storage.has_current_default {
+        local.storage.has_current_default = true;
+        local.storage.current_default_is_expression = parent.storage.current_default_is_expression;
+        local.storage.current_default.clone_from(&parent.storage.current_default);
+    }
+    Ok(())
+}
+
 fn bind_column_definitions<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     allow_lobs: bool,
@@ -388,13 +411,20 @@ fn bind_column_definitions<'a>(
     let mut explicit_nullable = vec![false; inherited];
     let mut table_primary = None;
     for item in elements {
-        if item.like_clause().is_some() {
+        if let Some(clause) = item.like_clause() {
             for mut def in sources.next().ok_or(ColumnError::Unsupported)? {
-                if columns.iter().any(|c| c.name == def.name) {
+                let slot = columns.iter().position(|c| c.name == def.name).unwrap_or(columns.len());
+                if slot < columns.len() && (slot >= inherited || !local.insert(slot)) {
                     return Err(ColumnError::DuplicateColumn(def.name));
                 }
-                def.id = FIRST_USER_COLUMN_ID + columns.len() as i64;
+                def.id = FIRST_USER_COLUMN_ID + slot as i64;
                 def.storage.id = def.id as u64;
+                if slot < inherited {
+                    let has_default = def.storage.has_current_default || def.identity.is_some();
+                    inherit_column(&mut def, &columns[slot], has_default, clause.generated)?;
+                    columns[slot] = def;
+                    continue;
+                }
                 explicit_nullable.push(false);
                 columns.push(def);
             }
@@ -446,7 +476,7 @@ fn bind_column_definitions<'a>(
         for attribute in column.attributes {
             match attribute.kind() {
                 // Resolve the storage preference after resolving the column type.
-                NodeKind::PgStorage => {}
+                NodeKind::PgStorage | NodeKind::PgCompression => {}
                 NodeKind::ForeignKey => constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?
                     .foreign_keys.push((slot, attribute.foreign_key().ok_or(ColumnError::Unsupported)?)),
                 NodeKind::CheckConstraint => constraints
@@ -542,19 +572,8 @@ fn bind_column_definitions<'a>(
             definition.storage.original_default = bytes;
         }
         if slot < inherited {
-            let parent = &columns[slot];
-            if parent.data_type != definition.data_type || parent.size != definition.size {
-                return Err(ColumnError::ConflictingAttributes);
-            }
-            definition.nullable &= parent.nullable;
-            if column.generation == ColumnGeneration::None {
-                definition.storage.virtual_only = parent.storage.virtual_only;
-            }
-            if !explicit_default && parent.storage.has_current_default {
-                definition.storage.has_current_default = true;
-                definition.storage.current_default_is_expression = parent.storage.current_default_is_expression;
-                definition.storage.current_default.clone_from(&parent.storage.current_default);
-            }
+            inherit_column(&mut definition, &columns[slot], explicit_default,
+                column.generation != ColumnGeneration::None)?;
             columns[slot] = definition;
             explicit_nullable[slot] = allow_null;
         } else {

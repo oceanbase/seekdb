@@ -164,7 +164,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
         let command = bind_command(table.name, action, alter.only)?;
         if alter.only && !matches!(command,
             AlterTableCmd::LocalNotNull(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
-            | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Rename(..)
+            | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
                 | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
             | AlterTableCmd::Rename { .. }
@@ -234,6 +234,9 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
     }
     if action.kind() == parser::NodeKind::PgWithoutOids {
         return Ok(WithoutOids);
+    }
+    if let Some((name, method)) = action.alter_column_compression() {
+        return Ok(Column(ColumnChange::Compression { name, method, only }));
     }
     if let Some((name, strategy)) = action.alter_column_storage() {
         return Ok(Column(ColumnChange::Storage { name, strategy, only }));
@@ -325,7 +328,7 @@ impl ColumnChange<'_> {
                 change: parser::IdentityChange::Drop { .. },
                 ..
             } => Pass::Drop,
-            Self::Identity { .. } | Self::Storage { .. } => Pass::Attributes,
+            Self::Identity { .. } | Self::Storage { .. } | Self::Compression { .. } => Pass::Attributes,
             Self::Generation {
                 expression: None, ..
             } => Pass::Drop,

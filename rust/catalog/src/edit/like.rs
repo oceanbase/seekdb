@@ -24,6 +24,8 @@ pub struct LikeOptions {
     pub generated: bool,
     pub identity: bool,
     pub statistics: bool,
+    pub storage: bool,
+    pub compression: bool,
     pub indexes: bool,
     pub constraints: bool,
     pub comments: bool,
@@ -42,7 +44,8 @@ pub struct TableCopy {
     pub not_null: Vec<NotNullName>,
     pub source: Option<Oid>,
     pub(super) statistics: Vec<super::statistics::CopiedStatistics>,
-    pub indexes: Vec<Oid>,
+    pub indexes: Vec<(Oid, Option<String>)>,
+    pub constraint_comments: Vec<(String, String)>,
     pub comments: Vec<(String, String)>,
     pub generated: Vec<(Vec<u8>, Expr)>,
     pub checks: Vec<CopiedCheck>,
@@ -55,18 +58,47 @@ impl CatalogEdit<'_> {
         source: TableName<'_>,
         options: LikeOptions,
     ) -> Result<TableCopy, Error> {
-        let class = self.lock_definition(
+        use sql_types::postgres::acl::Privileges;
+        let read = self.writer().read;
+        let class = self.lock_checked(
             source,
             &["r", "p", "c", "v"],
             catalog_storage::ObjectLockMode::AccessShare,
+            |class| {
+                if class.relkind == "c" {
+                    let ty = read.require::<TypeDefinition>(class.reltype)?;
+                    if !read.has_acl(&ty, self.actor, Privileges::USAGE, Default::default())? {
+                        return Err(Error::RelationPermission("type", class.relname.clone()));
+                    }
+                } else {
+                    read.require_privileges(class, self.actor, Privileges::SELECT)?;
+                }
+                Ok(())
+            },
         )?;
+        self.copy_columns(&class, options)
+    }
+
+    pub(super) fn copy_columns(&self, class: &Class, options: LikeOptions) -> Result<TableCopy, Error> {
         let read = self.writer().read;
+        let comment = |object: ObjectAddress| -> Result<Option<String>, Error> {
+            if !options.comments {
+                return Ok(None);
+            }
+            Ok(read.get::<Description>(object.description_key())?.map(|row| row.description))
+        };
         let mut result = TableCopy { source: Some(class.oid), ..TableCopy::default() };
         for attr in read.attributes(class.oid)? {
             if attr.attisdropped != 0 {
                 continue;
             }
-            let mut column = attr.definition_for_create(read, &class)?;
+            let mut column = attr.definition_for_create(read, class)?;
+            if !options.storage {
+                column.storage_strategy = None;
+            }
+            if !options.compression {
+                column.compression = None;
+            }
             result
                 .source_ids
                 .push((column.name.clone(), column.storage.id));
@@ -95,15 +127,17 @@ impl CatalogEdit<'_> {
                 column.storage.current_default_is_expression = false;
                 column.storage.current_default.clear();
             }
-            if options.comments {
-                let address = ObjectAddress::column(class.oid, attr.attnum)?;
-                if let Some(comment) = read.get::<Description>(address.description_key())? {
-                    result.comments.push((attr.attname, comment.description));
-                }
+            if let Some(text) = comment(ObjectAddress::column(class.oid, attr.attnum)?)? {
+                result.comments.push((attr.attname, text));
             }
             result.columns.push(column);
         }
         for c in read.children::<Constraint>(Oid(2665), class.oid)? {
+            if c.contype == "n" || (c.contype == "c" && options.constraints) {
+                if let Some(text) = comment(ObjectAddress::constraint(c.oid))? {
+                    result.constraint_comments.push((c.conname.clone(), text));
+                }
+            }
             match c.contype.as_str() {
                 "n" => result.not_null.push(NotNullName {
                     validated: c.convalidated != 0,
@@ -127,11 +161,10 @@ impl CatalogEdit<'_> {
             result.statistics = read.copy_statistics(class.oid, options.comments)?;
         }
         if options.indexes {
-            result.indexes = read
-                .children::<IndexEntry>(Oid(2678), class.oid)?
-                .into_iter()
-                .map(|idx| idx.indexrelid)
-                .collect();
+            for idx in read.children::<IndexEntry>(Oid(2678), class.oid)? {
+                let text = comment(ObjectAddress::relation(idx.indexrelid))?;
+                result.indexes.push((idx.indexrelid, text));
+            }
         }
         Ok(result)
     }

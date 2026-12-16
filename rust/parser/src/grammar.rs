@@ -1953,8 +1953,9 @@ peg::parser! {
                 Node::new(Kind::IdentityColumn,options.unwrap_or_default()).value(always as u64).at(begin,end)
             }
         rule pg_storage() -> Node
-            = kw("storage") value:(kw("default") { String::from("default") } / name:ident() { name.text }) {
-                Node::new(Kind::PgStorage,vec![]).text(value)
+            = begin:position!() kind:(kw("storage") { Kind::PgStorage } / kw("compression") { Kind::PgCompression })
+                value:(kw("default") { String::from("default") } / name:ident() { name.text }) end:position!() {
+                Node::new(kind,vec![]).text(value).at(begin,end)
             }
         rule column_attribute() -> Node
             = enabled(mode.postgres) identity:identity_definition() { identity }
@@ -1982,7 +1983,8 @@ peg::parser! {
         rule like_option() -> u64
             = kw("defaults") { 1 } / kw("constraints") { 2 } / kw("indexes") { 4 }
             / kw("generated") { 8 } / kw("identity") { 16 } / kw("comments") { 32 }
-            / kw("statistics") { 64 } / kw("all") { 127 } / (kw("storage") / kw("compression")) { 0 }
+            / kw("statistics") { 64 } / kw("storage") { 128 } / kw("compression") { 256 }
+            / kw("all") { 511 }
         rule like_clause() -> Node
             = enabled(mode.postgres) kw("like") name:relation_name()
                 options:(include:(kw("including") { true } / kw("excluding") { false })
@@ -2461,7 +2463,7 @@ peg::parser! {
                 Node::new(Kind::PgWithoutOids,vec![])
             }
             / enabled(mode.postgres) kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
-                Node::new(Kind::PgStorage,vec![storage]).text(name.text)
+                Node::new(storage.kind(),vec![storage]).text(name.text)
             }
             / enabled(mode.postgres) action:pg_statistics(false) { action }
             / enabled(mode.postgres) kw("alter") kw("column")? name:ident()

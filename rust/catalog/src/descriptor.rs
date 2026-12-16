@@ -242,7 +242,10 @@ impl Attribute {
             attcollation: ty.collation_oid(),
             attlen,
             attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
-            attcompression: String::new(),
+            attcompression: match d.compression {
+                Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),
+                None => String::new(),
+            },
             attstattarget: None,
             attoptions: None,
             attacl: None,
@@ -332,6 +335,11 @@ impl Attribute {
             }
         });
         use catalog_types::column_history::StorageStrategy;
+        definition.compression = match self.attcompression.as_str() {
+            "" => None,
+            "p" => Some(catalog_types::column_history::CompressionMethod::Pglz),
+            _ => return Err(Error::InvalidCatalog),
+        };
         definition.storage_strategy = Some(match self.attstorage.as_str() {
             "p" => StorageStrategy::Plain,
             "e" => StorageStrategy::External,
