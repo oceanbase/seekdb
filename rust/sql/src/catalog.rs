@@ -96,6 +96,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.array_type_oid(element)?)
     }
 
+    fn domain_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.domain_type(oid)?)
+    }
+
     fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.resolve_type(oid, -1, Oid::INVALID)?)
     }

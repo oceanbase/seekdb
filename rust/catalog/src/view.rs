@@ -238,7 +238,7 @@ impl Attribute {
     pub(crate) fn view_output(rel: Oid, position: usize, target: &TargetEntry<'_>) -> Result<Self> {
         let ty = target.sql_type.clone().ok_or(Error::UnsupportedView)?;
         let name = std::str::from_utf8(&target.display_name).map_err(|_| Error::InvalidCatalog)?;
-        if ty.builtin().is_none() && !ty.is_domain() {
+        if ty.builtin().is_none() {
             return Self::view_column(rel, position, name, ty);
         }
         Self::computed(rel, position, name, ty)

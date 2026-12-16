@@ -81,7 +81,7 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if let Some((_, name, _)) = input.function_call() {
         return name.as_bytes();
     }
-    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_), .. }) {
+    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. }) {
         if let Some(name) = cast_name { return name.as_bytes(); }
     }
     implicit_name(expr).as_bytes()

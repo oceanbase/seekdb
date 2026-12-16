@@ -34,6 +34,7 @@ pub enum Function {
     WholeRow(crate::RelationIndex),
     Cast,
     EnumCast(Oid),
+    DomainCast(Oid),
     RecordInput(Oid),
     /// Assignment coercion added around a typed expression. Evaluation
     /// retains the conversion, but its destination is implicit in the DDL.
@@ -185,6 +186,7 @@ impl Function {
             | Self::ArrayElement | Self::ArrayMember | Self::Sql { .. } | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
             Self::RecordInput(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::RecordInput(oid)),
+            Self::DomainCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::DomainInput(oid)),
             Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
             Self::Cast | Self::AssignmentCast | Self::RegclassLiteral | Self::RegprocLiteral => Implementation::Convert,
             Self::NullIf(op) => Implementation::NullIf(op),

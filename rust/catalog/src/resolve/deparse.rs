@@ -699,7 +699,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::AssignmentCast => {
                     self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
                 }
-                Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast => {
+                Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast => {
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
                             if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {

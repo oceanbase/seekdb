@@ -391,6 +391,10 @@ pub(crate) fn explicit(
         if !modifiers.is_empty() {
             return Err(sql_error::unsupported());
         }
+        if let Some(domain) = catalog.domain_type(oid)? {
+            let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
+            return call(Function::DomainCast(oid), vec![input], domain);
+        }
         if let Some(element) = catalog.record_element(oid)? {
             let target = SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?;
             return record::array(catalog, value, target, element);

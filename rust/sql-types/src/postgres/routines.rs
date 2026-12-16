@@ -276,6 +276,7 @@ pub enum SessionFunction {
     SetValue,
     LastValue,
     EnumInput(Oid),
+    DomainInput(Oid),
     RecordInput(Oid),
     BackendPid,
     CurrentSetting,
@@ -331,7 +332,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::DomainInput(_) | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {

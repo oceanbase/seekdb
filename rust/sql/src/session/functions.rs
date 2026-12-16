@@ -121,6 +121,7 @@ pub(super) struct Calls<'a> {
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
+    domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<catalog::Check>>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -133,6 +134,7 @@ impl<'a> Calls<'a> {
             pending: RefCell::default(),
             checks: None,
             schema: RefCell::default(),
+            domain_checks: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -449,6 +451,19 @@ Ok(self.access.resolver()?.constraint_definition(
                     .map_or(ScalarValue::NULL, system_view::text);
                 self.schema.replace(Some(schema.clone()));
                 Ok(schema)
+            }
+            (DomainInput(oid), [value]) => {
+                let mut cache = self.domain_checks.borrow_mut();
+                let checks = match cache.entry(oid) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?)
+                    }
+                };
+                for check in checks {
+                    check.verify("", arguments, None)?;
+                }
+                Ok(value.clone())
             }
             (RecordInput(oid), [value]) => {
                 if value.is_null() {

@@ -29,6 +29,9 @@ pub trait Builtins {
     fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid>;
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
     fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(None)
+    }
     fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
         Err(sql_error::unsupported())
     }

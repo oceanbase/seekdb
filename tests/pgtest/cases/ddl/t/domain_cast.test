@@ -1,0 +1,15 @@
+--disable_query_log
+create domain positive as int check (value>0);
+create domain small_positive as positive check (value<10);
+select pg_typeof(1::small_positive) as t, 1::small_positive as n;
+--error 23514
+select 0::small_positive;
+--error 23514
+select 10::small_positive;
+select null::small_positive as n;
+create domain present as int check (value is not null);
+--error 23514
+select null::present;
+drop domain present;
+drop domain small_positive;
+drop domain positive;

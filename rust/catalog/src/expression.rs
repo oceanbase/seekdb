@@ -142,6 +142,20 @@ impl Check {
         self.verify_row(table, row, notice, true)
     }
 
+    pub fn accepts_domain_value(
+        &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
+    ) -> error::Result<bool> {
+        self.accepts(std::slice::from_ref(value), notice)
+    }
+
+    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>) -> error::Result<bool> {
+        match self.program.evaluate_with_notice(input, notice)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+            Some(1) | None => Ok(true),
+            Some(0) => Ok(false),
+            _ => Err(Error::InvalidCatalog.into()),
+        }
+    }
+
     fn verify_row(
         &self,
         table: &str,
@@ -155,24 +169,23 @@ impl Check {
                 std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?)
             }
         };
-        match self.program.evaluate_with_notice(input, notice)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
-            Some(1) | None => Ok(()),
-            Some(0) if let CheckTarget::Domain { name, .. } = &self.target => {
+        match self.accepts(input, notice)? {
+            true => Ok(()),
+            false if let CheckTarget::Domain { name, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {
                     domain: name.clone(),
                     constraint: self.name.clone(),
                 }.into())
             }
-            Some(0) if existing => Err(Error::InvalidCheckData {
+            false if existing => Err(Error::InvalidCheckData {
                 table: table.into(),
                 constraint: self.name.clone(),
             }.into()),
-            Some(0) => Err(Error::CheckViolation {
+            false => Err(Error::CheckViolation {
                 table: table.into(),
                 constraint: self.name.clone(),
             }
             .into()),
-            _ => Err(Error::InvalidCatalog.into()),
         }
     }
 
@@ -200,20 +213,33 @@ impl crate::storage::Reader<'_> {
             if !affected(column.id) {
                 continue;
             }
-            let domain = self.require::<crate::records::TypeDefinition>(ty.oid())?;
-            let name = domain.typname.clone();
-            for parent in self.domain_chain(domain)?.into_iter().rev() {
-                for c in self.children::<crate::records::Constraint>(crate::Oid(2666), parent.oid)? {
-                    let expr = self.domain_check(&c)?;
-                    let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
-                    checks.push(Check {
-                        target: CheckTarget::Domain { slot, name: name.clone() },
-                        name: c.conname,
-                        program: compile(&expr, &[1])?,
-                    });
-                }
-            }
+            self.append_domain_checks(ty.oid(), slot, &mut checks)?;
         }
         Ok(checks)
+    }
+
+    pub(crate) fn compile_domain_check(
+        self, c: &crate::records::Constraint, slot: usize, name: &str,
+    ) -> Result<Check> {
+        let expr = self.domain_check(c)?;
+        let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
+        Ok(Check {
+            target: CheckTarget::Domain { slot, name: name.into() },
+            name: c.conname.clone(),
+            program: compile(&expr, &[1])?,
+        })
+    }
+
+    pub(crate) fn append_domain_checks(self, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
+        let domain = self.require::<crate::records::TypeDefinition>(oid)?;
+        let name = domain.typname.clone();
+        for parent in self.domain_chain(domain)?.into_iter().rev() {
+            let mut constraints = self.children::<crate::records::Constraint>(Oid(2666), parent.oid)?;
+            constraints.sort_by(|a, b| a.conname.cmp(&b.conname));
+            for c in constraints {
+                checks.push(self.compile_domain_check(&c, slot, &name)?);
+            }
+        }
+        Ok(())
     }
 }

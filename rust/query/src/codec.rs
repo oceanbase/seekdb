@@ -46,6 +46,7 @@ pub trait Catalog {
     type Error;
     fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool, Self::Error>;
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn domain_type(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;

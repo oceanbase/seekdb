@@ -38,6 +38,10 @@ impl codec::Catalog for Resolver<'_, '_> {
         self.array_type_oid(element)
     }
 
+    fn domain_type(&self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
+        (*self).domain_type(oid)
+    }
+
     fn record_fields(&self, oid: Oid) -> Result<codec::RecordFields> {
         if let Some((target, fields)) = self.projected {
             if target == oid {

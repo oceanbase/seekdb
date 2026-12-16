@@ -123,6 +123,26 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }).transpose()
     }
 
+    /// Resolve at execution time so stored views follow ALTER DOMAIN.
+    pub fn domain_input_checks(self, oid: Oid) -> Result<Vec<crate::Check>> {
+        let mut checks = Vec::new();
+        self.reader.append_domain_checks(oid, 0, &mut checks)?;
+        Ok(checks)
+    }
+
+    /// Resolve against the search path once. VALUE belongs to the selected
+    /// domain's namespace even if a different schema is first on the path.
+    pub fn resolve_domain(self, name: TableName<'_>) -> Result<(String, sql_types::SqlType)> {
+        let schema = (!name.schema.is_empty()).then_some(name.schema);
+        let oid = self.type_oid(schema, name.table)?.ok_or_else(|| Error::TypeNotFound(name.table.into()))?;
+        let row = self.reader.require::<TypeDefinition>(oid)?;
+        if row.typtype != "d" {
+            return Err(Error::NotDomain(name.table.into()));
+        }
+        let schema = self.reader.require::<Namespace>(row.typnamespace)?;
+        Ok((schema.nspname, self.resolve_type(oid, -1, row.typcollation)?))
+    }
+
     pub fn domain_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         let row = self.reader.require::<TypeDefinition>(oid)?;
         if row.typtype != "d" {
