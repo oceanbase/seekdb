@@ -32,6 +32,8 @@ pub enum BlockStatement {
     Notice { format: Vec<u8>, arguments: Vec<String> },
     Utility(Vec<u8>),
     Execute(String),
+    ExecuteInto { query: Vec<u8>, name: String },
+    Write(Vec<u8>),
     Return(Vec<u8>),
 }
 
@@ -2562,12 +2564,18 @@ peg::parser! {
             / strict:function_strictness() { (if strict {6} else {7},None) }
 
         rule block_declaration() -> BlockStatement
-            = !kw("begin") name:ident() schema:(s:ident() "." _ { s.text })? ty:qualified_ident() ";" _ {
-                BlockStatement::Declare { name:name.text, schema, ty:ty.text }
+            = !kw("begin") name:ident()
+              target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
+                    / ty:pg_type_alias() { (None, ty) }) ";" _ {
+                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1 }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
         rule block_statement() -> BlockStatement
             = kw("execute") name:ident() &";" { BlockStatement::Execute(name.text) }
+            / kw("execute") value:$(expr(0)) kw("into") name:ident() {
+                BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
+            }
+            / value:$(insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") kw("notice") message:string() arguments:("," _ name:ident() { name.text })* {
                 BlockStatement::Notice { format:message.as_text().to_vec(), arguments }
@@ -2689,7 +2697,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0})
-                events:((kw("insert") {4} / kw("delete") {8} / kw("update") {16}) ++ kw("or"))
+                events:((kw("insert") {4} / kw("delete") {8} / kw("update") {16} / kw("truncate") {32}) ++ kw("or"))
                 kw("on") table:relation_name()
                 old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
                 row:(kw("for") kw("each")?

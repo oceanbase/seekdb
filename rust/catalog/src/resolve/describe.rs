@@ -521,7 +521,7 @@ impl Resolver<'_, '_> {
         let constraint = t.tgconstraint != Oid::INVALID;
         let kind = if constraint { "CONSTRAINT " } else { "" };
         let timing = if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
-        let event = [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE")].into_iter()
+        let event = [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE"), (32, "TRUNCATE")].into_iter()
             .filter_map(|(bit, label)| (t.tgtype & bit != 0).then_some(label))
             .collect::<Vec<_>>().join(" OR ");
         if event.is_empty() { return Err(Error::InvalidCatalog); }

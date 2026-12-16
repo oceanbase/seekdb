@@ -312,7 +312,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
-        self.truncate_tables(&[(name.into(), false)], false, false).map(drop)
+        self.truncate_tables(&[(name.into(), false)], false, false, |_, _| Ok(())).map(drop)
     }
 
     pub fn truncate_tables(
@@ -320,13 +320,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         names: &[(TableName<'_>, bool)],
         restart: bool,
         cascade: bool,
+        mut fire: impl FnMut(catalog::Oid, bool) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
-            let targets = catalog.truncate_targets(names, restart, cascade)?;
+            let mut targets = catalog.truncate_targets(names, restart, cascade)?;
             for edit in &targets.tables {
                 self.check_pending_triggers(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
             }
-            for sequence in targets.sequences {
+            for &oid in &targets.triggers {
+                fire(oid, true)?;
+            }
+            for sequence in catalog.restart_truncated_sequences(&mut targets)? {
                 self.install_counter(sequence)?;
             }
             for mut edit in targets.tables {
@@ -336,6 +340,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let new = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
                 edit.replace_tablets(&new)?;
                 catalog.stage_table(edit, TableChange::Storage)?;
+            }
+            for oid in targets.triggers {
+                fire(oid, false)?;
             }
             Ok(targets.cascaded)
         })

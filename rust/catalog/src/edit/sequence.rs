@@ -189,10 +189,10 @@ impl CatalogEdit<'_> {
         self.replace_counter(class, persistence, allocated)
     }
 
-    pub(super) fn restart_owned_sequences(
+    pub(super) fn lock_owned_sequences(
         &self,
         owners: impl Iterator<Item = Oid>,
-    ) -> Result<Vec<SequenceReplacement>, Error> {
+    ) -> Result<Vec<Class>, Error> {
         let w = self.writer();
         let mut sequences = std::collections::BTreeMap::new();
         for owner in owners {
@@ -203,7 +203,14 @@ impl CatalogEdit<'_> {
         for class in sequences.values() {
             self.lock_counter_relation(class)?;
         }
-        sequences.into_values().map(|class| {
+        Ok(sequences.into_values().collect())
+    }
+
+    pub fn restart_truncated_sequences(
+        &self, targets: &mut TruncateTargets,
+    ) -> Result<Vec<SequenceReplacement>, Error> {
+        let w = self.writer();
+        targets.sequences.drain(..).map(|class| {
             let before = w.read.require::<Sequence>(class.oid)?;
             if before._first != before.seqstart || before._reset_count != 0 {
                 let after = Sequence {

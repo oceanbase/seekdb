@@ -156,52 +156,93 @@ impl Session {
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
         let (reply, changes) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let functions = super::functions::Calls::new(session, access);
-            let (types, parameters) = super::execution_parameters(prepared);
-            let plan = WritePlan::compile(access, write, types)?;
-            let parameters = crate::relation_names::bind(access, types, parameters)?;
-            if writer.tx.is_read_only() {
-                return Err(TxFailure::ReadOnly.into());
-            }
-            let table = access.resolve(&plan.target.table)?;
-            let (event, tag) = match plan.target.kind {
-                crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
-                crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
-                crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
-            };
-            let catalog = session.instance.catalog()?;
-            let mut changed = 0;
-            for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
-                let child;
-                let relation = if index == 0 {
-                    &table
-                } else {
-                    child = access.resolve(&target.table)?;
-                    &child
-                };
-                writer.row_actions.clear();
-                writer.bind_transitions(&table, relation, event)?;
-                writer.prepare_references(catalog, relation)?;
-                session.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
-                if index == 0 {
-                    session.fire_triggers(writer, &table, event, true)?;
-                }
-                changed += functions.evaluate(|eval| {
-                    let result = if index == 0 {
-                        plan.execute(access, writer, relation, &parameters, eval, control)
-                    } else {
-                        target.execute(writer, relation, &parameters, eval, control)
-                            .map(|(_, count)| count)
-                    };
-                    result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
-                })?;
-                session.finish_writes(access, writer, pending)?;
-            }
-            session.fire_triggers(writer, &table, event, false)?;
-            Ok((Reply::Command(tag, Some(changed)), functions.changes()))
+            session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))
         })?;
         self.publish_settings(changes);
         Ok(reply)
+    }
+
+    pub(super) fn block_write(
+        &self,
+        access: &Access<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+        write: crate::WriteSource<'_>,
+        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<()> {
+        let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let engine = self.instance.engine();
+        let statement = engine.begin_statement(txn)?;
+        let notice = |message| self.function_notice(message);
+        let mut writer = Writer {
+            sequences: &self.sequences,
+            notice: &notice,
+            references: Default::default(),
+            row_actions: Vec::new(),
+            transitions: Vec::new(),
+            rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
+            engine,
+            tx: txn,
+            snapshot: &access.snapshot,
+        };
+        let result = self.execute_write(access, &mut writer, ExecContext::default(), pending, write, params);
+        engine.end_statement(txn, &statement, result.is_err())?;
+        if result?.1.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(())
+    }
+
+    fn execute_write(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+        write: crate::WriteSource<'_>,
+        (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
+        let functions = super::functions::Calls::new(self, access);
+        let plan = WritePlan::compile(access, write, types)?;
+        let parameters = crate::relation_names::bind(access, types, parameters)?;
+        if writer.tx.is_read_only() {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        let table = access.resolve(&plan.target.table)?;
+        let (event, tag) = match plan.target.kind {
+            crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
+            crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
+            crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
+        };
+        let catalog = self.instance.catalog()?;
+        let mut changed = 0;
+        for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
+            let child;
+            let relation = if index == 0 {
+                &table
+            } else {
+                child = access.resolve(&target.table)?;
+                &child
+            };
+            writer.row_actions.clear();
+            writer.bind_transitions(&table, relation, event)?;
+            writer.prepare_references(catalog, relation)?;
+            self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
+            if index == 0 {
+                self.fire_triggers(writer, &table, event, true)?;
+            }
+            changed += functions.evaluate(|eval| {
+                let result = if index == 0 {
+                    plan.execute(access, writer, relation, &parameters, eval, control)
+                } else {
+                    target.execute(writer, relation, &parameters, eval, control)
+                        .map(|(_, count)| count)
+                };
+                result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
+            })?;
+            self.finish_writes(access, writer, pending)?;
+        }
+        self.fire_triggers(writer, &table, event, false)?;
+        Ok((Reply::Command(tag, Some(changed)), functions.changes()))
     }
 
     /// Drain referential actions breadth first. All effects belong to the

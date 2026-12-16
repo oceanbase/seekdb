@@ -518,6 +518,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 let function = self.reader.require::<Proc>(trigger.tgfoid)?;
                 triggers.push(crate::StatementTrigger {
                     kind: trigger.tgtype,
+                    arguments: std::str::from_utf8(&trigger.tgargs)
+                        .map_err(|_| Error::InvalidCatalog)?
+                        .split_terminator('\0').map(str::to_owned).collect(),
                     function: resolver.function_label(trigger.tgfoid)?,
                     program: function.trigger_program()?,
                 });

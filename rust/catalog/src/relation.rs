@@ -268,11 +268,13 @@ pub enum TriggerEvent {
     Insert = 4,
     Delete = 8,
     Update = 16,
+    Truncate = 32,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum TriggerProgram {
     Statement(Vec<(usize, String)>),
+    Block(String),
     UpdateRow(Vec<(String, bool)>),
     TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
@@ -281,6 +283,7 @@ pub struct StatementTrigger {
     pub(crate) kind: i64,
     pub function: String,
     pub program: TriggerProgram,
+    pub arguments: Vec<String>,
 }
 
 impl StatementTrigger {

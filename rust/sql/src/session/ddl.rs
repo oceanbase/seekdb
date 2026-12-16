@@ -224,7 +224,7 @@ impl Session {
     }
 
     fn stage_ddl(
-        &self,
+        &mut self,
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
@@ -232,7 +232,10 @@ impl Session {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
-        self.stage_utility(ddl, command, notices, settings)
+        let mut pending = crate::rows::DeferredChecks::default();
+        let reply = self.stage_utility(ddl, command, notices, settings, &mut pending)?;
+        self.deferred.append(pending);
+        Ok(reply)
     }
 
     fn stage_utility(
@@ -241,6 +244,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
+        pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<super::Reply> {
         let tx = ddl.storage().transaction();
         if tx.is_read_only() {
@@ -608,7 +612,9 @@ impl Session {
                 let names = tables.into_iter()
                     .map(|(table, only)| self.existing_name(table).map(|name| (name, only)))
                     .collect::<error::Result<Vec<_>>>()?;
-                for name in ddl.truncate_tables(&names, restart, cascade)? {
+                for name in ddl.truncate_tables(&names, restart, cascade, |oid, before| {
+                    self.fire_truncate(tx, oid, before, pending)
+                })? {
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
                         format!(r#"truncate cascades to table "{name}""#)));
                 }

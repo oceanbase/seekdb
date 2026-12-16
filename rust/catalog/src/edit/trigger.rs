@@ -96,7 +96,7 @@ impl CatalogEdit<'_> {
         old_table: Option<&str>,
     ) -> Result<(), Error> {
         check_name(name)?;
-        if !(4..=31).contains(&event) || arguments.len() > i16::MAX as usize {
+        if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
         }
         let (class, existing) = self.lock_trigger(table, name, ObjectLockMode::ShareRowExclusive)?;
@@ -114,6 +114,7 @@ impl CatalogEdit<'_> {
         }
         match proc.trigger_program()? {
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
+            crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
             crate::TriggerProgram::UpdateRow(inserts)
                 if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}

@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 
 pub struct TruncateTargets {
     pub tables: Vec<TableEdit>,
-    pub sequences: Vec<SequenceReplacement>,
+    pub triggers: Vec<Oid>,
+    pub(super) sequences: Vec<Class>,
     pub cascaded: Vec<String>,
 }
 
@@ -67,10 +68,14 @@ impl CatalogEdit<'_> {
         let mut seen = std::collections::BTreeSet::new();
         let mut wave = requested.into_iter().chain(targets.keys().copied())
             .filter(|oid| seen.insert(*oid)).collect::<Vec<_>>();
+        let mut triggers = Vec::new();
         let mut cascaded = Vec::new();
         while !wave.is_empty() {
             let mut next = BTreeMap::new();
             for oid in wave.drain(..) {
+                if targets[&oid].relhastriggers != 0 {
+                    triggers.push(oid);
+                }
                 let mut references = read.children::<Constraint>(Oid(5003), oid)?;
                 references.sort_unstable_by_key(|fk| fk.conrelid);
                 for fk in references {
@@ -125,12 +130,13 @@ impl CatalogEdit<'_> {
             tables.push(self.open_locked(class.clone(), &ns.nspname)?);
         }
         let sequences = if restart {
-            self.restart_owned_sequences(targets.keys().copied())?
+            self.lock_owned_sequences(targets.keys().copied())?
         } else {
             Vec::new()
         };
         Ok(TruncateTargets {
             tables,
+            triggers,
             sequences,
             cascaded,
         })

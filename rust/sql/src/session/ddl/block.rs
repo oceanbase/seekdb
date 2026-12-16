@@ -146,13 +146,9 @@ impl Variable {
 }
 
 impl Session {
-    fn block_query(
-        &self,
-        access: &Access<'_>,
-        source: &[u8],
-        into: bool,
-        variables: &BTreeMap<String, Variable>,
-    ) -> error::Result<Datum> {
+    fn bind_block_sql<'a>(
+        &self, source: &'a [u8], variables: &BTreeMap<String, Variable>,
+    ) -> error::Result<(crate::ParsedStatement<'a>, Vec<Option<SqlType>>, Vec<ScalarValue>)> {
         let mut parsed = parse(source, self.compile_settings())?;
         let names = variables
             .iter()
@@ -166,6 +162,17 @@ impl Session {
             types.push(Some(ty));
             parameters.push(value);
         }
+        Ok((parsed, types, parameters))
+    }
+
+    fn block_query(
+        &self,
+        access: &Access<'_>,
+        source: &[u8],
+        into: bool,
+        variables: &BTreeMap<String, Variable>,
+    ) -> error::Result<Datum> {
+        let (parsed, types, parameters) = self.bind_block_sql(source, variables)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -258,7 +265,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables);
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, None);
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         let mut output = Variable {
@@ -277,12 +284,39 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<()> {
         if self
-            .interpret_block(ddl, source, notices, settings, BTreeMap::new())?
+            .interpret_block(ddl, source, notices, settings, BTreeMap::new(), None)?
             .is_some()
         {
             return Err(sql_error::syntax());
         }
         Ok(())
+    }
+
+    pub(super) fn run_truncate_block(
+        &self, tx: &engine::Transaction, table: &catalog::Relation, source: &str,
+        before: bool, args: &[String], pending: &mut crate::rows::DeferredChecks,
+    ) -> error::Result<()> {
+        let mut variables = BTreeMap::new();
+        let mut define = |name: String, value: &str| {
+            variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(value.into()) });
+        };
+        define("tg_table_name".into(), &table.name);
+        define("tg_table_schema".into(), &table.schema_name);
+        define("tg_op".into(), "TRUNCATE");
+        define("tg_level".into(), "STATEMENT");
+        define("tg_when".into(), if before { "BEFORE" } else { "AFTER" });
+        for (i, arg) in args.iter().enumerate() {
+            define(format!("tg_argv[{i}]"), arg);
+        }
+        let ddl = self.ddl_context(tx)?.within_statement(table.oid());
+        let mut notices = Notices::default();
+        let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
+            variables, Some(pending));
+        self.notices.borrow_mut().extend(notices.0);
+        match result? {
+            Some(Datum::Null) => Ok(()),
+            _ => Err(sql_error::unsupported()),
+        }
     }
 
     fn interpret_block(
@@ -292,6 +326,7 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
         mut variables: BTreeMap<String, Variable>,
+        mut pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
             source,
@@ -338,6 +373,22 @@ impl Session {
                     {
                         return Err(sql_error::syntax());
                     }
+                }
+                BlockStatement::Write(source) => {
+                    let pending = pending.as_deref_mut().ok_or_else(sql_error::unsupported)?;
+                    let (parsed, types, parameters) = self.bind_block_sql(&source, &variables)?;
+                    let crate::Statement::Write(write) = parsed.classify()? else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
+                    self.block_write(&access, pending, write, (mode, &parameters))?;
+                }
+                BlockStatement::ExecuteInto { query, name } => {
+                    let Datum::Text(sql) = self.block_query(&access, &query, false, &variables)? else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let value = self.block_query(&access, sql.as_bytes(), false, &BTreeMap::new())?;
+                    variables.get_mut(&name).ok_or_else(sql_error::syntax)?.assign(value)?;
                 }
                 BlockStatement::Read { name, query, into } => {
                     let value = self.block_query(&access, &query, into, &variables)?;

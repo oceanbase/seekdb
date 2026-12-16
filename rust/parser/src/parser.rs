@@ -63,24 +63,40 @@ impl Parsed {
     /// become SQL source, even when a variable contains a quoted command.
     pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {
         fn bind(node: &mut Node, names: &[String], used: &mut Vec<usize>) {
-            if node.kind == Kind::Column {
-                if let Some([name]) = node.column_path() {
-                    if let Some(slot) = names.iter().position(|s| s.as_bytes() == name.as_text()) {
-                        let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
-                            used.push(slot);
-                            used.len() - 1
-                        });
-                        node.kind = Kind::Parameter;
-                        node.children.clear();
-                        node.value = index as u64;
-                        node.text = format!("${}", index + 1).into();
-                    }
-                }
-            } else {
+            let Some(slot) = local_slot(node, names) else {
                 for child in &mut node.children {
                     bind(child, names, used);
                 }
+                return;
+            };
+            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+                used.push(slot);
+                used.len() - 1
+            });
+            node.kind = Kind::Parameter;
+            node.children.clear();
+            node.value = index as u64;
+            node.text = format!("${}", index + 1).into();
+        }
+        fn local_slot(node: &Node, names: &[String]) -> Option<usize> {
+            if let Some([name]) = node.column_path() {
+                return names.iter().position(|s| s.as_bytes() == name.as_text());
             }
+            // A trigger argument is a zero-based PL/pgSQL array element.
+            // Resolve constant subscripts before descending into the array.
+            if node.kind != Kind::Function || !names.iter().any(|s| s.ends_with(']')) {
+                return None;
+            }
+            let [call, args] = node.children.as_slice() else { return None };
+            let [function] = call.children.as_slice() else { return None };
+            let [value, index] = args.children.as_slice() else { return None };
+            let [name] = value.column_path()? else { return None };
+            let index = index.literal()?;
+            if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
+                return None;
+            }
+            let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
+            names.iter().position(|s| s == &label)
         }
         let mut used = Vec::new();
         bind(&mut self.root, names, &mut used);
