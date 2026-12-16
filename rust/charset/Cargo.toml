@@ -3,7 +3,7 @@ name = "charset"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "UTF-8 and SQL text comparison"
+description = "SQL text encodings and comparison"
 
 [dependencies]
 serde = { workspace = true }

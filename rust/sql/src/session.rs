@@ -395,6 +395,9 @@ impl Session {
                 let rule = charset::TextCollation::resolve(
                     Some(charset), collation, charset::TextCollation::DEFAULT,
                 ).ok_or_else(sql_error::unsupported)?;
+                if rule.charset() != charset::CharacterSet::Utf8mb4 {
+                    return Err(sql_error::unsupported());
+                }
                 self.settings.set_names(rule);
                 Ok(Reply::Command("SET", None))
             }

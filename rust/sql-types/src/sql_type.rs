@@ -150,7 +150,10 @@ impl SqlType {
 
     #[inline]
     pub fn text_collation(&self) -> Option<TextCollation> {
-        self.is_text().then_some(TextCollation::C)
+        self.is_text().then(|| match self.collation_oid() {
+            Oid::LATIN1_C_COLLATION => TextCollation::Latin1C,
+            _ => TextCollation::C,
+        })
     }
 
     /// Normalize the SQL spelling DECIMAL(0,0) and retain diagnostic order.
@@ -264,10 +267,7 @@ impl SqlType {
     }
 
     pub fn text(size: LobSize, collation: TextCollation) -> Self {
-        let oid = match collation {
-            TextCollation::C => Oid::C_COLLATION,
-        };
-        Self(Repr::lob(Oid::TEXT, oid, size))
+        Self(Repr::lob(Oid::TEXT, Oid::for_text_collation(collation), size))
     }
 
     pub const fn blob(size: LobSize) -> Self {

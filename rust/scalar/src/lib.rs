@@ -621,7 +621,12 @@ fn to_text(
                 }
                 value.into_bytes()?
             } else {
-                src.convert_to(charset, bytes).map_err(|_| Error::TypeMismatch)?.into()
+                src.convert_to(charset, bytes)
+                    .map_err(|error| match error {
+                        EncodingError::Unrepresentable { .. } => Error::InvalidText,
+                        _ => Error::TypeMismatch,
+                    })?
+                    .into()
             }
         }
         ScalarValueView::Binary { .. } => value.into_bytes()?,

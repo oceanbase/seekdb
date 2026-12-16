@@ -43,6 +43,7 @@ const _: () = {
     assert!(size_of::<usize>() <= size_of::<u64>());
     assert!(Oid::DEFAULT_COLLATION.0 < COLLATION_LIMIT);
     assert!(Oid::C_COLLATION.0 < COLLATION_LIMIT);
+    assert!(Oid::LATIN1_C_COLLATION.0 < COLLATION_LIMIT);
     let mut index = 0;
     while index < Oid::BUILTINS.len() {
         assert!(Oid::BUILTINS[index].0 < OID_LIMIT);

@@ -406,7 +406,14 @@ impl<'a> Lowering<'a> {
         let input = self.expression(operand)?;
         match target {
             Some(target) => {
-                Self::build(PhysicalExprKind::ToText { input, target }, Oid::TEXT.sql_type())
+                let ty = Oid::TEXT.sql_type();
+                let ty = if target.charset() == TextCollation::DEFAULT.charset() {
+                    ty
+                } else {
+                    ty.with_collation_oid(Oid::for_text_collation(target))
+                        .ok_or(LoweringError::Unsupported)?
+                };
+                Self::build(PhysicalExprKind::ToText { input, target }, ty)
             }
             None => Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type()),
         }

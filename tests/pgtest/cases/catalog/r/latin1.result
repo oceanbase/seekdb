@@ -1,0 +1,12 @@
+collname	collencoding
+latin1_c	8
+decoded	reversed	chars
+éA	©Ã	2
+byte_order
+t
+id	v	bytes	flipped
+1	éA	2	Aé
+2	é	1	é
+id	v	bytes
+1	éA	2
+2	é	1

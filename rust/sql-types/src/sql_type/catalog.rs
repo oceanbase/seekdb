@@ -88,7 +88,10 @@ impl SqlType {
         if !valid
             || collation != Oid::INVALID
                 && (oid.default_collation() == Oid::INVALID
-                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION))
+                    || !matches!(
+                        collation,
+                        Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid::LATIN1_C_COLLATION
+                    ))
         {
             return None;
         }
@@ -96,9 +99,7 @@ impl SqlType {
     }
 
     pub(super) fn character(oid: Oid, length: u32, collation: TextCollation) -> Self {
-        let collation = match collation {
-            TextCollation::C => Oid::C_COLLATION,
-        };
+        let collation = Oid::for_text_collation(collation);
         if (1..=MAX_CHARACTERS as u32).contains(&length) {
             Self(Repr::catalog(oid, length as i32 + VAR_HEADER, collation))
         } else {

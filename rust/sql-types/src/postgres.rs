@@ -15,6 +15,7 @@
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
 use crate::SqlType;
+use charset::TextCollation;
 use std::cmp::Ordering;
 
 pub mod routines;
@@ -28,7 +29,15 @@ impl Oid {
     pub const INVALID: Self = Self(0);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
+    pub const LATIN1_C_COLLATION: Self = Self(952);
     pub(crate) const RECORD: Self = Self(2249);
+
+    pub const fn for_text_collation(rule: TextCollation) -> Self {
+        match rule {
+            TextCollation::C => Self::C_COLLATION,
+            TextCollation::Latin1C => Self::LATIN1_C_COLLATION,
+        }
+    }
 }
 
 impl From<Oid> for i64 {

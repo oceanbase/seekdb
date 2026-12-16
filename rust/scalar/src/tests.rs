@@ -278,6 +278,25 @@ fn reverse_distinguishes_unicode_scalars_from_raw_bytes() {
 }
 
 #[test]
+fn reverse_uses_the_latin1_encoding_of_its_text_operand() {
+    use sql_types::postgres::routines::Implementation;
+
+    let ty = SqlType::varchar(2, TextCollation::Latin1C);
+    for (input, expected) in [
+        (b"\xe9A", b"A\xe9"),
+        (b"\xc3\xa9", b"\xa9\xc3"),
+    ] {
+        let input = ScalarValue::from_bytes(&ty, input).unwrap();
+        let result = postgres::unary(Implementation::Reverse, Oid::TEXT, &ty, input.clone(), &ty)
+            .unwrap();
+        assert_eq!(result.as_bytes().unwrap(), Some(expected.as_slice()));
+        let result = postgres::unary(Implementation::Length, Oid::TEXT, &BIGINT, input, &ty)
+            .unwrap();
+        assert_eq!(result, ScalarValue::bigint(2));
+    }
+}
+
+#[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextCollation::C;
     let program = prepare_expressions([

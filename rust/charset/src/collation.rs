@@ -24,10 +24,11 @@ pub enum Padding {
     TrimTrailingSpaces,
 }
 
-/// PostgreSQL libc C ordering for text in the UTF-8 encoding.
+/// C byte ordering for each supported text encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextCollation {
     C,
+    Latin1C,
 }
 
 impl TextCollation {
@@ -36,21 +37,31 @@ impl TextCollation {
     pub const fn charset(self) -> CharacterSet {
         match self {
             Self::C => CharacterSet::Utf8mb4,
+            Self::Latin1C => CharacterSet::Latin1,
         }
     }
 
     pub const fn sql_name(self) -> &'static str {
         match self {
             Self::C => "C",
+            Self::Latin1C => "latin1_c",
         }
     }
 
     pub fn from_catalog_name(name: &[u8]) -> Option<Self> {
-        (name == b"C").then_some(Self::C)
+        match name {
+            b"C" => Some(Self::C),
+            b"latin1_c" => Some(Self::Latin1C),
+            _ => None,
+        }
     }
 
     pub fn from_sql_name(name: &[u8]) -> Option<Self> {
-        name.eq_ignore_ascii_case(b"C").then_some(Self::C)
+        if name.eq_ignore_ascii_case(b"latin1_c") {
+            Some(Self::Latin1C)
+        } else {
+            name.eq_ignore_ascii_case(b"C").then_some(Self::C)
+        }
     }
 
     /// Compare validated text. VARCHAR and TEXT retain all trailing bytes.
@@ -68,9 +79,7 @@ impl TextCollation {
 
     #[inline]
     pub fn compare_with_padding(self, left: &[u8], right: &[u8], padding: Padding) -> Ordering {
-        match self {
-            Self::C => self.key(left, padding).cmp(self.key(right, padding)),
-        }
+        self.key(left, padding).cmp(self.key(right, padding))
     }
 
     pub fn equals(self, left: &[u8], right: &[u8], padding: Padding) -> bool {
@@ -78,9 +87,7 @@ impl TextCollation {
     }
 
     pub fn hash_into(self, bytes: &[u8], padding: Padding, state: &mut impl Hasher) {
-        match self {
-            Self::C => self.key(bytes, padding).hash(state),
-        }
+        self.key(bytes, padding).hash(state)
     }
 
     /// An explicit character set selects its default. Without either option,
