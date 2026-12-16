@@ -409,7 +409,7 @@ impl Engine {
             } else {
                 None
             };
-            tablet_rows = index.as_ref().map(|index| index.write().unwrap());
+            tablet_rows = index.as_ref().map(|index| index.reclaim());
             let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
                 rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, no_pending_sstables)
             } else {

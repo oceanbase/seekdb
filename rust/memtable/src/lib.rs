@@ -17,10 +17,11 @@
 use smallvec::{smallvec, SmallVec};
 use std::{
     collections::{btree_map::Entry, BTreeMap, BinaryHeap},
-    ops::{Bound, Deref, RangeBounds},
+    ops::{Bound, Deref, DerefMut, RangeBounds},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard,
+        Arc, Condvar, LockResult, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        TryLockError,
     },
 };
 
@@ -37,10 +38,27 @@ pub struct MemTable<C> {
     wait: Mutex<()>,
 }
 
-impl<C> Deref for MemTable<C> {
-    type Target = RwLock<Rows<C>>;
+/// Only a borrow of the tablet's current generation can reserve new keys.
+/// Rotation requires exclusive access to the tablet.
+pub struct ActiveRows<'a, C>(RwLockWriteGuard<'a, Rows<C>>);
+
+impl<C> Deref for ActiveRows<'_, C> {
+    type Target = Rows<C>;
+
     fn deref(&self) -> &Self::Target {
-        &self.rows
+        &self.0
+    }
+}
+
+impl<C> DerefMut for ActiveRows<'_, C> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<C: Default + Clone> ActiveRows<'_, C> {
+    pub fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool) {
+        self.0.reserve(key, likely_new)
     }
 }
 
@@ -82,6 +100,18 @@ impl<C> Drop for Drain<C> {
 }
 
 impl<C> MemTable<C> {
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, Rows<C>>> {
+        self.rows.read()
+    }
+
+    /// The owner excludes new pins for the duration of reclamation.
+    pub fn reclaim(&self) -> RwLockWriteGuard<'_, Rows<C>> {
+        let rows = self.rows.write().unwrap();
+        assert_eq!(self.exports.load(Ordering::Acquire), 0);
+        assert_eq!(self.writers.load(Ordering::Acquire), 0);
+        rows
+    }
+
     pub fn draining(&self) -> bool {
         self.drains.load(Ordering::Acquire) != 0
     }
@@ -92,6 +122,10 @@ impl<C> MemTable<C> {
     }
 
     pub fn wait_for_admission(&self) {
+        if !self.draining() {
+            drop(self.rows.write().unwrap());
+            return;
+        }
         drop(
             self.changed
                 .wait_while(self.wait.lock().unwrap(), |_| self.draining())
@@ -136,9 +170,22 @@ impl<C> Tablet<C> {
         Some(Drain(self.active.clone()))
     }
 
-    pub fn write_pin(&self) -> WritePin<C> {
+    /// Synchronous replay or cleanup under the owner's exclusive latch.
+    pub fn write_active(&self) -> ActiveRows<'_, C> {
+        ActiveRows(self.active.rows.write().unwrap())
+    }
+
+    pub fn try_begin_write(&self) -> Option<(ActiveRows<'_, C>, WritePin<C>)> {
+        if self.active.draining() {
+            return None;
+        }
+        let rows = match self.active.rows.try_write() {
+            Ok(rows) => ActiveRows(rows),
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
+        };
         self.active.writers.fetch_add(1, Ordering::Relaxed);
-        WritePin(self.active.clone())
+        Some((rows, WritePin(self.active.clone())))
     }
 
     pub fn writing(&self) -> bool {
@@ -196,6 +243,7 @@ impl<C: Default> Tablet<C> {
         let mut published = self
             .published
             .get_or_insert_with(Default::default)
+            .rows
             .write()
             .unwrap();
         let (target, new_key) = published.reserve(key, false);
@@ -204,7 +252,7 @@ impl<C: Default> Tablet<C> {
             if count == 0 {
                 break;
             }
-            let mut rows = m.write().unwrap();
+            let mut rows = m.rows.write().unwrap();
             if rows.get(key).is_some() {
                 join(&target, rows.remove(key).1);
                 count -= 1;
@@ -476,7 +524,7 @@ impl<C> Rows<C> {
     }
 
     /// Return the chain and whether the reservation also owns a new key.
-    pub fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool)
+    fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool)
     where
         C: Default + Clone,
     {

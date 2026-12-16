@@ -4137,8 +4137,7 @@ impl Engine {
                 Ok(chains) => chains,
                 Err(index) => {
                     drop(state);
-                    if index.draining() { index.wait_for_admission(); }
-                    else { drop(index.write().unwrap()); }
+                    index.wait_for_admission();
                     self.check_deadline_locked(tx)?;
                     continue;
                 }

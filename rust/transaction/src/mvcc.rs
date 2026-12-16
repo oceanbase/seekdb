@@ -909,15 +909,9 @@ impl Rows {
         &self, tablet: TabletId, mutations: &[Mutation<'a>],
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let tablets = self.tablets.0.read().unwrap();
-        let index = tablets[&tablet].active();
-        if index.draining() { return Err(index.clone()); }
-        let frozen = tablets[&tablet].older().cloned().collect();
-        let mut rows = match index.try_write() {
-            Ok(rows) => rows,
-            Err(TryLockError::WouldBlock) => return Err(Arc::clone(index)),
-            Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
-        };
-        let pin = tablets[&tablet].write_pin();
+        let table = &tablets[&tablet];
+        let (mut rows, pin) = table.try_begin_write().ok_or_else(|| table.active().clone())?;
+        let frozen = table.older().cloned().collect();
         let mut reserve = |row: &Mutation<'_>| {
             self.reserve_in(&mut rows, row.key(), reserved_bytes(row), matches!(row.dml(), Some(Dml::Insert)))
         };
@@ -932,10 +926,10 @@ impl Rows {
     }
 
     fn reserve_version(&self, tablet: TabletId, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
-        self.reserve_in(&mut self.tablets.0.read().unwrap()[&tablet].active().write().unwrap(), key, bytes, likely_new)
+        self.reserve_in(&mut self.tablets.0.read().unwrap()[&tablet].write_active(), key, bytes, likely_new)
     }
 
-    fn reserve_in(&self, rows: &mut TabletRows, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
+    fn reserve_in(&self, rows: &mut memtable::ActiveRows<'_, VersionChain>, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
         let (chain, inserted) = rows.reserve(key, likely_new);
         let charge = if inserted { bytes + resident_key_bytes(key) } else { bytes };
         self.retained_bytes.fetch_add(charge, Ordering::Relaxed);
@@ -945,7 +939,7 @@ impl Rows {
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {
         self.retained_bytes.fetch_sub(reserved_bytes(row), Ordering::Relaxed);
         let tablets = self.tablets.0.read().unwrap();
-        let Some(mut rows) = tablets.get(&tablet).map(|r| r.active().write().unwrap()) else { return };
+        let Some(mut rows) = tablets.get(&tablet).map(|r| r.write_active()) else { return };
         if rows.get(row.key()).is_some_and(|chain| chain.lock().unwrap().is_empty()) {
             rows.remove(row.key());
             self.retained_bytes.fetch_sub(resident_key_bytes(row.key()), Ordering::Relaxed);
@@ -968,7 +962,7 @@ impl Rows {
         mutations: &[Mutation<'_>],
     ) {
         let tablets = self.tablets.0.read().unwrap();
-        let mut rows = tablets[&tablet].active().write().unwrap();
+        let mut rows = tablets[&tablet].write_active();
         for mutation in mutations {
             if let Some(chain) = rows.get(mutation.key()) {
                 let mut versions = chain.lock().unwrap();
@@ -1065,7 +1059,7 @@ impl Rows {
             let table = tablets.get_mut(&tablet).unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
             for source in table.sources() {
-                let mut rows = source.write().unwrap();
+                let mut rows = source.reclaim();
                 let Some(chain) = rows.get(&key) else { continue };
                 let mut chain = chain.lock().unwrap();
                 chain.reclaim(&mut reclaimed, |row| {

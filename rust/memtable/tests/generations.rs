@@ -18,11 +18,13 @@ use memtable::Tablet;
 #[test]
 fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     let mut tablet = Tablet::<u32>::default();
-    let pin = tablet.write_pin();
+    let (mut rows, pin) = tablet.try_begin_write().unwrap();
+    rows.reserve(b"middle", true);
+    drop(rows);
     let drain = tablet.drain().unwrap();
     assert!(tablet.active().draining());
     assert!(tablet.freeze(None).is_err());
-    tablet.active().write().unwrap().reserve(b"middle", true);
+    assert!(tablet.try_begin_write().is_none());
     drop(pin);
     drain.wait_until(Instant::now() + Duration::from_secs(1));
     let mut first = tablet.freeze(Some(10)).unwrap().unwrap();
@@ -30,7 +32,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     assert!(!tablet.active().draining());
     assert!(tablet.active().read().unwrap().get(b"middle").is_none());
     {
-        let mut rows = tablet.active().write().unwrap();
+        let mut rows = tablet.write_active();
         for key in [b"middle".as_slice(), b"after", b"tail"] {
             assert!(rows.reserve(key, true).1);
         }
@@ -66,7 +68,7 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
     let mut expected = std::collections::BTreeMap::<u8, Vec<usize>>::new();
     for (generation, keys) in sources.iter().enumerate() {
         {
-            let mut rows = tablet.active().write().unwrap();
+            let mut rows = tablet.write_active();
             for (slot, &key) in keys.iter().enumerate() {
                 assert!(rows.reserve(&[key], true).1);
                 *rows.slot_mut(slot).1 = generation;
