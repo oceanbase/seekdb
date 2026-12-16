@@ -52,10 +52,10 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             _ => return Err(Unsupported),
         }
     } else if !query.subqueries.is_empty() && (!query.sources.roots.is_empty()
-        || targets.contains(&Some(SubqueryKind::Set))) {
+        || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. There is no outer table for a semi-join in that case.
-        if targets.iter().all(Option::is_some) && !(!query.sources.roots.is_empty() && targets.len() == 1
+        if targets.iter().all(Option::is_some) && !(query.relations.len() == 1 && targets.len() == 1
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }))) {
             let mut outer = source(&mut query)?;
             if !query.filter.is_empty() {
