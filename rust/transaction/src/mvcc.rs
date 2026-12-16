@@ -550,24 +550,44 @@ pub(crate) type TabletRows = memtable::Rows<VersionChain>;
 
 /// A writer may commit, abort or roll back to a savepoint before any
 /// page is consumed. Pin its durable sequence and undo ranges at rotation.
-#[derive(Default)]
-pub(crate) struct FrozenWriters(BTreeMap<TxId, (u64, BTreeMap<u64, u64>)>);
+pub(crate) struct FrozenWriters {
+    active: BTreeMap<TxId, (u64, BTreeMap<u64, u64>)>,
+    // Commits visible at rotation whose decisions are beyond the applied
+    // prefix. Their redo was checked separately for each tablet.
+    late_commits: Option<std::ops::RangeInclusive<u64>>,
+}
 
 impl FrozenWriters {
-    pub(crate) fn capture(transactions: &TransactionDirectory) -> Self {
-        Self(transactions.active_entries().filter_map(|(&id, entry)| {
+    pub(crate) fn capture(
+        transactions: &TransactionDirectory,
+        applied: u64,
+        latest_commit: u64,
+    ) -> Self {
+        let active = transactions.active_entries().filter_map(|(&id, entry)| {
             let last = entry.checkpoint_sequence();
             (last != 0).then(|| (id, (last, entry.visibility.with_undo_ranges(Clone::clone))))
-        }).collect())
+        }).collect();
+        Self {
+            active,
+            late_commits: (latest_commit > applied).then(|| applied + 1..=latest_commit),
+        }
     }
 
     fn includes(&self, row: &Version) -> bool {
-        self.0.get(&row.visibility.id()).is_some_and(|(last, undo)| {
-            row.sequence <= *last && !crate::txn::range_contains(undo, row.sequence)
+        if let Some((last, undo)) = self.active.get(&row.visibility.id()) {
+            return row.sequence <= *last && !crate::txn::range_contains(undo, row.sequence);
+        }
+        // Published decisions and their undo ranges are immutable. The upper
+        // bound excludes private buffered writes that commit during this scan.
+        self.late_commits.as_ref().is_some_and(|range| {
+            matches!(row.visibility.outcome(), Outcome::Committed { version } if range.contains(&version))
+                && !row.visibility.is_undone(row.sequence)
         })
     }
 
-    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.late_commits.is_none()
+    }
 }
 
 pub(crate) type PublishedSequences = Arc<Mutex<BTreeMap<TxId, u64>>>;

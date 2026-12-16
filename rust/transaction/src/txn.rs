@@ -1677,7 +1677,7 @@ impl State {
             return Ok(TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) });
         }
         self.rows.freeze_tablet_rows(tablet, lower_exclusive, through,
-            include_pending.then(|| crate::mvcc::FrozenWriters::capture(&self.transactions)).as_ref(),
+            include_pending.then(|| crate::mvcc::FrozenWriters::capture(&self.transactions, through, self.latest_version)).as_ref(),
             self.published_writes(tablet),
             sparse_history,
             false,
@@ -3253,16 +3253,18 @@ impl Engine {
             state.running()?;
         }
         let position = self.applied_wal_boundary(0)?;
-        if state.latest_version > position.prev_scn {
-            // A visible commit beyond the prefix could hide earlier pending redo.
-            return Err(Error::Wal(wal::Error::ApplyPending));
-        }
-        let writers = Arc::new(crate::mvcc::FrozenWriters::capture(&state.transactions));
+        let writers = Arc::new(crate::mvcc::FrozenWriters::capture(
+            &state.transactions, position.prev_scn, state.latest_version,
+        ));
         inputs.iter().map(|&(tablet, lower)| {
             if lower > position.prev_scn || !state.redo.covered_by(tablet, position.prev_scn) {
                 return Ok(None);
             }
-            let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
+            // Keep the retirement proof for the whole generation separate
+            // from the committed versions allowed in this publication.
+            let decided_through = state.retired_tablets.get(&tablet)
+                .map_or(state.latest_version, |retired| retired - 1);
+            let upper = decided_through.min(position.prev_scn);
             let eligible = state.can_export_tablet(tablet, lower, upper, !writers.is_empty())?;
             // A transaction with only private redo is absent from FrozenWriters.
             // Its rows must survive publication until a later confirmed cut.
@@ -3270,7 +3272,7 @@ impl Engine {
                 entry.workspace.get().is_some_and(|workspace|
                     workspace.writer.lock().unwrap().tablets.contains_key(&tablet))
             });
-            let mut export = match state.rows.freeze(tablet, decided.then_some(upper)) {
+            let mut export = match state.rows.freeze(tablet, decided.then_some(decided_through)) {
                 Ok(cursor) => cursor.filter(|_| eligible),
                 Err(Error::Wal(wal::Error::ApplyPending)) => return Ok(None),
                 Err(e) => return Err(e),

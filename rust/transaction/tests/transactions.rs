@@ -915,3 +915,56 @@ fn installed_root_can_resume_eviction_while_later_wal_is_pending() {
     assert_eq!((removed, more), (1, false));
     gap.mark_applied().unwrap();
 }
+
+#[test]
+fn freeze_with_an_apply_gap_keeps_earlier_redo_and_defers_only_uncovered_tablets() {
+    use transaction::FrozenRowVersion;
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    engine.set_memory_budget(0);
+    let (ready, crossing, later) = (TabletId(41), TabletId(42), TabletId(43));
+    let before = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &before, ready, &[Mutation::put(b"a", b"ready")]).unwrap();
+    let first = engine.commit(&before).unwrap();
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, crossing, &[Mutation::put(b"b", b"kept")]).unwrap();
+    let save = engine.savepoint(&writer).unwrap();
+    write(&engine, &writer, crossing, &[Mutation::put(b"c", b"discarded")]).unwrap();
+    engine.rollback_to(&writer, &save).unwrap();
+    let cut = engine.decision_boundary().unwrap();
+    engine.set_memory_budget(256 << 20);
+    let private = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &private, ready, &[Mutation::put(b"private", b"buffered")]).unwrap();
+    assert_eq!(engine.decision_boundary().unwrap().scn(), cut.scn());
+    engine.set_memory_budget(0);
+    // Leave one durable receipt outstanding while the next two decisions publish.
+    let gap = wal.submit_for_apply(b"hold application", 0).unwrap().wait().unwrap();
+    let commit = engine.commit(&writer).unwrap();
+    assert!(commit > cut.scn());
+    let after = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &after, later, &[Mutation::put(b"d", b"late")]).unwrap();
+    let last = engine.commit(&after).unwrap();
+    assert_eq!(engine.decision_boundary().unwrap().scn(), cut.scn());
+
+    let mut group = engine.freeze_memtables(&[(ready, 0), (crossing, 0), (later, 0)]).unwrap().into_iter();
+    let mut stable = group.next().unwrap().unwrap();
+    let mut pending = group.next().unwrap().unwrap();
+    assert!(group.next().unwrap().is_none());
+    gap.mark_applied().unwrap();
+    engine.commit(&private).unwrap();
+    assert_eq!(stable.boundary.applied_position().prev_scn, cut.scn());
+    assert_eq!(pending.boundary.applied_position().prev_scn, cut.scn());
+    assert_eq!(stable.rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: first });
+    assert!(stable.rows.next().is_none());
+    let row = pending.rows.next().unwrap().unwrap();
+    assert_eq!(row.key.as_ref(), b"b");
+    assert_eq!(row.data.payload(), b"kept");
+    assert_eq!(row.version, FrozenRowVersion::Pending { transaction: writer.id(), sequence: 1 });
+    assert!(pending.rows.next().is_none());
+    let pin = engine.reader().pin_pending_transaction(writer.id(), 1).unwrap();
+    assert_eq!(pin.outcome_at(cut), Outcome::Active);
+    assert_eq!(pin.outcome_at(engine.decision_boundary().unwrap()), Outcome::Committed { version: commit });
+    let (_, mut rows) = engine.freeze_for_publication(later, 0).unwrap();
+    assert_eq!(rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: last });
+}
