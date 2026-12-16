@@ -204,6 +204,9 @@ impl CatalogEdit<'_> {
                         }
                         return Err(Error::DependentObjects);
                     }
+                    // Existing composite values retain stored fields. Replacing their
+                    // generation expression requires more than an identity projection.
+                    requires_value |= a.attgenerated == "s" && generated(&c.definition.name);
                     projection.push(Some(width));
                 } else {
                     requires_value |= generated(&c.definition.name)
@@ -215,7 +218,7 @@ impl CatalogEdit<'_> {
             }
             width += usize::from(old.is_some());
         }
-        if projection.iter().copied().eq((0..width).map(Some)) {
+        if !requires_value && projection.iter().copied().eq((0..width).map(Some)) {
             return Ok(None);
         }
         self.plan_records(class, width, projection, requires_value)

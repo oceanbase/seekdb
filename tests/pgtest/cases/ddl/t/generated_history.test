@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE measure(k int PRIMARY KEY, n int, s int GENERATED ALWAYS AS (n*2) STORED, v int GENERATED ALWAYS AS (n*3) VIRTUAL);
+CREATE TABLE audit_measure(r measure);
+--delimiter //
+CREATE FUNCTION keep_measure() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit_measure VALUES (NEW);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER keep_measure AFTER UPDATE ON measure FOR EACH ROW EXECUTE FUNCTION keep_measure();
+INSERT INTO measure(k,n) VALUES(1,4);
+UPDATE measure SET n=7;
+BEGIN;
+SAVEPOINT saved;
+UPDATE measure SET n=30;
+ROLLBACK TO saved;
+--error 0A000
+ALTER TABLE measure ALTER s SET EXPRESSION AS (n*5);
+ROLLBACK TO saved;
+ALTER TABLE measure ALTER v SET EXPRESSION AS (n*7);
+SELECT * FROM measure;
+COMMIT;
+--kill
+--start
+UPDATE measure SET n=8;
+SELECT * FROM measure;
+SELECT r FROM audit_measure ORDER BY (r).n;
+DROP TABLE audit_measure;
+DROP TABLE measure;
+DROP FUNCTION keep_measure();
