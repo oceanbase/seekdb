@@ -14,45 +14,59 @@
 
 //! PostgreSQL object names shown by regclass and stored expressions.
 //! All non-unreserved words need quotes, including type and column keywords.
-//! Source: pg_get_keywords() WHERE catcode <> 'U' ORDER BY word, PostgreSQL 19.
+//! Source: PostgreSQL 17 pg_get_keywords(), ordered by word.
+//! ColId accepts unreserved and column-name keywords (category C).
 #[rustfmt::skip]
-const KEYWORDS: &[&str] = &[
+const RESERVED_COLUMN_NAMES: &[&str] = &[
     "all", "analyse", "analyze", "and", "any", "array",
-    "as", "asc", "asymmetric", "authorization", "between", "bigint",
-    "binary", "bit", "boolean", "both", "case", "cast",
-    "char", "character", "check", "coalesce", "collate", "collation",
-    "column", "concurrently", "constraint", "create", "cross", "current_catalog",
-    "current_date", "current_role", "current_schema", "current_time", "current_timestamp", "current_user",
-    "dec", "decimal", "default", "deferrable", "desc", "distinct",
-    "do", "else", "end", "except", "exists", "extract",
-    "false", "fetch", "float", "for", "foreign", "freeze",
-    "from", "full", "grant", "greatest", "group", "grouping",
-    "having", "ilike", "in", "initially", "inner", "inout",
-    "int", "integer", "intersect", "interval", "into", "is",
-    "isnull", "join", "json", "json_array", "json_arrayagg", "json_exists",
-    "json_object", "json_objectagg", "json_query", "json_scalar", "json_serialize", "json_table",
-    "json_value", "lateral", "leading", "least", "left", "like",
-    "limit", "localtime", "localtimestamp", "merge_action", "national", "natural",
-    "nchar", "none", "normalize", "not", "notnull", "null",
-    "nullif", "numeric", "offset", "on", "only", "or",
-    "order", "out", "outer", "overlaps", "overlay", "placing",
-    "position", "precision", "primary", "real", "references", "returning",
-    "right", "row", "select", "session_user", "setof", "similar",
-    "smallint", "some", "substring", "symmetric", "system_user", "table",
-    "tablesample", "then", "time", "timestamp", "to", "trailing",
-    "treat", "trim", "true", "union", "unique", "user",
-    "using", "values", "varchar", "variadic", "verbose", "when",
-    "where", "window", "with", "xmlattributes", "xmlconcat", "xmlelement",
-    "xmlexists", "xmlforest", "xmlnamespaces", "xmlparse", "xmlpi", "xmlroot",
-    "xmlserialize", "xmltable",
+    "as", "asc", "asymmetric", "authorization", "binary", "both",
+    "case", "cast", "check", "collate", "collation", "column",
+    "concurrently", "constraint", "create", "cross", "current_catalog", "current_date",
+    "current_role", "current_schema", "current_time", "current_timestamp", "current_user", "default",
+    "deferrable", "desc", "distinct", "do", "else", "end",
+    "except", "false", "fetch", "for", "foreign", "freeze",
+    "from", "full", "grant", "group", "having", "ilike",
+    "in", "initially", "inner", "intersect", "into", "is",
+    "isnull", "join", "lateral", "leading", "left", "like",
+    "limit", "localtime", "localtimestamp", "natural", "not", "notnull",
+    "null", "offset", "on", "only", "or", "order",
+    "outer", "overlaps", "placing", "primary", "references", "returning",
+    "right", "select", "session_user", "similar", "some", "symmetric",
+    "system_user", "table", "tablesample", "then", "to", "trailing",
+    "true", "union", "unique", "user", "using", "variadic",
+    "verbose", "when", "where", "window", "with",
 ];
+
+#[rustfmt::skip]
+const COLUMN_KEYWORDS: &[&str] = &[
+    "between", "bigint", "bit", "boolean", "char", "character",
+    "coalesce", "dec", "decimal", "exists", "extract", "float",
+    "greatest", "grouping", "inout", "int", "integer", "interval",
+    "json", "json_array", "json_arrayagg", "json_exists", "json_object", "json_objectagg",
+    "json_query", "json_scalar", "json_serialize", "json_table", "json_value", "least",
+    "merge_action", "national", "nchar", "none", "normalize", "nullif",
+    "numeric", "out", "overlay", "position", "precision", "real",
+    "row", "setof", "smallint", "substring", "time", "timestamp",
+    "treat", "trim", "values", "varchar", "xmlattributes", "xmlconcat",
+    "xmlelement", "xmlexists", "xmlforest", "xmlnamespaces", "xmlparse", "xmlpi",
+    "xmlroot", "xmlserialize", "xmltable",
+];
+
+pub fn reserved_column_name(name: &str) -> bool {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        RESERVED_COLUMN_NAMES.binary_search(&name.to_ascii_lowercase().as_str()).is_ok()
+    } else {
+        RESERVED_COLUMN_NAMES.binary_search(&name).is_ok()
+    }
+}
 
 pub(super) fn unquoted(name: &str) -> bool {
     name.starts_with(|c: char| c == '_' || c.is_ascii_lowercase())
         && name
             .bytes()
             .all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit())
-        && KEYWORDS.binary_search(&name).is_err()
+        && RESERVED_COLUMN_NAMES.binary_search(&name).is_err()
+        && COLUMN_KEYWORDS.binary_search(&name).is_err()
 }
 
 pub fn quote(name: String) -> String {

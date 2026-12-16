@@ -358,7 +358,14 @@ peg::parser! {
                 if level < MAX_DEPTH { Ok(()) } else { Err("SQL nesting below 1024 levels") }
             }
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
-        rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text, mode.postgres) { Ok(()) } else { Err("reserved keyword") } }
+        rule reserved_word() = text:syntax_text(<$(word())>) {?
+            let forbidden = if mode.postgres {
+                sql_types::postgres::identifier::reserved_column_name(text)
+            } else {
+                reserved(text)
+            };
+            if forbidden { Ok(()) } else { Err("reserved keyword") }
+        }
         rule ident() -> Name
             = quiet!{ start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
@@ -396,7 +403,9 @@ peg::parser! {
         rule expression_name() -> Vec<Name>
             = column_name()
             / quiet!{ name:name_keyword() enabled(keyword_function(&name.text)) { vec![name] } }
-            / enabled(!mode.postgres) start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
+            / enabled(mode.postgres) &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog"))
+                name:name_keyword() { vec![name] }
+            / start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
                 enabled(["int2","int4","int8","float4","float8","numeric","varchar"].iter().any(|s|name.eq_ignore_ascii_case(s)))
                 { vec![Name { text: name.into(), quoted:false, start, end }] }
             / start:position!() name:(kw("database") { "database" } / kw("schema") { "schema" }
@@ -405,7 +414,7 @@ peg::parser! {
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
         rule implicit_alias_keyword() = kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
-        rule table_alias() -> Name = !(kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
+        rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule number() -> Node
             = enabled(mode.postgres) start:position!() "0" value:(
                 [b'x'|b'X'] digits:$(("_"? hex_digit())+) { (16, digits) }
