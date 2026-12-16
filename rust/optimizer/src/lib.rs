@@ -51,23 +51,12 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             },
             _ => return Err(Unsupported),
         }
-    } else if query.subqueries.is_empty() {
-        source(&mut query)?
-    } else if query.sources.roots.is_empty() && targets.as_slice() == [Some(SubqueryKind::Scalar)] {
-        if !query.filter.is_empty() || !query.order.is_empty() || query.grouping.is_some() || distinct {
-            return Err(Unsupported);
-        }
-        let child = query.subqueries.pop().ok_or(Unsupported)?;
-        LogicalPlan::ScalarSubquery { input: Box::new(optimize(child)?) }
-    } else {
-        // Semi-joins can stop on the first match. A paginated EXISTS needs
-        // a probe so the child applies its own OFFSET and LIMIT first.
-        let simple_exists = !query.sources.roots.is_empty()
-            && matches!(query.subqueries.as_slice(), [child] if child.limit.is_none())
-            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
-        if simple_exists || targets.iter().any(Option::is_none) {
-            subquery_filter(&mut query)?
-        } else {
+    } else if !query.subqueries.is_empty() && (!query.sources.roots.is_empty()
+        || targets.contains(&Some(SubqueryKind::Set))) {
+        // A projection without FROM evaluates its probes against a single
+        // empty row. There is no outer table for a semi-join in that case.
+        if targets.iter().all(Option::is_some) && !(!query.sources.roots.is_empty() && targets.len() == 1
+            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }))) {
             let mut outer = source(&mut query)?;
             if !query.filter.is_empty() {
                 outer = LogicalPlan::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };

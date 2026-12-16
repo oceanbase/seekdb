@@ -389,8 +389,7 @@ fn generate_block<'sql, C: PlanCatalog>(
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
-        let (source, slots, origins) =
-            join_inputs(node, parent, &mut Vec::new(), catalog, &mut parameters)?;
+        let (source, slots, origins) = join_inputs(node, parent, &mut Vec::new(), catalog, &mut parameters)?;
         let lowering = Lowering::correlated(
             parent.iter().chain(&slots).map(Vec::as_slice).collect(), parent.len(),
         );
