@@ -23,7 +23,7 @@ use tempfile::{tempdir, TempDir};
 use transaction::{
     BaseRow, ChangeCheckpoint, ChangePoll, ChangeStream, CommitProgress, Dml, EffectKind, Engine,
     Error, InsertBase, Isolation, Mutation, Outcome, Recovery, RowData, SnapshotId, StorageEffect,
-    TabletId, Transaction,
+    TabletId, TabletPublication, Transaction,
 };
 use wal::{BaseInfo, RecoveryLog, Stream};
 
@@ -91,6 +91,41 @@ fn write(
     let result = engine.write_statement_batch(tx, &stmt, tablet, rows);
     engine.end_statement(tx, &stmt, result.is_err())?;
     result
+}
+
+#[test]
+fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(20);
+    let commit = |id, key: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, id, &[Mutation::insert(key, b"v")]).unwrap();
+        engine.commit(&tx).unwrap();
+        wal.applied_tail().unwrap()
+    };
+    let start = commit(TabletId(21), b"other").prev_scn;
+    let root = |position: BaseInfo| TabletPublication {
+        tablet,
+        from_exclusive: start,
+        through: position.prev_scn,
+        replay_lsn: position.curr_lsn,
+    };
+    let old = root(commit(tablet, b"a"));
+    let current = root(commit(tablet, b"b"));
+    let evict = |proof| engine.evict_installed_tablet_rows(proof, NonZeroUsize::MAX);
+    assert_eq!(evict(current), Ok((2, false)));
+    assert_eq!(evict(old), Ok((0, false)));
+
+    // An earlier cutoff alone does not imply that the entire range is covered.
+    let overlapping = TabletPublication { from_exclusive: 0, ..old };
+    assert_eq!(evict(overlapping), Err(Error::PhysicalMergeRequired));
+    let snapshot = engine.snapshot(None).unwrap();
+    assert!(matches!(
+        snapshot.pin_physical(tablet, Some(old)),
+        Err(Error::PhysicalMergeRequired)
+    ));
+    snapshot.pin_physical(tablet, Some(current)).unwrap();
 }
 
 #[test]

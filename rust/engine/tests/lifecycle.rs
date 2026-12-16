@@ -117,6 +117,32 @@ fn reject_missing(root: &Path, relative: &str) {
 }
 
 #[test]
+fn superseded_flush_cannot_evict_from_an_older_root() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"first");
+    let evict_first = test_support::flush_before_eviction(&db, id);
+    let snapshot = db.snapshot(None).unwrap();
+
+    // Another publisher installs and reclaims a newer root before the first
+    // publisher resumes its eviction outside the publication lock.
+    let second = put(&db, id, b"second");
+    flush(&db, id);
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= second);
+    assert_eq!(evict_first(NonZeroUsize::MAX), (0, false));
+    assert_eq!(read(&db, id, &snapshot).unwrap(), b"first");
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    drop(snapshot);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    test_support::scrub(&db);
+}
+
+#[test]
 fn startup_preserves_missing_storage_until_restored() {
     let dir = tempdir().unwrap();
     let root = dir.path();
