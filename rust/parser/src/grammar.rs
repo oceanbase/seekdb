@@ -1593,13 +1593,14 @@ peg::parser! {
                 Node::new(Kind::WithClause,tables).value(u64::from(recursive.is_some()))
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
-            columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as") "(" _
+            columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
+            materialized:(enabled(mode.postgres && !recursive && level == 0) kw("materialized"))? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && !recursive && level == 0)
                   &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
                 let columns = columns.unwrap_or_default();
                 match body {
-                    Ok(query) => query.into_cte(name,columns,recursive),
+                    Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(u64::from(materialized.is_some()))),
                     Err(write) => Ok(Node::new(Kind::CommonTable,vec![
                         Node::name(name),
                         Node::list(Kind::ColumnList,columns.into_iter().map(Node::name).collect()),
@@ -1795,12 +1796,12 @@ peg::parser! {
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
                 let mut values = values;
-                // A modifying CTE belongs to the command. Its RETURNING
-                // rows feed the source but its writes run once per INSERT.
+                // A materialized CTE belongs to the command. Its
+                // rows feed the source once for the entire INSERT.
                 let mut command_with = None;
                 if let Some(cte) = with {
                     if replace { return Err("WITH requires INSERT"); }
-                    if cte.has_writable_cte() {
+                    if cte.requires_cte_materialization() {
                         command_with = Some(cte);
                     } else if values.kind == Kind::Select && !values.children.iter().any(|n| n.kind == Kind::WithClause) {
                         values.children.push(cte);

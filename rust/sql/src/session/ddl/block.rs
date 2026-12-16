@@ -308,7 +308,7 @@ impl Session {
         if access.statement.is_none() && query.node.contains_query_lock() {
             return self.locking_block_rows(access, source, first_only, control, frame);
         }
-        if query.node.has_writable_cte() {
+        if query.node.requires_cte_materialization() {
             let checks = frame.checks.as_ref().ok_or_else(sql_error::unsupported)?;
             let (output, mut rows) = self.with_block_writer(access, |writer| {
                 self.execute_writable_query(access, writer, control, &mut checks.borrow_mut(), query, (mode, &parameters))

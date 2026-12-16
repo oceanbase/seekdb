@@ -229,9 +229,9 @@ impl Node {
         WithClause(if self.kind == Kind::WithClause { Some(self) } else { child(self, Kind::WithClause) })
     }
 
-    pub fn has_writable_cte(&self) -> bool {
-        self.with_clause().definitions().any(|entry|
-            matches!(entry.query.kind, Kind::Insert | Kind::Delete | Kind::Update))
+    pub fn requires_cte_materialization(&self) -> bool {
+        self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
+            cte.value != 0 || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update)))
     }
 
     pub fn without_with_clause(&self) -> Self {

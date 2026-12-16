@@ -442,7 +442,7 @@ impl Session {
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), explain::columns())
             }
-            Statement::Select { query, explain: None } if query.node.has_writable_cte() => {
+            Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.describe_writable_query(query, hints, count).map_err(|err| parsed.locate(err))?
             }
             Statement::Select { query, explain: None } => {
@@ -450,7 +450,7 @@ impl Session {
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
-            Statement::Write(write) if write.node.has_writable_cte() => {
+            Statement::Write(write) if write.node.requires_cte_materialization() => {
                 self.describe_writable_query(write.into(), hints, count).map_err(|err| parsed.locate(err))?
             }
             Statement::Write(write) => {
@@ -737,7 +737,7 @@ impl Session {
                 ).map_err(|err| parsed.locate(err))?;
                 self.emit_rows(rows, &mut emit)
             }
-            Statement::Select { query, explain: None } if query.node.has_writable_cte() => {
+            Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.mode_fixed = true;
                 let implicit = self.autocommit() && self.active.is_none();
                 let rows = self.with_statement(implicit, |session, access, writer, control, pending| {

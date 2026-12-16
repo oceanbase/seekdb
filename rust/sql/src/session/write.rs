@@ -405,7 +405,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
-        if write.node.has_writable_cte() {
+        if write.node.requires_cte_materialization() {
             let params = (types, parameters);
             let common = self.execute_definitions(access, writer, control, pending, write.into(), params)?;
             let body = write.node.without_with_clause();

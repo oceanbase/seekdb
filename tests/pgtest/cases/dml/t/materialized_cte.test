@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE tickets(id int PRIMARY KEY, picked boolean);
+INSERT INTO tickets VALUES (1,false),(2,false),(3,false);
+WITH batch AS MATERIALIZED (SELECT id FROM tickets WHERE NOT picked ORDER BY id LIMIT 2),
+done AS (UPDATE tickets t SET picked=true FROM batch WHERE t.id=batch.id RETURNING t.id)
+SELECT (SELECT count(*) FROM batch) AS scanned,(SELECT count(*) FROM done) AS changed;
+WITH sample AS MATERIALIZED (SELECT gen_random_uuid() AS token)
+SELECT a.token=b.token AS same FROM sample a CROSS JOIN sample b;
+BEGIN READ ONLY;
+WITH batch(k) AS MATERIALIZED (SELECT id FROM tickets WHERE picked)
+SELECT count(*) AS n FROM batch;
+COMMIT;
+WITH rest AS MATERIALIZED (SELECT id FROM tickets WHERE NOT picked)
+DELETE FROM tickets t USING rest r WHERE t.id=r.id RETURNING t.id;
+SELECT id,picked FROM tickets ORDER BY id;
+DROP TABLE tickets;
