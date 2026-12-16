@@ -54,6 +54,7 @@ const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 pub struct Checkpoint {
     pub(crate) owner: Arc<()>,
     pub(crate) generation: u64,
+    pub(crate) read_floor: u64,
     pub(crate) required_publications: Arc<[TabletPublication]>,
     live_tablets: Vec<TabletId>,
     position: BaseInfo,
@@ -65,6 +66,7 @@ pub struct Checkpoint {
 pub(crate) struct FrozenCheckpoint {
     owner: Arc<()>,
     generation: u64,
+    read_floor: u64,
     position: BaseInfo,
     state: FrozenState,
     prior: Vec<Arc<Vec<u8>>>,
@@ -454,7 +456,7 @@ impl FrozenCheckpoint {
             retained_history_floor: state.retained_history_floor,
             checkpoint_read_floor: (held_floor < state.durable_read_floor()).then_some(held_floor),
         };
-        Ok(Self { owner, generation, position, state, transactions_cut, prior })
+        Ok(Self { owner, generation, read_floor: held_floor, position, state, transactions_cut, prior })
     }
 
     /// Encode the complete recovery image, including undecided transactions.
@@ -485,7 +487,7 @@ impl Checkpoint {
     }
 
     fn encode(frozen: FrozenCheckpoint, native: bool, mut record: impl FnMut(RecordSection, std::ops::Range<usize>, &[u8])) -> Self {
-        let FrozenCheckpoint { owner, generation, position, state, .. } = frozen;
+        let FrozenCheckpoint { owner, generation, read_floor, position, state, .. } = frozen;
         let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
         let redo_range = state.redo_range;
@@ -672,7 +674,7 @@ impl Checkpoint {
         let checksum = crc64(&image);
         put_number(&mut image, checksum);
         Self {
-            owner, generation, required_publications, position, redo_range, image,
+            owner, generation, read_floor, required_publications, position, redo_range, image,
             live_tablets: state.live_tablets,
         }
     }

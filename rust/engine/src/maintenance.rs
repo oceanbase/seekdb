@@ -316,7 +316,7 @@ impl Maintenance {
         Ok(true)
     }
 
-    fn reclaim_retired(&mut self, instance: &StorageEngine, pool: Option<&Pool>) -> Result<(), Error> {
+    pub(super) fn reclaim_retired(&mut self, instance: &StorageEngine, pool: Option<&Pool>) -> Result<(), Error> {
         let engine = instance.transaction_engine();
         let retired = engine
             .next_retired_tablet(self.retired_after)

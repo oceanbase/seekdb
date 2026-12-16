@@ -429,6 +429,28 @@ pub(crate) struct Rows {
     scan_borrows: Arc<ScanBorrowTracker>,
 }
 
+/// Owns the detached versions until their accounting and destruction can run
+/// without holding the transaction state lock.
+pub(crate) struct RetiredRows {
+    index: Option<Arc<TabletIndex>>,
+    retained_bytes: Arc<AtomicUsize>,
+}
+
+impl Drop for RetiredRows {
+    fn drop(&mut self) {
+        let Some(index) = &self.index else { return };
+        let mut bytes = 0;
+        for (key, chain) in index.read().unwrap().slots() {
+            bytes += resident_key_bytes(key);
+            for row in chain.lock().unwrap().iter() {
+                row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
+                bytes += version_bytes(&row.data);
+            }
+        }
+        self.retained_bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ScanBorrowTracker {
     active: AtomicUsize,
@@ -953,6 +975,21 @@ impl Rows {
         }
         self.retained_bytes.fetch_sub(reclaimed.iter().map(version_bytes).sum::<usize>(), Ordering::Relaxed);
         reclaimed
+    }
+
+    /// Detach the entire index under State. No new reservations are possible once
+    /// retirement is published. Exports and borrowed scans must finish first.
+    pub(crate) fn detach_retired(&mut self, tablet: TabletId) -> Option<RetiredRows> {
+        if self.tablets.get(&tablet).is_some_and(|index| {
+            self.scan_borrows.is_borrowed() || Arc::strong_count(index) != 1
+        }) {
+            return None;
+        }
+        self.committed_reclaim_remaining.remove(&tablet);
+        Some(RetiredRows {
+            index: self.tablets.remove(&tablet),
+            retained_bytes: self.retained_bytes.clone(),
+        })
     }
 
     pub(crate) fn has_pending_committed_reclaim(&self, root: crate::TabletPublication) -> bool {

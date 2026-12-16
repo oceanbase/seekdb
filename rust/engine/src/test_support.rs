@@ -159,3 +159,20 @@ pub fn write_statement_batch(
         .write_statement_batch(&tx.0, &statement.0, target, rows)
         .map_err(crate::TransactionError::classify)
 }
+
+/// Publish a checkpoint while leaving resident redo to the WAL, as a busy worker can do.
+pub fn checkpoint_without_flush(db: &StorageEngine) {
+    db.publish_checkpoint().unwrap();
+}
+
+pub fn retirement_pending(db: &StorageEngine) -> bool {
+    db.engine.next_retired_tablet(None).unwrap().is_some()
+}
+
+pub fn resident_row_bytes(db: &StorageEngine) -> usize {
+    db.engine.reader().retained_row_bytes()
+}
+
+pub fn reclaim_retired(db: &StorageEngine) {
+    db.maintenance.lock().unwrap().reclaim_retired(db, None).unwrap();
+}

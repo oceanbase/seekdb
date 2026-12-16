@@ -92,12 +92,11 @@ impl CheckpointStore {
         // An older checkpoint can still replay the tablet's creation.
         if retired_scn <= *selected.selected_scn
             && engine
-                .can_release_tablet(tablet)
+                .prepare_retirement(tablet, retired_scn)
                 .map_err(Error::transaction)?
+            && tablets.remove_retired_tablet(tablet, budget).map_err(Error::Tablet)?
         {
-            tablets
-                .remove_retired_tablet(tablet, budget)
-                .map_err(Error::Tablet)?;
+            engine.finish_retirement(tablet, retired_scn).map_err(Error::transaction)?;
         }
         Ok(())
     }

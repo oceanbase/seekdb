@@ -1436,6 +1436,7 @@ struct LiveState {
     resident_only: BTreeSet<TabletId>,
     retirement_floors: BTreeSet<(u64,TabletId)>,
     selected_checkpoint_generation: u64,
+    selected_read_floor: u64,
     row_locks: RowLocks,
     locks_by_transaction: BTreeMap<TxId, Vec<RowLockKey>>,
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
@@ -2050,6 +2051,7 @@ impl Reader {
     }
 
     pub(crate) fn new(mut state: State) -> Arc<Self> {
+        state.live.selected_read_floor = state.checkpoint_read_floor;
         state.live.selected_checkpoint_tablets = state.physical_dependencies.clone();
         state.live.retirement_floors = state.retired_tablets.iter().filter_map(|(&id,&v)|
             (v > state.checkpoint_read_floor).then_some((v,id))).collect();
@@ -2966,6 +2968,7 @@ impl Engine {
             });
         }
         state.live.selected_checkpoint_generation = checkpoint.generation;
+        state.live.selected_read_floor = checkpoint.read_floor;
         if let Some(records) = records.filter(|_| state.pages.enabled()) {
             self.reader.install_pages(&mut state, records)?;
             return Ok(());
@@ -2990,20 +2993,6 @@ impl Engine {
         state.running()?;
         let after = after.map_or(Unbounded, Excluded);
         Ok(state.retired_tablets.range((after, Unbounded)).next().map(|(&tablet, &version)| (tablet, version)))
-    }
-
-    /// Decide whether physical GC can remove a tablet's row coverage after
-    /// storage has checked that the tablet is deleted.
-    pub fn can_release_tablet(&self, tablet: TabletId) -> Result<bool> {
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        if state.checkpoint_requires_tablet(tablet) || state.pages.dependency(tablet)?.is_some() {
-            return Ok(false);
-        }
-        if let Some(&retired) = state.retired_tablets.get(&tablet) {
-            return Ok(retired <= state.read_floor(&self.reader.snapshots));
-        }
-        Ok(state.required_root(tablet)?.is_none())
     }
 
     /// Close the WAL interval through a storage cutoff. Later commits get

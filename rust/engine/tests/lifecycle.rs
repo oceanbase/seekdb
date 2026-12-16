@@ -757,3 +757,55 @@ fn a_write_blocks_retirement_and_rollback_revokes_private_roots() {
     ));
     db.abort(&tx).unwrap();
 }
+
+#[test]
+fn checkpoint_before_create_commit_keeps_private_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let payload = vec![7; 256 * 1024];
+    let before = test_support::wal_position(&db);
+    db.write(&tx, id, Mutation::put(b"k", &payload)).unwrap();
+    assert!(test_support::wal_position(&db).1 > before.1);
+    test_support::checkpoint_without_flush(&db);
+    db.commit(&tx).unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).as_deref(), Some(payload.as_slice()));
+}
+
+#[test]
+fn retirement_finishes_even_when_other_tablets_need_older_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let keep = create(&db);
+    let retired = create(&db);
+    let tx = begin(&db);
+    db.write(&tx, keep, Mutation::put(b"k", b"live")).unwrap();
+    db.write(&tx, retired, Mutation::put(b"k", b"obsolete")).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[retired]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    test_support::checkpoint_without_flush(&db);
+    let expected = test_support::resident_row_bytes(&db);
+    drop(db);
+
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, keep).unwrap(), b"live");
+    assert!(!test_support::retirement_pending(&db));
+    assert_eq!(test_support::resident_row_bytes(&db), expected);
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, retired, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
+}
