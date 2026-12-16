@@ -68,7 +68,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
     match value {
         Expr::Null => super::call(Function::Cast, vec![Expr::Null], named(oid)),
         Expr::Call {
-            function: Function::Record,
+            function: Function::Record | Function::RecordLiteral,
             operands,
             ..
         } => {
@@ -117,7 +117,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                     coerce(catalog, expr, ty, Coercion::Explicit)
                 })
                 .collect::<error::Result<_>>()?;
-            construct(Function::Record, operands, oid)
+            construct(Function::RecordLiteral, operands, oid)
         }
         value if context == Coercion::Explicit && matches!(value.sql_type().and_then(|t| t.builtin()),
             Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) => {

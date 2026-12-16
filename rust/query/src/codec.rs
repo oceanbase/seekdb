@@ -443,7 +443,9 @@ impl<C: Catalog> Context<'_, C> {
             cte_widths: Vec::new(),
         });
         for value in values {
-            self.expr(value)?;
+            // A standalone field key follows the field's type. Only a
+            // surrounding operator or routine has a bound input signature.
+            self.visit_expr(value, false)?;
         }
         Ok(self.references)
     }

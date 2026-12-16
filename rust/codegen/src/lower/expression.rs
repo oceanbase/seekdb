@@ -343,7 +343,7 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Field { input: self.expression(input)?, slot: *slot, ty: result.clone() }
             }
             Expr::Call {
-                function: query::Function::Record | query::Function::WholeRow(_), operands, ..
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_), operands, ..
             } => PhysicalExprKind::Record {
                 inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                 types: operands

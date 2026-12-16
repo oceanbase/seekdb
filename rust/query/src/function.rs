@@ -28,6 +28,8 @@ pub enum Function {
     ArrayElement,
     ArrayMember,
     Record,
+    /// Text fields retain their original input, unlike typed ROW arguments.
+    RecordLiteral,
     WholeRow(crate::RelationIndex),
     Cast,
     EnumCast(Oid),
@@ -162,7 +164,7 @@ impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         Some(match self {
             Self::ArrayConstructor | Self::ArrayComparison { .. }
-            | Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::WholeRow(_) | Self::Field(_) => return None,
+            | Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
             Self::RecordInput(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::RecordInput(oid)),
             Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),

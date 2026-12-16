@@ -72,7 +72,7 @@ impl CatalogEdit<'_> {
                         }))
                     })
                     .collect(),
-                Function::Record => change
+                Function::Record | Function::RecordLiteral => change
                     .projection
                     .iter()
                     .map(|slot| match slot {

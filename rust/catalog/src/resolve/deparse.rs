@@ -645,7 +645,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({}).{}", self.expr(value)?, super::identifier::quote(field))
                 }
                 Function::Record if result.builtin() == Some(sql_types::Oid::TEXT) => format!("ROW({})", self.args(operands)?),
-                Function::Record => format!("ROW({})::{}", self.args(operands)?,
+                Function::Record | Function::RecordLiteral => format!("ROW({})::{}", self.args(operands)?,
                     self.resolver.format_type(result.oid(), None)?),
                 Function::WholeRow(_) if self.expand_rows => format!("ROW({})", self.args(operands)?),
                 Function::WholeRow(relation) => {
@@ -700,7 +700,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Sql(_), .. } => format!("{text}::{ty}"),
-                        Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() => format!("{text}::{ty}"),
+                        Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() && (self.pretty || !self.show_operators) => format!("{text}::{ty}"),
                         _ => format!("({text})::{ty}"),
                     }
                 }

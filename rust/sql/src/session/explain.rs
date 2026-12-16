@@ -223,7 +223,7 @@ fn filter(
                 let range = sql_types::postgres::identifier::quote(range.to_owned());
                 return Ok(format!("({range}.*)::{ty}"));
             }
-            if *function == Function::Record && result.builtin().is_none() {
+            if matches!(function, Function::Record | Function::RecordLiteral) && result.builtin().is_none() {
                 if let Some(data)=select::constant_value(value).and_then(|v|v.into_bytes().ok()) {
                     let ty = resolver.format_type(result.oid(), None)?;
                     let raw = std::str::from_utf8(&data).map_err(|_| sql_error::invalid_row())?;

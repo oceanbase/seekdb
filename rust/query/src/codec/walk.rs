@@ -300,7 +300,7 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(result.oid());
                 return Ok(&mut []);
             }
-            Function::Record | Function::WholeRow(_) => {
+            Function::Record | Function::RecordLiteral | Function::WholeRow(_) => {
                 if result.builtin().is_some() {
                     return Err(Error::Unsupported);
                 }
@@ -324,7 +324,21 @@ impl<C: Catalog> Context<'_, C> {
                         {
                             // A routine can construct a row from arguments of
                             // its original declaration after the target changes.
-                            self.adapt_record_value(&mut value, &actual, expected)?;
+                            if *function == Function::RecordLiteral {
+                                // Reparse an unknown text field as its new type.
+                                // Casting through the old type would, for example,
+                                // round a fractional numeric instead of rejecting it.
+                                let Expr::Call { function: Function::Cast, return_type, operands, .. } = &mut value
+                                    else { return Err(Error::InvalidDefinition) };
+                                if expected.builtin().is_none() ||
+                                    !matches!(operands.as_ref(), [Expr::Literal(_) | Expr::Null])
+                                {
+                                    return Err(Error::InvalidDefinition);
+                                }
+                                *return_type = expected;
+                            } else {
+                                self.adapt_record_value(&mut value, &actual, expected)?;
+                            }
                         } else if expected.oid() != actual.oid() {
                             return Err(Error::InvalidDefinition);
                         }
@@ -402,14 +416,25 @@ impl<C: Catalog> Context<'_, C> {
             return Err(Error::InvalidDefinition);
         }
         let inner = std::mem::replace(value, Expr::Null);
+        let function = if matches!(inner, Expr::Call { function: Function::Field(_), .. }) {
+            Function::Cast
+        } else {
+            Function::AssignmentCast
+        };
         *value = Expr::Call {
-            function: Function::AssignmentCast, sql: None, operands: Box::new([inner]),
+            function, sql: None, operands: Box::new([inner]),
             return_type: to, nullable: true,
         };
         Ok(())
     }
 
     pub(super) fn expr(&mut self, expr: &mut Expr) -> Result<(), Error<C::Error>> {
+        self.visit_expr(expr, true)
+    }
+
+    pub(super) fn visit_expr(
+        &mut self, expr: &mut Expr, preserve_result: bool,
+    ) -> Result<(), Error<C::Error>> {
         if self.row_expression
             && matches!(
                 expr,
@@ -456,7 +481,9 @@ impl<C: Catalog> Context<'_, C> {
                 // Preserve the bound consumer's input type after a field change.
                 if field != return_type {
                     let prior = std::mem::replace(return_type, field.clone());
-                    self.adapt_record_value(expr, field, prior)?;
+                    if preserve_result {
+                        self.adapt_record_value(expr, field, prior)?;
+                    }
                 }
                 Ok(())
             }
