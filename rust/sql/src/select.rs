@@ -327,11 +327,8 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
-        PhysicalNode::Limit { count, offset, .. } => match (*count, *offset) {
-            (_, 0) => write!(description, "Limit {count}"),
-            (u64::MAX, _) => write!(description, "Offset {offset}"),
-            _ => write!(description, "Limit {count} Offset {offset}"),
-        },
+        PhysicalNode::ParameterLimit { slot, .. } => write!(description, "Limit ${}", slot + 1),
+        PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
         PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;

@@ -345,6 +345,14 @@ fn generate_block<'sql, C: PlanCatalog>(
     parallel: bool,
     parent: &[Vec<u64>],
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
+    if let LogicalPlan::ParameterLimit { input, slot, ty } = node {
+        let (mut plan, origins) = generate_block(*input, catalog, parallel, parent)?;
+        if plan.parameter_types.insert(slot, ty.clone()).is_some_and(|prev| prev != ty) {
+            return Err(Unsupported.into());
+        }
+        plan.plan.root = PhysicalNode::ParameterLimit { input: Box::new(plan.plan.root), slot };
+        return Ok((plan, origins));
+    }
     let mut spec = ProjectionSpec::default();
     let mut limit = optimizer::RowLimit::default();
     // Fuse the block's projection with hidden ordering, grouping and window inputs.

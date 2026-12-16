@@ -296,6 +296,10 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             node.literal()
                 .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
         }
+        if limit.count.kind() != parser::NodeKind::Parameter {
+            limit.count.literal()
+                .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
+        }
     }
     Some((parallel, timeout))
 }

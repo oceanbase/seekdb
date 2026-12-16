@@ -351,7 +351,8 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         output: InputSlot,
     },
-    Limit { input: Box<Self>, count: u64, offset: u64 },
+    ParameterLimit { input: Box<Self>, slot: usize },
+    Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {
         outer: Box<Self>,
         inner: Inner<T, I>,
@@ -371,6 +372,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Sort { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }
+            | Self::ParameterLimit { input, .. }
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),

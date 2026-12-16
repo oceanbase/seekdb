@@ -632,24 +632,34 @@ fn instantiate<R: StatementReader>(
                 crate::groups::distinct(child, keys, input_layout, memory, run)
             })
         }
-        PhysicalNode::Aggregate {
-            input,
-            input_layout,
-            keys,
-            expressions,
-        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
-        }),
-        PhysicalNode::RowNumber {
-            function,
-            input,
-            input_layout,
-            partition,
-            output,
-        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::row_number(child, partition, input_layout, *output, *function, memory, run)
-        }),
-        PhysicalNode::Limit { input, count: 0, .. } => {
+        PhysicalNode::Aggregate { input, input_layout, keys, expressions } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
+            })
+        }
+        PhysicalNode::RowNumber { input, input_layout, partition, output } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                crate::groups::row_number(child, partition, input_layout, *output, memory, run)
+            })
+        }
+        PhysicalNode::ParameterLimit { input, slot } => {
+            let mut remaining = match params.get(*slot).ok_or(Error::MissingInput)?
+                .as_i64().map_err(Error::from)? {
+                None => u64::MAX,
+                Some(n) => u64::try_from(n).map_err(|_| Error::Function(Box::new(
+                    sql_error::Diagnostic::error(sql_error::SqlState::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE,
+                        "LIMIT must not be negative"),
+                )))?,
+            };
+            if remaining == 0 {
+                validate_tables(input, reader)?;
+                return run(&mut |_| Ok(None));
+            }
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| limited(child, &mut remaining, max))
+            })
+        }
+        PhysicalNode::Limit { input, count: 0 } => {
             validate_tables(input, reader)?;
             run(&mut |_| Ok(None))
         }
