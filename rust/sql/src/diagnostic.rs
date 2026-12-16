@@ -152,6 +152,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::ProtectedSchema | Catalog::InsufficientPrivilege => {
                 Some(SqlState::INSUFFICIENT_PRIVILEGE)
             }
+            Catalog::DuplicateRole => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::UndefinedRole | Catalog::UndefinedObject => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::AttributeNotFound => Some(SqlState::UNDEFINED_COLUMN),
             Catalog::DependentObjects => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
@@ -316,4 +319,25 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
         }
     }
     diagnostic.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_of(catalog: Catalog) -> SqlState {
+        into_diagnostic(catalog.into()).unwrap().state
+    }
+
+    #[test]
+    fn catalog_errors_map_to_postgresql_states() {
+        assert_eq!(state_of(Catalog::DuplicateRole), SqlState::DUPLICATE_OBJECT);
+        assert_eq!(state_of(Catalog::UndefinedRole), SqlState::UNDEFINED_OBJECT);
+        assert_eq!(state_of(Catalog::UndefinedObject), SqlState::UNDEFINED_OBJECT);
+        assert_eq!(state_of(Catalog::AttributeNotFound), SqlState::UNDEFINED_COLUMN);
+        assert_eq!(
+            state_of(Catalog::InsufficientPrivilege),
+            SqlState::INSUFFICIENT_PRIVILEGE
+        );
+    }
 }

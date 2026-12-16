@@ -45,7 +45,7 @@ pub use acl::{
 };
 pub use edit::{
     CatalogEdit, ClusterEdit, ConstraintTarget, DatabaseDrop, DependencyClosure, DropBehavior,
-    InlineIndex, TableChange, TableDefinition, TableEdit,
+    InlineIndex, RoleOptions, TableChange, TableDefinition, TableEdit,
 };
 mod relation;
 mod view;
@@ -74,6 +74,14 @@ pub enum Error {
     ProtectedSchema,
     #[error("permission denied")]
     InsufficientPrivilege,
+    #[error("role already exists")]
+    DuplicateRole,
+    #[error("role does not exist")]
+    UndefinedRole,
+    #[error("column does not exist")]
+    AttributeNotFound,
+    #[error("object does not exist")]
+    UndefinedObject,
     #[error("view definition is not supported")]
     UnsupportedView,
     #[error("cannot alter type of a column used by a view or rule")]

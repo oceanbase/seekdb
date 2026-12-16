@@ -416,6 +416,13 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
     bytes
 }
 
+pub(crate) fn default_acl_key(role: Oid, namespace: Oid, objtype: char) -> Vec<u8> {
+    let objtype = objtype.to_string();
+    let mut bytes = Vec::new();
+    key_parts!(bytes, role, namespace, objtype.as_str());
+    bytes
+}
+
 relations! {
     table Database pg_database 1262 true {
         oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL, datacl: NullableAclArray,
