@@ -141,7 +141,7 @@ impl<'a> TableElements<'a> {
         let inline = constraints
             .unique
             .into_iter()
-            .map(|(slot, name, nnd)| Ok(unique(table, vec![columns[slot].name.clone()], Vec::new(), name, nnd)));
+            .map(|(slot, name, nnd)| unique(table, vec![columns[slot].name.clone()], Vec::new(), name, nnd));
         let explicit = table_keys
             .into_iter()
             .map(|index| table_index(table, index));
@@ -250,20 +250,25 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>
     }
 }
 
-fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> InlineIndex {
-    InlineIndex {
+fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
+    let name = match explicit {
+        Some(name) => name.to_vec(),
+        None => {
+            let fields = columns.iter().chain(&include).map(|n| std::str::from_utf8(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            catalog::unique_index_name(std::str::from_utf8(table)?, &fields).into_bytes()
+        }
+    };
+    Ok(InlineIndex {
         only: false,
-        name: explicit.map_or_else(
-            || [table, b"_", &columns.iter().chain(&include).map(Vec::as_slice).collect::<Vec<_>>().join(&b'_'), b"_key"].concat(),
-            <[u8]>::to_vec,
-        ),
+        name,
         columns,
         include,
         generated: explicit.is_none(),
         unique: true,
         nulls_not_distinct,
         primary: false,
-    }
+    })
 }
 
 pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::Result<InlineIndex> {
@@ -284,7 +289,7 @@ pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::R
         columns.push(key.plain_name.ok_or_else(sql_error::unsupported)?.to_vec());
     }
     match index.kind {
-        IndexKind::Unique if !columns.is_empty() => Ok(unique(table, columns, index.include.iter().map(|n| n.as_text().to_vec()).collect(), index.name, index.nulls_not_distinct)),
+        IndexKind::Unique if !columns.is_empty() => unique(table, columns, index.include.iter().map(|n| n.as_text().to_vec()).collect(), index.name, index.nulls_not_distinct),
         IndexKind::Normal if columns.len() == 1 => Ok(InlineIndex {
             include: Vec::new(),
             only: false,

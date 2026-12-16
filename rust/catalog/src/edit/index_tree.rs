@@ -162,6 +162,10 @@ pub struct PartitionKeyRebuild {
     pub index_comment: Option<String>,
 }
 
+pub fn unique_index_name(table: &str, fields: &[&str]) -> String {
+    index_label(table, fields, "key")
+}
+
 fn index_label(table: &str, fields: &[&str], suffix: &str) -> String {
     let mut names = std::collections::BTreeSet::new();
     let fields = fields.iter().map(|field| crate::index_keys::distinct_index_field(&mut names, field))

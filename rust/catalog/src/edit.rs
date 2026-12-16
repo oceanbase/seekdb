@@ -86,7 +86,7 @@ mod ordinary;
 mod ordinary_membership;
 pub use ordinary::Parents;
 pub use like::{CopiedCheck, LikeOptions, TableCopy};
-pub use index_tree::{IndexBuild, PartitionKeyRebuild};
+pub use index_tree::{unique_index_name, IndexBuild, PartitionKeyRebuild};
 mod inheritance;
 mod publication;
 mod partition;
