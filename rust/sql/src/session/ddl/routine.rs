@@ -242,7 +242,7 @@ impl Session {
                                 | parser::BlockStatement::While { .. }
                                 | parser::BlockStatement::Raise { exception: true, .. }
                                 | parser::BlockStatement::ExecuteInto { .. }
-                                | parser::BlockStatement::Write(_)
+                                | parser::BlockStatement::Write { .. }
                                 | parser::BlockStatement::Utility(_)
                         )
                     })

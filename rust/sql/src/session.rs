@@ -449,12 +449,9 @@ impl Session {
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
-                (
-                    write::WritePlan::compile(&access, write, hints)
-                        .map_err(|err| parsed.locate(err))?
-                        .parameter_types(count),
-                    Vec::new(),
-                )
+                let plan = write::WritePlan::compile(&access, write, hints)
+                    .map_err(|err| parsed.locate(err))?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             }
             _ => return Err(sql_error::unsupported()),
         };
@@ -630,23 +627,12 @@ impl Session {
                 let values = self.execute_arguments(&statement.metadata, args)
                     .map_err(|err| parsed.locate(err))?;
                 let parsed = statement.parse(settings)?;
-                match parsed.classify()? {
-                    Statement::Select { query, explain: None } => {
-                        let types = Parameters::Prepared(&statement.metadata.parameters);
-                        self.execute_read(&mut emit, |access, _| {
-                            let plan = compile_read(access, query, types)?;
-                            statement.validate_result(plan.columns())?;
-                            let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                            Ok(ReadExecution::Ordinary(plan, values))
-                        })
-                    }
-                    Statement::Write(write) => {
-                        self.mode_fixed = true;
-                        self.write(write, Some((&statement.metadata, &values)))
-                            .map_err(|err| parsed.locate(err))
-                    }
-                    _ => Err(sql_error::unsupported()),
-                }
+                let query = statement.select(&parsed)?;
+                self.execute_read(&mut emit, |access, _| {
+                    let plan = compile_read(access, query, Parameters::Simple)?;
+                    statement.metadata.validate_result(plan.columns())?;
+                    Ok(ReadExecution::Ordinary(plan, Vec::new()))
+                })
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
             Statement::Session(SessionCommand::DiscardSequences) => {
@@ -735,7 +721,7 @@ impl Session {
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                self.write(write, prepared)
+                self.write(write, prepared, &mut emit)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),

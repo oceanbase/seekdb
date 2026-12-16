@@ -34,15 +34,52 @@ pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
     conflict: Option<Conflict>,
+    returning: Option<Returning>,
     children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
 }
 
+struct Returning {
+    columns: Vec<crate::SelectColumn>,
+    expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+}
+
+struct WriteResult {
+    reply: Reply,
+    settings: Option<Box<variables::SessionSettings>>,
+    returned: Option<super::QueryRows>,
+}
+
 impl WritePlan {
+    pub(super) fn columns(&self) -> &[crate::SelectColumn] {
+        self.returning.as_ref().map_or(&[], |output| &output.columns)
+    }
+
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
         types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
+        if let Some((mutation, projection)) = write.node.returning_projection() {
+            let mut plan = Self::compile(access, crate::WriteSource { node: &mutation, ..write }, types)?;
+            let table = access.resolve(&plan.target.table)?;
+            if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
+            let query = crate::QuerySource { node: &projection, source: write.source, settings: write.settings };
+            let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query,
+                crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+            let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            let mut expressions = Vec::new();
+            let read = crate::select::plan_observing_rewrite(analyzed, |query| {
+                if !query.subqueries.is_empty() || query.grouping.is_some() || query.relations.len() != 1 {
+                    return Err(sql_error::unsupported());
+                }
+                for item in &query.projection {
+                    expressions.push(codegen::row_expression(&item.expression, &slots)?);
+                }
+                Ok(())
+            })?;
+            plan.returning = Some(Returning { columns: read.columns().to_vec(), expressions });
+            return Ok(plan);
+        }
         if let Some((keys, insert)) = write.node.conflict_target() {
             let mut plan = Self::compile(access, crate::WriteSource { node: &insert, ..write }, types)?;
             let table = access.resolve(&plan.target.table)?;
@@ -65,7 +102,7 @@ impl WritePlan {
             let inputs = source_types(&select, &source);
             let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
-            return Ok(Self { target, conflict: None, source: Some(source), children: Vec::new() });
+            return Ok(Self { target, conflict: None, returning: None, source: Some(source), children: Vec::new() });
         }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -94,7 +131,7 @@ impl WritePlan {
                     children.push(plan);
                 }
             }
-            return Ok(Self { target: root, conflict: None, source: None, children });
+            return Ok(Self { target: root, conflict: None, returning: None, source: None, children });
         };
         let source = super::compile_read(access, crate::QuerySource {
             node: query, source: write.source, settings: write.settings,
@@ -103,7 +140,7 @@ impl WritePlan {
         let node = write.node.insert_parameter_row(types.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
             crate::catalog::Parameters::Prepared(&types))?;
-        Ok(Self {target, conflict: None, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning: None, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -245,13 +282,21 @@ impl Session {
         &mut self,
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
-        let (reply, changes) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))
+        let result = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let result = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
+            if let Some((metadata, _)) = prepared {
+                metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
+            }
+            Ok(result)
         })?;
-        self.publish_settings(changes);
-        Ok(reply)
+        self.publish_settings(result.settings);
+        if let Some((columns, rows)) = result.returned {
+            emit(&columns, rows, super::ObjectNames(None))?;
+        }
+        Ok(result.reply)
     }
 
     fn write_deadlines(&self, tx: &engine::Transaction, started: Instant) -> WriteDeadlines {
@@ -283,7 +328,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<u64> {
+    ) -> error::Result<(u64, Option<super::QueryRows>)> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(txn)?;
@@ -295,7 +340,7 @@ impl Session {
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
-            transitions: Vec::new(),
+            returned: None, transitions: Vec::new(),
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
             tx: txn,
@@ -305,10 +350,10 @@ impl Session {
         };
         let result = self.execute_write(access, &mut writer, control, pending, write, params);
         engine.end_statement(txn, &statement, result.is_err())?;
-        let (Reply::Command(_, Some(changed)), None) = result? else {
+        let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result? else {
             return Err(sql_error::unsupported());
         };
-        Ok(changed)
+        Ok((changed, returned))
     }
 
     fn execute_write(
@@ -319,17 +364,11 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
+    ) -> error::Result<WriteResult> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
-        let plan = WritePlan::compile(access, write, types);
-        // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
-        if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
-            && access.needs_rebind(&plan)?
-        {
-            return Err(TxFailure::StaleWrite.into());
-        }
-        let plan = plan?;
+        let plan = WritePlan::compile(access, write, types)?;
+        writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
@@ -373,9 +412,22 @@ impl Session {
             self.finish_writes(access, writer, pending)?;
         }
         self.fire_triggers(writer, &table, event, false)?;
+        let returned = if let Some(output) = plan.returning {
+            let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
+            let rows = functions.evaluate(|eval| {
+                images.into_iter().map(|image| {
+                    control.check()?;
+                    output.expressions.iter().map(|expr| {
+                        Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
+                    }).collect::<error::Result<Vec<_>>>()
+                }).collect::<error::Result<Vec<_>>>()
+            })?;
+            changed = rows.len() as u64;
+            Some((output.columns, rows))
+        } else { None };
         let settings = functions.changes();
         pending.append(checks.into_inner());
-        Ok((Reply::Command(tag, Some(changed)), settings))
+        Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
     }
 
     /// Drain referential actions breadth first. All effects belong to the
@@ -452,7 +504,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
-                    transitions: Vec::new(),
+                    returned: None, transitions: Vec::new(),
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,
                     tx: &txn,

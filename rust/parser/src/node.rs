@@ -527,6 +527,19 @@ impl Node {
         Some((Self::select(read).ok()?, Self::new(self.kind, write)))
     }
 
+    /// Bind RETURNING as a projection over the write target. Its input is
+    /// supplied by the writer, so evaluating it never re-reads the table.
+    pub fn returning_projection(&self) -> Option<(Self, Self)> {
+        let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
+        let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;
+        let mut read = Box::<Select>::default();
+        read.from = target.children.iter().map(Self::copy_subtree).collect();
+        read.projection = items.children.iter().map(Self::copy_subtree).collect();
+        let mut write = self.copy_subtree();
+        write.children.retain(|n| n.kind != Kind::Returning);
+        Some((write, Self::select(read).ok()?))
+    }
+
     /// Separate target inference from the ordinary INSERT binding path.
     pub fn conflict_target(&self) -> Option<(&[Self], Self)> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;

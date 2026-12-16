@@ -55,7 +55,7 @@ impl Session {
         };
         let plan = super::super::compile_read(&access, query, Parameters::Simple)?;
         if let Some(saved) = &statement {
-            saved.validate_result(plan.columns())?;
+            saved.metadata.validate_result(plan.columns())?;
         }
         if if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);

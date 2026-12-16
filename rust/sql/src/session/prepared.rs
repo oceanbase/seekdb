@@ -175,10 +175,11 @@ impl PreparedStatement {
             _ => Err(sql_error::unsupported()),
         }
     }
+}
 
+impl PreparedMetadata {
     pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
         if self
-            .metadata
             .columns
             .iter()
             .map(|c| &c.descriptor.sql_type)

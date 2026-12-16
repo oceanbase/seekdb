@@ -32,6 +32,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
+    pub(crate) returned: Option<Vec<Row>>,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -84,7 +85,11 @@ impl Writer<'_> {
         } else {
             insert().map_err(diagnostic)?;
         }
-        self.references.record(None, Some(&storage.parent_values(row)?))?;
+        let image = storage.parent_values(row)?;
+        self.references.record(None, Some(&image))?;
+        if let Some(rows) = &mut self.returned {
+            rows.push(Row::from_values(image.into_owned()));
+        }
         Ok(true)
     }
 
@@ -102,6 +107,7 @@ impl Writer<'_> {
             references: Default::default(),
             row_actions: Vec::new(),
             transitions: Vec::new(),
+            returned: None,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -305,11 +311,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.capture_old(row)?;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
-        self.writer.references.record(Some(row), None)?;
-        self.writer.rows
-            .delete(storage.leaf()?, &values)
-            .map(|_| true)
-            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))
+        self.references.record(Some(row), None)?;
+        self.rows.delete(storage.leaf()?, &values)
+            .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
+        if let Some(rows) = &mut self.returned {
+            rows.push(Row::from_values(row.to_vec()));
+        }
+        Ok(true)
     }
 
     fn update(
@@ -357,9 +365,11 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
-        self.check_view(dest, after)?;
-        self.writer.capture_old(old)?;
-        if self.writer.row_actions.iter().any(|action| !action.before) {
+        self.capture_old(old)?;
+        if let Some(rows) = &mut self.returned {
+            rows.push(Row::from_values(dest.parent_values(after)?.into_owned()));
+        }
+        if self.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;
             self.writer.fire_update(storage, false, old, &new)?;
         }

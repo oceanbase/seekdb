@@ -173,6 +173,24 @@ impl Variable {
     }
 }
 
+fn assign_into(variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
+    if let [name] = names {
+        let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+        if target.ty == Oid::RECORD {
+            target.assign(value)?;
+            return Ok(());
+        }
+    }
+    let Datum::Row(fields) = value else { return Err(sql_error::invalid_row()) };
+    let mut fields = fields.into_iter();
+    // Non-STRICT SELECT INTO pads missing columns with NULL.
+    for name in names {
+        let value = fields.next().map_or(Datum::Null, |(_, _, value)| value);
+        variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+    }
+    Ok(())
+}
+
 fn block_parameters(
     resolver: Resolver<'_, '_>, names: &[String], types: &[SqlType], args: &[ScalarValue],
 ) -> error::Result<BTreeMap<String, Variable>> {
@@ -505,14 +523,31 @@ impl Session {
                     let rows = self.read_block_rows(&access, query, false, control, &variables)?;
                     row_count = rows.rows.len() as u64;
                 }
-                BlockStatement::Write(source) => {
+                BlockStatement::Write { query: source, into } => {
                     let pending = pending.as_deref_mut().ok_or_else(sql_error::unsupported)?;
                     let (parsed, types, parameters) = self.bind_block_sql(source, &variables)?;
                     let crate::Statement::Write(write) = parsed.classify()? else {
                         return Err(sql_error::unsupported());
                     };
                     let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
-                    row_count = self.block_write(&access, control, pending, write, (mode, &parameters))?;
+                    let (count, returned) = self.block_write(&access, control, pending, write, (mode, &parameters))?;
+                    row_count = count;
+                    if let Some((columns, rows)) = returned {
+                        if into.is_empty() { return Err(sql_error::syntax()); }
+                        if rows.len() > 1 {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_ROWS,
+                                "query returned more than one row").into());
+                        }
+                        let columns = columns.into_iter().map(|c| {
+                            Ok((std::str::from_utf8(&c.name)?.to_owned(), c.descriptor.sql_type))
+                        }).collect::<error::Result<Vec<_>>>()?;
+                        let mut output = BlockRows { columns, rows: rows.into_iter() };
+                        let values = output.rows.next();
+                        let value = output.record(resolver, values)?;
+                        assign_into(&mut variables, into, value)?;
+                    } else if !into.is_empty() {
+                        return Err(sql_error::syntax());
+                    }
                 }
                 BlockStatement::ExecuteInto { query, name } => {
                     let Datum::Text(sql) = self.block_query(&access, query, false, &variables, control)? else {
@@ -555,20 +590,7 @@ impl Session {
                     let first = rows.rows.next();
                     row_count = u64::from(first.is_some());
                     let value = rows.record(resolver, first)?;
-                    if let [name] = names.as_slice() {
-                        let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-                        if target.ty == Oid::RECORD {
-                            target.assign(value)?;
-                            continue;
-                        }
-                    }
-                    let Datum::Row(fields) = value else { return Err(sql_error::invalid_row()) };
-                    let mut fields = fields.into_iter();
-                    // Non-STRICT SELECT INTO pads missing columns with NULL.
-                    for name in names {
-                        let value = fields.next().map_or(Datum::Null, |(_, _, value)| value);
-                        variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
-                    }
+                    assign_into(&mut variables, names, value)?;
                 }
                 BlockStatement::Read { name, query } => {
                     let value = self.block_query(&access, query, false, &variables, control)?;
