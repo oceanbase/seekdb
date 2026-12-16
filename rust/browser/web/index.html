@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SeekDB · SQL 工作台</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="icon" href="mark.svg" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <button
+        data-icon="panel"
+        id="toggle"
+        class="icon"
+        title="展开或收起侧栏"
+        aria-label="展开或收起侧栏"
+      ></button>
+      <img src="mark.svg" width="31" height="31" alt="" /><b>SeekDB</b><span class="slash">/</span>
+      <h1>SQL 工作台</h1>
+      <div class="spacer"></div>
+      <span id="status" role="status">启动中</span>
+      <span class="badge">WebAssembly</span>
+      <button id="reset" data-icon="reset" class="outline" title="清空数据，重新加载示例">重置数据库</button>
+    </header>
+    <main>
+      <aside>
+        <div class="db"><span data-icon="db"></span><strong>test</strong><small>public</small></div>
+        <div class="group">
+          数据表 <small id="total"></small>
+          <div class="spacer"></div>
+          <button
+            class="icon"
+            data-icon="refresh"
+            id="refresh"
+            title="刷新表结构"
+            aria-label="刷新表结构"
+          ></button>
+        </div>
+        <div id="tables"></div>
+        <div class="group">SQL 示例</div>
+        <nav id="examples"></nav>
+        <div class="spacer"></div>
+        <div class="tip">
+          <span data-icon="chip"></span><strong>浏览器本地运行</strong>
+          <p>数据保存在当前标签页的内存中，刷新或关闭后清空。</p>
+        </div>
+      </aside>
+      <section id="workspace">
+        <div id="top">
+          <div class="bar tabs">
+            <div id="tabs"></div>
+            <button class="icon" id="add" data-icon="plus" aria-label="新建查询" title="新建查询"></button>
+            <div class="spacer"></div>
+            <button id="history" data-icon="clock">历史记录</button>
+          </div>
+          <div id="editor">
+            <div id="line"></div>
+            <div id="gutter"><div id="numbers"></div></div>
+            <div id="codebox">
+              <pre id="paint" aria-hidden="true"></pre>
+              <textarea
+                id="sql"
+                placeholder="输入 SQL，或从左侧选择示例"
+                spellcheck="false"
+                autocomplete="off"
+                autocapitalize="off"
+                wrap="off"
+                aria-label="SQL 编辑器"
+              ></textarea>
+            </div>
+          </div>
+          <div class="bar actions">
+            <button class="primary" id="run" disabled data-icon="play">
+              <span id="label">运行</span><kbd>Ctrl ↵</kbd>
+            </button>
+            <button id="clear" data-icon="trash" title="清空编辑器">清空</button>
+            <button id="import" data-icon="folder" title="加载本地 SQL 文件">打开 SQL</button
+            ><input type="file" id="file" hidden accept=".sql,.txt" />
+            <div class="spacer"></div>
+            <span id="tx"></span><span id="cursor"></span>
+          </div>
+        </div>
+        <div id="resize" title="拖动调整编辑器高度"></div>
+        <div id="bottom">
+          <div class="bar resultbar">
+            <strong data-icon="grid">查询结果</strong><span id="summary"></span>
+            <div class="spacer"></div>
+            <button data-icon="copy" id="copy" disabled>复制</button>
+            <button data-icon="download" id="export" disabled>导出 CSV</button>
+          </div>
+          <div id="steps"></div>
+          <div id="out"><div class="empty">正在初始化 SeekDB…</div></div>
+        </div>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <div class="bar">
+        <strong id="dialogTitle"></strong>
+        <div class="spacer"></div>
+        <button class="icon" data-icon="close" id="close" aria-label="关闭"></button>
+      </div>
+      <div id="dialogBody"></div>
+    </dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

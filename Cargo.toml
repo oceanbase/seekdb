@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
     "rust/binding",
+    "rust/browser",
     "rust/catalog-types",
     "rust/values",
     "rust/sql-types",

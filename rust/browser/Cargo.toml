@@ -1,0 +1,17 @@
+[package]
+name = "browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sql.workspace = true
+sql-types.workspace = true
+sql-error.workspace = true
+values.workspace = true
+parser.workspace = true
+variables.workspace = true
+kv.workspace = true
+kv-api.workspace = true
+serde_json = "=1.0.151"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
