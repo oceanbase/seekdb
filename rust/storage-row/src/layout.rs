@@ -15,10 +15,17 @@
 //! Physical types describe stored bytes. SQL names and expressions stay above storage.
 
 use crate::{Fields, Selection};
-use types::PhysicalType;
 
 #[cfg(test)]
 mod tests;
+
+/// Payload encoding shared by table rows and storage blocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageType {
+    I64,
+    F64,
+    Bytes,
+}
 
 /// On-disk byte constraints only. SQL character counts and ordering belong
 /// to the adapter that constructed this layout.
@@ -28,14 +35,13 @@ pub enum ByteConstraint {
     Utf8,
 }
 
-// These tags are part of the persisted layout. New execution types require
-// an explicit codec before a layout can refer to them.
+// Persist the codec tags independently of the Rust enum.
 fn storage_tag(column: &Column) -> Option<u8> {
-    match (column.physical_type, column.byte_constraint) {
-        (PhysicalType::Bytes, ByteConstraint::None) => Some(1),
-        (PhysicalType::I64, ByteConstraint::None) => Some(2),
-        (PhysicalType::Bytes, ByteConstraint::Utf8) => Some(3),
-        (PhysicalType::F32, ByteConstraint::None) => Some(4),
+    match (column.storage_type, column.byte_constraint) {
+        (StorageType::Bytes, ByteConstraint::None) => Some(1),
+        (StorageType::I64, ByteConstraint::None) => Some(2),
+        (StorageType::Bytes, ByteConstraint::Utf8) => Some(3),
+        (StorageType::F64, ByteConstraint::None) => Some(5),
         _ => None,
     }
 }
@@ -43,7 +49,7 @@ fn storage_tag(column: &Column) -> Option<u8> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Column {
     pub id: u32,
-    pub physical_type: PhysicalType,
+    pub storage_type: StorageType,
     /// Only byte columns can require valid UTF-8, including their missing value.
     pub byte_constraint: ByteConstraint,
     pub nullable: bool,
@@ -61,12 +67,12 @@ impl Column {
     fn accepts(&self, value: Option<&[u8]>) -> bool {
         match value {
             None => self.nullable,
-            Some(bytes) => match self.physical_type {
-                PhysicalType::Bytes => match self.byte_constraint {
+            Some(bytes) => match self.storage_type {
+                StorageType::Bytes => match self.byte_constraint {
                     ByteConstraint::None => true,
                     ByteConstraint::Utf8 => std::str::from_utf8(bytes).is_ok(),
                 },
-                fixed => fixed.fixed_width() == Some(bytes.len()),
+                StorageType::I64 | StorageType::F64 => bytes.len() == 8,
             },
         }
     }
@@ -146,11 +152,11 @@ impl Layout {
         let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             let id = number(&mut bytes)?;
-            let (physical_type, byte_constraint) = match bytes.split_off_first()? {
-                1 => (PhysicalType::Bytes, ByteConstraint::None),
-                2 => (PhysicalType::I64, ByteConstraint::None),
-                3 => (PhysicalType::Bytes, ByteConstraint::Utf8),
-                4 => (PhysicalType::F32, ByteConstraint::None),
+            let (storage_type, byte_constraint) = match bytes.split_off_first()? {
+                1 => (StorageType::Bytes, ByteConstraint::None),
+                2 => (StorageType::I64, ByteConstraint::None),
+                3 => (StorageType::Bytes, ByteConstraint::Utf8),
+                5 => (StorageType::F64, ByteConstraint::None),
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
@@ -166,7 +172,7 @@ impl Layout {
             };
             columns.push(Column {
                 id,
-                physical_type,
+                storage_type,
                 byte_constraint,
                 nullable,
                 added,

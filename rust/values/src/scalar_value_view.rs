@@ -120,6 +120,10 @@ impl<'a> ScalarValueView<'a> {
         Self::Float32 { value }
     }
 
+    pub const fn float64(value: f64) -> Self {
+        Self::Float64 { value }
+    }
+
     pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
         static INT2: SqlType = SqlType::I16;
         static INT4: SqlType = SqlType::I32;

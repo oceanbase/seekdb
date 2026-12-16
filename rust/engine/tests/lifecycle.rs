@@ -584,12 +584,12 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
 
 #[test]
 fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
-    use storage_row::{Column, Layout, PhysicalType};
+    use storage_row::{Column, Layout, StorageType};
     let dir = tempfile::tempdir().unwrap();
     let engine = open(dir.path(), true);
     let key = Column {
         id: 16,
-        physical_type: PhysicalType::I64,
+        storage_type: StorageType::I64,
         byte_constraint: storage_row::ByteConstraint::None,
         nullable: false,
         added: 0,
@@ -603,7 +603,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             key,
             Column {
                 id: 17,
-                physical_type: PhysicalType::Bytes,
+                storage_type: StorageType::Bytes,
                 byte_constraint: storage_row::ByteConstraint::None,
                 nullable: false,
                 added: 1,

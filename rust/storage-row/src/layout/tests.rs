@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Column, Encoder, Layout, PhysicalType, Selection};
+use crate::{Column, Encoder, Layout, StorageType, Selection};
 
-fn column(id: u32, physical_type: PhysicalType) -> Column {
+fn column(id: u32, storage_type: StorageType) -> Column {
     Column {
         id,
-        physical_type,
+        storage_type,
         byte_constraint: crate::ByteConstraint::None,
         nullable: id != 1,
         added: 0,
@@ -38,16 +38,15 @@ fn stored_layouts_keep_their_format_tags_and_reject_unknown_codecs() {
     assert_eq!(
         layout.columns(),
         &[
-            column(1, PhysicalType::I64),
-            column(2, PhysicalType::Bytes),
-            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, PhysicalType::Bytes) },
+            column(1, StorageType::I64),
+            column(2, StorageType::Bytes),
+            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, StorageType::Bytes) },
         ]
     );
     assert_eq!(layout.encode(), bytes);
     bytes[12] = 99;
     assert!(Layout::decode(&bytes).is_none());
-    assert!(Layout::new(0, vec![column(1, PhysicalType::F64)]).is_none());
-    let mut key = column(1, PhysicalType::I64);
+    let mut key = column(1, StorageType::I64);
     key.byte_constraint = crate::ByteConstraint::Utf8;
     assert!(Layout::new(0, vec![key]).is_none());
 }
@@ -57,10 +56,10 @@ fn rows_validate_fixed_width_and_utf8_but_allow_arbitrary_binary() {
     let layout = Layout::new(
         0,
         vec![
-            column(1, PhysicalType::I64),
-            column(2, PhysicalType::I64),
-            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, PhysicalType::Bytes) },
-            column(4, PhysicalType::Bytes),
+            column(1, StorageType::I64),
+            column(2, StorageType::I64),
+            Column { byte_constraint: crate::ByteConstraint::Utf8, ..column(3, StorageType::Bytes) },
+            column(4, StorageType::Bytes),
         ],
     )
     .unwrap();
@@ -89,11 +88,11 @@ fn rows_validate_fixed_width_and_utf8_but_allow_arbitrary_binary() {
 
 #[test]
 fn a_missing_payload_obeys_the_same_byte_constraint_as_a_live_row() {
-    let key = column(1, PhysicalType::I64);
+    let key = column(1, StorageType::I64);
     let mut value = Column {
         added: 1,
         missing: Some(vec![0xff, 0]),
-        ..column(2, PhysicalType::Bytes)
+        ..column(2, StorageType::Bytes)
     };
     let bytes = Layout::new(1, vec![key.clone(), value.clone()]).unwrap().encode();
     assert_eq!(Layout::decode(&bytes).unwrap().encode(), bytes);
@@ -102,10 +101,10 @@ fn a_missing_payload_obeys_the_same_byte_constraint_as_a_live_row() {
 }
 
 #[test]
-fn enum_sort_positions_retain_fractional_float4_keys() {
+fn float_columns_preserve_fractional_f64_payloads() {
     let layout = Layout::new(
         0,
-        vec![column(1, PhysicalType::I64), column(2, PhysicalType::F32)],
+        vec![column(1, StorageType::I64), column(2, StorageType::F64)],
     )
     .unwrap();
     let recovered = Layout::decode(&layout.encode()).unwrap();
@@ -114,11 +113,11 @@ fn enum_sort_positions_retain_fractional_float4_keys() {
         row.push(2, Some(input))?;
         let mut value = None;
         recovered.visit(&row.finish_image(0)?, Selection::All, |_, bytes| {
-            value = Some(f32::from_le_bytes(bytes?.try_into().ok()?));
+            value = Some(f64::from_le_bytes(bytes?.try_into().ok()?));
             Some(())
         })?;
         value
     };
-    assert_eq!(read(&1.5_f32.to_le_bytes()), Some(1.5));
-    assert_eq!(read(&1.5_f64.to_le_bytes()), None);
+    assert_eq!(read(&1.5_f64.to_le_bytes()), Some(1.5));
+    assert_eq!(read(&1.5_f32.to_le_bytes()), None);
 }

@@ -16,9 +16,9 @@ use catalog_types::column_history::ColumnDefinition;
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
-use storage_row::{Encoder, Layout, Selection};
+use storage_row::{Encoder, Layout, Selection, StorageType};
 use types::{ColumnDesc, RowLayout};
-use types::{IntegerWidth, SqlType, PhysicalType};
+use types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
 
 use super::Error;
@@ -148,15 +148,16 @@ impl RowCodec {
             if key && !c.data_type.supports_native_index_key() {
                 return Err(Error::Unsupported);
             }
-            let storage_type = c.data_type.declared_type(c.size).ok_or(Error::Unsupported)?;
+            let storage_declaration = c.data_type.declared_type(c.size).ok_or(Error::Unsupported)?;
+            let expected_storage_type = storage_type_for(&storage_declaration).ok_or(Error::Unsupported)?;
             // A catalog column can have more specific semantics than its
             // storage codec (e.g. regproc and oid share a signed carrier).
             let logical_type = match &c.logical_type {
-                Some(declared) if declared.physical_type() != storage_type.physical_type() => {
+                Some(declared) if storage_type_for(declared) != Some(expected_storage_type) => {
                     return Err(Error::Unsupported)
                 }
                 Some(declared) => declared.clone(),
-                None => storage_type,
+                None => storage_declaration,
             };
             let column_type = ColumnDesc::new(logical_type.clone(), nullable);
             let default = if c.storage.has_current_default {
@@ -284,16 +285,24 @@ impl RowCodec {
             let float;
             let logical_type = &column.logical_type;
             let bytes: Option<&[u8]> = match (
-                logical_type.physical_type().ok_or(Error::Unsupported)?,
+                storage_type_for(logical_type).ok_or(Error::Unsupported)?,
                 value.view(),
             ) {
                 (_, ScalarValueView::Null(_)) if column.nullable => None,
                 (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
-                (PhysicalType::F32, ScalarValueView::Float32 { value, .. }) => {
+                (StorageType::F64, ScalarValueView::Float32 { value, .. })
+                    if logical_type.is_f32() =>
+                {
+                    float = f64::from(value).to_le_bytes();
+                    Some(&float)
+                }
+                (StorageType::F64, ScalarValueView::Float64 { value, .. })
+                    if logical_type.is_f64() =>
+                {
                     float = value.to_le_bytes();
                     Some(&float)
                 }
-                (PhysicalType::I64, ScalarValueView::Signed { value, .. })
+                (StorageType::I64, ScalarValueView::Signed { value, .. })
                     if let Some(width) = logical_type
                         .integer_width()
                         .filter(|id| id.is_signed_integer()) =>
@@ -306,14 +315,14 @@ impl RowCodec {
                     Some(&integer)
                 }
                 (
-                    PhysicalType::Bytes,
+                    StorageType::Bytes,
                     ScalarValueView::Text {
                         bytes, collation, ..
                     },
                 ) if logical_type.text_collation() == Some(collation) => {
                     Some(stored_text(logical_type, bytes)?)
                 }
-                (PhysicalType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
+                (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
                     let limit = logical_type
                         .max_bytes()
                         .filter(|_| logical_type.is_binary_string())
@@ -455,10 +464,7 @@ impl RowCodec {
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let physical_type = descriptor
-                .logical_type
-                .physical_type()
-                .ok_or(Error::Unsupported)?;
+            let storage_type = storage_type_for(&descriptor.logical_type).ok_or(Error::Unsupported)?;
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
@@ -482,7 +488,7 @@ impl RowCodec {
             };
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
-                physical_type,
+                storage_type,
                 byte_constraint: match descriptor
                     .logical_type
                     .text_collation()
@@ -564,22 +570,43 @@ fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], E
     })
 }
 
+// Map SQL declarations at the table/engine boundary. The storage engine
+// uses the resulting layout and raw payloads independently of SQL.
+fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
+    if declaration.is_integer() {
+        Some(StorageType::I64)
+    } else if declaration.is_floating() {
+        Some(StorageType::F64)
+    } else if declaration.is_text() || declaration.is_binary_string() {
+        Some(StorageType::Bytes)
+    } else {
+        None
+    }
+}
+
 fn decode_value<'a>(
     bytes: Option<&'a [u8]>,
     column: &'a ColumnDesc,
 ) -> Option<ScalarValueView<'a>> {
     let declaration = &column.logical_type;
-    match (bytes, declaration.physical_type()?) {
+    match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValueView::Null(declaration)),
-        (Some(bytes), PhysicalType::I64) => ScalarValueView::signed_with_type(
+        (Some(bytes), StorageType::I64) => ScalarValueView::signed_with_type(
             declaration,
             i64::from_le_bytes(bytes.try_into().ok()?),
         )
         .ok(),
-        (Some(bytes), PhysicalType::F32) => Some(ScalarValueView::float32(f32::from_le_bytes(
-            bytes.try_into().ok()?,
-        ))),
-        (Some(bytes), PhysicalType::Bytes)
+        (Some(bytes), StorageType::F64) => {
+            let stored = f64::from_le_bytes(bytes.try_into().ok()?);
+            if declaration.is_f32() {
+                let value = stored as f32;
+                (f64::from(value) == stored || stored.is_nan())
+                    .then_some(ScalarValueView::float32(value))
+            } else {
+                Some(ScalarValueView::float64(stored))
+            }
+        }
+        (Some(bytes), StorageType::Bytes)
             if declaration.text_collation().is_some() || declaration.is_binary_string() =>
         {
             ScalarValueView::try_bytes(declaration, bytes).ok()

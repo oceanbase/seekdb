@@ -91,10 +91,9 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
 const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
 
 pub fn check(workspace: &Workspace) {
-    // Keep storage-row imports limited to the physical representation.
-    rule("storage-row imports only the physical layout")
+    rule("storage-row uses only standard library types")
         .modules(any_of(["storage_row::**"]))
-        .must_only_use(any_of(["std", "core", "alloc", "storage_row", "types::physical_type"]))
+        .must_only_use(any_of(["std", "core", "alloc", "storage_row"]))
         .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::TransitiveDependency])
         .check(workspace);
     rule("storage takes physical layouts only through storage-row")
@@ -103,9 +102,9 @@ pub fn check(workspace: &Workspace) {
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .check(workspace);
-    rule("storage rows do not import character processing or runtime values")
+    rule("storage rows are independent of SQL and runtime values")
         .modules(any_of(["storage_row"]))
-        .must_not_use(any_of(["charset", "values"]))
+        .must_not_use(any_of(["types", "charset", "values"]))
         .only_kinds(PRODUCTION)
         .check(workspace);
 

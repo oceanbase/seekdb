@@ -288,7 +288,7 @@ impl Snapshot {
 static LAYOUT: std::sync::LazyLock<storage_row::Layout> = std::sync::LazyLock::new(|| {
     let column = |id| storage_row::Column {
         id,
-        physical_type: storage_row::PhysicalType::Bytes,
+        storage_type: storage_row::StorageType::Bytes,
         byte_constraint: storage_row::ByteConstraint::None,
         nullable: false,
         added: 0,

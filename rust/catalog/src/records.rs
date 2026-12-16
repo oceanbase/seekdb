@@ -78,11 +78,12 @@ impl Field for f32 {
         0
     }
     fn field_bytes(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+        f64::from(*self).to_le_bytes().to_vec()
     }
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let order = f32::from_le_bytes(bytes.try_into().ok()?);
-        order.is_finite().then_some(order)
+        let stored = f64::from_le_bytes(bytes.try_into().ok()?);
+        let order = stored as f32;
+        (order.is_finite() && f64::from(order) == stored).then_some(order)
     }
 }
 
