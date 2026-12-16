@@ -174,8 +174,12 @@ impl Variable {
         self.value.bind(self.ty)
     }
 
+    fn accepts_row(&self) -> bool {
+        self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_))
+    }
+
     fn assign(&mut self, value: Datum) -> error::Result<()> {
-        // A declared %ROWTYPE retains the relation's field names and
+        // A named row or %ROWTYPE retains the relation's field names and
         // types across INTO assignments. RECORD takes the query's layout.
         if self.ty != Oid::RECORD {
             if let Datum::Row(fields) = &mut self.value {
@@ -218,7 +222,7 @@ impl Variable {
 fn assign_into(variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
     if let [name] = names {
         let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-        if target.ty == Oid::RECORD || matches!(target.value, Datum::Row(_)) {
+        if target.accepts_row() {
             target.assign(value)?;
             return Ok(());
         }
@@ -810,14 +814,16 @@ impl Session {
                             format!("type \"{ty}\" does not exist"),
                         )
                     })?;
-                    let value = if *row_type {
+                    let typed_row = *row_type || (oid.as_builtin().is_none()
+                        && resolver.resolve_type(oid, -1, Oid::INVALID)?.is_composite());
+                    let value = if typed_row {
                         Datum::Row(resolver.composite_fields(oid)?.into_iter()
                             .map(|(name, ty)| (name, ty, Datum::Null)).collect())
                     } else { Datum::Null };
                     let mut variable = Variable { ty: oid, value };
                     if let Some(query) = initial {
                         variable.assign(self.block_query(&access, query, frame, control)?)?;
-                        if !row_type { variable.bind()?; }
+                        if !typed_row { variable.bind()?; }
                     }
                     if frame.variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());
@@ -869,7 +875,7 @@ impl Session {
                 }
                 BlockStatement::ForQuery { name, query, body } => {
                     let target = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-                    if target.ty != Oid::RECORD {
+                    if !target.accepts_row() {
                         return Err(sql_error::unsupported());
                     }
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
