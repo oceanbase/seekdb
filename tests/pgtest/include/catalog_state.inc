@@ -4,6 +4,7 @@
 --let $types = query_digest("SELECT * FROM pg_type")
 --let $attributes = query_digest("SELECT * FROM pg_attribute")
 --let $indexes = query_digest("SELECT * FROM pg_index")
+--let $statistics = query_digest("SELECT * FROM pg_statistic_ext")
 --let $constraints = query_digest("SELECT * FROM pg_constraint")
 --let $sequences = query_digest("SELECT * FROM pg_sequence")
 --let $defaults = query_digest("SELECT * FROM pg_attrdef")
@@ -12,4 +13,4 @@
 --let $partitioning = query_digest("SELECT * FROM pg_partitioned_table")
 --let $dependencies = query_digest("SELECT * FROM pg_depend")
 --let $default_acls = query_digest("SELECT * FROM pg_default_acl")
---let $catalog_state = $default_acls$namespaces$classes$types$attributes$indexes$constraints$defaults$sequences$rules$dependencies$inheritance$partitioning
+--let $catalog_state = $default_acls$namespaces$classes$types$attributes$indexes$constraints$defaults$sequences$rules$dependencies$inheritance$partitioning$statistics
