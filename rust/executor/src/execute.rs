@@ -922,14 +922,9 @@ fn evaluate_probe<R: StatementReader>(
             for mut right in batch {
                 control.check()?;
                 let value = right.pop().ok_or(scalar::Error::InvalidRow)?;
-                if matches!(probe.kind, ProbeKind::Array) {
-                    let element = if let Some(bytes) = value.as_bytes().map_err(Error::from)? {
-                        reservation.grow(bytes.len())?;
-                        Some(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?.to_owned())
-                    } else {
-                        None
-                    };
-                    reservation.grow(std::mem::size_of::<Option<String>>())?;
+                if let ProbeKind::Array(ty) = probe.kind {
+                    let element = (!value.is_null()).then(|| scalar::postgres_text(&value, ty)).transpose()?;
+                    reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;
                     elements.push(element);
                 } else if result.replace(value).is_some() {
                     return Err(scalar::Error::SubqueryCardinality.into());
@@ -938,7 +933,7 @@ fn evaluate_probe<R: StatementReader>(
         }
         Ok(())
     })?;
-    Ok(if matches!(probe.kind, ProbeKind::Array) {
+    Ok(if matches!(probe.kind, ProbeKind::Array(_)) {
         scalar::text_array(elements)
     } else {
         result.unwrap_or(ScalarValue::NULL)

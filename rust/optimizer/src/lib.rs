@@ -36,6 +36,9 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         return Err(Unsupported);
     }
     let mut distinct = query.options.distinct;
+    for predicate in &mut query.filter {
+        nested_membership(predicate, false);
+    }
     let targets = probe_kinds(&query);
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
@@ -150,62 +153,39 @@ pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Opti
     }
 }
 
-/// Mark whole expression trees for the final projection. Unordered LIMIT is
-/// already demand driven. Group and DISTINCT inputs stay before their consumer.
-fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
-    if distinct {
-        return Vec::new();
-    }
-    let mut required = vec![false; columns.len()];
-    let mut blocking = !order.is_empty();
-    let mut require = |key: &Expr| {
-        if let Some(index) = key_output(columns, key) {
-            required[index] = true;
-        }
+// A semi-join may discard a row that another OR branch would accept.
+// Probe a typed array instead for nested IN and NOT IN. Restrict this
+// path to types whose canonical encoding preserves SQL equality.
+fn nested_membership(predicate: &mut Predicate, nested: bool) {
+    use query::Comparison;
+    use sql_types::Oid;
+    let visit = |expr: &mut Expr| {
+        if let Expr::Predicate(p) = expr { nested_membership(p, true); }
     };
-    for key in order {
-        require(&key.expression);
-    }
-    for column in columns {
-        if let Expr::Window(window) = &column.expression {
-            blocking = true;
-            for key in &window.specification.partition {
-                require(key);
-            }
-            for key in &window.specification.order {
-                require(&key.expression);
-            }
+    match predicate {
+        Predicate::Not(e) | Predicate::Truth(e) => visit(e),
+        Predicate::Logical { operands, .. } => operands.iter_mut().for_each(visit),
+        Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
+            if nested && matches!((*operator, *any), (Comparison::Eq, true) | (Comparison::Ne, false)) =>
+        {
+            let Expr::Subquery { width: 1, kind, return_type: Some(ty), .. } = query.as_mut() else { return };
+            let element = ty.oid();
+            if !matches!(element, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::UUID | Oid::TEXT)
+                || left.try_return_type().map(|t| t.oid()) != Some(element) { return; }
+            let Some(array) = element.array_type() else { return };
+            *kind = SubqueryKind::Array;
+            *ty = array.sql_type();
+            let member = Expr::Call {
+                function: query::Function::ArrayMember,
+                operands: Box::new([std::mem::replace(query.as_mut(), Expr::Null), std::mem::replace(left, Expr::Null)]),
+                return_type: Oid::BOOL.sql_type(), nullable: true, sql: None,
+            };
+            *predicate = if *any { Predicate::Truth(member) } else { Predicate::Not(member) };
         }
+        _ => {}
     }
-    if !blocking {
-        return Vec::new();
-    }
-    // A scalar probe belongs to this input row. Materializing it in a
-    // sort key slot bypasses the short circuit in CASE and COALESCE.
-    fn contains_probe(value: &Expr) -> bool {
-        matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
-    }
-    columns.iter().enumerate().filter_map(|(index, column)| {
-        (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
-            && !contains_probe(&column.expression))
-            .then_some(index)
-    }).collect()
 }
 
-fn row_limit(limit: query::Limit) -> Result<RowLimit, Unsupported> {
-    let integer = |value: query::LimitValue| match value.expression {
-        Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
-        Expr::UnsignedInteger { value, .. } => Ok(value),
-        _ => Err(Unsupported),
-    };
-    Ok(RowLimit {
-        count: limit.count.map(integer).transpose()?,
-        offset: limit.offset.map(integer).transpose()?.unwrap_or_default(),
-    })
-}
-
-// Only quantified comparisons require the separate set-filter path.
-// Scalar, ARRAY and EXISTS results are lazy slots in the current row.
 fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     let mut kinds = vec![None; query.subqueries.len()];
     if kinds.is_empty() { return kinds; }

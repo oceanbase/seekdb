@@ -247,8 +247,14 @@ impl Node {
     }
 
     pub fn requires_cte_materialization(&self) -> bool {
-        self.materialized_with_clause().is_recursive() || self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
-            cte.value != 0 || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update)))
+        if self.materialized_with_clause().is_recursive() { return true; }
+        let Some(clause) = self.with_clause().0 else { return false };
+        // A subquery in the write body can refer back to the outer WITH
+        // definitions. They must be accessible below that query boundary.
+        matches!(self.kind, Kind::Update | Kind::Delete)
+            && self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
+            || clause.children.iter().any(|cte| cte.value != 0
+                || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update))
     }
 
     pub fn without_with_clause(&self) -> Self {

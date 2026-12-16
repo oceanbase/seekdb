@@ -323,7 +323,9 @@ fn lower_probes<C: PlanCatalog>(
         parameters.extend(plan.parameter_types);
         let kind = match probe.kind {
             query::SubqueryKind::Scalar => ProbeKind::Scalar,
-            query::SubqueryKind::Array => ProbeKind::Array,
+            query::SubqueryKind::Array => ProbeKind::Array(
+                plan.plan.output.column(0).ok_or(Unsupported)?.sql_type.oid(),
+            ),
             query::SubqueryKind::Set => ProbeKind::Exists,
         };
         plans.push(executor::plan::ScalarProbe { input: plan.plan.root, kind, outer_skip, independent: probe.independent });

@@ -309,7 +309,7 @@ pub enum Inner<T, I> {
 
 pub enum ProbeKind {
     Scalar,
-    Array,
+    Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
     IntegerExists { outer: InputSlot, inner: InputSlot },

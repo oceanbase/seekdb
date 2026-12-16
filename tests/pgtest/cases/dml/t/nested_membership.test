@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE choices(id int primary key, value int, flagged bool);
+CREATE TABLE allowed(k int);
+INSERT INTO choices VALUES (1,1,false),(2,2,false),(3,3,true),(4,NULL,false);
+INSERT INTO allowed VALUES (1),(1),(NULL);
+SELECT id FROM choices WHERE flagged OR value IN (SELECT k FROM allowed) ORDER BY id;
+SELECT id FROM choices WHERE flagged OR value NOT IN (SELECT k FROM allowed) ORDER BY id;
+SELECT id FROM choices WHERE flagged OR value NOT IN (SELECT k FROM allowed WHERE false) ORDER BY id;
+WITH available AS (SELECT k FROM allowed WHERE k IS NOT NULL)
+UPDATE choices SET flagged=true WHERE id=2 OR value IN (SELECT k FROM available);
+SELECT id,flagged FROM choices ORDER BY id;
+DELETE FROM choices WHERE id=3 OR value IN (SELECT k FROM allowed);
+SELECT id FROM choices ORDER BY id;
+DROP TABLE choices;
+DROP TABLE allowed;
