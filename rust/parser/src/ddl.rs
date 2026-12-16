@@ -403,6 +403,41 @@ pub(crate) fn table_definition_query(node: &Node) -> &Node {
 pub(crate) fn table_definition_partition(node: &Node) -> &Node {
     &child(node, Kind::PartitionOption).unwrap().children[0]
 }
+pub enum StatisticsCommand<'a> {
+    Create {
+        table: TableNameSyntax<'a>,
+        name: Option<TableNameSyntax<'a>>,
+        kinds: &'a [Node],
+        items: &'a [Node],
+        if_absent: bool,
+    },
+    Drop { names: &'a [Node], if_exists: bool, cascade: bool },
+    Comment(TableNameSyntax<'a>, Option<&'a [u8]>),
+    Target(TableNameSyntax<'a>, i64),
+}
+
+impl Node {
+    pub fn statistics_command(&self) -> Option<StatisticsCommand<'_>> {
+        let name = |index: usize| TableNameSyntax::from_relation(&self.children[index]);
+        Some(match self.kind {
+            Kind::PgCreateStatistics => StatisticsCommand::Create {
+                table: name(0),
+                name: (self.children[1].kind != Kind::Missing).then(|| name(1)),
+                kinds: &self.children[2].children,
+                items: &self.children[3..],
+                if_absent: self.value != 0,
+            },
+            Kind::PgDropStatistics => StatisticsCommand::Drop {
+                names: &self.children, if_exists: self.value & 1 != 0, cascade: self.value & 2 != 0,
+            },
+            Kind::PgCommentStatistics => StatisticsCommand::Comment(name(0),
+                (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text())),
+            Kind::PgAlterStatistics => StatisticsCommand::Target(name(0), self.value as i64),
+            _ => return None,
+        })
+    }
+}
+
 pub struct LikeClause<'a> {
     pub source: TableNameSyntax<'a>,
     pub defaults: bool,
@@ -411,6 +446,7 @@ pub struct LikeClause<'a> {
     pub generated: bool,
     pub identity: bool,
     pub comments: bool,
+    pub statistics: bool,
 }
 
 impl Node {
@@ -423,6 +459,7 @@ impl Node {
             generated: self.value & 8 != 0,
             identity: self.value & 16 != 0,
             comments: self.value & 32 != 0,
+            statistics: self.value & 64 != 0,
         })
     }
 }

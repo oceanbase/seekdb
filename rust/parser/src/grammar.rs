@@ -1982,7 +1982,7 @@ peg::parser! {
         rule like_option() -> u64
             = kw("defaults") { 1 } / kw("constraints") { 2 } / kw("indexes") { 4 }
             / kw("generated") { 8 } / kw("identity") { 16 } / kw("comments") { 32 }
-            / kw("all") { 63 } / (kw("storage") / kw("compression") / kw("statistics")) { 0 }
+            / kw("statistics") { 64 } / kw("all") { 127 } / (kw("storage") / kw("compression")) { 0 }
         rule like_clause() -> Node
             = enabled(mode.postgres) kw("like") name:relation_name()
                 options:(include:(kw("including") { true } / kw("excluding") { false })
@@ -3967,6 +3967,32 @@ peg::parser! {
                 Ok(Node::new(Kind::PgPublicationTable, args))
             }
 
+        rule statistics_object() -> Node
+            = name:relation_name() {? Node::relation(name) }
+
+        rule pg_extended_statistics() -> Node = enabled(mode.postgres) command:(
+            kw("create") kw("statistics") absent:if_not_exists()?
+                name:(!kw("on") obj:statistics_object() { obj })?
+                kinds:("(" _ list:(ident() ++ ("," _)) ")" _ { list })?
+                kw("on") items:(expr(0) ++ ("," _)) kw("from") table:statistics_object() {
+                let kinds = kinds.unwrap_or_default().into_iter().map(Node::name).collect();
+                let mut args = vec![table, Node::optional(name), Node::new(Kind::PgStatisticsKinds, kinds)];
+                args.extend(items);
+                Node::new(Kind::PgCreateStatistics, args).value(absent.is_some().into())
+            }
+            / kw("drop") kw("statistics") present:if_exists()? names:(statistics_object() ++ ("," _)) mode:drop_behavior() {
+                Node::new(Kind::PgDropStatistics, names).value(mode | u64::from(present.is_some()))
+            }
+            / kw("comment") kw("on") kw("statistics") name:statistics_object()
+                kw("is") comment:(value:string() {Some(value)} / kw("null") {None}) {
+                Node::new(Kind::PgCommentStatistics, vec![name, Node::optional(comment)])
+            }
+            / kw("alter") kw("statistics") name:statistics_object()
+                kw("set") kw("statistics") target:(kw("default") { u64::MAX } / sequence_number()) {
+                Node::new(Kind::PgAlterStatistics, vec![name]).value(target)
+            }
+        ) { command }
+
         rule pg_publication() -> Node = enabled(mode.postgres) command:(
             kw("create") kw("publication") name:ident()
                 spec:(kw("for") members:(kw("all") flag:(kw("tables") { 1 } / kw("sequences") { 2 }) { (flag, vec![]) }
@@ -4104,7 +4130,7 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_insert() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_insert() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
