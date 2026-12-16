@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use engine::ObjectLockMode;
+use catalog_storage::ObjectLockMode;
 
 impl CatalogEdit<'_> {
     pub(super) fn lock_namespace(
@@ -31,8 +31,8 @@ impl CatalogEdit<'_> {
             }
             return Ok(ns);
         }
-        let object = engine::LockObject {
-            kind: engine::ObjectLockKind::Namespace,
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Namespace,
             id: r.db.lock_key(ns.oid)?,
         };
         let mode = if exclusive {
@@ -40,12 +40,10 @@ impl CatalogEdit<'_> {
         } else {
             ObjectLockMode::AccessShare
         };
-        self.catalog
-            .engine
-            .lock_object(self.tx, object, mode, false)?;
-        let current = self.catalog.engine.catalog_snapshot(self.tx)?;
+        self.tx.lock(object, mode, false)?;
+        let current = self.tx.view()?;
         let latest = Reader {
-            snapshot: &current,
+            snapshot: current.as_ref(),
             ..r
         };
         if latest.get::<Namespace>(ns.oid)?.as_ref() != Some(&ns) {
@@ -55,9 +53,7 @@ impl CatalogEdit<'_> {
             // An earlier member transaction could have committed while we waited.
             let address = ObjectAddress::namespace(ns.oid);
             if r.incoming(address)? != latest.incoming(address)? {
-                return Err(Error::Transaction(engine::TransactionError::Outcome(
-                    error::transaction::Failure::StaleSchema,
-                )));
+                return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
             }
         }
         Ok(ns)

@@ -332,13 +332,13 @@ pub struct ViewDefinition<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OutlineSource {
+pub(crate) enum OutlineSource {
     None,
     Statement,
     SqlId,
 }
 
-pub struct OutlineDefinition<'a> {
+pub(crate) struct OutlineDefinition<'a> {
     pub relation: &'a Node,
     pub format: bool,
     pub replace: bool,

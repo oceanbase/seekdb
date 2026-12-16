@@ -275,7 +275,6 @@ impl Reader<'_> {
     pub(super) fn verify_user_indexes(self, table: &Table) -> Result<()> {
         use crate::storage::Records;
         let records = |tablet| Records {
-            engine: self.engine,
             snapshot: self.snapshot,
             tablet,
         };

@@ -16,18 +16,18 @@ use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, Unar
 
 use crate::{ddl, CompileSettings, DdlStatement};
 
-pub struct StackBounds {
+pub(crate) struct StackBounds {
     pub low: usize,
     pub high: usize,
 }
 
-pub struct SyntaxError {
+pub(crate) struct SyntaxError {
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
-pub enum TransactionCommand {
+pub(crate) enum TransactionCommand {
     Begin,
     Commit,
     Rollback,
@@ -39,7 +39,7 @@ enum ParsedSyntax {
 }
 
 /// Keep the parsed tree private while a session chooses and applies SQL work.
-pub struct ParsedStatement<'sql> {
+pub(crate) struct ParsedStatement<'sql> {
     syntax: ParsedSyntax,
     settings: CompileSettings,
     leading: usize,
@@ -47,14 +47,14 @@ pub struct ParsedStatement<'sql> {
 }
 
 #[derive(Clone, Copy)]
-pub struct QuerySource<'sql> {
+pub(crate) struct QuerySource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
 }
 
 #[derive(Clone, Copy)]
-pub struct WriteSource<'sql> {
+pub(crate) struct WriteSource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
@@ -68,7 +68,7 @@ impl QuerySource<'_> {
     }
 }
 
-pub enum Statement<'sql> {
+pub(crate) enum Statement<'sql> {
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
@@ -173,13 +173,13 @@ impl ParsedStatement<'_> {
 }
 
 #[derive(Debug)]
-pub enum PrepareError {
+pub(crate) enum PrepareError {
     Unsupported,
     TooManyParameters,
 }
 
 #[derive(Clone, Copy)]
-pub struct TableReference<'sql> {
+pub(crate) struct TableReference<'sql> {
     pub schema: Option<&'sql [u8]>,
     pub name: &'sql [u8],
 }
@@ -190,20 +190,20 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     }
 }
 
-pub enum RoleActivation {
+pub(crate) enum RoleActivation {
     None,
     Default,
     All,
 }
 
 #[derive(Clone, Copy)]
-pub enum SavepointCommand<'sql> {
+pub(crate) enum SavepointCommand<'sql> {
     Create(&'sql [u8]),
     Rollback(&'sql [u8]),
     Release(&'sql [u8]),
 }
 
-pub enum SessionCommand<'sql> {
+pub(crate) enum SessionCommand<'sql> {
     LockRelation(parser::RelationLock<'sql>),
     Function {
         procedure: &'static sql_types::postgres::Procedure,
@@ -227,12 +227,12 @@ pub enum SessionCommand<'sql> {
     ShowWarnings(parser::ShowWarnings),
 }
 
-pub struct VariableAssignment<'sql> {
+pub(crate) struct VariableAssignment<'sql> {
     pub name: &'sql [u8],
     pub value: VariableValue<'sql>,
 }
 
-pub enum VariableValue<'sql> {
+pub(crate) enum VariableValue<'sql> {
     Reference(&'sql [u8], VariableScope),
     Default,
     Null,
@@ -242,12 +242,12 @@ pub enum VariableValue<'sql> {
     Invalid,
 }
 
-pub struct VariableProjection<'sql> {
+pub(crate) struct VariableProjection<'sql> {
     pub value: Option<SessionValue<'sql>>,
     pub name: Option<&'sql [u8]>,
 }
 
-pub enum SessionValue<'sql> {
+pub(crate) enum SessionValue<'sql> {
     Variable(&'sql [u8], VariableScope),
     Version,
     VersionComment,

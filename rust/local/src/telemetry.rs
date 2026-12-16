@@ -15,7 +15,7 @@
 //! Durable state for the single startup telemetry delivery.
 
 use crate::records::{Action, Aggregate, Compare, Assignment, Cell, Mutation, Predicate, Query, RowCursor, Schema};
-use crate::KVStore;
+use kv_api::RecordStore;
 use std::sync::Arc;
 
 pub use crate::records::Error;
@@ -30,12 +30,12 @@ pub struct Delivery {
 }
 
 pub struct Outbox<'a> {
-    store: &'a kv::KVStore,
+    store: &'a dyn RecordStore,
     record: Query,
 }
 
 impl<'a> Outbox<'a> {
-    pub fn new(store: &'a KVStore, schema: Arc<Schema>) -> Self {
+    pub fn new(store: &'a dyn RecordStore, schema: Arc<Schema>) -> Self {
         let record = Query {
             table: schema,
             columns: vec![PAYLOAD, SENT],
@@ -83,7 +83,7 @@ impl<'a> Outbox<'a> {
     }
 
     fn write<const N: usize>(&self, action: Action, fields: [(usize, Cell); N]) -> Result<(), Error> {
-        let mut tx = self.store.begin()?;
+        let mut tx = self.store.begin_records()?;
         let write = Mutation {
             action,
             query: self.record.clone(),
@@ -92,7 +92,7 @@ impl<'a> Outbox<'a> {
                 .map(|(column, value)| Assignment { column, value, clamp_column: None })
                 .collect(),
         };
-        if write.execute(&mut tx)? != 1 {
+        if write.execute(&mut *tx)? != 1 {
             return Err(Error::Invalid);
         }
         tx.commit()?;

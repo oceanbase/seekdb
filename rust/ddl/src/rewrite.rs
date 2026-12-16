@@ -26,19 +26,19 @@ pub enum Rewrite<'a> {
     },
 }
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     /// Re-encode rows into new roots, rebuilding all secondary indexes.
     /// The caller has validated that existing values fit the new types.
     pub fn rewrite_table(
         &self,
         name: TableName<'_>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         change: Rewrite<'_>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let mut edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             let primary = match change {
                 Rewrite::Columns => None,
                 Rewrite::DropColumn(behavior) => {
@@ -93,20 +93,13 @@ impl Ddl<'_> {
         primary_name: Option<&str>,
     ) -> error::Result<()> {
         let old = edit.table().tablets().collect::<Vec<_>>();
-        let snapshot = self.storage.catalog_snapshot(self.tx)?;
         let source = edit.table().clone().into_descriptor()?;
-        let read = self
-            .storage
-            .read(source.leaf().base.tablet, &snapshot, None)?;
+        let read = self.storage.read(source.leaf().base.tablet)?;
         let new = self.stage_table_roots(&catalog, schema, edit.table().indexes.len())?;
         edit.rewrite(&new, schema)?;
         let dest = edit.table().clone().into_descriptor()?;
-        self.with_statement(|statement| {
-            let rows = row_store::RowWriter {
-                engine: self.storage,
-                tx: self.tx,
-                statement,
-            };
+        self.storage.with_statement(|writes| {
+            let rows = row_store::RowWriter::new(writes);
             Ok(rows.rewrite_rows(source.codec(), &read, dest.leaf())?)
         })?;
         self.retire(&old)?;

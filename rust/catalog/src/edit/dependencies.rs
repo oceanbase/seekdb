@@ -18,11 +18,7 @@ use super::*;
 use crate::DependencyEdge;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DropBehavior {
-    Restrict,
-    Cascade,
-}
+pub use catalog_types::change::DropBehavior;
 
 /// A deletion closure is tied to the writer that read the graph. A lock
 /// conflict or a stale descriptor discards the entire statement attempt.

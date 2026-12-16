@@ -28,6 +28,8 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 
 For the `seekrust` branch, [build the Rust server](docs/developer-guide/en/build-and-run.md)
 and run the affected [pgtest cases](tools/sqltest/README.md).
+The build checks [workspace boundaries](rust/README.md#verify-the-boundary).
+Run `./build.py check-arch` to check dependencies and public APIs separately.
 
 ## Prepare the change
 

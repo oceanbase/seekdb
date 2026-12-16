@@ -93,10 +93,10 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use statement::BoundStatement;
+pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
     Query, RangeTableEntry, RelationRef, ValuesColumn,
-    BoundWriteFrom, ConcatSyntax, TargetEntry, Source, Sources,
+    ConcatSyntax, TargetEntry, Source, Sources,
 };
 pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
 pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
@@ -1268,4 +1268,4 @@ pub fn integral_literal_precision(
 }
 
 mod write;
-pub use write::{write_target, WriteKind};
+pub use write::{write_target, WriteKind, WriteTarget};

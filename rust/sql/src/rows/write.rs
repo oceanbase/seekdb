@@ -14,14 +14,13 @@
 
 use super::scan::scan;
 use catalog::Relation;
-use engine::Snapshot;
 use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
-    pub rows: row_store::RowWriter<'a>,
-    pub snapshot: &'a Snapshot,
+    pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
+    pub access: &'a super::Access<'a>,
 }
 
 impl StatementWriter for Writer<'_> {
@@ -46,9 +45,10 @@ impl StatementWriter for Writer<'_> {
         mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
         let read = self
-            .rows
-            .engine
-            .read(storage.leaf().base.tablet, self.snapshot, None)?;
+            .access
+            .instance
+            .engine()
+            .read(storage.leaf().base.tablet, &self.access.snapshot, None)?;
         let mut rows = scan(storage, &read, selection)?;
         while let Some(row) = rows.advance()? {
             consume(row)?;

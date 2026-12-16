@@ -39,7 +39,7 @@ impl<'a> DatabaseCatalog<'a> {
         }
     }
 
-    pub fn resolver<'s>(self, snapshot: &'s Snapshot) -> Resolver<'s, 'static>
+    pub fn resolver<'s>(self, snapshot: &'s dyn View) -> Resolver<'s, 'static>
     where
         'a: 's,
     {
@@ -251,16 +251,16 @@ fn operator_row(row: Operator) -> Result<Routine> {
 }
 
 #[test]
-fn comparison_uses_the_registered_function_after_operator_lookup() -> Result<()> {
+fn comparison_uses_the_registered_function_after_operator_lookup() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
-    let cluster = ClusterCatalog::new(&engine);
+    let cluster = ClusterCatalog;
     let view = engine.snapshot(None)?;
     let db = cluster.database(&view, DEFAULT_DATABASE)?;
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     };
 
     // Only the test writer can remove this protected row. The operator
@@ -277,19 +277,19 @@ fn comparison_uses_the_registered_function_after_operator_lookup() -> Result<()>
     engine.commit(&tx)?;
     // The same damage must prevent the server from accepting connections.
     assert!(matches!(
-        cluster.validate_storage_references(),
+        cluster.validate_storage_references(&engine),
         Err(Error::InvalidCatalog)
     ));
     Ok(())
 }
 
 #[test]
-fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<()> {
+fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let cache = Cache::default();
     let view = engine.snapshot(None)?;
-    let db = ClusterCatalog::new(&engine)
+    let db = ClusterCatalog
         .database(&view, DEFAULT_DATABASE)?
         .with_cache(&cache);
     let resolver = db.resolver(&view);
@@ -335,7 +335,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     };
     let ty = writer.read.require::<TypeDefinition>(Oid::INT4)?;
     writer.remove(&ty)?;
@@ -399,7 +399,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
     Writer {
         read: db.local(&after),
-        tx: &tx,
+        tx: &engine.catalog_transaction(&tx),
     }
     .change(Some(&proc), Some(&renamed))?;
     engine.commit(&tx)?;

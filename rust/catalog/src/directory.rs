@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{ClusterCatalog, DatabaseId, Error, Result};
-use engine::StorageEngine;
+use catalog_storage::Bootstrap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +47,7 @@ pub struct AdmissionGuard {
 }
 
 impl Directory {
-    pub fn connect(self: &Arc<Self>, engine: &StorageEngine, name: &str) -> Result<Connection> {
+    pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {
             let mut states = self.state.lock().unwrap();
             let Admission::Connected(count) = states
@@ -62,8 +62,8 @@ impl Directory {
             directory: self.clone(),
             name: name.to_owned(),
         };
-        let snapshot = engine.snapshot(None)?;
-        let db = ClusterCatalog::new(engine).shared(&snapshot).database(name)?.db;
+        let snapshot = engine.current_view()?;
+        let db = ClusterCatalog.shared(&snapshot).database(name)?.db;
         Ok(Connection { guard, db })
     }
     pub fn start_drop(self: &Arc<Self>, name: &str) -> Option<AdmissionGuard> {

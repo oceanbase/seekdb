@@ -10,13 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 charset = { workspace = true }
+kv-api = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
-engine = { workspace = true }
-catalog = { workspace = true }
 libc = "0.2"
 async-trait = "0.1"
 bytes = "1"
@@ -35,8 +34,5 @@ sql-types = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 
-[build-dependencies]
-refpact = "=0.9.0"
-
 [features]
-catalog-test = ["engine/catalog-test", "catalog/catalog-test"]
+catalog-test = ["sql/catalog-test"]

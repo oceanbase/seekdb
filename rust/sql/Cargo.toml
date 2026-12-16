@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
+kv-api = { workspace = true }
 query = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
@@ -29,7 +30,11 @@ storage-row = { workspace = true }
 variables = { workspace = true }
 
 [dev-dependencies]
+engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"
 kv = { workspace = true }
 wal = { workspace = true }
+
+[features]
+catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 
 #[derive(Clone, Copy, Debug)]
-pub enum SearchOccurrence {
+pub(crate) enum SearchOccurrence {
     Optional,
     Required,
     Excluded,
@@ -33,7 +33,7 @@ enum SearchValue {
 }
 
 #[derive(Debug)]
-pub struct SearchNode {
+pub(crate) struct SearchNode {
     value: SearchValue,
     occurrence: SearchOccurrence,
 }

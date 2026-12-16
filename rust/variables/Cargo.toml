@@ -7,8 +7,6 @@ description = "Instance and session variables for the Rust server"
 
 [lib]
 name = "variables"
-crate-type = ["rlib"]
 
 [dependencies]
-logger = { workspace = true }
-charset = { workspace = true }
+variable-types = { workspace = true }

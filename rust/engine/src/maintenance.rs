@@ -57,14 +57,27 @@ pub struct MaintenanceReport {
 }
 
 impl Error {
+    fn flush_pending(&self) -> bool {
+        match self {
+            Self::Tablet(crate::TabletError::CutoffPending | crate::TabletError::DeadlineExpired) => true,
+            Self::Tablet(crate::TabletError::Transaction(error)) => {
+                error.internal().is_some_and(|cause| cause.is_apply_pending())
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn retry_maintenance(&self) -> bool {
-        matches!(self, Error::Tablet(error) if error.is_publication_conflict()) || matches!(self,
-            Error::Wal(wal::Error::ApplyPending)
-            | Error::Transaction(transaction::Error::CheckpointRowsPending
-                | transaction::Error::EffectsPending | transaction::Error::Wal(wal::Error::ApplyPending))
-            | Error::Tablet(crate::tablet::Error::CutoffPending
-                | crate::tablet::Error::DeadlineExpired
-                | crate::tablet::Error::Transaction(transaction::Error::Wal(wal::Error::ApplyPending))))
+        match self {
+            Self::Wal(crate::WalError(wal::Error::ApplyPending)) => true,
+            Self::Transaction(error) => matches!(
+                error.internal(),
+                Some(transaction::Error::CheckpointRowsPending | transaction::Error::EffectsPending
+                    | transaction::Error::Wal(wal::Error::ApplyPending))
+            ),
+            Self::Tablet(error) => error.is_publication_conflict() || self.flush_pending(),
+            _ => false,
+        }
     }
 }
 
@@ -211,19 +224,17 @@ impl Maintenance {
                 )
                 .map_err(Error::Tablet)?;
         }
-        let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
+        let applied = engine.applied_wal_position(0).map_err(Error::transaction)?;
         let advanced = self.observed_lsn != Some(applied.curr_lsn);
         if advanced && history_floor != 0 {
-            engine.advance_history_floor(history_floor).map_err(Error::Transaction)?;
+            engine.advance_history_floor(history_floor).map_err(Error::transaction)?;
         }
 
         // Flush and checkpoint have independent progress. A temporary flush
         // stall must not discard the opportunity to select a safe WAL base.
         self.checkpoint_pending |= match self.flush_batch(instance, interval, pool.as_deref_mut()) {
             Ok(attempted) => attempted,
-            Err(Error::Tablet(crate::tablet::Error::CutoffPending
-                | crate::tablet::Error::DeadlineExpired
-                | crate::tablet::Error::Transaction(transaction::Error::Wal(wal::Error::ApplyPending)))) => {
+            Err(error) if error.flush_pending() => {
                 self.flush.started = None;
                 true
             }
@@ -231,7 +242,7 @@ impl Maintenance {
         };
         // One bounded batch per turn, even if the WAL did not advance or the
         // following checkpoint must retry. Continue only to the fixed pass end.
-        if engine.reclaim_outcome_batch().map_err(Error::Transaction)? {
+        if engine.reclaim_outcome_batch().map_err(Error::transaction)? {
             if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
         }
         self.checkpoint_pending |= advanced || !eviction.is_empty() || engine.has_checkpoint_changes();
@@ -262,7 +273,7 @@ impl Maintenance {
             }
         };
         let engine = instance.transaction_engine();
-        let bounds = instance.stream.recovery_bounds()?;
+        let bounds = instance.stream.recovery_bounds().map_err(Error::wal)?;
         let backlog = bounds.durable_end_lsn - bounds.retained_lsn;
         let pressured = backlog >= instance.wal_pressure_step()
             || engine.reader().retained_row_bytes() >= RESIDENT_PRESSURE;
@@ -277,7 +288,7 @@ impl Maintenance {
         }
         let limit = if pressured { 256 } else { 64 };
         let (mut ids, end) = engine.flush_candidates(pass.after, pass.end, limit + 1)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         if pass.after.is_none() && !ids.is_empty() {
             pass.started = Some(Instant::now());
         }
@@ -309,7 +320,7 @@ impl Maintenance {
         let engine = instance.transaction_engine();
         let retired = engine
             .next_retired_tablet(self.retired_after)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         self.retired_after = retired.map(|(tablet, _)| tablet);
         let Some((tablet, retired_scn)) = retired else {
             return Ok(());
@@ -331,7 +342,7 @@ pub(super) fn flush_applied_tablets(
     per_tablet_budget: Option<Duration>,
 ) -> Result<(), Error> {
     let engine = instance.transaction_engine();
-    let candidates = engine.tablets_for_publication().map_err(Error::Transaction)?;
+    let candidates = engine.tablets_for_publication().map_err(Error::transaction)?;
     instance
         .tablets()
         .flush_checkpoint_tablets(engine, &candidates, per_tablet_budget)

@@ -35,7 +35,7 @@ pub(super) enum AccessStrategy<I> {
 }
 
 /// Index hints after the session resolves their names against the table.
-pub enum IndexPolicy {
+pub(crate) enum IndexPolicy {
     Automatic,
     AllowPrimary,
     ExcludePrimary,

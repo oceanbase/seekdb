@@ -1,0 +1,504 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::io::Write;
+use std::process::{Command, ExitCode};
+use std::sync::Mutex;
+use std::thread;
+
+use cargo_metadata::{
+    CargoOpt, DependencyKind, Metadata, MetadataCommand, Node, Package, Resolve, Target,
+};
+use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
+
+const NIGHTLY: &str = "nightly-2026-03-20";
+const MAX_API_WORKERS: usize = 8;
+
+type Name = &'static str;
+
+// Grant access on the provider. Only the owner of a private crate gets implicit access.
+// Every caller of an exporter must also have permission to use the provider.
+#[rustfmt::skip]
+const CRATES: &[Crate] = &[
+    member("server"),
+    member("sql").used_by(&["server"])
+        .private(&[
+            member("codegen"),
+            member("executor").used_and_exposed_by(&["codegen"]),
+            member("scalar").used_and_exposed_by(&["codegen", "executor"]),
+            member("optimizer").used_and_exposed_by(&["codegen"]),
+            member("rewrite"),
+            member("binding"),
+            member("parser").used_and_exposed_by(&["binding"]),
+        ]),
+    member("ddl").used_by(&["sql"]),
+    member("catalog").used_by(&["sql", "ddl"]),
+    member("row_store").used_by(&["sql", "ddl", "catalog"]),
+
+    member("engine").used_by(&["sql", "kv"])
+        .private(&[
+            member("storage"),
+            member("transaction"),
+            member("wal").used_and_exposed_by(&["transaction"]),
+        ]),
+    member("kv").used_by(&["server"]),
+    member("local"),
+
+    member("storage_row")
+        .used_by(&["ddl", "kv", "sql"])
+        .used_and_exposed_by(&[
+            "catalog", "catalog_storage", "engine", "row_format", "row_store", "storage", "transaction",
+        ]),
+    member("kv_api")
+        .used_by(&["server"])
+        .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
+    member("sql_error")
+        .used_by(&["binding", "codegen", "executor", "optimizer", "server"])
+        .used_and_exposed_by(&["scalar", "sql"]),
+    member("catalog_storage")
+        .used_by(&["kv", "sql"])
+        .used_and_exposed_by(&["catalog", "ddl", "engine"]),
+    member("catalog_types")
+        .used_by(&["executor", "optimizer", "parser", "rewrite", "row_store", "sql"])
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format"]),
+    member("row_format")
+        .used_by(&["sql"])
+        .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
+    member("values")
+        .used_by(&["catalog", "ddl", "server"])
+        .used_and_exposed_by(&["codegen", "executor", "row_format", "row_store", "scalar", "sql"]),
+    member("query")
+        .used_by(&["sql"])
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "parser", "rewrite"]),
+    member("sql_types")
+        .used_by(&["rewrite", "row_store", "server"])
+        .used_and_exposed_by(&[
+            "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
+            "parser", "query", "row_format", "scalar", "sql", "values",
+        ]),
+    member("charset")
+        .used_by(&[
+            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "rewrite",
+            "row_format", "row_store", "server", "variables",
+        ])
+        .used_and_exposed_by(&[
+            "binding", "catalog_types", "query", "scalar", "sql", "sql_types", "values", "variable_types",
+        ]),
+    member("variable_types")
+        .used_by(&["server"])
+        .used_and_exposed_by(&["sql", "variables"]),
+
+    member("variables").used_by(&["server", "sql"]),
+    member("fulltext")
+        .used_by(&["codegen", "sql"])
+        .used_and_exposed_by(&["executor"]),
+    member("fulltext_analysis"),
+    member("spatial_covering"),
+
+    member("error")
+        .used_by(&["codegen", "executor", "kv", "optimizer", "scalar", "server", "storage"])
+        .used_and_exposed_by(&[
+            "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
+            "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
+        ]),
+    member("io_types")
+        .used_by(&["logger", "server", "sql", "wal"])
+        .used_and_exposed_by(&["engine", "file_io", "kv", "storage"]),
+    member("checksum").used_by(&["kv", "storage", "transaction", "wal"]),
+    member("compression").used_by(&["storage"]),
+    member("file_io")
+        .used_by(&["engine", "kv", "logger", "wal"])
+        .used_and_exposed_by(&["storage"]),
+    member("json").used_by(&["binding"]),
+    member("logger").used_by(&["engine", "server", "variable_types"]),
+    member("math"),
+    member("number_parser"),
+    member("path_utils"),
+    member("uuid_generator"),
+    member("vector_kernels"),
+    member("xml_parser"),
+];
+
+struct Crate {
+    name: Name,
+    callers: &'static [Name],
+    exporters: &'static [Name],
+    private: &'static [Crate],
+}
+
+const fn member(name: Name) -> Crate {
+    Crate {
+        name,
+        callers: &[],
+        exporters: &[],
+        private: &[],
+    }
+}
+
+impl Crate {
+    const fn used_by(mut self, names: &'static [Name]) -> Self {
+        assert!(
+            self.callers.is_empty() && !names.is_empty(),
+            "duplicate or empty used_by"
+        );
+        self.callers = names;
+        self
+    }
+
+    const fn used_and_exposed_by(mut self, names: &'static [Name]) -> Self {
+        assert!(
+            self.exporters.is_empty() && !names.is_empty(),
+            "duplicate or empty used_and_exposed_by"
+        );
+        self.exporters = names;
+        self
+    }
+
+    const fn private(mut self, crates: &'static [Crate]) -> Self {
+        assert!(
+            self.private.is_empty() && !crates.is_empty(),
+            "duplicate or empty private"
+        );
+        self.private = crates;
+        self
+    }
+
+    fn members(&self) -> impl Iterator<Item = &Crate> {
+        std::iter::once(self).chain(self.private)
+    }
+
+    fn allowed_callers(&self, module: &Crate) -> Result<BTreeSet<Name>, Box<dyn Error>> {
+        let name = self.name;
+        let private = name != module.name;
+        if private && !self.private.is_empty() {
+            return Err(format!("private crate {name} cannot own private crates").into());
+        }
+        // Include the provider itself so a caller can receive its own types back.
+        let mut allowed = BTreeSet::from([name, module.name]);
+        for &caller in self.callers.iter().chain(self.exporters) {
+            if private && !module.private.iter().any(|c| c.name == caller) {
+                return Err(format!(
+                    "{name} is private to {}: only siblings can receive explicit grants, got {caller}",
+                    module.name
+                )
+                .into());
+            }
+            if !members().any(|c| c.name == caller) || !allowed.insert(caller) {
+                return Err(format!("unknown or duplicate caller {caller} for {name}").into());
+            }
+        }
+        Ok(allowed)
+    }
+}
+
+fn members() -> impl Iterator<Item = &'static Crate> {
+    CRATES.iter().flat_map(Crate::members)
+}
+
+const PRODUCTION: [Kind; 2] = [Kind::Dependency, Kind::BuildDependency];
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Architecture check failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let quiet = match std::env::args().nth(1).as_deref() {
+        Some("--init") => return install(),
+        Some("--quiet") => true,
+        _ => false,
+    };
+    // RefPact runs its own unlocked metadata query. Check the product lockfile first.
+    let metadata = MetadataCommand::new()
+        .features(CargoOpt::AllFeatures)
+        .other_options(["--locked".into()])
+        .exec()?;
+    if !quiet {
+        eprintln!("Checking workspace dependencies");
+    }
+    let workspace = Workspace::options(&metadata.workspace_root)
+        .reading_dependencies()
+        .load()?;
+    check_dependencies(&workspace)?;
+    let libraries: Vec<_> = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter_map(|package| Some((package, library_target(package)?)))
+        .collect();
+    check_exports(
+        &workspace,
+        libraries.iter().map(|(_, target)| target.name.as_str()),
+    )?;
+
+    check_public_api(&metadata, &libraries, quiet)
+}
+
+fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
+    let mut remaining: BTreeSet<_> = workspace
+        .members()
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    let mut callers = BTreeMap::new();
+    for module in CRATES {
+        for provider in module.members() {
+            let name = provider.name;
+            if !remaining.remove(name) {
+                return Err(format!(
+                    "unknown or duplicate crate {name} in tools/arch/check_arch.rs"
+                )
+                .into());
+            }
+            callers.insert(name, provider.allowed_callers(module)?);
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
+    }
+
+    for provider in members() {
+        let name = provider.name;
+        let allowed = &callers[name];
+        // Check all authorized callers, even before they add a Cargo dependency.
+        for &api in provider.exporters {
+            if let Some(caller) = callers[api].difference(allowed).next() {
+                return Err(format!(
+                    "{api} cannot expose {name}: its caller {caller} may not use {name}"
+                )
+                .into());
+            }
+        }
+        rule(format!("only declared callers may use {name}"))
+            .modules(any_of([name]))
+            .must_only_be_used_by(any_of(allowed))
+            .only_kinds(PRODUCTION)
+            .except_in_test_code()
+            .verify(workspace)?;
+    }
+    Ok(())
+}
+
+fn check_exports<'a>(
+    workspace: &Workspace,
+    libraries: impl Iterator<Item = &'a str>,
+) -> Result<(), Box<dyn Error>> {
+    use ItemKind::{Enum, Struct, Trait, Type, Union};
+
+    let modules = any_of(libraries.map(|name| format!("{name}::**")));
+    // A caller can use a type returned from a private module by type inference.
+    // Require a public path so the external type checker visits its API.
+    rule("export public types or restrict their visibility to pub(crate)")
+        .items(modules.clone())
+        .of_kind([Struct, Enum, Union, Trait, Type])
+        .with_visibility([Visibility::Pub])
+        .must_be_exported()
+        .except_in_test_code()
+        .verify(workspace)?;
+
+    // The external type checker inspects pub use but skips extern crate.
+    rule("use ordinary imports instead of extern crate")
+        .modules(modules)
+        .must_not_use(any_of(["*"]))
+        .only_kinds([Kind::ExternCrate])
+        .except_in_test_code()
+        .verify(workspace)?;
+    Ok(())
+}
+
+fn library_target(package: &Package) -> Option<&Target> {
+    package
+        .targets
+        .iter()
+        .find(|t| t.is_lib() || t.is_rlib() || t.is_dylib())
+}
+
+fn allowed_crates<'a>(
+    metadata: &'a Metadata,
+    graph: &'a Resolve,
+    node: &'a Node,
+) -> BTreeSet<&'a str> {
+    let target = library_target(&metadata[&node.id]).expect("API checks apply only to libraries");
+    let mut allowed: BTreeSet<_> = members()
+        .filter(|c| c.exporters.contains(&target.name.as_str()))
+        .map(|c| c.name)
+        .collect();
+    let mut pending = vec![node];
+    let mut visited = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        for dep in &current.deps {
+            if !dep
+                .dep_kinds
+                .iter()
+                .any(|kind| kind.kind == DependencyKind::Normal)
+                || !visited.insert(&dep.pkg)
+            {
+                continue;
+            }
+            // Rustdoc resolves external re-exports to their defining crate, e.g. serde_core.
+            if metadata.workspace_members.contains(&dep.pkg) {
+                continue;
+            }
+            pending.push(&graph[&dep.pkg]);
+            if let Some(lib) = library_target(&metadata[&dep.pkg]) {
+                // The external checker matches names, not Cargo package IDs.
+                if !members().any(|c| c.name == lib.name) {
+                    allowed.insert(lib.name.as_str());
+                }
+            }
+        }
+    }
+    allowed
+}
+
+fn check_public_api(
+    metadata: &Metadata,
+    libraries: &[(&Package, &Target)],
+    quiet: bool,
+) -> Result<(), Box<dyn Error>> {
+    let graph = metadata
+        .resolve
+        .as_ref()
+        .ok_or("missing Cargo dependency graph")?;
+    let jobs = std::env::var("CARGO_BUILD_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
+    let workers = jobs.min(MAX_API_WORKERS).min(libraries.len());
+    let failures = Mutex::new(BTreeMap::new());
+    thread::scope(|scope| {
+        for worker in 0..workers {
+            // Keep a stable group of libraries per cache. Cargo can skip file locks on NFS.
+            let dir = metadata.target_directory.join(format!("arch/api/{worker}"));
+            let failures = &failures;
+            scope.spawn(move || {
+                for &(package, target) in libraries.iter().skip(worker).step_by(workers) {
+                    if quiet && !failures.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    if !quiet {
+                        eprintln!("Checking public API of {}", target.name);
+                    }
+                    let allowed = allowed_crates(metadata, graph, &graph[&package.id]);
+                    if let Err(error) =
+                        check_library(package, allowed, dir.as_str(), jobs / workers, quiet)
+                    {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .insert(&target.name, error.to_string());
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    if !failures.is_empty() {
+        let failed = failures
+            .into_iter()
+            .map(|(name, reason)| format!("{name} ({reason})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("public API of {failed}").into());
+    }
+    Ok(())
+}
+
+fn check_library(
+    package: &Package,
+    allowed: BTreeSet<&str>,
+    dir: &str,
+    jobs: usize,
+    quiet: bool,
+) -> Result<(), Box<dyn Error>> {
+    let mut config = tempfile::NamedTempFile::new()?;
+    writeln!(config, "allowed_external_types = [")?;
+    for name in allowed {
+        writeln!(config, "    \"{name}::*\",")?;
+    }
+    writeln!(config, "]")?;
+
+    // Keep diagnostics together on stderr so the server build can emit Cargo JSON.
+    let result = Command::new("rustup")
+        .args([
+            "run",
+            NIGHTLY,
+            "cargo",
+            "check-external-types",
+            "--all-features",
+        ])
+        .arg("--manifest-path")
+        .arg(&package.manifest_path)
+        .arg("--config")
+        .arg(config.path())
+        .env("CARGO_TARGET_DIR", dir)
+        .env("CARGO_BUILD_BUILD_DIR", dir)
+        .env("CARGO_BUILD_JOBS", jobs.to_string())
+        .output()?;
+    if !result.status.success() {
+        let mut stderr = std::io::stderr().lock();
+        stderr.write_all(&result.stderr)?;
+        for line in result.stdout.split_inclusive(|&byte| byte == b'\n') {
+            // The generated allowlist includes types that this library may never use.
+            if quiet
+                && line.starts_with(b"warning: Approved external type `")
+                && line
+                    .trim_ascii_end()
+                    .ends_with(b"` wasn't referenced in public API")
+            {
+                continue;
+            }
+            stderr.write_all(line)?;
+        }
+        return Err(result.status.to_string().into());
+    }
+    Ok(())
+}
+
+// The checker consumes a particular version of rustdoc JSON.
+fn install() -> Result<(), Box<dyn Error>> {
+    let status = Command::new("rustup")
+        .args([
+            "toolchain",
+            "install",
+            NIGHTLY,
+            "--profile",
+            "minimal",
+            "--no-self-update",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err(format!("installing {NIGHTLY} failed ({status})").into());
+    }
+    let status = Command::new("cargo")
+        .args([
+            "install",
+            "--locked",
+            "--version",
+            "=0.5.0",
+            "cargo-check-external-types",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err(format!("installing cargo-check-external-types failed ({status})").into());
+    }
+    Ok(())
+}

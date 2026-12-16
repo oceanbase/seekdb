@@ -14,7 +14,7 @@
 
 use super::Ddl;
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub fn create_schema(&self, name: &str, if_absent: bool) -> error::Result<()> {
         self.execute(|catalog| {
             catalog

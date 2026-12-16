@@ -82,7 +82,7 @@ impl StagedFlush {
 
 /// Build identity and the source version installed in the initial root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backfill {
+pub(crate) enum Backfill {
     Reserved,
     Pending(SnapshotId),
     Published { source: SnapshotId, version: NonZeroU64 },
@@ -137,7 +137,7 @@ impl Backfill {
 
 /// Coverage and history from the same pinned root as a tablet version stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TabletRestorePoint {
+pub(crate) struct TabletRestorePoint {
     pub tablet: TabletId,
     pub coverage: Option<TabletPublication>,
     pub history_floor: u64,
@@ -161,13 +161,13 @@ impl super::TabletView {
                 end: std::ops::Bound::Included(encoded),
             };
             self.tables.iter().rev().find_map(|table| table.version_rows(range.clone(), false).next())
-                .transpose()?.map(|row| row.data)
+                .transpose().map_err(Error::sstable)?.map(|row| row.data)
         } else {
             self.read_version_at(key, through)?.map(|row| row.data)
         };
         match data {
             Some(FrozenTabletData::Value(base)) => Ok(base),
-            _ => Err(Error::Transaction(transaction::Error::PhysicalMergeRequired)),
+            _ => Err(Error::transaction(transaction::Error::PhysicalMergeRequired)),
         }
     }
 
@@ -228,7 +228,7 @@ impl TabletStore {
             return Ok(None);
         }
         let lower = physical.published_through();
-        let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::Transaction)?;
+        let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
         self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
     }
 
@@ -252,7 +252,7 @@ impl TabletStore {
         let layout = match self.layout.root {
             Some((root, fixed)) if tablet == root => fixed.cloned().map(Arc::new),
             Some((root, _)) => {
-                let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
+                let snapshot = engine.snapshot(None).map_err(Error::transaction)?;
                 self.read_layout(root, tablet, &snapshot)?.map(Arc::new)
             }
             None => None,
@@ -334,9 +334,9 @@ impl TabletStore {
                     key: key.to_vec(),
                     version,
                     data: FrozenTabletData::Value(Arc::from(value)),
-                })?;
+                }).map_err(Error::sstable)?;
             }
-            if let Some(table) = writer.finish()?.map(PinnedTable::new) {
+            if let Some(table) = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
                 let mut tables = old.tables.clone();
                 tables.push(table);
                 let next = old.with_tables(tables);
@@ -396,13 +396,13 @@ impl TabletStore {
         }
         let lower = old.published_through().max(attempt.base_version.get());
         let changes = source_rows(attempt.tablet, lower, coverage.through)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         let mut writer = self.row_writer(attempt.tablet)?;
         for row in changes {
-            writer.append(&prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?)?;
+            writer.append(&prepare_row(&old, row.map_err(Error::transaction)?, lower, coverage.through)?).map_err(Error::sstable)?;
         }
         let mut tables = old.tables.clone();
-        if let Some(table) = writer.finish()?.map(PinnedTable::new) {
+        if let Some(table) = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
             tables.push(table);
         }
         let mut next = old.with_tables(tables);
@@ -453,10 +453,10 @@ impl TabletStore {
                 if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
                     return Err(Error::UnsupportedRow);
                 }
-                writer.append(&row)?;
+                writer.append(&row).map_err(Error::sstable)?;
                 previous = Some((row.key, row.version));
             }
-            Ok(writer.finish()?.map(PinnedTable::new).into_iter().collect())
+            Ok(writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect())
         })
     }
 
@@ -553,27 +553,27 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
 
-        let mut writer = self.row_writer(tablet)?.with_layout(layout)?;
+        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
         for row in rows.by_ref() {
-            let row = row.map_err(Error::Transaction)?;
+            let row = row.map_err(Error::transaction)?;
             if matches!(row.version, FrozenRowVersion::Pending { .. }) {
                 let data = match &row.data {
                     FrozenTabletData::Delta(delta) => {
                         let base = old.pending_delta_base(&row.key, row.physical_base, coverage.through)?;
-                        let value = transaction::apply_column_delta(&base, delta).map_err(Error::Transaction)?;
+                        let value = transaction::apply_column_delta(&base, delta).map_err(Error::transaction)?;
                         FrozenTabletData::Value(value.into())
                     }
                     _ => row.data,
                 };
-                writer.append_version(&row.key, row.version, &data)?;
+                writer.append_version(&row.key, row.version, &data).map_err(Error::sstable)?;
             } else {
-                writer.append(&prepare_row(&old, row, lower, coverage.through)?)?;
+                writer.append(&prepare_row(&old, row, lower, coverage.through)?).map_err(Error::sstable)?;
             }
         }
         let mut tables = old.tables.clone();
-        if let Some(table) = writer.finish()?.map(PinnedTable::new) {
+        if let Some(table) = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
             if table.has_pending() {
-                table.bind_transactions(reader.ok_or(Error::InvalidExport)?).map_err(Error::Transaction)?;
+                table.bind_transactions(reader.ok_or(Error::InvalidExport)?).map_err(Error::transaction)?;
             }
             tables.push(table);
         }
@@ -643,11 +643,11 @@ fn prepare_row(
             let base = old
                 .read_version_at(&row.key, version)?
                 .and_then(super::visible_row)
-                .ok_or(Error::Transaction(
+                .ok_or(Error::transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;
             let value =
-                transaction::apply_column_delta(&base.value, &delta).map_err(Error::Transaction)?;
+                transaction::apply_column_delta(&base.value, &delta).map_err(Error::transaction)?;
             FrozenTabletData::Value(Arc::from(value))
         }
         FrozenTabletData::Sparse(_) => return Err(Error::UnsupportedRow),

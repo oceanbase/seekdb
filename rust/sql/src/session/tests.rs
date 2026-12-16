@@ -14,7 +14,8 @@
 
 use error::transaction::Failure as TxFailure;
 use super::{RowStore, Session};
-use engine::{kv::Store, Error, StorageDirectory};
+use engine::{Error, StorageDirectory};
+use kv_api::Store;
 use kv::KVStore;
 use sql_types::{SqlType, Oid};
 use values::ScalarValue;
@@ -45,31 +46,31 @@ impl Instance {
         } else {
             KVStore::open_existing(path.join("kv"))
         }
-        .map_err(engine::kv::Error::from)?;
-        let main = RowStore::open(directory, Store::new(kv.clone()))?;
-        catalog::ClusterCatalog::new(main.engine()).initialize().map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
+        .map_err(kv_api::Error::from)?;
+        let main = RowStore::from_directory(directory, Store::new(kv.clone()))?;
+        catalog::ClusterCatalog.initialize(main.engine().as_ref()).map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })
     }
 }
 
 pub(super) fn run_ddl<T>(
     engine: &engine::StorageEngine,
-    statement: impl FnOnce(::ddl::Ddl<'_>) -> Result<T, error::Error>,
+    statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
-    run_in(database(engine), statement)
+    run_in(engine, database(engine), statement)
 }
 
 pub(super) fn database(engine: &engine::StorageEngine) -> catalog::DatabaseCatalog<'_> {
-    catalog::ClusterCatalog::new(engine).database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
+    catalog::ClusterCatalog.database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
 }
 
 pub(super) fn run_in<T>(
+    engine: &engine::StorageEngine,
     catalog: catalog::DatabaseCatalog<'_>,
-    statement: impl FnOnce(::ddl::Ddl<'_>) -> Result<T, error::Error>,
+    statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
-    let engine = catalog.engine();
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    match statement(::ddl::Ddl::in_transaction(catalog, &tx)) {
+    match statement(::ddl::Ddl::in_transaction(catalog.database_oid(), engine.catalog_transaction(&tx))) {
         Ok(value) => {
             engine.commit(&tx)?;
             Ok(value)
@@ -321,7 +322,7 @@ fn only_the_selected_index_must_be_readable() {
         engine.maintain(version).unwrap();
     }
     assert!(matches!(
-        engine.tablets().pin(unavailable),
+        engine.validate_tablet(unavailable),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
 
@@ -362,7 +363,8 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     let engine = instance.main.engine();
     let tx = session.active.as_ref().unwrap();
     let view = engine.catalog_snapshot(tx).unwrap();
-    let edit = database(engine).edit(tx, &view);
+    let transaction = engine.catalog_transaction(tx);
+    let edit = database(engine).edit(&transaction, &view);
     // int4pl and int4mi have identical signatures. The catalog selects the operation.
     edit.replace_operator_procedure_for_test(Oid(551), Oid(181)).unwrap();
     // Keep the operator keys unchanged. Make int4 '=' run int4lt and
@@ -490,7 +492,7 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     use sql_error::SqlState;
     use std::io;
 
-    let wal_full = Error::Transaction(TransactionError::Wal(wal::Error::NoSpace(error::resource::DiskFull)));
+    let wal_full = wal::Error::NoSpace(error::resource::DiskFull);
     let error = crate::into_diagnostic(wal_full.into()).unwrap();
     assert_eq!(error.state, SqlState::DISK_FULL);
 
@@ -499,8 +501,8 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
 
     let conflict = || TransactionError::Outcome(TxFailure::StaleWrite);
-    let nested = engine::kv::Error::Backend(Box::new(conflict()));
-    let metadata: error::Error = Error::from(nested).into();
+    let nested = kv_api::Error::Backend(Box::new(conflict()));
+    let metadata: error::Error = nested.into();
     assert_eq!(engine::transaction_failure(&metadata), None);
     assert_eq!(crate::into_diagnostic(metadata).unwrap().state, SqlState::INTERNAL_ERROR);
 

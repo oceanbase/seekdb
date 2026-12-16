@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::{records::*, Error, Oid, Result};
-use engine::{Snapshot, StorageEngine, TabletId, Transaction};
+use catalog_storage::{Edit, View};
+use storage_row::TabletId;
 use row_store::key;
 use std::num::NonZeroU64;
 
@@ -91,8 +92,7 @@ impl Definition {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reader<'a> {
-    pub engine: &'a StorageEngine,
-    pub snapshot: &'a Snapshot,
+    pub snapshot: &'a dyn View,
     pub db: DatabaseId,
     pub cache: Option<&'a crate::Cache>,
 }
@@ -107,7 +107,6 @@ fn primary(bytes: &[u8]) -> Result<i64> {
 impl<'a> Reader<'a> {
     fn records(self, tablet: TabletId) -> Records<'a> {
         Records {
-            engine: self.engine,
             tablet,
             snapshot: self.snapshot,
         }
@@ -231,7 +230,7 @@ impl<'a> Reader<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct Writer<'a> {
     pub read: Reader<'a>,
-    pub tx: &'a Transaction,
+    pub tx: &'a dyn Edit,
 }
 
 impl Writer<'_> {
@@ -243,15 +242,7 @@ impl Writer<'_> {
         };
         let count = NonZeroU64::new(count as u64).ok_or(Error::InvalidCatalog)?;
         let offset = u64::from(FIRST - 1);
-        let range = self
-            .read
-            .engine
-            .reserve_bounded_ids(
-                self.read.db.root(root),
-                count,
-                (1u64 << 32) - offset,
-                self.tx.deadline(),
-            )?
+        let range = self.tx.reserve(self.read.db.root(root), count, (1u64 << 32) - offset)?
             .ok_or(Error::IdExhausted)?;
         Ok((range.start + offset)..(range.end + offset))
     }
@@ -288,7 +279,7 @@ impl Writer<'_> {
                 slots.push(crate::cache::slot(secondary, prefix));
             }
         }
-        self.read.engine.invalidate_on_commit(self.tx, &slots)?;
+        self.tx.invalidate(&slots)?;
         for (index, k) in old.iter().filter(|x| !new.contains(x)) {
             self.read
                 .records(T::DEF.secondary(self.read.db, *index)?)

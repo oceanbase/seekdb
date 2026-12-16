@@ -6,16 +6,18 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
+catalog-storage = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
 row-store = { workspace = true }
-engine = { workspace = true }
 catalog-types = { workspace = true }
 query = { workspace = true }
 storage-row = { workspace = true }
 sql-types = { workspace = true }
 
 [dev-dependencies]
+engine = { workspace = true }
+kv-api = { workspace = true }
 kv = { workspace = true }
 tempfile = "3"
 

@@ -1,0 +1,9 @@
+[package]
+name = "catalog-storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+error = { workspace = true }
+storage-row = { workspace = true }

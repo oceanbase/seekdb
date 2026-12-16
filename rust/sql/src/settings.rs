@@ -19,7 +19,7 @@ use charset::TextCollation;
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SqlMode(u64);
+pub(crate) struct SqlMode(u64);
 
 // Keep the catalog bit positions and the order used to format @@sql_mode.
 const MODE_NAMES: [&str; 34] = [
@@ -36,7 +36,7 @@ const DIALECT: u64 = (1 << 1) | (1 << 2) | (1 << 3);
 const OMIT_OPTIONS: u64 = (1 << 13) | (1 << 14) | (1 << 15);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlModeError {
+pub(crate) enum SqlModeError {
     Invalid,
 }
 
@@ -115,7 +115,7 @@ impl SqlMode {
 /// The parser consumes lexical modes. The binder applies the parse snapshot
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CompileSettings {
+pub(crate) struct CompileSettings {
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
 }

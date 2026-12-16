@@ -58,7 +58,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn lock_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
-        let class = self.lock_class(name, "v", engine::ObjectLockMode::AccessExclusive)?;
+        let class = self.lock_class(name, "v", catalog_storage::ObjectLockMode::AccessExclusive)?;
         Ok(ObjectAddress::relation(class.oid))
     }
 }

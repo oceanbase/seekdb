@@ -48,21 +48,6 @@ impl TabletStore {
         })
     }
 
-    /// Full export materializes the selected pages. Normal restart only
-    /// needs their descriptors.
-    pub fn recovery_records(&self) -> Result<Option<RecoveryRecords>, Error> {
-        let snapshot = self.store.snapshot()?;
-        let Some(mut records) = Self::directory(&snapshot)? else {
-            return Ok(None);
-        };
-        for (name, value) in &mut records.entries {
-            if CheckpointRecords::is_page(name) {
-                *value = snapshot.get(&page_key(name))?.ok_or(Error::Corrupt)?;
-            }
-        }
-        Ok(Some(RecoveryRecords { head: records.head, entries: records.entries }))
-    }
-
     pub(crate) fn recovery_directory(&self) -> Result<Option<CheckpointDirectory>, Error> {
         Self::directory(&self.store.snapshot()?)
     }
@@ -202,9 +187,4 @@ fn reconcile(changes: &mut Changes<'_>, cursor: Cursor<'_>) -> Result<(), Error>
         }
     }
     Ok(())
-}
-
-pub struct RecoveryRecords {
-    pub head: Vec<u8>,
-    pub entries: BTreeMap<Vec<u8>, Vec<u8>>,
 }

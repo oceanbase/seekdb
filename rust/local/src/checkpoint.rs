@@ -40,7 +40,7 @@ fn key(schema: &Schema, chunk: i64) -> Result<Vec<u8>> {
 }
 
 fn corrupt() -> Error {
-    Error::Storage(kv::Error::Corrupt("invalid transaction checkpoint"))
+    Error::Storage(kv_api::Error::Corrupt("invalid transaction checkpoint"))
 }
 
 fn record(schema: &Schema, bytes: &[u8], expected: i64) -> Result<(i64, Vec<u8>)> {
@@ -59,7 +59,7 @@ fn record(schema: &Schema, bytes: &[u8], expected: i64) -> Result<(i64, Vec<u8>)
     Ok((lsn, payload))
 }
 
-fn head(snapshot: &kv::Snapshot, schema: &Schema) -> Result<Option<Head>> {
+fn head(snapshot: &kv_api::Snapshot, schema: &Schema) -> Result<Option<Head>> {
     let Some(bytes) = snapshot.get(&key(schema, HEAD)?)? else {
         return Ok(None);
     };
@@ -73,13 +73,13 @@ fn head(snapshot: &kv::Snapshot, schema: &Schema) -> Result<Option<Head>> {
 }
 
 fn visit(
-    snapshot: &kv::Snapshot,
+    snapshot: &kv_api::Snapshot,
     schema: &Schema,
     selected: &Head,
     mut chunk: impl FnMut(&[u8]),
 ) -> Result<()> {
     let end = selected.size.div_ceil(CHUNK) as i64;
-    let mut rows = snapshot.scan(kv::Range {
+    let mut rows = snapshot.scan(kv_api::Range {
         start: Bound::Included(key(schema, 0)?),
         end: Bound::Excluded(key(schema, end)?),
     })?;
@@ -99,7 +99,7 @@ fn visit(
     Ok(())
 }
 
-pub fn read(store: &kv::KVStore, schema: &Schema, chunk: impl FnMut(&[u8])) -> Result<()> {
+pub fn read(store: &dyn kv_api::Backend, schema: &Schema, chunk: impl FnMut(&[u8])) -> Result<()> {
     let snapshot = store.snapshot()?;
     if let Some(selected) = head(&snapshot, schema)? {
         visit(&snapshot, schema, &selected, chunk)?;
@@ -108,7 +108,7 @@ pub fn read(store: &kv::KVStore, schema: &Schema, chunk: impl FnMut(&[u8])) -> R
 }
 
 fn put(
-    write: &mut kv::Transaction<'_>,
+    write: &mut kv_api::Transaction<'_>,
     schema: &Schema,
     chunk: i64,
     lsn: i64,
@@ -126,7 +126,7 @@ fn put(
 /// The caller serializes checkpoint publishers for this metadata store.
 /// A reader sees either the complete old image or the complete new one.
 pub fn publish(
-    store: &kv::KVStore,
+    store: &dyn kv_api::Backend,
     schema: &Schema,
     lsn: u64,
     image: &[u8],

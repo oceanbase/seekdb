@@ -27,7 +27,7 @@ use std::fmt::Write;
 use crate::{catalog::Snapshot, QuerySource, TableReference};
 
 /// Schema lookup and explicit authorization against one statement catalog.
-pub trait ReadCatalog {
+pub(crate) trait ReadCatalog {
     type Metadata;
     type Table;
     type Index;
@@ -44,7 +44,7 @@ pub trait ReadCatalog {
 }
 
 /// Resolved table and the snapshot offered to the binder.
-pub struct ReadTable<T> {
+pub(crate) struct ReadTable<T> {
     pub handle: T,
     pub name: Vec<u8>,
     pub columns: Table,
@@ -77,14 +77,14 @@ pub struct SelectColumn {
     pub original_name: Vec<u8>,
 }
 
-pub struct CompiledQuery<T, I> {
+pub(crate) struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
 
-pub struct SelectExplanation<'a, T> {
+pub(crate) struct SelectExplanation<'a, T> {
     pub table: &'a T,
     pub access: &'static [u8],
     pub key: Option<&'a [u8]>,

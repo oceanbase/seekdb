@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
+catalog-storage = { workspace = true }
+kv-api = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }
@@ -16,8 +18,10 @@ transaction = { workspace = true }
 wal = { workspace = true }
 
 [dev-dependencies]
+engine = { workspace = true, features = ["test-support"] }
 kv = { workspace = true }
 tempfile = "3"
 
 [features]
+test-support = []
 catalog-test = ["transaction/catalog-test"]

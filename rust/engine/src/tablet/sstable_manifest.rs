@@ -33,7 +33,7 @@ use allocation::{Space, Delta, Install};
 const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("manifest metadata failure: {0}")]
     Metadata(#[from] crate::kv::Error),
     #[error("manifest storage failure: {0}")]
@@ -57,7 +57,7 @@ impl From<BlockError> for Error {
 type Result<T> = std::result::Result<T, Error>;
 type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 
-pub struct Store {
+pub(crate) struct Store {
     metadata: crate::kv::Store,
     data: BlockFile,
     publication: Arc<Mutex<Space>>,
@@ -105,7 +105,7 @@ fn prepare_block_file(
         Err(error) => return Err(error.into()),
     }
     // The last process may have stopped between rename and directory sync.
-    durability.sync_directory(parent, summary).map_err(|source| BlockError::DirectorySync {
+    file_io::sync_directory_with(durability, parent, summary).map_err(|source| BlockError::DirectorySync {
         path: parent.to_owned(),
         source,
     })
@@ -254,6 +254,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, super::Error> {
         let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);

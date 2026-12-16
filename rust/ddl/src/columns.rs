@@ -21,29 +21,26 @@ pub enum NotNullCheck {
     AddedWithoutDefault,
 }
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     /// Validate the latest rows after taking AccessExclusive. Keep that
     /// lock through publication so a concurrent insert cannot invalidate the scan.
     pub fn set_not_null(
         &self,
         name: TableName<'_>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         check: NotNullCheck,
         names: &[NotNullName],
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             let table = edit.table().clone().into_descriptor()?;
-            let snapshot = self.storage.catalog_snapshot(self.tx)?;
-            let read = self
-                .storage
-                .read(table.leaf().base.tablet, &snapshot, None)?;
+            let read = self.storage.read(table.leaf().base.tablet)?;
             match check {
-                NotNullCheck::Existing(column) => table.codec().require_non_null(&read, column)?,
+                NotNullCheck::Existing(column) => row_store::require_non_null(table.codec(), &read, column)?,
                 NotNullCheck::AddedWithoutDefault => {
-                    if table.codec().scan(&read, None, None)?.advance()?.is_some() {
+                    if row_store::scan(table.codec(), &read, None, None)?.advance()?.is_some() {
                         return Err(row_store::Error::NotNullViolation.into());
                     }
                 }
@@ -55,7 +52,7 @@ impl Ddl<'_> {
     pub fn revise_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
-        expected: &catalog::Table,
+        expected: catalog::RelationVersion,
         schema: &VersionedColumns,
         behavior: Option<super::DropBehavior>,
         names: &[NotNullName],
@@ -63,7 +60,7 @@ impl Ddl<'_> {
         self.execute(|catalog| {
             let name = name.into();
             let edit = catalog.table(name)?;
-            edit.require_identity(expected.version())?;
+            edit.require_identity(expected)?;
             self.apply_revision(catalog, edit, schema, behavior, names)
         })
     }
@@ -86,7 +83,7 @@ impl Ddl<'_> {
         edit.revise(schema)?;
         let table = edit.table();
         self.storage
-            .stage_tablet_write_revision(self.tx, table.tablet, table.revision)?;
+            .stage_revision(table.tablet, table.revision)?;
         self.stage_layout(table.tablet, schema)?;
         catalog
             .stage_table(edit, TableChange::Columns { not_null: names })

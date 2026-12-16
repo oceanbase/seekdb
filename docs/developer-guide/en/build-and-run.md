@@ -11,6 +11,12 @@ cd seekdb
 ./build.py build --release
 ```
 
+Both `./build.py build` and `./build.py build seekdb` run the
+[workspace boundary checks](../../../rust/README.md#verify-the-boundary)
+alongside compilation. A failed check stops any running server build and
+prints its diagnostics. Run `./build.py check-arch` to check the boundaries
+separately.
+
 ## Run
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.

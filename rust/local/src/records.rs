@@ -73,12 +73,12 @@ impl Cell {
 
 #[derive(Debug)]
 pub enum Error {
-    Storage(kv::Error),
+    Storage(kv_api::Error),
     Invalid,
     Duplicate,
 }
-impl From<kv::Error> for Error {
-    fn from(e: kv::Error) -> Self {
+impl From<kv_api::Error> for Error {
+    fn from(e: kv_api::Error) -> Self {
         Self::Storage(e)
     }
 }
@@ -114,8 +114,8 @@ impl Schema {
                 .iter()
                 .any(|&k| !matches!(k, Kind::Integer | Kind::Text | Kind::Blob))
             || self.nullable.iter().any(|&c| c >= self.kinds.len())
-            || 2 + self.primary.len() * 8 > kv::MAX_KEY_SIZE
-            || (!self.indexes.is_empty() && 11 + self.primary.len() * 8 > kv::MAX_KEY_SIZE)
+            || 2 + self.primary.len() * 8 > kv_api::MAX_KEY_SIZE
+            || (!self.indexes.is_empty() && 11 + self.primary.len() * 8 > kv_api::MAX_KEY_SIZE)
         {
             return Err(Error::Invalid);
         }
@@ -197,13 +197,13 @@ pub(crate) fn encode(row: &[Cell]) -> Result<Vec<u8>> {
             }
         }
     }
-    if result.len() > kv::MAX_VALUE_SIZE {
-        return Err(Error::Storage(kv::Error::ValueTooLarge));
+    if result.len() > kv_api::MAX_VALUE_SIZE {
+        return Err(Error::Storage(kv_api::Error::ValueTooLarge));
     }
     Ok(result)
 }
 fn corrupt() -> Error {
-    Error::Storage(kv::Error::Corrupt("invalid metadata record"))
+    Error::Storage(kv_api::Error::Corrupt("invalid metadata record"))
 }
 pub(crate) fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
     if bytes.len() < 2 || bytes[0] != 1 || bytes[1] as usize != table.kinds.len() {
@@ -287,7 +287,7 @@ impl Query {
     /// Stream the transaction's own view. The visitor must not mutate it.
     pub fn visit_transaction(
         &self,
-        tx: &kv::Transaction<'_>,
+        tx: &dyn kv_api::RecordWrite,
         mut visitor: impl FnMut(&[Cell]) -> bool,
     ) -> Result<()> {
         let mut range = self.range()?;
@@ -311,7 +311,7 @@ impl Query {
                 }
                 next
             } else {
-                tx.scan(range.clone())?.next().transpose()?
+                tx.first(range.clone())?
             };
             let Some((key, value)) = next else {
                 break;
@@ -374,7 +374,7 @@ impl Query {
             aggregate: Aggregate::None,
         }
     }
-    fn range(&self) -> Result<kv::Range> {
+    fn range(&self) -> Result<kv_api::Range> {
         let schema = &self.table;
         schema.validate()?;
         if self.columns.iter().any(|&c| c >= schema.kinds.len()) {
@@ -432,7 +432,7 @@ impl Query {
                 }
             }
         }
-        let mut range = kv::Range::prefix(&prefix);
+        let mut range = kv_api::Range::prefix(&prefix);
         if let Some(column) = range_column {
             for predicate in self
                 .predicates
@@ -444,7 +444,7 @@ impl Query {
                 };
                 let mut boundary = prefix.clone();
                 boundary.extend(ordered(n));
-                let upper = kv::Range::prefix(&boundary).end;
+                let upper = kv_api::Range::prefix(&boundary).end;
                 match predicate.compare {
                     Compare::Greater | Compare::GreaterEqual | Compare::Equal => {
                         let start = if predicate.compare == Compare::Greater {
@@ -516,16 +516,16 @@ impl Query {
 }
 
 pub struct RowCursor {
-    snapshot: Option<kv::Snapshot>,
+    snapshot: Option<kv_api::Snapshot>,
     points: Option<Vec<Vec<u8>>>,
     point_index: usize,
     query: Query,
-    range: kv::Range,
+    range: kv_api::Range,
     count: usize,
     skipped: usize,
 }
 impl RowCursor {
-    pub fn new(store: &kv::KVStore, query: Query) -> Result<Self> {
+    pub fn new(store: &dyn kv_api::Backend, query: Query) -> Result<Self> {
         let range = query.range()?;
         Ok(Self {
             snapshot: Some(store.snapshot()?),
@@ -638,7 +638,7 @@ pub struct Mutation {
     pub query: Query,
     pub assignments: Vec<Assignment>,
 }
-fn put(tx: &mut kv::Transaction<'_>, table: &Schema, row: &[Cell]) -> Result<()> {
+fn put(tx: &mut dyn kv_api::RecordWrite, table: &Schema, row: &[Cell]) -> Result<()> {
     table.validate_row(row)?;
     let primary = table.row_key(row)?;
     if let Some(previous) = tx.get(&primary)? {
@@ -653,7 +653,7 @@ fn put(tx: &mut kv::Transaction<'_>, table: &Schema, row: &[Cell]) -> Result<()>
     }
     Ok(())
 }
-fn erase(tx: &mut kv::Transaction<'_>, table: &Schema, row: &[Cell]) -> Result<()> {
+fn erase(tx: &mut dyn kv_api::RecordWrite, table: &Schema, row: &[Cell]) -> Result<()> {
     let primary = table.row_key(row)?;
     for &column in &table.indexes {
         tx.delete(&table.index_key(column, row, &primary)?)?;
@@ -662,7 +662,7 @@ fn erase(tx: &mut kv::Transaction<'_>, table: &Schema, row: &[Cell]) -> Result<(
     Ok(())
 }
 impl Mutation {
-    pub fn execute(&self, tx: &mut kv::Transaction<'_>) -> Result<u64> {
+    pub fn execute(&self, tx: &mut dyn kv_api::RecordWrite) -> Result<u64> {
         let mut range = self.query.range()?;
         let table = &self.query.table;
         for assignment in &self.assignments {
@@ -717,7 +717,7 @@ impl Mutation {
                 }
                 result
             } else {
-                tx.scan(range.clone())?.next().transpose()?
+                tx.first(range.clone())?
             };
             let Some((key, value)) = next else {
                 break;

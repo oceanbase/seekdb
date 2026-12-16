@@ -26,7 +26,7 @@ use executor::plan::{AnnSearch, FulltextSearch};
 use values::{Row, RowAccess, ScalarValue};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use variables::{instance::Config, Key, SessionSettings, Value as Setting};
+use variables::{instance::Configuration, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
 use crate::session::QueryRows;
@@ -131,7 +131,7 @@ pub(crate) fn select_plan(
     })
 }
 
-pub(crate) fn settings(config: &Config, session: &SessionSettings) -> Vec<Vec<ScalarValue>> {
+pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) -> Vec<Vec<ScalarValue>> {
     let snapshot = config.snapshot();
     Key::all()
         .map(|key| {
@@ -158,7 +158,7 @@ pub(crate) fn settings(config: &Config, session: &SessionSettings) -> Vec<Vec<Sc
         .collect()
 }
 
-pub(crate) fn file_settings(config: &Config) -> error::Result<Vec<Vec<ScalarValue>>> {
+pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec<ScalarValue>>> {
     let (path, entries) = config.file_settings()?;
     let path = path.to_string_lossy();
     Ok(entries

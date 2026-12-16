@@ -20,12 +20,12 @@ use engine::Isolation;
 use query::codec::Catalog;
 
 #[test]
-fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()> {
+fn catalog_resolution_validates_modifiers_and_visible_collations() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let view = engine.snapshot(None)?;
     let cache = Cache::default();
-    let db = ClusterCatalog::new(&engine)
+    let db = ClusterCatalog
         .database(&view, DEFAULT_DATABASE)?
         .with_cache(&cache);
     let resolver = db.resolver(&view);
@@ -79,9 +79,10 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
     // A provider change in this transaction must not inherit the kernel
     // that was valid for this OID on the original snapshot.
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &changes,
     };
     let old = writer.read.require::<Collation>(c)?;
     let changed = Collation {
@@ -98,11 +99,11 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
 }
 
 #[test]
-fn opaque_rows_have_identity_without_anonymous_record_support() -> Result<()> {
+fn opaque_rows_have_identity_without_anonymous_record_support() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let view = engine.snapshot(None)?;
-    let db = ClusterCatalog::new(&engine).database(&view, DEFAULT_DATABASE)?;
+    let db = ClusterCatalog.database(&view, DEFAULT_DATABASE)?;
     let resolver = db.resolver(&view);
     let oid = resolver.type_oid(None, "pg_type")?.unwrap();
     let row = resolver.type_definition(oid)?.unwrap();
@@ -116,9 +117,10 @@ fn opaque_rows_have_identity_without_anonymous_record_support() -> Result<()> {
     // Exercise an unimplemented extension typmod, unlike the known numeric
     // encoding above. Its raw bits are meaningful only to that extension.
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &changes,
     };
     let id = writer.oid()?;
     writer.insert(&TypeDefinition {
@@ -147,14 +149,15 @@ fn opaque_rows_have_identity_without_anonymous_record_support() -> Result<()> {
 }
 
 #[test]
-fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> {
+fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
-    let cluster = ClusterCatalog::new(&engine);
+    let cluster = ClusterCatalog;
     let cache = Cache::default();
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
     cluster
-        .edit(&tx, &engine.snapshot(None)?)
+        .edit(&changes, &engine.snapshot(None)?)
         .stage_create_database("peer")?;
     engine.commit(&tx)?;
     let view = engine.snapshot(None)?;
@@ -163,11 +166,12 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
         .with_cache(&cache);
     let peer = cluster.database(&view, "peer")?.with_cache(&cache);
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
     let oid =
-        db.edit(&tx, &view)
+        db.edit(&changes, &view)
             .register_enum("public", "state", &[("queued", 1.), ("done", 2.)])?;
     let other = peer
-        .edit(&tx, &view)
+        .edit(&changes, &view)
         .register_enum("public", "state", &[("other", 1.)])?;
     assert_eq!(oid, other);
     assert_eq!(db.resolver(&view).type_oid(Some("public"), "state")?, None);
@@ -191,9 +195,10 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
     // Exercise a change to pg_enum alone, without rewriting pg_type.
     for commit in [false, true] {
         let tx = engine.begin(Isolation::ReadCommitted, false)?;
+        let changes = engine.catalog_transaction(&tx);
         let writer = Writer {
             read: db.local(&original),
-            tx: &tx,
+            tx: &changes,
         };
         let running = writer.oid()?;
         assert!(running > done);
@@ -230,9 +235,10 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
     let resolver = db.resolver(&view);
     let current = resolver.resolve_type(oid, -1, Oid::INVALID)?;
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
     let writer = Writer {
         read: db.local(&view),
-        tx: &tx,
+        tx: &changes,
     };
     let row = writer.read.require::<EnumMember>(done)?;
     let rename = EnumMember {
@@ -246,7 +252,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
     assert_eq!(fresh.enum_members().unwrap().label(done), Some("finished"));
     assert_eq!(current.enum_members().unwrap().label(done), Some("done"));
     assert_eq!(resolver.resolve_type(oid, -1, Oid::INVALID)?, current);
-    cluster.validate_storage_references()?;
+    cluster.validate_storage_references(&engine)?;
     let relation = db
         .resolver(&now)
         .relation(TableName {
@@ -257,9 +263,9 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
         .open()?;
     let read = engine.read(relation.leaf().base.tablet, &now, None)?;
     let sort_order_type = &relation.codec().layout().column(2).unwrap().sql_type;
-    let mut rows = relation.codec().scan(&read, None, None).unwrap();
+    let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
     let mut orders = Vec::new();
-    while let Some(row) = rows.advance().unwrap() {
+    while let Some(row) = rows.advance()? {
         let order = row.values()[2].view(sort_order_type).unwrap();
         orders.push(order.to_double().unwrap());
     }
@@ -268,16 +274,17 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
 }
 
 #[test]
-fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> Result<()> {
+fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
-    let cluster = ClusterCatalog::new(&engine);
+    let cluster = ClusterCatalog;
     let view = engine.snapshot(None)?;
     let db = cluster.database(&view, DEFAULT_DATABASE)?;
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
-    db.edit(&tx, &view).create_schema("orders", false)?;
+    let changes = engine.catalog_transaction(&tx);
+    db.edit(&changes, &view).create_schema("orders", false)?;
     let created = engine.catalog_snapshot(&tx)?;
-    let edit = db.edit(&tx, &created);
+    let edit = db.edit(&changes, &created);
     for members in [
         [("a", 1.), ("a", 2.)],
         [("a", 0.), ("b", -0.)],
@@ -294,7 +301,7 @@ fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> Result<()> 
         &[("last", 1.), ("first", -2.), ("middle", -1.)],
     )?;
     engine.commit(&tx)?;
-    cluster.validate_storage_references()?;
+    cluster.validate_storage_references(&engine)?;
     let view = engine.snapshot(None)?;
     let path = ["orders".into()];
     let resolver = db
@@ -306,7 +313,8 @@ fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> Result<()> 
     assert_eq!(members.rank(members.oid("first").unwrap()), Some(0));
 
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
-    let edit = db.edit(&tx, &view);
+    let changes = engine.catalog_transaction(&tx);
+    let edit = db.edit(&changes, &view);
     let root = edit.lock_schema_for_drop("orders")?;
     assert!(matches!(
         edit.dependency_closure(&[root], DropBehavior::Restrict),
@@ -319,14 +327,15 @@ fn enum_registration_and_schema_drop_preserve_catalog_integrity() -> Result<()> 
     assert!(db.resolver(&now).type_definition(id)?.is_none());
     assert!(db.local(&now).all::<EnumMember>()?.is_empty());
     assert_eq!(resolver.resolve_type(id, -1, Oid::INVALID)?, state);
-    cluster.validate_storage_references()
+    cluster.validate_storage_references(&engine)?;
+    Ok(())
 }
 
 #[test]
-fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
+fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
-    let cluster = ClusterCatalog::new(&engine);
+    let cluster = ClusterCatalog;
     let view = engine.snapshot(None)?;
     let db = cluster.database(&view, DEFAULT_DATABASE)?;
     let mut schema = VersionedColumns::initial(vec![
@@ -363,7 +372,8 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         .unwrap();
     schema.columns[1].definition.sql_type = Some(label.clone());
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
-    let edit = db.edit(&tx, &view);
+    let changes = engine.catalog_transaction(&tx);
+    let edit = db.edit(&changes, &view);
     let roots = edit.new_tablets(1)?;
     engine.stage_roots(&tx, &roots)?;
     let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
@@ -395,7 +405,8 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     }
 
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
-    let edit = db.edit(&tx, &before);
+    let changes = engine.catalog_transaction(&tx);
+    let edit = db.edit(&changes, &before);
     let mut table = edit.table("items".into())?;
     schema.generation = 1;
     schema.columns[1].lifetime.dropped = Some(1);
@@ -415,5 +426,6 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     let live = db.resolver(&after).relation_by_oid(table.oid)?;
     assert!(!live.attributes.contains_key(&2));
     assert_eq!(live.attributes[&3].1.binary_width(), Some(10));
-    cluster.validate_storage_references()
+    cluster.validate_storage_references(&engine)?;
+    Ok(())
 }

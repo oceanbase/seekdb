@@ -15,7 +15,8 @@
 //! Assign input slots and lower optimized SQL reads to physical operators.
 
 mod expression;
-pub use expression::{Lowering, LoweringError};
+pub(crate) use expression::Lowering;
+pub use expression::LoweringError;
 mod set;
 pub(super) use set::generate_set_values;
 

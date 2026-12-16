@@ -50,7 +50,7 @@ impl From<scalar::Error> for LoweringError {
     }
 }
 
-pub struct Lowering<'a> {
+pub(crate) struct Lowering<'a> {
     inputs: Vec<&'a [u64]>,
     inner_scope: bool,
     inline_width: Option<usize>,

@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use variables::{instance::Config, Key};
-use catalog::ClusterCatalog;
 use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
@@ -92,15 +91,13 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let instance = Instance::start(data_directory)?;
     let database = &instance.main;
-    ClusterCatalog::new(database.engine())
-        .initialize()
-        .and_then(|()| ClusterCatalog::new(database.engine()).validate_storage_references())
+    database.initialize()
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);
-    let maintenance = database.engine().start_maintenance("storage-maintenance", move || {
+    let maintenance = database.start_maintenance(move || {
         let config = settings.snapshot();
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MaintenanceIntervalMs));
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
@@ -114,14 +111,13 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     let result = connections.accept(&listener, database, &config, &authentication);
     tracing::info!("stopping listener");
     drop(listener);
-    let admission = database.engine().close_admission();
+    let admission = database.close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
-    let drained = database.engine()
-        .transactions_drained()
+    let drained = database.transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
     if !drained {
         return Err(io::Error::other("transaction engine did not drain"));

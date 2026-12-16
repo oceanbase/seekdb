@@ -18,7 +18,7 @@ const MAX_SQL_BYTES: usize = 256;
 
 /// A text point query with exactly one nonnegative integer literal.
 #[derive(Clone, Copy)]
-pub struct PointRead<'a> {
+pub(crate) struct PointRead<'a> {
     sql: &'a [u8],
     prefix: &'a [u8],
     suffix: &'a [u8],

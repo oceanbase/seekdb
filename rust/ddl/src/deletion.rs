@@ -17,7 +17,7 @@
 use super::{Ddl, DropBehavior};
 use catalog::{CatalogEdit, ObjectAddress, TableEdit, TableName};
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub(super) fn delete_objects(
         &self,
         catalog: &CatalogEdit<'_>,
@@ -46,10 +46,7 @@ impl Ddl<'_> {
                 table: &table,
             })?;
             if edit.table().oid != oid {
-                return Err(engine::TransactionError::Outcome(
-                    error::transaction::Failure::StaleSchema,
-                )
-                .into());
+                return Err(error::transaction::Failure::StaleSchema.into());
             }
             retired.extend(edit.table().tablets());
         }

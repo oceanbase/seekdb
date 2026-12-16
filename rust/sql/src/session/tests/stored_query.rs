@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalog::Error>> {
     let db = database(instance.main.engine());
-    let snapshot = db.engine().snapshot(None).unwrap();
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
     let path = [String::from("public")];
     let resolver = db
         .resolver(&snapshot)
@@ -57,7 +57,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
 
 fn load(instance: &Instance, bytes: &[u8]) -> Result<Query<'static>, codec::Error<catalog::Error>> {
     let db = database(instance.main.engine());
-    let snapshot = db.engine().snapshot(None).unwrap();
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
     codec::decode(bytes, &db.resolver(&snapshot))
 }
 
@@ -106,7 +106,7 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
     };
     assert!(p.operator.is_some());
     let db = database(instance.main.engine());
-    let snap = db.engine().snapshot(None).unwrap();
+    let snap = instance.main.engine().snapshot(None).unwrap();
     assert!(matches!(
         codec::encode(before, &db.resolver(&snap)),
         Err(codec::Error::InvalidDefinition)
@@ -183,7 +183,7 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input
     };
     assert!(p.operator.is_none());
     let db = database(instance.main.engine());
-    let snapshot = db.engine().snapshot(None).unwrap();
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
     let resolver = db.resolver(&snapshot);
     let mut invalid = load(&instance, &bytes).unwrap();
     invalid.sources.roots.push(::query::SourceId(99));
@@ -265,7 +265,7 @@ fn view_lookup_keeps_the_snapshot_and_invalidates_reused_names() {
     run("CREATE VIEW readings AS SELECT v AS original FROM src");
     let cache = catalog::Cache::default();
     let db = database(instance.main.engine()).with_cache(&cache);
-    let snapshot = db.engine().snapshot(None).unwrap();
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
     let read = |snap: &engine::Snapshot| {
         db.resolver(snap)
             .relation("readings".into())
@@ -277,14 +277,14 @@ fn view_lookup_keeps_the_snapshot_and_invalidates_reused_names() {
     assert_eq!(initial.projection[0].display_name.as_ref(), b"original");
     assert_eq!(read(&snapshot).unwrap().relations[0].visible_name(), b"src");
     run("ALTER TABLE src RENAME TO changed");
-    let now = db.engine().snapshot(None).unwrap();
+    let now = instance.main.engine().snapshot(None).unwrap();
     let restored = read(&now).unwrap();
     assert_eq!(restored.relations[0].named_table().unwrap().id, id);
     assert_eq!(restored.relations[0].visible_name(), b"changed");
     run("DROP VIEW readings");
-    assert!(read(&db.engine().snapshot(None).unwrap()).is_none());
+    assert!(read(&instance.main.engine().snapshot(None).unwrap()).is_none());
     run("CREATE VIEW readings AS SELECT 42 AS replacement");
-    let current = db.engine().snapshot(None).unwrap();
+    let current = instance.main.engine().snapshot(None).unwrap();
     assert_eq!(
         read(&current).unwrap().projection[0].display_name.as_ref(),
         b"replacement"
