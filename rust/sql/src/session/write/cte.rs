@@ -32,75 +32,59 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
-        let mut common: Vec<CommonRows> = Vec::new();
-        for definition in query.node.with_clause().definitions() {
-            let name = definition.name.as_text();
-            if common.iter().any(|entry| entry.name == name) {
-                return Err(Diagnostic::error(
-                    SqlState::DUPLICATE_ALIAS,
-                    format!(
-                        "WITH query name \"{}\" specified more than once",
-                        String::from_utf8_lossy(name)
-                    ),
-                )
-                .into());
+        walk_query(access, query, |scope, part| {
+            if part.node.as_query().is_some() {
+                return self.collect_common_rows(scope, control, pending, part, params);
             }
-            let scope = access.with_common(&common);
-            let node = definition.query;
-            let (mut columns, rows) = if node.as_query().is_some() {
-                self.collect_common_rows(
-                    &scope,
-                    control,
-                    pending,
-                    QuerySource { node, ..query },
-                    params,
-                )?
+            let write = WriteSource {
+                node: part.node,
+                source: part.source,
+                settings: part.settings,
+            };
+            let result =
+                self.execute_write(scope, &mut writer.nested(), control, pending, write, params)?;
+            if result.settings.is_some() {
+                return Err(sql_error::unsupported());
+            }
+            Ok(result.returned.unwrap_or_default())
+        })
+    }
+
+    pub(in crate::session) fn describe_writable_query(
+        &self,
+        query: QuerySource<'_>,
+        hints: Parameters<'_>,
+        count: usize,
+    ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
+        let mut types = vec![None; count];
+        let (columns, _) = walk_query(&self.read_access()?, query, |scope, part| {
+            let (inputs, output) = if part.node.as_query().is_some() {
+                let plan = compile_read(scope, part, hints)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             } else {
                 let write = WriteSource {
-                    node,
-                    source: query.source,
-                    settings: query.settings,
+                    node: part.node,
+                    source: part.source,
+                    settings: part.settings,
                 };
-                let result = self.execute_write(
-                    &scope,
-                    &mut writer.nested(),
-                    control,
-                    pending,
-                    write,
-                    params,
-                )?;
-                if result.settings.is_some() {
-                    return Err(sql_error::unsupported());
-                }
-                result.returned.unwrap_or_default()
+                let plan = super::WritePlan::compile(scope, write, hints)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             };
-            if definition.columns.len() > columns.len() {
-                return Err(Diagnostic::error(
-                    SqlState::INVALID_COLUMN_REFERENCE,
-                    "WITH query has more column names than columns",
-                )
-                .into());
+            for (i, (slot, input)) in types.iter_mut().zip(inputs).enumerate() {
+                if let Some(input) = input {
+                    if slot.as_ref().is_some_and(|old| old != &input) {
+                        return Err(Diagnostic::error(
+                            SqlState::AMBIGUOUS_PARAMETER,
+                            format!("inconsistent types deduced for parameter ${}", i + 1),
+                        )
+                        .into());
+                    }
+                    *slot = Some(input);
+                }
             }
-            for (column, alias) in columns.iter_mut().zip(definition.columns) {
-                column.name = alias.as_text().to_vec();
-            }
-            common.push(CommonRows {
-                name: name.to_vec(),
-                columns,
-                rows,
-            });
-        }
-        let body = query.node.without_with_clause();
-        self.collect_common_rows(
-            &access.with_common(&common),
-            control,
-            pending,
-            QuerySource {
-                node: &body,
-                ..query
-            },
-            params,
-        )
+            Ok((output, Vec::new()))
+        })?;
+        Ok((types, columns))
     }
 
     fn collect_common_rows(
@@ -126,4 +110,58 @@ impl Session {
         pending.append(checks.into_inner());
         Ok((plan.columns().to_vec(), rows))
     }
+}
+
+// Describe walks the same namespaces with empty rows. It must never run a
+// modifying definition just to obtain the next definition's column types.
+fn walk_query(
+    access: &Access<'_>,
+    query: QuerySource<'_>,
+    mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
+) -> error::Result<QueryRows> {
+    let mut common: Vec<CommonRows> = Vec::new();
+    for definition in query.node.with_clause().definitions() {
+        let name = definition.name.as_text();
+        if common.iter().any(|entry| entry.name == name) {
+            return Err(Diagnostic::error(
+                SqlState::DUPLICATE_ALIAS,
+                format!(
+                    "WITH query name \"{}\" specified more than once",
+                    String::from_utf8_lossy(name)
+                ),
+            )
+            .into());
+        }
+        let scope = access.with_common(&common);
+        let (mut columns, rows) = visit(
+            &scope,
+            QuerySource {
+                node: definition.query,
+                ..query
+            },
+        )?;
+        if definition.columns.len() > columns.len() {
+            return Err(Diagnostic::error(
+                SqlState::INVALID_COLUMN_REFERENCE,
+                "WITH query has more column names than columns",
+            )
+            .into());
+        }
+        for (column, alias) in columns.iter_mut().zip(definition.columns) {
+            column.name = alias.as_text().to_vec();
+        }
+        common.push(CommonRows {
+            name: name.to_vec(),
+            columns,
+            rows,
+        });
+    }
+    let body = query.node.without_with_clause();
+    visit(
+        &access.with_common(&common),
+        QuerySource {
+            node: &body,
+            ..query
+        },
+    )
 }

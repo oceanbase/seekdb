@@ -442,6 +442,9 @@ impl Session {
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), explain::columns())
             }
+            Statement::Select { query, explain: None } if query.node.has_writable_cte() => {
+                self.describe_writable_query(query, hints, count).map_err(|err| parsed.locate(err))?
+            }
             Statement::Select { query, explain: None } => {
                 let plan = compile_read(&self.read_access()?, query, hints)
                     .map_err(|err| parsed.locate(err))?;
