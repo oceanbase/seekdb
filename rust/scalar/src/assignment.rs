@@ -38,7 +38,7 @@ pub struct AssignmentSite {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssignmentIssue {
-    OutOfRange,
+    OutOfRange(sql_types::IntegerWidth),
     TooLong,
     TypeMismatch,
 }
@@ -66,7 +66,7 @@ pub(super) fn apply(
         _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
         _ if let Some(target) = target_type.integer_width() => apply_policy(
             context,
-            AssignmentIssue::OutOfRange,
+            AssignmentIssue::OutOfRange(target),
             |error| {
                 matches!(
                     error,

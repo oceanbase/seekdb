@@ -146,7 +146,7 @@ pub enum Error {
     FloatOutOfRange,
     IntegerDomainOutOfRange,
     Decimal(DecimalError),
-    SignedOutOfRange { width: IntegerWidth, value: i64 },
+    SignedOutOfRange { width: IntegerWidth, value: i128 },
 }
 
 impl From<values::Error> for Error {
@@ -198,14 +198,7 @@ fn exact_to_integer(
     let (min, max) = target.bounds();
     let clamped = value.clamp(min, max);
     if clamped != value && overflow == OverflowPolicy::Error {
-        return Err(
-            i64::try_from(value).map_or(Error::IntegerDomainOutOfRange, |value| {
-                Error::SignedOutOfRange {
-                    width: target,
-                    value,
-                }
-            }),
-        );
+        return Err(Error::SignedOutOfRange { width: target, value });
     }
     Ok(ScalarValue::signed_integer(target, clamped as i64)?)
 }
