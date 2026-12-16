@@ -19,6 +19,7 @@ use catalog::{Oid, Relation};
 use catalog_types::FulltextIndex;
 use engine::{Snapshot, Transaction};
 use std::cell::RefCell;
+use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod scan;
@@ -110,6 +111,13 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl Access<'_> {
+    fn actor(&self) -> error::Result<Oid> {
+        match self.settings {
+            Some((_, settings)) => Ok(Oid(settings.current_role())),
+            None => Ok(self.resolver()?.current_role()?),
+        }
+    }
+
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
         let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
@@ -140,6 +148,7 @@ impl Access<'_> {
             .map_err(|_| sql_error::invalid_row())
     }
 
+    #[cfg(test)]
     pub(crate) fn lookup(
         &self,
         name: catalog::TableName<'_>,
@@ -226,6 +235,7 @@ impl Access<'_> {
     ) -> error::Result<Option<Relation>> {
         Ok(self
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
+                r.authorize(self.actor()?, None, Privileges::SELECT)?;
                 if r.is_view() {
                     Ok(None)
                 } else {
@@ -236,24 +246,18 @@ impl Access<'_> {
     }
 
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
-        self.open(source, engine::ObjectLockMode::AccessShare)
+        self.read_relation(table_name(source)?, |r| {
+            r.authorize(self.actor()?, None, Privileges::SELECT)?;
+            Ok(r.open()?)
+        })
     }
 
-    fn open(
-        &self,
-        source: TableReference<'_>,
-        mode: engine::ObjectLockMode,
-    ) -> error::Result<Relation> {
-        let name = table_name(source)?;
-        self.lookup(name, mode)?
-            .ok_or_else(|| crate::diagnostic::missing_relation(name.table))
-    }
-
-    pub(crate) fn write_table(
-        &self,
-        source: TableReference<'_>,
+    /// Inherited DML checks the named parent. Its physical children are
+    /// rebound only to account for different slot orders and column IDs.
+    pub(crate) fn inherited_write(
+        &self, source: TableReference<'_>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.write_target(source, &crate::WriteKind::Delete, None)
+        self.open_write(source, None, None)
     }
 
     pub(crate) fn write_target(
@@ -262,17 +266,42 @@ impl Access<'_> {
         kind: &crate::WriteKind,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
+        let required = match kind {
+            crate::WriteKind::Insert => Privileges::INSERT,
+            crate::WriteKind::Update => Privileges::UPDATE,
+            crate::WriteKind::Delete => Privileges::DELETE,
+        };
+        self.open_write(source, Some(required), descendants)
+    }
+
+    fn open_write(
+        &self,
+        source: TableReference<'_>,
+        required: Option<Privileges>,
+        descendants: Option<&mut Vec<Relation>>,
+    ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
         let mode = engine::ObjectLockMode::RowExclusive;
-        let insert = matches!(kind, crate::WriteKind::Insert);
+        let insert = required == Some(Privileges::INSERT);
+        let mut read_denied = None;
         let mut actions = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
-            if relation.is_view() && (insert || matches!(kind, crate::WriteKind::Update)) {
+            if let Some(required) = required {
+                let granted = relation.authorize(self.actor()?, None, required)?;
+                if !insert && !granted.contains(Privileges::SELECT) {
+                    let kind = if relation.is_view() { "view" } else { "table" };
+                    read_denied = Some(catalog::Error::RelationPermission(kind, name.table.into()));
+                }
+            }
+            if relation.is_view() && (insert || required == Some(Privileges::UPDATE)) {
                 let schema = relation.name().schema.as_bytes().to_vec();
                 if insert {
                     if let Some(rule) = relation.insert_projection()? {
                         let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
-                        let dest = self.locked_relation(target, mode, false, |r| Ok(r.open_for_write(self.path)?))?
+                        let dest = self.locked_relation(target, mode, false, |r| {
+                            r.authorize(self.actor()?, Some(relation.oid()), Privileges::INSERT)?;
+                            Ok(r.open_for_write(self.path)?)
+                        })?
                             .filter(|r| r.oid() == rule.target).ok_or(
                                 engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
                             )?;
@@ -347,6 +376,7 @@ impl Access<'_> {
             catalog.columns = visible;
         }
         Ok(WriteTable {
+            read_denied,
             virtuals: table.virtual_columns().clone(),
             catalog,
             handle: self.bind_actions(table, actions),
@@ -373,6 +403,7 @@ impl ReadCatalog for &Access<'_> {
     fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<Option<ReadSource<Source>>> {
         let name = table_name(source)?;
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
+            r.authorize(self.actor()?, None, Privileges::SELECT)?;
             if let Some(view) = VirtualSource::resolve(&r) {
                 return Ok(ReadSource::Base(virtual_table(&r, view)?));
             }
@@ -405,12 +436,14 @@ impl ReadCatalog for &Access<'_> {
     fn stored_source(
         &mut self,
         reference: &query::RelationRef<'_>,
+        via: Option<Oid>,
     ) -> error::Result<ReadSource<Source, Box<query::Query<'static>>>> {
         let name = table_name(TableReference {
             schema: Some(&reference.schema),
             name: &reference.name,
         })?;
         self.read_relation(name, |r| {
+            r.authorize(self.actor()?, via, Privileges::SELECT)?;
             if r.oid() != reference.id || r.revision()? != reference.version {
                 return Err(
                     catalog::Error::Transaction(error::transaction::Failure::StaleSchema)

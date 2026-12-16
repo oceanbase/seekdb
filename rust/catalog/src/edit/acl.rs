@@ -49,22 +49,35 @@ pub enum PrivilegeChange {
     Revoke { option_only: bool, cascade: bool },
 }
 
+impl Class {
+    fn all_privileges(&self) -> Privileges {
+        if self.relkind == "S" { Privileges::SEQUENCE } else { Privileges::TABLE }
+    }
+
+    pub(crate) fn permission_denied(&self) -> Error {
+        if self.relkind == "S" {
+            return Error::SequencePermission(self.relname.clone());
+        }
+        let kind = if self.relkind == "v" { "view" } else { "table" };
+        Error::RelationPermission(kind, self.relname.clone())
+    }
+}
+
 struct Acl {
+    all: Privileges,
     owner: String,
     items: Vec<AclItem>,
 }
 
 impl Acl {
-    fn sequence(read: Reader<'_>, class: &Class) -> Result<Self, Error> {
-        if class.relkind != "S" {
-            return Err(Error::NotSequence(class.relname.clone()));
-        }
+    fn relation(read: Reader<'_>, class: &Class) -> Result<Self, Error> {
+        let all = class.all_privileges();
         let owner = read.require::<Role>(class.relowner)?.rolname;
         let items = match &class.relacl {
             None => vec![AclItem {
                 grantor: owner.clone(),
                 grantee: owner.clone(),
-                rights: Privileges::SEQUENCE,
+                rights: all,
                 options: Privileges::default(),
             }],
             Some(text) => decode_text_array(text)
@@ -73,7 +86,7 @@ impl Acl {
                 .map(|s| s.parse().map_err(|_| Error::InvalidCatalog))
                 .collect::<Result<_, _>>()?,
         };
-        Ok(Self { owner, items })
+        Ok(Self { owner, items, all })
     }
 
     fn roles(&self, read: Reader<'_>) -> Result<BTreeSet<Oid>, Error> {
@@ -87,7 +100,7 @@ impl Acl {
 
     fn options(&self, actor: &str) -> Privileges {
         if actor == self.owner {
-            return Privileges::SEQUENCE;
+            return self.all;
         }
         self.items
             .iter()
@@ -157,7 +170,7 @@ impl Acl {
     /// Keep grants reachable from the owner for each mode independently.
     /// An alternate grant path survives a revoke, a disconnected cycle does not.
     fn reachable(&self, exclude: Option<&str>) -> BTreeMap<String, Privileges> {
-        let mut reachable = BTreeMap::from([(self.owner.clone(), Privileges::SEQUENCE)]);
+        let mut reachable = BTreeMap::from([(self.owner.clone(), self.all)]);
         loop {
             let mut changed = false;
             for item in &self.items {
@@ -196,16 +209,27 @@ impl Acl {
 }
 
 impl Reader<'_> {
-    pub(crate) fn sequence_rights(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
-        if self.superuser(actor)? || (class.relacl.is_none() && class.relowner == actor) {
-            return Ok(Privileges::SEQUENCE);
+    pub(crate) fn relation_rights(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+        if (class.relacl.is_none() && class.relowner == actor)
+            || (actor != Oid::INVALID && self.superuser(actor)?)
+        {
+            return Ok(class.all_privileges());
         }
-        let name = self.require::<Role>(actor)?.rolname;
+        // Bootstrap catalogs expose SELECT to PUBLIC except the private role catalog.
+        let public = if class.oid < Oid(FIRST) && class.oid != Role::DEF.oid {
+            Privileges::SELECT
+        } else {
+            Privileges::default()
+        };
+        if class.relacl.is_none() {
+            return Ok(public);
+        }
+        let name = if actor == Oid::INVALID { String::new() } else { self.require::<Role>(actor)?.rolname };
         let mut rights = Privileges::default();
-        for item in Acl::sequence(self, class)?.items {
+        for item in Acl::relation(self, class)?.items {
             if item.grantee.is_empty()
                 || item.grantee == name
-                || self.resolver().has_role(&name, &item.grantee, "USAGE")?
+                || (!name.is_empty() && self.resolver().has_role(&name, &item.grantee, "USAGE")?)
             {
                 rights = rights.union(item.rights);
             }
@@ -213,12 +237,25 @@ impl Reader<'_> {
         Ok(rights)
     }
 
-    pub(crate) fn sequence_options(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+    pub(crate) fn relation_options(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+        if actor == Oid::INVALID {
+            return Ok(Privileges::default());
+        }
         if self.superuser(actor)? || class.relowner == actor {
-            return Ok(Privileges::SEQUENCE);
+            return Ok(class.all_privileges());
         }
         let name = self.require::<Role>(actor)?.rolname;
-        Ok(Acl::sequence(self, class)?.options(&name))
+        Ok(Acl::relation(self, class)?.options(&name))
+    }
+
+    pub(crate) fn require_privileges(
+        self, class: &Class, actor: Oid, required: Privileges,
+    ) -> Result<Privileges, Error> {
+        let granted = self.relation_rights(class, actor)?;
+        if !granted.contains(required) {
+            return Err(class.permission_denied());
+        }
+        Ok(granted)
     }
 
     pub(crate) fn check_sequence(
@@ -228,7 +265,7 @@ impl Reader<'_> {
         access: SequenceAccess,
     ) -> Result<(), Error> {
         if self
-            .sequence_rights(class, actor)?
+            .relation_rights(class, actor)?
             .intersection(access.allowed())
             .is_empty()
         {
@@ -241,7 +278,7 @@ impl Reader<'_> {
         if class.relacl.is_none() {
             return Ok(BTreeSet::new());
         }
-        Acl::sequence(self, class)?.roles(self)
+        Acl::relation(self, class)?.roles(self)
     }
 
     pub(crate) fn acl_dependencies(self, id: Oid) -> Result<Vec<SharedDependency>, Error> {
@@ -259,66 +296,128 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn change_sequence_privileges(
+    pub fn change_relation_privileges(
         &self,
         name: TableName<'_>,
         grantees: &[&str],
-        requested: Privileges,
+        requested: Option<Privileges>,
         change: PrivilegeChange,
         explicit: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let writer = self.writer();
         let read = writer.read;
         let class = self
             .relation_target(read, name)?
             .ok_or(Error::TableNotFound)?;
-        if class.relkind != "S" {
-            if !explicit {
-                return Err(Error::UnsupportedConstraint);
-            }
+        if explicit && class.relkind != "S" {
             return Err(Error::NotSequence(class.relname));
+        }
+        if !matches!(class.relkind.as_str(), "r" | "p" | "v" | "S") {
+            return Err(Error::WrongObjectType);
+        }
+        let all = class.all_privileges();
+        let requested = requested.unwrap_or(all);
+        // ON [TABLE] can name a sequence. PostgreSQL warns and applies
+        // only its valid bits, unlike the strict ON SEQUENCE form.
+        let warning = (!explicit && class.relkind == "S" && !all.contains(requested))
+            .then(|| class.relname.clone());
+        let requested = if warning.is_some() { requested.intersection(all) } else { requested };
+        if !all.contains(requested) {
+            if class.relkind != "S" {
+                return Err(Error::InvalidRelationPrivilege("USAGE", "table"));
+            }
+            for (mode, name) in [
+                (Privileges::INSERT, "INSERT"), (Privileges::DELETE, "DELETE"),
+                (Privileges::TRUNCATE, "TRUNCATE"), (Privileges::REFERENCES, "REFERENCES"),
+                (Privileges::TRIGGER, "TRIGGER"), (Privileges::MAINTAIN, "MAINTAIN"),
+            ] {
+                if requested.contains(mode) {
+                    return Err(Error::InvalidRelationPrivilege(name, "sequence"));
+                }
+            }
         }
         let class = self.lock_resolved(
             class,
             catalog_storage::ObjectLockMode::ShareRowExclusive,
             None,
         )?;
-        let mut acl = Acl::sequence(read, &class)?;
+        let mut acl = Acl::relation(read, &class)?;
         let actor = if self.superuser()? {
             acl.owner.clone()
         } else {
             read.require::<Role>(self.actor)?.rolname
         };
         let modes = acl.options(&actor).intersection(requested);
-        if modes.is_empty() {
-            return Err(Error::SequencePermission(class.relname));
-        }
         for &name in grantees {
             if !name.is_empty() {
                 read.role_id(name)?;
             }
+        }
+        if requested.is_empty() {
+            return Ok(warning);
+        }
+        if modes.is_empty() {
+            return Err(class.permission_denied());
+        }
+        for &name in grantees {
             acl.apply(&actor, name, modes, change)?;
         }
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade)?;
         }
-        let mut roles = acl.roles(read)?;
         let mut next = class.clone();
         next.relacl = Some(encode_text_array(acl.items.iter().map(ToString::to_string)));
-        if next == class {
+        if next != class {
+            writer.sync_acl_roles(&class, &acl)?;
+            writer.change(Some(&class), Some(&next))?;
+        }
+        Ok(warning)
+    }
+}
+
+impl Writer<'_> {
+    /// Ownership changes move grantor and grantee references together.
+    /// Combine grants that now have the same pair of roles.
+    pub(super) fn transfer_acl(self, before: &Class, after: &mut Class) -> Result<(), Error> {
+        if before.relacl.is_none() {
             return Ok(());
         }
+        let mut acl = Acl::relation(self.read, before)?;
+        let owner = self.read.require::<Role>(after.relowner)?.rolname;
+        let old = std::mem::replace(&mut acl.owner, owner);
+        for mut item in std::mem::take(&mut acl.items) {
+            if item.grantor == old {
+                item.grantor.clone_from(&acl.owner);
+            }
+            if item.grantee == old {
+                item.grantee.clone_from(&acl.owner);
+            }
+            if let Some(prev) = acl.items.iter_mut().find(|p|
+                p.grantee == item.grantee && p.grantor == item.grantor)
+            {
+                prev.rights = prev.rights.union(item.rights);
+                prev.options = prev.options.union(item.options);
+            } else {
+                acl.items.push(item);
+            }
+        }
+        after.relacl = Some(encode_text_array(acl.items.iter().map(ToString::to_string)));
+        self.sync_acl_roles(before, &acl)
+    }
+
+    fn sync_acl_roles(self, class: &Class, acl: &Acl) -> Result<(), Error> {
+        let mut roles = acl.roles(self.read)?;
         if class.relacl.is_some() {
-            for edge in read.acl_dependencies(class.oid)? {
+            for edge in self.read.acl_dependencies(class.oid)? {
                 if !roles.remove(&edge.refobjid) {
-                    writer.remove(&edge)?;
+                    self.remove(&edge)?;
                 }
             }
         }
         for role in roles {
-            let dbid = Oid(read.db.0);
-            writer.insert(&SharedDependency {
-                _key: (i64::from(dbid) << 32) | i64::from(writer.oid()?),
+            let dbid = Oid(self.read.db.0);
+            self.insert(&SharedDependency {
+                _key: (i64::from(dbid) << 32) | i64::from(self.oid()?),
                 dbid,
                 classid: Class::DEF.oid,
                 objid: class.oid,
@@ -327,6 +426,6 @@ impl CatalogEdit<'_> {
                 deptype: "a".into(),
             })?;
         }
-        writer.change(Some(&class), Some(&next))
+        Ok(())
     }
 }

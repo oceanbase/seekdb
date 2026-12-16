@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode::AccessExclusive;
 use std::collections::BTreeMap;
 
@@ -48,14 +49,14 @@ impl CatalogEdit<'_> {
         }
         let mut targets = BTreeMap::new();
         for (oid, (name, only)) in roots {
-            let root = self.lock_definition(name, &["r", "p"], AccessExclusive)?;
+            let root = self.lock_with_privilege(name, &["r", "p"], AccessExclusive, Privileges::TRUNCATE)?;
             if root.oid != oid {
                 return Err(Error::TableNotFound);
             }
             if only {
                 targets.insert(oid, root);
             } else {
-                for member in self.lock_hierarchy(root, AccessExclusive)? {
+                for member in self.lock_hierarchy_with(root, AccessExclusive, |_| Ok(()))? {
                     targets.insert(member.oid, member);
                 }
             }
@@ -104,19 +105,20 @@ impl CatalogEdit<'_> {
                     continue;
                 }
                 let ns = read.require::<Namespace>(class.relnamespace)?;
-                let root = self.lock_definition(
+                let root = self.lock_with_privilege(
                     TableName {
                         schema: &ns.nspname,
                         table: &class.relname,
                     },
                     &["r", "p"],
                     AccessExclusive,
+                    Privileges::TRUNCATE,
                 )?;
                 if oid != root.oid {
                     return Err(Error::TableNotFound);
                 }
                 let members = if root.relkind == "p" {
-                    self.lock_hierarchy(root, AccessExclusive)?
+                    self.lock_hierarchy_with(root, AccessExclusive, |_| Ok(()))?
                 } else {
                     vec![root]
                 };

@@ -265,6 +265,15 @@ impl CatalogEdit<'_> {
         root: Class,
         mode: catalog_storage::ObjectLockMode,
     ) -> Result<Vec<Class>, Error> {
+        self.lock_hierarchy_with(root, mode, |child| self.require_owner(child))
+    }
+
+    pub(super) fn lock_hierarchy_with(
+        &self,
+        root: Class,
+        mode: catalog_storage::ObjectLockMode,
+        check_inheritor: impl Fn(&Class) -> Result<(), Error>,
+    ) -> Result<Vec<Class>, Error> {
         let mut seen = std::collections::BTreeSet::from([root.oid]);
         let mut queue = vec![root];
         let mut cursor = 0;
@@ -289,8 +298,11 @@ impl CatalogEdit<'_> {
                         let r = self.writer().read;
                         let child = r.require::<Class>(link.inhrelid)?;
                         let ns = r.require::<Namespace>(child.relnamespace)?;
-                        let locked = self.lock_class(TableName{schema:&ns.nspname,table:&child.relname},"r",mode)?;
-                        if locked.oid!=child.oid {return Err(Error::InvalidCatalog);}
+                        let name = TableName { schema: &ns.nspname, table: &child.relname };
+                        let locked = self.lock_checked(name, &["r"], mode, &check_inheritor)?;
+                        if locked.oid != child.oid {
+                            return Err(Error::InvalidCatalog);
+                        }
                         queue.push(locked);
                     }
                     continue;

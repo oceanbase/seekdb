@@ -26,6 +26,24 @@ pub struct CreateTable<'a> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn change_relation_privileges(
+        &self, mut names: Vec<TableName<'_>>, grantees: &[&str],
+        rights: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange, explicit: bool,
+    ) -> error::Result<Vec<String>> {
+        self.catalog.pin_roles(&self.storage)?;
+        names.sort_unstable_by_key(|name| (name.schema, name.table));
+        names.dedup_by_key(|name| (name.schema, name.table));
+        self.execute(|catalog| {
+            let mut warnings = Vec::new();
+            for name in names {
+                if let Some(sequence) = catalog.change_relation_privileges(name, grantees, rights, change, explicit)? {
+                    warnings.push(sequence);
+                }
+            }
+            Ok(warnings)
+        })
+    }
+
     pub fn comment(&self, name: catalog::TableName<'_>, target: catalog::CommentTarget<'_>, text: Option<&str>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_comment(name, target, text)?))
     }

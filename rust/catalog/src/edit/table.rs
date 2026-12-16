@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use sql_types::postgres::acl::Privileges;
 
 pub struct TableEdit {
     pub(super) before: Class,
@@ -127,7 +128,10 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         columns: &[&str],
     ) -> Result<TableEdit, Error> {
-        let edit = self.lock_table(name, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?;
+        let class = self.lock_with_privilege(
+            name, &["r"], catalog_storage::ObjectLockMode::ShareUpdateExclusive, Privileges::MAINTAIN,
+        )?;
+        let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {
             return Err(Error::WrongObjectType);
         }
@@ -193,12 +197,35 @@ impl CatalogEdit<'_> {
         kinds: &[&str],
         mode: catalog_storage::ObjectLockMode,
     ) -> Result<Class, Error> {
+        self.lock_checked(name, kinds, mode, |class| self.require_owner(class))
+    }
+
+    pub(super) fn lock_with_privilege(
+        &self,
+        name: TableName<'_>,
+        kinds: &[&str],
+        mode: catalog_storage::ObjectLockMode,
+        required: Privileges,
+    ) -> Result<Class, Error> {
+        self.lock_checked(name, kinds, mode, |class| {
+            self.writer().read.require_privileges(class, self.actor, required)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn lock_checked(
+        &self,
+        name: TableName<'_>,
+        kinds: &[&str],
+        mode: catalog_storage::ObjectLockMode,
+        check: impl FnOnce(&Class) -> Result<(), Error>,
+    ) -> Result<Class, Error> {
         let r = self.writer().read;
         let before = self.relation_target(r, name)?.ok_or(Error::TableNotFound)?;
         if !kinds.contains(&before.relkind.as_str()) {
             return Err(Error::WrongObjectType);
         }
-        self.require_owner(&before)?;
+        check(&before)?;
         let parents = r.partition_parents(&before)?;
         for parent in parents.iter().rev() {
             self.catalog

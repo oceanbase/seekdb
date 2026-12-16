@@ -118,7 +118,7 @@ impl CatalogEdit<'_> {
             };
             w.change(Some(&old), Some(&new))?;
         }
-        let after = Class {
+        let mut after = Class {
             relowner: owner,
             ..before.clone()
         };
@@ -130,6 +130,7 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&new))?;
             }
         }
+        w.transfer_acl(&before, &mut after)?;
         w.sync_toast_owner(&after)?;
         w.change_owner_dependency(Some(&before), Some(&after))?;
         w.change(Some(&before), Some(&after))

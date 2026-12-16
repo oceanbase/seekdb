@@ -64,10 +64,38 @@ const RIGHTS: &str = "arwdDxtXUCTcsAm";
 pub struct Privileges(u16);
 
 impl Privileges {
+    pub const INSERT: Self = Self(1);
     pub const SELECT: Self = Self(1 << 1);
     pub const UPDATE: Self = Self(1 << 2);
+    pub const DELETE: Self = Self(1 << 3);
+    pub const TRUNCATE: Self = Self(1 << 4);
+    pub const REFERENCES: Self = Self(1 << 5);
+    pub const TRIGGER: Self = Self(1 << 6);
     pub const USAGE: Self = Self(1 << 8);
+    pub const MAINTAIN: Self = Self(1 << 14);
+    pub const TABLE: Self = Self::INSERT.union(Self::SELECT).union(Self::UPDATE)
+        .union(Self::DELETE).union(Self::TRUNCATE).union(Self::REFERENCES)
+        .union(Self::TRIGGER).union(Self::MAINTAIN);
     pub const SEQUENCE: Self = Self::SELECT.union(Self::UPDATE).union(Self::USAGE);
+
+    pub fn relation_mode(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "insert" => Self::INSERT,
+            "select" => Self::SELECT,
+            "update" => Self::UPDATE,
+            "delete" => Self::DELETE,
+            "truncate" => Self::TRUNCATE,
+            "references" => Self::REFERENCES,
+            "trigger" => Self::TRIGGER,
+            "usage" => Self::USAGE,
+            "maintain" => Self::MAINTAIN,
+            _ => return None,
+        })
+    }
+
+    pub fn contains(self, required: Self) -> bool {
+        self.intersection(required) == required
+    }
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)

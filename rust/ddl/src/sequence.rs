@@ -35,21 +35,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&[change.previous])
     }
 
-    pub fn change_sequence_privileges(
-        &self, mut names: Vec<TableName<'_>>, grantees: &[&str],
-        rights: sql_types::postgres::acl::Privileges, change: catalog::PrivilegeChange, explicit: bool,
-    ) -> error::Result<()> {
-        self.catalog.pin_roles(&self.storage)?;
-        names.sort_unstable_by_key(|name| (name.schema, name.table));
-        names.dedup_by_key(|name| (name.schema, name.table));
-        self.execute(|catalog| {
-            for name in names {
-                catalog.change_sequence_privileges(name, grantees, rights, change, explicit)?;
-            }
-            Ok(())
-        })
-    }
-
     pub fn create_sequence(
         &self,
         name: TableName<'_>,

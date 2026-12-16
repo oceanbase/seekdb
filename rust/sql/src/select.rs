@@ -52,6 +52,7 @@ pub(crate) trait ReadCatalog {
     fn stored_source(
         &mut self,
         _: &RelationRef<'_>,
+        _via: Option<catalog_types::Oid>,
     ) -> error::Result<ReadSource<Self::Metadata, Box<query::Query<'static>>>> {
         Err(sql_error::unsupported())
     }
@@ -456,7 +457,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
                 )
                 .into());
             }
-            match catalog.stored_source(reference)? {
+            match catalog.stored_source(reference, stack.last().copied())? {
                 ReadSource::Base(table) => {
                     tables.push(table.authorize(&mut catalog)?);
                     Ok(None)

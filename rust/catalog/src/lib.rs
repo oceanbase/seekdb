@@ -318,6 +318,10 @@ pub enum Error {
     NotOwner(&'static str, String),
     #[error("permission denied for sequence {0}")]
     SequencePermission(String),
+    #[error("permission denied for {0} {1}")]
+    RelationPermission(&'static str, String),
+    #[error("invalid privilege type {0} for {1}")]
+    InvalidRelationPrivilege(&'static str, &'static str),
     #[error("grant options can only be granted to roles")]
     PublicGrantOption,
     #[error("grant options cannot be granted back to your own grantor")]

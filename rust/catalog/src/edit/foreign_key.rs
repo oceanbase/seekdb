@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use sql_types::postgres::acl::Privileges;
 use crate::{ForeignKey, ForeignKeySpec};
 use catalog_storage::ObjectLockMode::ShareRowExclusive;
 use std::collections::BTreeSet;
@@ -142,7 +143,7 @@ impl CatalogEdit<'_> {
         key: &ForeignKeySpec<'_>,
     ) -> Result<ForeignKey, Error> {
         let child = self.lock_definition(name, &["r", "p"], ShareRowExclusive)?;
-        let parent = self.lock_definition(key.referenced, &["r", "p"], ShareRowExclusive)?;
+        let parent = self.lock_with_privilege(key.referenced, &["r", "p"], ShareRowExclusive, Privileges::REFERENCES)?;
         for root in [&child, &parent] {
             if root.relkind == "p" {
                 self.lock_hierarchy(root.clone(), ShareRowExclusive)?;

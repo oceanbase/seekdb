@@ -56,7 +56,7 @@ impl WritePlan {
                         schema: Some(member.schema_name.as_bytes()),
                         name: member.name.as_bytes(),
                     };
-                    let mut table = access.write_table(name)?;
+                    let mut table = access.inherited_write(name)?;
                     if table.handle.version != member.version() {
                         return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
                     }
@@ -331,7 +331,7 @@ impl Session {
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
-                    settings: None,
+                    settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),
                     reads: None,

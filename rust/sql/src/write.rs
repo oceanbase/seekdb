@@ -24,6 +24,7 @@ pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
+    pub read_denied: Option<catalog::Error>,
     pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub catalog: Table,
@@ -45,7 +46,7 @@ pub fn prepare_write<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-    let table = resolve((&target.source).into(), &target.kind)?;
+    let mut table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
         query: settings.binding(&table.catalog.schema, false),
         safe_updates: false,
@@ -60,6 +61,21 @@ pub fn prepare_write<T>(
         })
     }, parameters, Some(resolver));
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    if let Some(denied) = table.read_denied.take() {
+        // UPDATE and DELETE need SELECT on referenced old values, not
+        // on columns that are only assigned constants or DEFAULT.
+        let reads = |filter: &[query::Predicate]| filter.iter().any(|p| p.any_operand(query::Expr::depends_on_row));
+        let reads_old = match &bound {
+            query::BoundWrite::Insert(_) => false,
+            query::BoundWrite::Update { filter, assignments } => reads(filter) ||
+                assignments.iter().any(|a| matches!(&a.value,
+                    query::AssignmentValue::Scalar(expr) if expr.depends_on_row())),
+            query::BoundWrite::Delete { filter } => reads(filter),
+        };
+        if reads_old {
+            return Err(denied.into());
+        }
+    }
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
         apply_identity_override(&table, &mut bound, node.identity_override())?;
     }

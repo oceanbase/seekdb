@@ -21,16 +21,21 @@ fn text(input: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 impl Resolver<'_, '_> {
-    pub fn has_sequence_privilege(
+    pub fn has_relation_privilege(
         self, oid: Oid, role: Oid, modes: sql_types::postgres::acl::Privileges,
-        options: sql_types::postgres::acl::Privileges,
+        options: sql_types::postgres::acl::Privileges, sequence: bool,
     ) -> Result<Option<bool>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        if class.relkind != "S" {
+        if sequence && class.relkind != "S" {
             return Err(Error::NotSequence(class.relname));
         }
-        let granted = !self.reader.sequence_rights(&class, role)?.intersection(modes).is_empty()
-            || (!options.is_empty() && !self.reader.sequence_options(&class, role)?.intersection(options).is_empty());
+        let role = if role != Oid::INVALID && self.reader.get::<Role>(role)?.is_none() {
+            Oid::INVALID
+        } else {
+            role
+        };
+        let granted = !self.reader.relation_rights(&class, role)?.intersection(modes).is_empty()
+            || (!options.is_empty() && !self.reader.relation_options(&class, role)?.intersection(options).is_empty());
         Ok(Some(granted))
     }
 
@@ -74,7 +79,7 @@ impl Resolver<'_, '_> {
         if !self.path.can_access(&ns.nspname) {
             return Ok(None);
         }
-        self.visible_sequence_value(&class, self.reader.sequence_rights(&class, role)?, Some(tx))
+        self.visible_sequence_value(&class, self.reader.relation_rights(&class, role)?, Some(tx))
     }
 
     fn visible_sequence_value(
@@ -210,7 +215,7 @@ impl Resolver<'_, '_> {
             match (view, kind) {
                 (Sequences | InfoSequences, "S") => {
                     let owner = self.user_name(c.relowner)?;
-                    let rights = reader.sequence_rights(&c, role)?;
+                    let rights = reader.relation_rights(&c, role)?;
                     let seq = reader.require::<Sequence>(c.oid)?;
                     let int = ScalarValue::bigint;
                     if view == InfoSequences {

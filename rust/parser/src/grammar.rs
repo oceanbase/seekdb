@@ -3985,7 +3985,8 @@ peg::parser! {
             op:(kw("grant") { (Kind::PgGrant, false) }
                 / kw("revoke") opt:(kw("grant") kw("option") kw("for"))? { (Kind::PgRevoke, opt.is_some()) })
             rights:(kw("all") kw("privileges")? { vec![Node::new(Kind::Privilege, vec![]).text("all".into())] }
-                / modes:((mode:privilege_name() { Node::new(Kind::Privilege, vec![]).text(mode.into()) }) ++ ("," _)) { modes })
+                / modes:((mode:(kw("truncate") { "truncate" } / kw("maintain") { "maintain" } / privilege_name())
+                    { Node::new(Kind::Privilege, vec![]).text(mode.into()) }) ++ ("," _)) { modes })
             kw("on") sequence:(kw("sequence") { true } / kw("table") { false })?
             targets:((name:relation_name() {? Node::relation(name) }) ++ ("," _))
             (enabled(op.0 == Kind::PgGrant) kw("to") / enabled(op.0 == Kind::PgRevoke) kw("from"))

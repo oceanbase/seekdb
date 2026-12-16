@@ -14,7 +14,7 @@
 
 //! A stored view still exposes the columns it was defined with. Resolve each
 //! view's output independently so a rule can consume columns hidden by callers.
-use super::{Access, Relation};
+use super::{Access, Privileges, Relation};
 use catalog::ResolvedRelation;
 use engine::ObjectLockMode::RowExclusive;
 
@@ -59,6 +59,8 @@ impl Access<'_> {
         };
         let (base, inner, mut actions) = self
             .locked_relation(name, RowExclusive, false, |relation| {
+                let required = if insert { Privileges::INSERT } else { Privileges::UPDATE };
+                relation.authorize(self.actor()?, Some(view.oid()), required)?;
                 if relation.oid() != source.id || relation.revision()? != source.version {
                     return Err(engine::TransactionError::Outcome(
                         error::transaction::Failure::StaleSchema,
@@ -109,6 +111,7 @@ impl Access<'_> {
             };
             let target = self
                 .locked_relation(name, RowExclusive, false, |r| {
+                    r.authorize(self.actor()?, Some(view.oid()), Privileges::INSERT)?;
                     Ok(r.open_for_write(self.path)?)
                 })?
                 .filter(|r| r.oid() == rule.target)

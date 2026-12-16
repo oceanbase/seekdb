@@ -15,6 +15,7 @@
 //! Statement triggers depend automatically on the table and normally on
 //! their function. Replacing the function preserves its identity.
 use super::*;
+use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode;
 
 impl CatalogEdit<'_> {
@@ -70,20 +71,14 @@ impl CatalogEdit<'_> {
         )
     }
 
-    fn lock_trigger(
-        &self,
-        table: TableName<'_>,
-        name: &str,
-        mode: ObjectLockMode,
-    ) -> Result<(Class, Option<Trigger>), Error> {
-        let class = self.lock_definition(table, &["r", "p"], mode)?;
+    fn find_trigger(&self, class: &Class, name: &str) -> Result<Option<Trigger>, Error> {
         let trigger = self
             .writer()
             .read
             .children::<Trigger>(Oid(2701), class.oid)?
             .into_iter()
             .find(|t| t.tgname == name);
-        Ok((class, trigger))
+        Ok(trigger)
     }
 
     pub fn stage_trigger(
@@ -99,8 +94,10 @@ impl CatalogEdit<'_> {
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
         }
-        let (class, existing) = self.lock_trigger(table, name, ObjectLockMode::ShareRowExclusive)?;
-        if existing.is_some() {
+        let class = self.lock_with_privilege(
+            table, &["r", "p"], ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
+        )?;
+        if self.find_trigger(&class, name)?.is_some() {
             return Err(Error::TriggerExists(name.into(), class.relname));
         }
         let w = self.writer();
@@ -173,7 +170,8 @@ impl CatalogEdit<'_> {
         table: TableName<'_>,
         name: &str,
     ) -> Result<Option<ObjectAddress>, Error> {
-        let (_, existing) = self.lock_trigger(table, name, ObjectLockMode::AccessExclusive)?;
+        let class = self.lock_definition(table, &["r", "p"], ObjectLockMode::AccessExclusive)?;
+        let existing = self.find_trigger(&class, name)?;
         Ok(existing.map(|t| ObjectAddress::whole(Trigger::DEF.oid, t.oid)))
     }
 }

@@ -378,6 +378,27 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.oid
     }
 
+    /// Authorize against the locked pg_class row. View expansion retains
+    /// the immediate defining view, including for nested view references.
+    pub fn authorize(
+        &self, actor: Oid, via: Option<Oid>, required: sql_types::postgres::acl::Privileges,
+    ) -> Result<sql_types::postgres::acl::Privileges> {
+        let role = if let Some(id) = via {
+            let view = self.reader.require::<Class>(id)?;
+            if view.relkind != "v" {
+                return Err(Error::InvalidCatalog);
+            }
+            let invoker = view.reloptions.as_deref().is_some_and(|options|
+                options.trim_matches(['{', '}']).split(',').any(|item|
+                    item.strip_prefix("security_invoker=").is_some_and(|v|
+                        matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes"))));
+            if invoker { actor } else { view.relowner }
+        } else {
+            actor
+        };
+        self.reader.require_privileges(&self.class, role, required)
+    }
+
     pub fn parent_oids(&self) -> Result<Vec<Oid>> {
         Ok(self.reader.partition_parents(&self.class)?.into_iter().rev().map(|p| p.oid).collect())
     }

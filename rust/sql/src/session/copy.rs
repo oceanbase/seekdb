@@ -149,7 +149,7 @@ impl Session {
                 {
                     return Err(error::transaction::Failure::ReadOnly.into());
                 }
-                let write = access.write_table(source)?;
+                let write = access.write_target(source, &crate::WriteKind::Insert, None)?;
                 (access.resolve(&write.handle)?, Some(write))
             }
         };

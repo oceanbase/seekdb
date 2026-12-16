@@ -31,8 +31,8 @@ impl Calls<'_> {
     ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
         match (function, arguments) {
-            (SequencePrivilege, [roles @ .., sequence, modes]) => {
-                self.has_sequence_privilege(roles, sequence, text_arg(modes)?)
+            (TablePrivilege | SequencePrivilege, [roles @ .., relation, modes]) => {
+                self.has_relation_privilege(roles, relation, text_arg(modes)?, matches!(function, SequencePrivilege))
             }
             (SequenceParameters, [id]) => {
                 let types = function
@@ -138,23 +138,25 @@ impl Calls<'_> {
         }
     }
 
-    fn has_sequence_privilege(
+    fn has_relation_privilege(
         &self,
         roles: &[ScalarValue],
-        sequence: &ScalarValue,
+        relation: &ScalarValue,
         privileges: &str,
+        sequence: bool,
     ) -> error::Result<ScalarValue> {
         let resolver = self.access.resolver()?;
         let role = match roles {
             [] => Oid(self.session.settings.current_role()),
             [arg] if arg.as_i64().is_ok() => oid_arg(arg)?,
+            [arg] if text_arg(arg)? == "public" => Oid::INVALID,
             [arg] => resolver.role_id(text_arg(arg)?)?,
             _ => return Err(sql_error::invalid_row()),
         };
-        let id = if sequence.as_i64().is_ok() {
-            oid_arg(sequence)?
+        let id = if relation.as_i64().is_ok() {
+            oid_arg(relation)?
         } else {
-            let raw = text_arg(sequence)?;
+            let raw = text_arg(relation)?;
             let (schema, name) = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
             resolver
                 .relation(catalog::TableName {
@@ -172,20 +174,15 @@ impl Calls<'_> {
                 Some(name) => (name, &mut options),
                 None => (name.as_str(), &mut rights),
             };
-            *target = target.union(match name {
-                "USAGE" => Privileges::USAGE,
-                "UPDATE" => Privileges::UPDATE,
-                "SELECT" => Privileges::SELECT,
-                _ => {
-                    return Err(Diagnostic::error(
-                        SqlState::INVALID_PARAMETER_VALUE,
-                        format!(r#"unrecognized privilege type: "{}""#, mode.trim()),
-                    )
-                    .into())
-                }
-            });
+            let allowed = if sequence { Privileges::SEQUENCE } else { Privileges::TABLE };
+            let mode = Privileges::relation_mode(name).filter(|right| allowed.contains(*right))
+                .ok_or_else(|| Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"unrecognized privilege type: "{}""#, mode.trim()),
+                ))?;
+            *target = target.union(mode);
         }
-        let answer = resolver.has_sequence_privilege(id, role, rights, options)?;
+        let answer = resolver.has_relation_privilege(id, role, rights, options, sequence)?;
         Ok(answer.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
     }
 }

@@ -304,16 +304,16 @@ impl Session {
             }
             Privileges(syntax) => {
                 use sql_types::postgres::acl::Privileges as Modes;
-                let mut rights = Modes::default();
-                for mode in syntax.privileges {
-                    rights = rights.union(match mode {
-                        "select" => Modes::SELECT,
-                        "update" => Modes::UPDATE,
-                        "usage" => Modes::USAGE,
-                        "all" => Modes::SEQUENCE,
-                        _ => return Err(sql_error::unsupported()),
-                    });
-                }
+                let rights = if syntax.privileges.as_slice() == ["all"] {
+                    // Resolve ALL per target. A grant can list tables and sequences.
+                    None
+                } else {
+                    let mut rights = Modes::default();
+                    for mode in syntax.privileges {
+                        rights = rights.union(Modes::relation_mode(mode).ok_or_else(sql_error::unsupported)?);
+                    }
+                    Some(rights)
+                };
                 let mut names = Vec::new();
                 for target in syntax.targets {
                     let table = crate::TableReference {
@@ -326,7 +326,12 @@ impl Session {
                 } else {
                     catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade }
                 };
-                ddl.change_sequence_privileges(names, &syntax.grantees, rights, change, syntax.sequence)?;
+                let warnings = ddl.change_relation_privileges(names, &syntax.grantees, rights, change, syntax.sequence)?;
+                for sequence in warnings {
+                    notices.warning(sql_error::SqlState::INVALID_GRANT_OPERATION, format!(
+                        r#"sequence "{sequence}" only supports USAGE, SELECT, and UPDATE privileges"#
+                    ));
+                }
                 if syntax.grant { "GRANT" } else { "REVOKE" }
             }
             CreateRole { name, login, superuser } => {

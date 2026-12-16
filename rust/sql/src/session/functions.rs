@@ -444,7 +444,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
             }
-            (SequencePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+            (TablePrivilege | SequencePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;

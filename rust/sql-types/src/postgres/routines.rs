@@ -239,6 +239,7 @@ pub enum SessionFunction {
     TablespaceSize,
     DatabaseSize,
     DatabasePrivilege,
+    TablePrivilege,
     SequencePrivilege,
     SequenceParameters,
     SequenceLastValue,
@@ -484,6 +485,12 @@ routines! {
     3778: pg_tablespace_location(OID) -> TEXT, Session(TablespaceLocation);
     2322: pg_tablespace_size(OID) -> INT8, Session(TablespaceSize);
     2168: pg_database_size(NAME) -> INT8, Session(DatabaseSize);
+    1922: has_table_privilege(NAME,TEXT,TEXT) -> BOOL, Session(TablePrivilege);
+    1923: has_table_privilege(NAME,OID,TEXT) -> BOOL, Session(TablePrivilege);
+    1924: has_table_privilege(OID,TEXT,TEXT) -> BOOL, Session(TablePrivilege);
+    1925: has_table_privilege(OID,OID,TEXT) -> BOOL, Session(TablePrivilege);
+    1926: has_table_privilege(TEXT,TEXT) -> BOOL, Session(TablePrivilege);
+    1927: has_table_privilege(OID,TEXT) -> BOOL, Session(TablePrivilege);
     2181: has_sequence_privilege(NAME,TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
     2182: has_sequence_privilege(NAME,OID,TEXT) -> BOOL, Session(SequencePrivilege);
     2183: has_sequence_privilege(OID,TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
