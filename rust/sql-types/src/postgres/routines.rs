@@ -433,6 +433,8 @@ pub enum Implementation {
     Negate,
     Compare(super::Comparison),
     Arithmetic(Arithmetic),
+    TimestampDifference,
+    ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool, reversed: bool },
     Round,
     Trunc,
@@ -636,6 +638,9 @@ routines! {
     2165: pg_get_function_result(OID) -> TEXT, Session(FunctionResult);
     1573: pg_get_ruledef(OID) -> TEXT, Session(RuleDefinition);
     2504: pg_get_ruledef(OID,BOOL) -> TEXT, Session(RuleDefinition);
+    6204: extract(TEXT,INTERVAL) -> NUMERIC, ExtractEpoch;
+    6203: extract(TEXT,TIMESTAMPTZ) -> NUMERIC, ExtractEpoch;
+    6202: extract(TEXT,TIMESTAMP) -> NUMERIC, ExtractEpoch;
     1215: obj_description(OID,NAME) -> TEXT, Session(ObjectDescription);
     1348: obj_description(OID) -> TEXT, Session(ObjectDescription);
     1216: col_description(OID,INT4) -> TEXT, Session(ColumnDescription);
@@ -898,6 +903,14 @@ const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], 
 }
 
 const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
+    (Oid(2067), "-", Routine {
+        oid: Oid(2031), operator: None, name: "timestamp_mi", args: &[Oid::TIMESTAMP, Oid::TIMESTAMP],
+        result: Oid::INTERVAL, implementation: Implementation::TimestampDifference,
+    }),
+    (Oid(1328), "-", Routine {
+        oid: Oid(1188), operator: None, name: "timestamptz_mi", args: &[Oid::TIMESTAMPTZ, Oid::TIMESTAMPTZ],
+        result: Oid::INTERVAL, implementation: Implementation::TimestampDifference,
+    }),
     (Oid(2066), "+", timestamp_shift(2032, "timestamp_pl_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], false)),
     (Oid(2068), "-", timestamp_shift(2033, "timestamp_mi_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], true)),
     (Oid(2553), "+", timestamp_shift(2548, "interval_pl_timestamp", &[Oid::INTERVAL, Oid::TIMESTAMP], false)),

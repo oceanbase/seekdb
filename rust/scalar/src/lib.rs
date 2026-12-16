@@ -350,6 +350,8 @@ pub enum BinaryOp {
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
+    TimestampDifference,
+    ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool },
     JsonField { subscript: sql_types::Oid, text: bool, jsonb: bool },
     ArrayMember(sql_types::Oid),
@@ -513,7 +515,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            TimestampShift { .. } | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
@@ -524,6 +526,8 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                         (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),
                         _=>Err(Error::InvalidRandomBounds),
                     },
+                    TimestampDifference => postgres::timestamp_difference(&left, &right),
+                    ExtractEpoch => postgres::extract_epoch(&left, &right),
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonField { subscript, text, jsonb } => postgres::json_field(&left, &right, subscript, text, jsonb),
                     LikePattern=>postgres::like_pattern(&left,&right),

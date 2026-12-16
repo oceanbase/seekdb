@@ -700,6 +700,35 @@ pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Resul
     Ok(out)
 }
 
+pub(super) fn timestamp_difference(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarValue, Error> {
+    let (Some(left), Some(right)) = (left.as_i64()?, right.as_i64()?) else {
+        return Ok(ScalarValue::NULL);
+    };
+    let diff = left.checked_sub(right).ok_or(Error::TemporalFieldOverflow)?;
+    const DAY: i64 = 86_400_000_000;
+    let days = i32::try_from(diff / DAY).map_err(|_| Error::TemporalFieldOverflow)?;
+    Ok(text(pg_interval::Interval::new(0, days, diff % DAY).to_postgres()))
+}
+
+pub(super) fn extract_epoch(unit: &ScalarValue, value: &ScalarValue) -> Result<ScalarValue, Error> {
+    if !unit.as_bytes()?.is_some_and(|s| s.eq_ignore_ascii_case(b"epoch")) {
+        return Err(Error::InvalidTemporal);
+    }
+    let micros = if let Some(bytes) = value.as_bytes().ok().flatten() {
+        let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+        let interval = pg_interval::Interval::from_postgres(raw).map_err(|_| Error::InvalidTemporal)?;
+        // PostgreSQL estimates complete years as 365.25 days and residual months as 30 days.
+        let months = i128::from(interval.months);
+        let days = i128::from(interval.days) + months % 12 * 30;
+        ((months / 12 * 31_557_600 + days * 86_400) * 1_000_000) + i128::from(interval.microseconds)
+    } else {
+        i128::from(value.as_i64()?.ok_or(Error::TypeMismatch)?)
+    };
+    let sign = if micros < 0 { "-" } else { "" };
+    let magnitude = micros.unsigned_abs();
+    input(format!("{sign}{}.{:06}", magnitude / 1_000_000, magnitude % 1_000_000), Oid::NUMERIC, -1)
+}
+
 pub(super) fn shift_timestamp(
     timestamp: &ScalarValue,
     delta: &ScalarValue,

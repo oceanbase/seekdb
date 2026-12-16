@@ -885,6 +885,10 @@ peg::parser! {
                 "(" _ unit:date_unit() "," _ left:expr(level) "," _ right:expr(level) ")" end:position!() _ {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.into()),vec![unit,left,right]).expression(start,end)
             }
+            / enabled(mode.postgres) start:position!() kw("extract") "(" _ kw("epoch") kw("from") value:expr(level) ")" end:position!() _ {?
+                let unit = Node::new(Kind::String,vec![]).text("epoch".into());
+                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("extract".into()),vec![unit,value]).expression(start,end)
+            }
             / start:position!() kw("extract") "(" _ unit:date_unit() kw("from") value:expr(level) ")" end:position!() _ {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("extract".into()),vec![unit,value]).expression(start,end)
             }

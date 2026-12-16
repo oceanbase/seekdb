@@ -513,6 +513,10 @@ impl<'a> Lowering<'a> {
                             .map(|arg| self.expression(arg))
                             .collect::<Result<_, _>>()?,
                     },
+                    (Implementation::TimestampDifference, [left, right]) =>
+                        PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
+                    (Implementation::ExtractEpoch, [unit, value]) =>
+                        PhysicalExprKind::Binary(BinaryOp::ExtractEpoch, self.expression(unit)?, self.expression(value)?),
                     (Implementation::TimestampShift { zoned, subtract, reversed }, [left, right]) => {
                         let (ts, interval) = if reversed { (right, left) } else { (left, right) };
                         PhysicalExprKind::Binary(BinaryOp::TimestampShift { zoned, subtract },
