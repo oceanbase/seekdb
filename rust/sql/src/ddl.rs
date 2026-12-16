@@ -63,7 +63,11 @@ pub(crate) enum DdlStatement<'sql> {
     },
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexIndex(TableReference<'sql>),
-    TruncateTable(TableReference<'sql>),
+    TruncateTable {
+        tables: Vec<(TableReference<'sql>, bool)>,
+        restart: bool,
+        cascade: bool,
+    },
     CreatePartition {
         storage: Vec<catalog::RelationOption<'sql>>,
         partition: Option<(&'sql Node, &'sql [Node])>,
@@ -453,13 +457,17 @@ pub(crate) fn prepare_ddl<'a>(
             })
         }
         NodeKind::TruncateTable => {
-            let Some(TableMutationSyntax::Truncate(name)) = node.table_mutation() else {
+            let Some(TableMutationSyntax::Truncate { tables, restart, cascade }) = node.table_mutation() else {
                 return Err(sql_error::unsupported());
             };
-            DdlStatement::TruncateTable(TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            })
+            DdlStatement::TruncateTable {
+                tables: tables.into_iter().map(|(name, only)| (TableReference {
+                    schema: name.schema.map(Node::as_text),
+                    name: name.table.as_text(),
+                }, only)).collect(),
+                restart,
+                cascade,
+            }
         }
         NodeKind::CreateSequence => {
             use sql_types::{postgres::Oid, IntegerWidth};

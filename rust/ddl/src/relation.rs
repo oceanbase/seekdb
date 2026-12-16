@@ -304,10 +304,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
+        self.truncate_tables(&[(name.into(), false)], false, false).map(drop)
+    }
+
+    pub fn truncate_tables(
+        &self,
+        names: &[(TableName<'_>, bool)],
+        restart: bool,
+        cascade: bool,
+    ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
-            for mut edit in catalog.truncate_targets(name.into())? {
+            let targets = catalog.truncate_targets(names, restart, cascade)?;
+            for edit in &targets.tables {
                 self.check_pending_triggers(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
-                catalog.check_truncate_references(edit.table().oid)?;
+            }
+            for sequence in targets.sequences {
+                self.install_counter(sequence)?;
+            }
+            for mut edit in targets.tables {
                 let table = edit.table();
                 let old = table.tablets().collect::<Vec<_>>();
                 self.retire(&old)?;
@@ -315,7 +329,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 edit.replace_tablets(&new)?;
                 catalog.stage_table(edit, TableChange::Storage)?;
             }
-            Ok(())
+            Ok(targets.cascaded)
         })
     }
 }

@@ -53,7 +53,7 @@ pub use edit::{
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
-    PersistenceChange, RecordChange, SequenceReplacement, StoredCheck, StoredIndex, TableChange,
+    PersistenceChange, RecordChange, SequenceReplacement, TruncateTargets, StoredCheck, StoredIndex, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;
@@ -357,6 +357,10 @@ pub enum Error {
     WrongObjectType,
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
+    #[error("cannot truncate a table referenced in a foreign key constraint")]
+    TruncateReferenced { referencing: String, referenced: String },
+    #[error("cannot truncate only a partitioned table")]
+    TruncateOnlyParent,
     #[error("table does not exist")]
     TableNotFound,
 }

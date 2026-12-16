@@ -274,12 +274,6 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    /// Acquire the parent first, then every leaf in one deterministic
-    /// order. A direct TRUNCATE of one partition never expands to siblings.
-    pub fn truncate_targets(&self, name: TableName<'_>) -> Result<Vec<TableEdit>, Error> {
-        Ok(self.lock_membership_target(name)?.tables)
-    }
-
     pub fn lock_partition_tree(&self, name: TableName<'_>) -> Result<Option<ObjectAddress>, Error> {
         let r = self.writer().read;
         let Some(ns) = r.namespace(name.schema)? else {

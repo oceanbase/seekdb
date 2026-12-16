@@ -37,6 +37,8 @@ mod checks;
 mod generation;
 mod foreign_key;
 mod sequence;
+mod truncate;
+pub use truncate::TruncateTargets;
 pub use sequence::SequenceReplacement;
 mod inherited_checks;
 pub use inherited_checks::{CheckInheritance, InheritedCheck};

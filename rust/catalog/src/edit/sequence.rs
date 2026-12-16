@@ -129,6 +129,35 @@ impl CatalogEdit<'_> {
         self.replace_counter(class, persistence, allocated)
     }
 
+    pub(super) fn restart_owned_sequences(
+        &self,
+        owners: impl Iterator<Item = Oid>,
+    ) -> Result<Vec<SequenceReplacement>, Error> {
+        let w = self.writer();
+        let mut sequences = std::collections::BTreeMap::new();
+        for owner in owners {
+            for class in w.read.owned_sequences(ObjectAddress::relation(owner))? {
+                sequences.insert(class.oid, class);
+            }
+        }
+        for class in sequences.values() {
+            self.lock_counter_relation(class)?;
+        }
+        sequences.into_values().map(|class| {
+            let before = w.read.require::<Sequence>(class.oid)?;
+            if before._first != before.seqstart || before._reset_count != 0 {
+                let after = Sequence {
+                    _first: before.seqstart,
+                    _reset_count: 0,
+                    ..before.clone()
+                };
+                w.change(Some(&before), Some(&after))?;
+            }
+            let persistence = class.relpersistence.clone();
+            self.replace_counter(class, &persistence, 0)
+        }).collect()
+    }
+
     pub fn reset_unlogged_sequence(
         &self,
         name: TableName<'_>,

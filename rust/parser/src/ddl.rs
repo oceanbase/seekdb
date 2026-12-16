@@ -1718,7 +1718,11 @@ pub enum TableMutationSyntax<'a> {
         temporary: bool,
         if_exists: bool,
     },
-    Truncate(TableNameSyntax<'a>),
+    Truncate {
+        tables: Vec<(TableNameSyntax<'a>, bool)>,
+        restart: bool,
+        cascade: bool,
+    },
     Rename(TableRenameSyntax<'a>),
     Optimize(&'a [Node]),
 }
@@ -1732,9 +1736,11 @@ impl Node {
                 temporary: self.kind == Kind::DropTable && drop_temporary(self),
                 if_exists: drop_if_exists(self),
             }),
-            Kind::TruncateTable => Some(TableMutationSyntax::Truncate(
-                TableNameSyntax::from_relation(truncate_relation(self)),
-            )),
+            Kind::TruncateTable => Some(TableMutationSyntax::Truncate {
+                tables: self.children.iter().map(|n| (TableNameSyntax::from_relation(n), n.value != 0)).collect(),
+                restart: self.value & 1 != 0,
+                cascade: self.value & 2 != 0,
+            }),
             Kind::OptimizeTable => Some(TableMutationSyntax::Optimize(optimize_relations(self))),
             Kind::RenameTables => Some(TableMutationSyntax::Rename(TableRenameSyntax(rename_actions(self)))),
             _ => None,
@@ -1750,9 +1756,6 @@ pub(crate) fn rename_source(node: &Node) -> &Node {
 }
 pub(crate) fn rename_destination(node: &Node) -> &Node {
     &node.children[1]
-}
-pub(crate) fn truncate_relation(node: &Node) -> &Node {
-    &node.children[0]
 }
 pub struct DropIndexSyntax<'a> {
     pub index: &'a Node,

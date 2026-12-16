@@ -301,17 +301,4 @@ impl CatalogEdit<'_> {
         }
         Ok(())
     }
-
-    pub fn check_truncate_references(&self, id: Oid) -> Result<(), Error> {
-        if self
-            .writer()
-            .read
-            .children::<Constraint>(Oid(5003), id)?
-            .iter()
-            .any(|c| c.conrelid != id)
-        {
-            return Err(Error::UnsupportedConstraint);
-        }
-        Ok(())
-    }
 }

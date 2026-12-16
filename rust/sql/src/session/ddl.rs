@@ -587,8 +587,14 @@ impl Session {
                 ddl.reindex(self.existing_name(index)?)?;
                 "REINDEX"
             }
-            TruncateTable(table) => {
-                ddl.truncate_table(self.existing_name(table)?)?;
+            TruncateTable { tables, restart, cascade } => {
+                let names = tables.into_iter()
+                    .map(|(table, only)| self.existing_name(table).map(|name| (name, only)))
+                    .collect::<error::Result<Vec<_>>>()?;
+                for name in ddl.truncate_tables(&names, restart, cascade)? {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        format!(r#"truncate cascades to table "{name}""#)));
+                }
                 "TRUNCATE TABLE"
             }
             AlterTable { table, actions } => {

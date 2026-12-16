@@ -2951,7 +2951,14 @@ peg::parser! {
             / enabled(mode.postgres) kw("reindex") kw("index") name:relation_name() {?
                 Ok(Node::new(Kind::ReindexIndex,vec![Node::relation(name)?]))
             }
-            / kw("truncate") kw("table")? name:relation_name() {? Ok(Node::new(Kind::TruncateTable,vec![Node::relation(name)?])) }
+            / enabled(mode.postgres) kw("truncate") kw("table")?
+              targets:(only:kw("only")? name:relation_name() star:("*" _)? {?
+                  if only.is_some() && star.is_some() { return Err("conflicting inheritance options"); }
+                  Ok(Node::relation(name)?.value(u64::from(only.is_some())))
+              }) ++ ("," _)
+              restart:(kw("restart") kw("identity") {1} / kw("continue") kw("identity") {0} / {0})
+              behavior:drop_behavior() { Node::new(Kind::TruncateTable,targets).value(behavior | restart) }
+            / enabled(!mode.postgres) kw("truncate") kw("table")? name:relation_name() {? Ok(Node::new(Kind::TruncateTable,vec![Node::relation(name)?])) }
             / kw("optimize") kw("table") names:(relation_name() ++ ("," _)) {?
                 Ok(Node::new(Kind::OptimizeTable,vec![Node::new(Kind::TableList,names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?)]))
             }
