@@ -161,9 +161,14 @@ impl Temporal {
             normalized = civil.to_vec();
             normalized.extend_from_slice(b" 00:00:00");
             normalized.as_slice()
-        } else if civil.get(10) == Some(&b'T') {
+        } else if civil.get(10) == Some(&b'T') || civil.len() == 16 {
             normalized = civil.to_vec();
-            normalized[10] = b' ';
+            if normalized[10] == b'T' {
+                normalized[10] = b' ';
+            }
+            if normalized.len() == 16 {
+                normalized.extend_from_slice(b":00");
+            }
             normalized.as_slice()
         } else {
             civil
@@ -503,6 +508,19 @@ fn adjust_epoch(
 }
 
 impl CalendarDateTime {
+    /// Calendar arithmetic clamps an overflowing day to the last day of
+    /// the destination month, keeping the local time of day.
+    pub fn add_months(mut self, months: i64) -> Option<Self> {
+        let month = (i64::from(self.date.year) * 12 + i64::from(self.date.month) - 1).checked_add(months)?;
+        if !(0..120_000).contains(&month) {
+            return None;
+        }
+        self.date.year = (month / 12) as u16;
+        self.date.month = (month % 12 + 1) as u8;
+        self.date.day = self.date.day.min(self.date.days_in_month());
+        Some(self)
+    }
+
     pub fn from_epoch(epoch: Option<i64>) -> Option<Self> {
         let Some(epoch) = epoch else {
             return Some(Self::default());

@@ -339,6 +339,7 @@ impl Implementation {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::Session(function) => function.volatility(),
+            Self::TimestampShift { zoned: true, .. } => Volatility::Stable,
             Self::ReferentialTrigger | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
@@ -424,6 +425,26 @@ pub enum Implementation {
     ViewDefinition,
     Regex { insensitive: bool, negate: bool },
     Session(SessionFunction),
+    TypeOf,
+    TypeOfValue(Oid),
+    Identity,
+    Negate,
+    Compare(super::Comparison),
+    Arithmetic(Arithmetic),
+    TimestampShift { zoned: bool, subtract: bool, reversed: bool },
+    Round,
+    Trunc,
+    Ceil,
+    Floor,
+    Sign,
+    Abs,
+    Length,
+    Substring,
+    Octets,
+    QuoteIdent,
+    Lower,
+    Upper,
+    Convert,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -863,6 +884,26 @@ unary! {
     NUMERIC: 1751, 1771, numeric_uminus, 1921, 1915, numeric_uplus;
 }
 
+const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], subtract: bool) -> Routine {
+    let reversed = matches!(args[0], Oid::INTERVAL);
+    let result = args[reversed as usize];
+    Routine {
+        oid: Oid(oid), operator: None, name, args, result,
+        implementation: Implementation::TimestampShift {
+            zoned: matches!(result, Oid::TIMESTAMPTZ), subtract, reversed,
+        },
+    }
+}
+
+const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
+    (Oid(2066), "+", timestamp_shift(2032, "timestamp_pl_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], false)),
+    (Oid(2068), "-", timestamp_shift(2033, "timestamp_mi_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], true)),
+    (Oid(2553), "+", timestamp_shift(2548, "interval_pl_timestamp", &[Oid::INTERVAL, Oid::TIMESTAMP], false)),
+    (Oid(1327), "+", timestamp_shift(1189, "timestamptz_pl_interval", &[Oid::TIMESTAMPTZ, Oid::INTERVAL], false)),
+    (Oid(1329), "-", timestamp_shift(1190, "timestamptz_mi_interval", &[Oid::TIMESTAMPTZ, Oid::INTERVAL], true)),
+    (Oid(2554), "+", timestamp_shift(2549, "interval_pl_timestamptz", &[Oid::INTERVAL, Oid::TIMESTAMPTZ], false)),
+];
+
 macro_rules! json_fields {
     ($($oid:literal: $symbol:literal, $ty:ident, $subscript:ident, $result:ident, $proc:literal, $name:ident;)+) => {
         const JSON_FIELDS: &[(Oid, &str, Routine)] = &[$(
@@ -967,6 +1008,7 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
             (Oid(2751), "@>", array_predicate(2748, "arraycontains", ArrayPredicate::Contains)),
             (Oid(2752), "<@", array_predicate(2749, "arraycontained", ArrayPredicate::ContainedBy)),
         ])
+        .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
         .chain(REGEX.iter().copied())
         .chain(UNARY.iter().copied())

@@ -513,6 +513,11 @@ impl<'a> Lowering<'a> {
                             .map(|arg| self.expression(arg))
                             .collect::<Result<_, _>>()?,
                     },
+                    (Implementation::TimestampShift { zoned, subtract, reversed }, [left, right]) => {
+                        let (ts, interval) = if reversed { (right, left) } else { (left, right) };
+                        PhysicalExprKind::Binary(BinaryOp::TimestampShift { zoned, subtract },
+                            self.expression(ts)?, self.expression(interval)?)
+                    }
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;

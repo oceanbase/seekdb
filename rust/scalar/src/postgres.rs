@@ -149,6 +149,14 @@ fn convert(
             } else if input.starts_with('@') {
                 pg_interval::Interval::from_postgres_verbose(input)
             } else {
+                // pg_interval accepts mon, mons and months, but omits month.
+                let normalized;
+                let input = if input.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("month")) {
+                    normalized = input.split_ascii_whitespace()
+                        .map(|s| if s.eq_ignore_ascii_case("month") { "mon" } else { s })
+                        .collect::<Vec<_>>().join(" ");
+                    &normalized
+                } else { input };
                 pg_interval::Interval::from_postgres(input)
             }
             .map_err(|_| Error::InvalidTemporal)?;
@@ -272,6 +280,8 @@ fn convert(
             } else {
                 if literal.len() == 10 {
                     literal.push_str(" 00:00:00");
+                } else if target == Oid::TIMESTAMP && literal.len() == 16 {
+                    literal.push_str(":00");
                 }
                 let precision =
                     sql_types::FractionalSecondsPrecision::new(result.typmod().try_into().unwrap_or(6))
@@ -688,6 +698,43 @@ pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Resul
     }
     out.push_str(r"\z");
     Ok(out)
+}
+
+pub(super) fn shift_timestamp(
+    timestamp: &ScalarValue,
+    delta: &ScalarValue,
+    subtract: bool,
+    zone: Option<&dyn values::TimestampTimeZone>,
+) -> Result<ScalarValue, Error> {
+    use values::CalendarDateTime;
+    let (Some(mut utc), Some(bytes)) = (timestamp.as_i64()?, delta.as_bytes()?) else {
+        return Ok(ScalarValue::NULL);
+    };
+    let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+    let interval = pg_interval::Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal)?;
+    let sign = if subtract { -1i64 } else { 1 };
+    let checked = |v: Option<i64>| v.ok_or(Error::TemporalFieldOverflow);
+    // Months and days advance the local calendar separately. Resolve the
+    // offset anew after each step so a day can span a DST transition.
+    for (months, days) in [(interval.months, 0), (0, interval.days)] {
+        if months == 0 && days == 0 { continue; }
+        let offset = zone.map(|z| z.offset_at_utc(utc.div_euclid(1_000_000))).transpose()?.unwrap_or(0);
+        let local = checked(utc.checked_add(i64::from(offset) * 1_000_000))?;
+        let next = if months != 0 {
+            let civil = CalendarDateTime::from_epoch(Some(local))
+                .and_then(|v| v.add_months(sign * i64::from(months)))
+                .ok_or(Error::TemporalFieldOverflow)?;
+            checked(civil.to_epoch()?)?
+        } else {
+            let delta = checked((sign * i64::from(days)).checked_mul(86_400_000_000))?;
+            checked(local.checked_add(delta))?
+        };
+        let offset = zone.map(|z| z.offset_at_local(next.div_euclid(1_000_000))).transpose()?.unwrap_or(0);
+        utc = checked(next.checked_sub(i64::from(offset) * 1_000_000))?;
+    }
+    let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
+    CalendarDateTime::from_epoch(Some(result)).ok_or(Error::TemporalFieldOverflow)?;
+    Ok(ScalarValue::bigint(result))
 }
 
 pub(super) fn json_field(

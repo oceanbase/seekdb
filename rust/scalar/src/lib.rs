@@ -350,6 +350,7 @@ pub enum BinaryOp {
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
+    TimestampShift { zoned: bool, subtract: bool },
     JsonField { subscript: sql_types::Oid, text: bool, jsonb: bool },
     ArrayMember(sql_types::Oid),
     FormatInteger,
@@ -506,13 +507,13 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
     }
 }
 
-    fn apply(&self, left: EvalValue<'_>, right: EvalValue<'_>) -> Result<ScalarValue, Error> {
+    fn apply(&self, left: EvalValue<'_>, right: EvalValue<'_>, zone: Option<&dyn values::TimestampTimeZone>) -> Result<ScalarValue, Error> {
         use BinaryOp::*;
 
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            TimestampShift { .. } | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
@@ -523,6 +524,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                         (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),
                         _=>Err(Error::InvalidRandomBounds),
                     },
+                    TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonField { subscript, text, jsonb } => postgres::json_field(&left, &right, subscript, text, jsonb),
                     LikePattern=>postgres::like_pattern(&left,&right),
                     FormatInteger=>postgres::format_integer(&left,&right),
@@ -1585,10 +1587,18 @@ impl PhysicalExpr {
                 }
                 Ok(comparison.test(&value, child(right)?, left.result_type(), right.result_type(), context)?.into())
             }
-            PhysicalExprKind::NullIf(comparison, left, right) => {
-                let value = child(left)?;
-                let equal = comparison.test(&value, child(right)?, left.result_type(), right.result_type(), context)?;
-                Ok(if equal == Truth::True { ScalarValue::NULL } else { value })
+            PhysicalExprKind::Binary(op, left, right) => {
+                let left = operand(left)?;
+                let operator = match (op, context.division_by_zero_is_error) {
+                    (BinaryOp::DivSigned(DivisionByZero::Statement), true) => {
+                        &BinaryOp::DivSigned(DivisionByZero::Error)
+                    }
+                    (BinaryOp::ModSigned(DivisionByZero::Statement), true) => {
+                        &BinaryOp::ModSigned(DivisionByZero::Error)
+                    }
+                    _ => op,
+                };
+                operator.apply(left, operand(right)?, context.time_zone)
             }
             PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
                 let conjunction = matches!(kind, PhysicalExprKind::And(_));
