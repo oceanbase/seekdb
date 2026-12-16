@@ -31,6 +31,12 @@ impl Oid {
     pub(crate) const RECORD: Self = Self(2249);
 }
 
+impl Default for Oid {
+    fn default() -> Self {
+        Self::INVALID
+    }
+}
+
 impl From<Oid> for i64 {
     fn from(oid: Oid) -> Self { oid.0.into() }
 }

@@ -17,6 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
+mod acl;
 mod bootstrap;
 mod cache;
 mod integrity;
@@ -33,11 +34,15 @@ mod edit;
 mod records;
 pub use records::TypeDefinition;
 mod resolve;
-pub use resolve::{Resolver, SearchPath, ResolvedRelation};
+pub use resolve::{ResolvedRelation, Resolver, SearchPath};
 mod storage;
 use records::*;
 use storage::*;
 
+pub use acl::{
+    aclcheck, pg_attribute_aclmask, pg_class_aclmask, pg_database_aclmask, pg_namespace_aclmask,
+    RoleSet,
+};
 pub use edit::{
     CatalogEdit, ClusterEdit, ConstraintTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     InlineIndex, TableChange, TableDefinition, TableEdit,
@@ -67,6 +72,8 @@ pub enum Error {
     SchemaNotFound,
     #[error("permission denied for schema")]
     ProtectedSchema,
+    #[error("permission denied")]
+    InsufficientPrivilege,
     #[error("view definition is not supported")]
     UnsupportedView,
     #[error("cannot alter type of a column used by a view or rule")]
@@ -259,7 +266,9 @@ impl<'a> DatabaseCatalog<'a> {
         snapshot: &dyn View,
         name: impl Into<TableName<'n>>,
     ) -> Result<Option<Table>> {
-        self.resolver(snapshot).relation(name.into())?
-            .map(|relation| relation.table()).transpose()
+        self.resolver(snapshot)
+            .relation(name.into())?
+            .map(|relation| relation.table())
+            .transpose()
     }
 }

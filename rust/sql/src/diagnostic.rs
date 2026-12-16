@@ -149,7 +149,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
             Catalog::SchemaNotFound => Some(SqlState::INVALID_SCHEMA_NAME),
-            Catalog::ProtectedSchema => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::ProtectedSchema | Catalog::InsufficientPrivilege => {
+                Some(SqlState::INSUFFICIENT_PRIVILEGE)
+            }
             Catalog::DependentObjects => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
@@ -158,7 +160,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::ConstraintExists | Catalog::TypeExists => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::InvalidEnumDefinition => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::WrongObjectType => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::UnsupportedView
+            | Catalog::ColumnUsedByView
+            | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::Storage(_)
             | Catalog::Transaction(_) => None,
@@ -242,11 +246,11 @@ pub(crate) fn write_failure(
                 };
                 (table.codec().primary_slot(), name.clone())
             } else {
-                let Some(index) = table.index_for_tablet(tablet)
-                else {
+                let Some(index) = table.index_for_tablet(tablet) else {
                     return error.into();
                 };
-                let Some(slot) = table.codec()
+                let Some(slot) = table
+                    .codec()
                     .columns()
                     .iter()
                     .position(|column| column.id == index.column)
@@ -290,7 +294,8 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
     let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
         return error;
     };
-    let Some(column) = table.codec()
+    let Some(column) = table
+        .codec()
         .columns()
         .iter()
         .find(|c| c.id == assignment.site.column)
