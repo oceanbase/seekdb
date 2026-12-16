@@ -327,7 +327,8 @@ impl Session {
         let query_body = !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
-                    p.root().as_query().is_some_and(|query| !query.sources().is_empty())
+                    p.root().as_query().is_some_and(|query| !query.sources().is_empty()
+                        || query.projections().any(|item| item.node().contains_subquery()))
                 });
         let value = if query_body {
             let tx = ddl.storage().transaction();

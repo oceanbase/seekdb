@@ -1,3 +1,5 @@
+hit	miss	direct
+12	50	0
 first_value	no_row	last_value
 12	NULL	23
 missing	elapsed
