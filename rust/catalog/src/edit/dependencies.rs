@@ -916,7 +916,10 @@ impl Writer<'_> {
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
             id if id == AccessOperator::DEF.oid => self.remove(&self.read.require::<AccessOperator>(oid)?)?,
-            id if id == Statistics::DEF.oid => self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?,
+            id if id == Statistics::DEF.oid => {
+                self.remove_statistics_data(oid)?;
+                self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
+            }
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,

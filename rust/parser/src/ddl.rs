@@ -2178,9 +2178,10 @@ impl Node {
         ))
     }
 
-    pub fn pg_maintenance(&self) -> Option<(TableNameSyntax<'_>, bool, &[Node])> {
+    pub fn pg_maintenance(&self) -> Option<(TableNameSyntax<'_>, bool, bool, &[Node])> {
         (self.kind == Kind::PgMaintenance).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.value != 0, &self.children[1..],
+            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0,
+            self.value & 2 != 0, &self.children[1..],
         ))
     }
 

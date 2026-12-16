@@ -3881,7 +3881,7 @@ peg::parser! {
                 if !options.1 && columns.is_some() { return Err("ANALYZE"); }
                 let mut children = vec![Node::relation(table)?];
                 children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
-                Ok(Node::new(Kind::PgMaintenance, children).value(options.0.into()))
+                Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1)))
             }
         rule analyze() -> Node = kw("analyze") kw("table") value:(
                 table:(names:relation_name() {? Node::relation(names) }) kw("update") kw("histogram") kw("on")

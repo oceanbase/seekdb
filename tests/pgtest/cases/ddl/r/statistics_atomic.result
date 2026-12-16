@@ -1,0 +1,6 @@
+after_failure
+[{"attributes": [1, 2], "ndistinct": 2}]
+after_partial
+[{"attributes": [1, 2], "ndistinct": 2}]
+after_full
+[{"attributes": [1, 2], "ndistinct": 3}]

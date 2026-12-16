@@ -67,12 +67,23 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         columns: &[&str],
+        analyze: bool,
     ) -> error::Result<()> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
             let edit = catalog.lock_maintenance(name, columns)?;
             let table = edit.table();
+            let sample = if analyze { catalog.statistics_sample(&edit, columns)? } else { None };
             let read = self.storage.read(table.tablet)?;
+            if let Some(mut sample) = sample {
+                let relation = sample.relation().clone();
+                let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
+                while let Some(row) = rows.advance()? {
+                    sample.observe(row.values());
+                }
+                let count = catalog.publish_statistics(sample, self.notice)?;
+                return Ok(catalog.publish_cardinality(edit, count)?);
+            }
             let rows = read.scan(storage_row::ScanRange {
                 lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
             })?;

@@ -50,8 +50,12 @@ impl VirtualColumns {
         Self((!values.is_empty()).then(|| Arc::new(values)))
     }
 
+    pub fn expression(&self, id: u64) -> Option<&Expr> {
+        self.0.as_ref()?.get(&id)
+    }
+
     pub fn contains(&self, id: u64) -> bool {
-        self.0.as_ref().is_some_and(|values| values.contains_key(&id))
+        self.expression(id).is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -59,7 +63,7 @@ impl VirtualColumns {
     }
 
     pub fn expand(&self, var: Var, levels: usize) -> Option<Expr> {
-        let mut expression = self.0.as_ref()?.get(&var.catalog_id()?.0)?.clone();
+        let mut expression = self.expression(var.catalog_id()?.0)?.clone();
         // Generation expressions are bound in a single-table scope. A join
         // alias or correlated subquery may reference that table in any slot.
         if var.relation.0 != 0 || levels != 0 {

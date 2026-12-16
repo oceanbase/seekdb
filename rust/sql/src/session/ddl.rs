@@ -599,9 +599,9 @@ impl Session {
                 ddl.change_insert_rule(owner, name, target, update)?;
                 if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
             }
-            Maintenance { table, vacuum, columns } => {
+            Maintenance { table, vacuum, analyze, columns } => {
                 let name = self.lookup_name(tx, table)?;
-                ddl.maintain_table(name, &columns)?;
+                ddl.maintain_table(name, &columns, analyze)?;
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
             Comment(target, object, text) => {

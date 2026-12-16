@@ -96,7 +96,7 @@ impl StoredIndex {
 }
 
 impl CatalogEdit<'_> {
-    pub fn affected_expressions(
+    pub fn stage_affected_expressions(
         &self,
         edit: ColumnTarget<'_>,
         impact: &RevisionDependencies,
@@ -121,6 +121,9 @@ impl CatalogEdit<'_> {
         };
         for &oid in &impact.statistics {
             let Some(row) = read.get::<Statistics>(oid)? else { continue };
+            // Column-only statistics also become stale on a type change.
+            self.lock_statistics(oid)?;
+            self.writer().remove_statistics_data(oid)?;
             let (expressions, refs) = row.expressions(read)?;
             if expressions.is_empty() { continue; }
             let sql = expressions.iter().map(&mut render).collect::<Result<Vec<_>, _>>()?;

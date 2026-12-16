@@ -68,6 +68,7 @@ pub(crate) enum DdlStatement<'sql> {
     Maintenance {
         table: TableReference<'sql>,
         vacuum: bool,
+        analyze: bool,
         columns: Vec<&'sql str>,
     },
     CreateSequence {
@@ -365,13 +366,13 @@ pub(crate) fn prepare_ddl<'a>(
             }
         }
         NodeKind::PgMaintenance => {
-            let (name, vacuum, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
+            let (name, vacuum, analyze, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
             let table = TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             };
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
-            DdlStatement::Maintenance { table, vacuum, columns }
+            DdlStatement::Maintenance { table, vacuum, analyze, columns }
         }
         NodeKind::PgDo => DdlStatement::Block(node.as_text()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>

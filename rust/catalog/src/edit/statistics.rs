@@ -16,6 +16,10 @@
 //! order. Expression trees retain declaration order and refer to the same
 //! relation through the catalog expression codec.
 
+mod analyze;
+mod sample;
+pub use analyze::StatisticsSample;
+
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
@@ -354,6 +358,15 @@ impl CatalogEdit<'_> {
             ObjectLockKind::SchemaMember,
             ObjectLockMode::AccessExclusive,
         )?;
+        // ANALYZE replaces samples without changing the definition. A DROP
+        // that waited for it must not leave behind newly committed data.
+        let latest = self.tx.view()?;
+        if latest.version() != self.snapshot.version()
+            && self.writer().read.children::<StatisticsData>(Oid(3433), oid)?
+                != self.catalog.local(latest.as_ref()).children::<StatisticsData>(Oid(3433), oid)?
+        {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
         Ok(row)
     }
 

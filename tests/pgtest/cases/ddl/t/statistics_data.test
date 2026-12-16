@@ -1,0 +1,41 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE events(x int,y int);
+CREATE STATISTICS ev_stats ON (x+1), y FROM events;
+ANALYZE events;
+SELECT count(*) AS empty_data FROM pg_statistic_ext_data;
+INSERT INTO events VALUES(1,1),(2,1),(2,1),(NULL,1);
+ANALYZE events;
+SELECT stxdinherit, stxdndistinct::text AS nd, stxddependencies::text AS deps,
+       stxdmcv IS NOT NULL AS mcv, stxdexpr::text LIKE '%(0,0,f,0.25,4,-0.5,%' AS expr
+FROM pg_statistic_ext_data;
+CREATE ROLE stats_reader;
+SET ROLE stats_reader;
+SELECT count(*) AS definitions FROM pg_statistic_ext;
+--error 42501
+SELECT count(*) FROM pg_statistic_ext_data;
+RESET ROLE;
+DROP ROLE stats_reader;
+BEGIN;
+INSERT INTO events VALUES(7,7);
+ANALYZE events;
+SELECT stxdndistinct::text AS updated FROM pg_statistic_ext_data;
+ROLLBACK;
+--kill
+--start
+SELECT stxdndistinct::text AS restored FROM pg_statistic_ext_data;
+ALTER STATISTICS ev_stats SET STATISTICS 0;
+INSERT INTO events VALUES(7,7);
+ANALYZE events;
+SELECT stxdndistinct::text AS unchanged FROM pg_statistic_ext_data;
+ALTER STATISTICS ev_stats SET STATISTICS 10;
+ANALYZE events;
+SELECT stxdndistinct::text AS refreshed FROM pg_statistic_ext_data;
+DROP STATISTICS ev_stats;
+SELECT count(*) AS removed FROM pg_statistic_ext_data;
+DROP TABLE events;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left statistics or samples
+}

@@ -614,7 +614,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.revise_identities(&catalog, parent.columns(), &plan)?;
                 let affected = if plan.rebind.is_some() {
                     catalog
-                        .affected_expressions(parent.columns(), &plan.dependencies)?
+                        .stage_affected_expressions(parent.columns(), &plan.dependencies)?
                 } else {
                     catalog::AffectedExpressions::default()
                 };
@@ -747,7 +747,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let action = plan.storage_action(edit.table());
         let mut affected = if action == StorageAction::Rewrite || !plan.regenerated.is_empty()
             || plan.dependencies.has_statistics_changes() {
-            catalog.affected_expressions(edit.columns(), &plan.dependencies)?
+            catalog.stage_affected_expressions(edit.columns(), &plan.dependencies)?
         } else {
             catalog::AffectedExpressions::default()
         };

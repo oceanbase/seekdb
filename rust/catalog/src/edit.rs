@@ -79,7 +79,7 @@ mod membership;
 pub use membership::{MemberOptions, MembershipChange, MembershipNotice};
 mod index_tree;
 mod statistics;
-pub use statistics::StatisticsDefinition;
+pub use statistics::{StatisticsDefinition, StatisticsSample};
 mod like;
 mod ordinary;
 mod ordinary_membership;

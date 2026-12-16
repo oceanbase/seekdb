@@ -189,6 +189,9 @@ impl Reader<'_> {
                 ensure(edges.remove(&dependency))?;
             }
         }
+        for data in self.all::<StatisticsData>()? {
+            data.validate(self)?;
+        }
         for row in self.all::<Description>()? {
             ensure(!row.description.is_empty())?;
             let address = if row.classoid == Constraint::DEF.oid {
