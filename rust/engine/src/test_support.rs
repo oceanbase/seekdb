@@ -54,6 +54,10 @@ pub fn advance_history_floor(db: &StorageEngine, floor: u64) {
     db.engine.advance_history_floor(floor).unwrap();
 }
 
+pub fn try_merge(db: &StorageEngine, id: TabletId) -> Result<usize, crate::Error> {
+    db.tablets.try_compact_history(&db.engine, id).map_err(crate::Error::Tablet)
+}
+
 pub fn plan_merge(db: &StorageEngine, id: TabletId, sweep: bool) -> Option<impl FnOnce() + '_> {
     let plan = db
         .tablets

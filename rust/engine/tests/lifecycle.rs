@@ -423,6 +423,98 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
 }
 
 #[test]
+fn merge_plan_keeps_later_decisions_pending_across_reopen() {
+    for commit in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        test_support::set_memory_budget(&db, 0);
+        let early = begin(&db);
+        let late = begin(&db);
+        write(&db, &early, id, &[Mutation::put(b"a", b"early")]);
+        write(&db, &late, id, &[Mutation::put(b"k", b"late")]);
+        flush(&db, id);
+        db.checkpoint().unwrap();
+        let through = test_support::flush_coverage(&db, id);
+        db.commit(&early).unwrap();
+        let run = test_support::plan_merge(&db, id, false).unwrap();
+        let stale = test_support::plan_merge(&db, id, false).unwrap();
+        if commit {
+            db.commit(&late).unwrap();
+        } else {
+            db.abort(&late).unwrap();
+        }
+        run();
+        stale();
+        let expected = commit.then(|| b"late".to_vec());
+        assert_eq!(latest(&db, id), expected);
+        assert_eq!(test_support::flush_coverage(&db, id), through);
+        drop(db);
+        let db = open(dir.path(), false);
+        assert_eq!(latest(&db, id), expected);
+        test_support::plan_merge(&db, id, false).expect("late decision should still need resolution")();
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(test_support::flush_coverage(&db, id), through);
+        assert_eq!(latest(&db, id), expected);
+        test_support::scrub(&db);
+    }
+}
+
+#[test]
+fn a_failed_manifest_publication_keeps_the_original_pending_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailPublication {
+        store: kv_api::Store,
+        fail: Arc<AtomicBool>,
+    }
+
+    impl kv_api::Backend for FailPublication {
+        fn check_health(&self) -> kv_api::Result<()> {
+            self.store.check_health()
+        }
+
+        fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+            self.store.snapshot()
+        }
+
+        fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+            if self.fail.swap(false, Ordering::SeqCst) {
+                return Err(kv_api::Error::TransactionAborted);
+            }
+            self.store.begin()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let fail = Arc::new(AtomicBool::new(false));
+    let directory = StorageDirectory::open(dir.path(), true).unwrap();
+    let metadata = kv_api::Store::new(FailPublication {
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        fail: Arc::clone(&fail),
+    });
+    let db = StorageEngine::open_rows(directory, metadata).unwrap();
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", &[42; 96 * 1024])]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    db.commit(&tx).unwrap();
+    let prior = test_support::flush_coverage(&db, id);
+    fail.store(true, Ordering::SeqCst);
+    assert!(test_support::try_merge(&db, id).is_err());
+    assert!(!fail.load(Ordering::SeqCst));
+    assert_eq!(latest(&db, id).unwrap(), [42; 96 * 1024]);
+    drop(db);
+    let db = open(dir.path(), false);
+    test_support::plan_merge(&db, id, false).unwrap()();
+    assert_eq!(test_support::flush_coverage(&db, id), prior);
+    assert_eq!(latest(&db, id).unwrap(), [42; 96 * 1024]);
+    test_support::scrub(&db);
+}
+
+#[test]
 fn resolved_decision_requires_its_wal_even_when_flush_coverage_is_older() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
