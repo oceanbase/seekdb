@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE ROLE grant_source;
+CREATE ROLE intermediary;
+CREATE ROLE beneficiary;
+CREATE ROLE readers;
+CREATE TABLE retained(id int);
+GRANT SELECT ON retained TO grant_source WITH GRANT OPTION;
+GRANT readers TO grant_source WITH ADMIN OPTION;
+SET ROLE grant_source;
+CREATE TABLE principal(id serial PRIMARY KEY);
+GRANT SELECT ON retained TO intermediary WITH GRANT OPTION;
+GRANT readers TO intermediary WITH ADMIN OPTION;
+RESET ROLE;
+SET ROLE intermediary;
+GRANT SELECT ON retained TO beneficiary;
+GRANT readers TO beneficiary;
+RESET ROLE;
+CREATE VIEW external_view AS SELECT id FROM principal;
+SET ROLE grant_source;
+--error 2BP01
+DROP OWNED BY CURRENT_ROLE;
+SELECT has_table_privilege('beneficiary','retained','SELECT') AS can_read,
+       pg_has_role('beneficiary','readers','MEMBER') AS member_path;
+SET client_min_messages TO warning;
+BEGIN;
+DROP OWNED BY CURRENT_USER CASCADE;
+SELECT pg_has_role('intermediary','readers','MEMBER') AS direct_grant;
+SELECT has_table_privilege('beneficiary','retained','SELECT') AS can_read,
+       pg_has_role('beneficiary','readers','MEMBER') AS member_path;
+ROLLBACK;
+SELECT has_table_privilege('beneficiary','retained','SELECT') AS can_read,
+       pg_has_role('beneficiary','readers','MEMBER') AS member_path;
+DROP OWNED BY CURRENT_ROLE CASCADE;
+RESET ROLE;
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('principal','external_view','principal_id_seq');
+SELECT pg_has_role('grant_source','readers','MEMBER') AS received,
+       pg_has_role('intermediary','readers','MEMBER') AS granted_path;
+DROP OWNED BY grant_source;
+SELECT relacl FROM pg_class WHERE relname='retained';
+DROP ROLE grant_source, intermediary, beneficiary, readers;
+DROP TABLE retained;

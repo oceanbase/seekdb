@@ -1,0 +1,20 @@
+owner_name
+new_owner
+owner_name
+original_owner
+schema_owner
+new_owner
+function_owner
+new_owner
+relname	owner_name
+owned_data	new_owner
+owned_data_id_seq	new_owner
+owned_data_pkey	new_owner
+owned_pair	new_owner
+typname	owner_name	array_owner
+owned_color	new_owner	new_owner
+owned_count	new_owner	new_owner
+owned_data	new_owner	new_owner
+owned_pair	new_owner	new_owner
+id	payload	incremented
+1	stored	2

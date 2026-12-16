@@ -1,0 +1,14 @@
+can_read	member_path
+t	t
+direct_grant
+f
+can_read	member_path
+t	t
+can_read	member_path
+t	t
+remaining
+0
+received	granted_path
+t	f
+relacl
+{root=arwdDxtm/root}

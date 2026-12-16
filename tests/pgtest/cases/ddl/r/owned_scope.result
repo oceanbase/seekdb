@@ -1,0 +1,12 @@
+relname	owner_name
+local_item	owner_b
+local_item_a_seq	owner_b
+relname	owner_name
+local_item	owner_a
+local_item_a_seq	owner_a
+relacl
+{owner_a=arwdDxtm/owner_a,delegate=r/owner_a}
+remote_owner
+owner_a
+a
+42

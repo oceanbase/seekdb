@@ -1,0 +1,41 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE ROLE original_owner;
+CREATE ROLE new_owner;
+SET ROLE original_owner;
+CREATE SCHEMA owned_schema;
+CREATE TYPE owned_pair AS (a int, b int);
+CREATE TYPE owned_color AS ENUM ('red', 'blue');
+CREATE DOMAIN owned_count AS int;
+CREATE FUNCTION owned_add(k int) RETURNS int LANGUAGE SQL AS 'SELECT k+1';
+CREATE TABLE owned_data(id serial PRIMARY KEY, payload text);
+INSERT INTO owned_data(payload) VALUES ('stored');
+RESET ROLE;
+--error 2BP01
+DROP ROLE original_owner;
+BEGIN;
+REASSIGN OWNED BY original_owner TO new_owner;
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='owned_data';
+ROLLBACK;
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='owned_data';
+REASSIGN OWNED BY original_owner, original_owner TO new_owner;
+DROP ROLE original_owner;
+--kill
+--start
+SELECT nspowner::regrole AS schema_owner FROM pg_namespace WHERE nspname='owned_schema';
+SELECT proowner::regrole AS function_owner FROM pg_proc WHERE proname='owned_add';
+SELECT relname, relowner::regrole AS owner_name FROM pg_class
+WHERE relname IN ('owned_data','owned_data_id_seq','owned_data_pkey','owned_pair') ORDER BY relname;
+SELECT t.typname,t.typowner::regrole AS owner_name,a.typowner::regrole AS array_owner
+FROM pg_type t JOIN pg_type a ON t.typarray=a.oid
+WHERE t.typname IN ('owned_pair','owned_data','owned_count','owned_color') ORDER BY t.typname;
+SET ROLE new_owner;
+SELECT id,payload,owned_add(id) AS incremented FROM owned_data;
+DROP OWNED BY CURRENT_USER RESTRICT;
+RESET ROLE;
+DROP ROLE new_owner;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die owned objects leaked catalog records
+}
