@@ -69,6 +69,7 @@ pub(super) fn execute(
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {
+            replace,
             name,
             table,
             function,
@@ -99,7 +100,7 @@ pub(super) fn execute(
                 session.validate_row_condition(tx, &target.open()?, event, condition)?;
             }
             ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments,
-                old_table.map(text).transpose()?, &columns, condition)?;
+                old_table.map(text).transpose()?, &columns, condition, replace)?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {

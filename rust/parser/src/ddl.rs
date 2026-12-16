@@ -2731,9 +2731,12 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<&'a [u8]>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
+
+// The low six bits carry PostgreSQL's tgtype event mask.
+pub(crate) const TRIGGER_REPLACE: u64 = 1 << 6;
 
 impl Node {
     pub fn statement_trigger(&self) -> Option<StatementTrigger<'_>> {
@@ -2743,7 +2746,8 @@ impl Node {
                 name: relation(0), source: self.children[1].as_text(), replace: self.value != 0,
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
-                name: self.children[0].as_text(), table: relation(1), function: relation(2), event: self.value as i64,
+                name: self.children[0].as_text(), table: relation(1), function: relation(2),
+                replace: self.value & TRIGGER_REPLACE != 0, event: (self.value & !TRIGGER_REPLACE) as i64,
                 old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
                 columns: &self.children[4].children,
                 condition: (self.children[5].kind == Kind::Where).then(|| self.children[5].as_text()),

@@ -3100,7 +3100,7 @@ peg::parser! {
                     / kw("as") source:sql_body() kw("language") kw("plpgsql") { source }) {?
                 Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,body]).value(replace.is_some() as u64))
             }
-            / enabled(mode.postgres) kw("create") kw("trigger") name:ident()
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0})
                 events:((kw("insert") {(4, vec![])} / kw("delete") {(8, vec![])}
                     / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? { (16, cols.unwrap_or_default()) }
@@ -3126,6 +3126,7 @@ peg::parser! {
                 children.push(Node::new(Kind::ColumnList, columns));
                 children.push(Node::optional(condition));
                 children.extend(args);
+                if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }
             / enabled(mode.postgres) kw("drop") kw("trigger") exists:if_exists()? name:ident()

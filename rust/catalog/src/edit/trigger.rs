@@ -109,16 +109,20 @@ impl CatalogEdit<'_> {
         old_table: Option<&str>,
         columns: &[&str],
         condition: Option<&str>,
+        replace: bool,
     ) -> Result<(), Error> {
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
         }
-        let class = self.lock_with_privilege(
-            table, &["r", "p"], ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
-        )?;
-        if self.find_trigger(&class, name)?.is_some() {
-            return Err(Error::TriggerExists(name.into(), class.relname));
+        let (class, existing) = self.lock_trigger(table, name, ObjectLockMode::ShareRowExclusive)?;
+        if let Some(old) = &existing {
+            if !replace {
+                return Err(Error::TriggerExists(name.into(), class.relname));
+            }
+            if old.tgisinternal != 0 || old.tgconstraint != Oid::INVALID || old.tgparentid != Oid::INVALID {
+                return Err(Error::UnsupportedConstraint);
+            }
         }
         let w = self.writer();
         self.lock_procedure(function, ObjectLockMode::AccessShare)?;
@@ -159,8 +163,11 @@ impl CatalogEdit<'_> {
             args.extend_from_slice(argument.as_bytes());
             args.push(0);
         }
-        let oid = w.oid()?;
-        w.insert(&Trigger {
+        let oid = match &existing {
+            Some(old) => old.oid,
+            None => w.oid()?,
+        };
+        let trigger = Trigger {
             oid,
             tgrelid: class.oid,
             tgparentid: Oid::INVALID,
@@ -180,8 +187,16 @@ impl CatalogEdit<'_> {
             tgqual: condition.map(str::to_owned),
             tgoldtable: old_table.map(str::to_owned),
             tgnewtable: None,
-        })?;
+        };
         let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
+        if let Some(old) = existing {
+            w.change(Some(&old), Some(&trigger))?;
+            for dependency in w.read.outgoing(object)? {
+                w.remove(&dependency)?;
+            }
+        } else {
+            w.insert(&trigger)?;
+        }
         w.record_dependency(
             object,
             ObjectAddress::relation(class.oid),
