@@ -447,7 +447,9 @@ Ok(self.access.resolver()?.constraint_definition(
                 let oid = oid_arg(id)?;
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 let edit = self.access.instance.engine().catalog_transaction(tx);
-                let sequence = self.access.instance.catalog()?.sequence(&edit, oid)?;
+                let sequence = self.access.instance.catalog()?.sequence(
+                    &edit, oid, catalog::Oid(self.session.settings.current_role()), catalog::SequenceAccess::Set,
+                )?;
                 if tx.is_read_only() && !sequence.is_temporary() {
                     return Err(Diagnostic::error(SqlState::READ_ONLY_SQL_TRANSACTION,
                         "cannot execute setval() in a read-only transaction").into());
@@ -465,7 +467,9 @@ Ok(self.access.resolver()?.constraint_definition(
                 let oid = oid_arg(id)?;
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 let sequence = self.access.instance.catalog()?.sequence(
-                    &self.access.instance.engine().catalog_transaction(tx), oid)?;
+                    &self.access.instance.engine().catalog_transaction(tx), oid,
+                    catalog::Oid(self.session.settings.current_role()), catalog::SequenceAccess::Current,
+                )?;
                 let current = self.session.sequences.borrow().current(oid).ok_or_else(|| Diagnostic::error(
                     SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
                     format!(r#"currval of sequence "{}" is not yet defined in this session"#, sequence.name()),
@@ -476,6 +480,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 let cache = self.session.sequences.borrow();
                 if let Some(oid) = cache.last() {
                     if self.access.resolver()?.relation_label(oid)?.is_some() {
+                        let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                        self.access.instance.catalog()?.sequence(
+                            &self.access.instance.engine().catalog_transaction(tx), oid,
+                            catalog::Oid(self.session.settings.current_role()), catalog::SequenceAccess::Current,
+                        )?;
                         return Ok(ScalarValue::bigint(cache.current(oid).ok_or_else(sql_error::invalid_row)?));
                     }
                 }

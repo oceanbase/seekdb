@@ -1,0 +1,20 @@
+nextval
+1
+relacl
+{owner_role=rw/owner_role,reader_role=U/owner_role}
+sequenceowner
+owner_role
+nextval
+2
+currval	lastval
+2	2
+hidden
+t
+visible
+0
+setval
+13
+currval	lastval
+13	13
+last_value
+13

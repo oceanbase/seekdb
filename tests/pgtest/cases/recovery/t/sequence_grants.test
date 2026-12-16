@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE delegate;
+CREATE ROLE consumer;
+CREATE SEQUENCE grants_a;
+CREATE SEQUENCE grants_b;
+GRANT USAGE ON SEQUENCE grants_a,grants_b TO delegate WITH GRANT OPTION;
+SET ROLE delegate;
+GRANT USAGE ON SEQUENCE grants_a TO consumer;
+RESET ROLE;
+--error 2BP01
+REVOKE GRANT OPTION FOR USAGE ON SEQUENCE grants_a FROM delegate RESTRICT;
+--kill
+--start
+SET ROLE consumer;
+SELECT nextval('grants_a');
+--error 42501
+SELECT nextval('grants_b');
+RESET ROLE;
+REVOKE GRANT OPTION FOR USAGE ON SEQUENCE grants_a FROM delegate CASCADE;
+SET ROLE consumer;
+--error 42501
+SELECT nextval('grants_a');
+RESET ROLE;
+SET ROLE delegate;
+SELECT nextval('grants_a');
+RESET ROLE;
+DROP ROLE consumer;
+--error 2BP01
+DROP ROLE delegate;
+DROP SEQUENCE grants_a,grants_b;
+DROP ROLE delegate;

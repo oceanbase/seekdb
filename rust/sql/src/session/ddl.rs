@@ -302,6 +302,33 @@ impl Session {
                 }
                 "DROP PUBLICATION"
             }
+            Privileges(syntax) => {
+                use sql_types::postgres::acl::Privileges as Modes;
+                let mut rights = Modes::default();
+                for mode in syntax.privileges {
+                    rights = rights.union(match mode {
+                        "select" => Modes::SELECT,
+                        "update" => Modes::UPDATE,
+                        "usage" => Modes::USAGE,
+                        "all" => Modes::SEQUENCE,
+                        _ => return Err(sql_error::unsupported()),
+                    });
+                }
+                let mut names = Vec::new();
+                for target in syntax.targets {
+                    let table = crate::TableReference {
+                        schema: target.schema.map(parser::Node::as_text), name: target.table.as_text(),
+                    };
+                    names.push(self.lookup_name(tx, table)?);
+                }
+                let change = if syntax.grant {
+                    catalog::PrivilegeChange::Grant { with_option: syntax.grant_option }
+                } else {
+                    catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade }
+                };
+                ddl.change_sequence_privileges(names, &syntax.grantees, rights, change, syntax.sequence)?;
+                if syntax.grant { "GRANT" } else { "REVOKE" }
+            }
             CreateRole { name, login, superuser } => {
                 ddl.create_role(name, login, superuser)?;
                 "CREATE ROLE"

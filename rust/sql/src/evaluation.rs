@@ -38,7 +38,13 @@ impl Access<'_> {
             let counter = match counters.entry(oid) {
                 std::collections::btree_map::Entry::Occupied(counter) => counter.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(self.instance.catalog()?.sequence(&self.instance.engine().catalog_transaction(tx), oid)?)
+                    let role = match self.settings {
+                        Some((_, settings)) => Oid(settings.current_role()),
+                        None => self.resolver()?.current_role()?,
+                    };
+                    entry.insert(self.instance.catalog()?.sequence(
+                        &self.instance.engine().catalog_transaction(tx), oid, role, catalog::SequenceAccess::Next,
+                    )?)
                 }
             };
             if tx.is_read_only() && !counter.is_temporary() {

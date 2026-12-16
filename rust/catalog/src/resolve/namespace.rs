@@ -129,6 +129,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }).collect()
     }
 
+    pub fn current_role(self) -> Result<Oid> {
+        self.reader.role_id(self.path.user)
+    }
+
     /// Follow the same visibility rule as input lookup. A shadowed name
     /// needs qualification for the label to resolve to the same relation.
     pub fn relation_label(self, oid: Oid) -> Result<Option<String>> {

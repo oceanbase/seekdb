@@ -165,7 +165,13 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::NotOwner(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::PublicGrantOption | Catalog::CircularGrant => Some(SqlState::INVALID_GRANT_OPERATION),
+            Catalog::DependentPrivileges => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some("Use CASCADE to revoke them too.".into());
+                return Ok(report);
+            }
+            Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),

@@ -133,11 +133,14 @@ impl Resolver<'_, '_> {
             match (view, kind) {
                 (Sequences | InfoSequences, "S") => {
                     let owner = self.user_name(c.relowner)?;
-                    let permitted = role == c.relowner || self.has_role(&self.user_name(role)?, &owner, "USAGE")?;
+                    use sql_types::postgres::acl::Privileges;
+                    let rights = reader.sequence_rights(&c, role)?;
                     let seq = reader.require::<Sequence>(c.oid)?;
                     let int = ScalarValue::bigint;
                     if view == InfoSequences {
-                        if !permitted || reader.outgoing(ObjectAddress::relation(c.oid))?.iter().any(|d| d.deptype == "i") {
+                        let visible = !rights.is_empty() || role == c.relowner
+                            || self.has_role(&self.user_name(role)?, &owner, "USAGE")?;
+                        if !visible || reader.outgoing(ObjectAddress::relation(c.oid))?.iter().any(|d| d.deptype == "i") {
                             continue;
                         }
                         let ty = Oid::as_builtin(seq.seqtypid).ok_or(Error::InvalidCatalog)?;
@@ -148,7 +151,8 @@ impl Resolver<'_, '_> {
                             text(if seq.seqcycle != 0 { "YES" } else { "NO" }),
                         ]);
                     } else {
-                        let last = if permitted {
+                        let can_read = !rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty();
+                        let last = if can_read {
                             let root = c.root(reader.db)?;
                             let position = match tx {
                                 Some(tx) => tx.sequence_position(root)?,

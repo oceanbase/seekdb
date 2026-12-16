@@ -828,6 +828,11 @@ impl Writer<'_> {
                 for attr in self.read.all_attributes(oid)? {
                     self.remove(&attr)?;
                 }
+                if class.relacl.is_some() {
+                    for edge in self.read.acl_dependencies(class.oid)? {
+                        self.remove(&edge)?;
+                    }
+                }
                 self.change_owner_dependency(Some(&class), None)?;
                 self.remove(&class)?;
             }

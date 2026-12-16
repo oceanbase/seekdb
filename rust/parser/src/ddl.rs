@@ -2295,6 +2295,32 @@ pub enum MemberObject<'a> {
     Function(TableNameSyntax<'a>),
 }
 
+pub struct RelationPrivileges<'a> {
+    pub grant: bool,
+    pub grant_option: bool,
+    pub cascade: bool,
+    pub sequence: bool,
+    pub targets: Vec<TableNameSyntax<'a>>,
+    pub privileges: Vec<&'a str>,
+    pub grantees: Vec<&'a str>,
+}
+
+impl Node {
+    pub fn relation_privileges(&self) -> Option<RelationPrivileges<'_>> {
+        matches!(self.kind, Kind::PgGrant | Kind::PgRevoke).then(|| RelationPrivileges {
+            grant: self.kind == Kind::PgGrant,
+            grant_option: self.value & 1 != 0,
+            cascade: self.value & 2 != 0,
+            sequence: self.value & 4 != 0,
+            privileges: self.children[0].children.iter().map(|n| n.text.as_str()).collect(),
+            targets: self.children[1].children.iter().map(TableNameSyntax::from_relation).collect(),
+            grantees: self.children[2].children.iter().map(|n| {
+                if n.value == 0 && n.text.as_str() == "public" { "" } else { n.text.as_str() }
+            }).collect(),
+        })
+    }
+}
+
 pub enum CommentTarget<'a> {
     Table,
     Sequence,

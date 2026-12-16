@@ -159,7 +159,9 @@ impl Reader<'_> {
 impl DatabaseCatalog<'_> {
     /// Lock by OID before looking up the physical counter. RESTART can
     /// replace the root without changing the identity of the sequence.
-    pub fn sequence(self, tx: &dyn catalog_storage::Edit, oid: Oid) -> Result<SequenceCounter> {
+    pub fn sequence(
+        self, tx: &dyn catalog_storage::Edit, oid: Oid, actor: Oid, access: SequenceAccess,
+    ) -> Result<SequenceCounter> {
         use catalog_storage::ObjectLockMode;
         // AccessShare excludes root replacement. Read-only transactions
         // may advance their own temp sequence, using a separate WAL commit.
@@ -171,6 +173,7 @@ impl DatabaseCatalog<'_> {
         if class.relkind != "S" {
             return Err(Error::WrongObjectType);
         }
+        reader.check_sequence(&class, actor, access)?;
         let spec = reader.require::<Sequence>(oid)?.specification();
         Ok(SequenceCounter::new(
             class.oid, class.relname.clone(),
