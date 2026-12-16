@@ -651,8 +651,10 @@ peg::parser! {
                                 && modifier!=Some(Kind::Distinct)
                         }) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() }) ")" close:position!() _
+                    filter:(kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ { (value, end) })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
-                    { let end=window.as_ref().map_or(close,|value| value.end); (Some((modifier, args,window,followed_by_over)), end) })? failure:position!()
+                    { let end=window.as_ref().map_or_else(|| filter.as_ref().map_or(close, |(_, end)| *end), |value| value.end);
+                      (Some((modifier, args, filter, window, followed_by_over)), end) })? failure:position!()
                 {? let name_end=parts.last().unwrap().end; match tail {
                     None => {
                         let end=parts.last().unwrap().end;
@@ -661,14 +663,10 @@ peg::parser! {
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
-                    Some((Some((modifier, arguments, window, followed_by_over)), end)) =>
-                        (if mode.postgres && !(parts.len() == 1 && !parts[0].quoted &&
-                            matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp")) {
-                            if window.is_none() && followed_by_over { Err("OVER clause") }
-                            else { Node::named_function(parts, modifier, arguments, window, start, end) }
-                        } else {
-                            Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
-                        }).map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
+                    Some((Some((modifier, arguments, filter, window, followed_by_over)), end)) =>
+                        Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
+                            .and_then(|call| call.with_aggregate_filter(filter.map(|(value, _)| value)))
+                            .map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
                 } }
             / enabled(pl) depth(level) start:position!() text:syntax_text(<$(keyword("force") / keyword("cascade"))>) end:position!() _ {?
                 Node::column(vec![Name { text:text.to_owned(),quoted:false,start,end }],false,start,end)

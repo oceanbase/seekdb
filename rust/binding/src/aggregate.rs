@@ -51,6 +51,7 @@ pub use query::Aggregate;
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
     distinct: bool,
+    filter: Option<Box<OperandInput<'sql>>>,
     pub(crate) arguments: Vec<OperandInput<'sql>>,
     order: Vec<SortInput<OperandInput<'sql>>>,
 }
@@ -100,11 +101,15 @@ impl<'sql> AggregateInput<'sql> {
             let value = OperandInput::read_nested(sort.expression, context, false, depth + 1)?;
             Some(SortInput::new(value, &sort, context))
         }).collect::<Option<Vec<_>>>()?;
-        Some(Self { function, distinct, arguments, order })
+        let filter = match node.aggregate_filter() {
+            None => None,
+            Some(test) => Some(Box::new(OperandInput::read_nested(test, context, false, depth + 1)?)),
+        };
+        Some(Self { function, distinct, arguments, order, filter })
     }
 
     pub(crate) fn references_column(&self) -> bool {
-        self.arguments.iter().chain(self.order.iter().map(|key| &key.value))
+        self.arguments.iter().chain(self.filter.as_deref()).chain(self.order.iter().map(|key| &key.value))
             .any(OperandInput::references_column)
     }
 
@@ -142,6 +147,35 @@ impl<'sql> AggregateInput<'sql> {
         for argument in &self.arguments {
             let Some(argument) = bind_operand(argument)? else { return Ok(None) };
             arguments.push(argument);
+        }
+        if let Some(test) = self.filter.as_deref() {
+            let Some(condition) = bind_operand(test)? else { return Ok(None) };
+            let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
+                || matches!(condition, Expr::Parameter(_) | Expr::Null)
+            {
+                let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                crate::overload::coerce(catalog, condition, Oid::BOOL.sql_type(),
+                    sql_types::postgres::routines::Coercion::Implicit)?
+            } else {
+                if condition.try_return_type().is_some_and(|ty| ty.base_type().builtin() != Some(Oid::BOOL)) {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                        "argument of FILTER must be type boolean").into());
+                }
+                condition
+            };
+            // These aggregates ignore NULL inputs. A searched CASE keeps
+            // rejected arguments unevaluated, including for COUNT(DISTINCT).
+            let value = match arguments.len() {
+                0 if self.function == AggregateFunction::Count => Expr::Boolean(true),
+                1 => arguments.pop().unwrap(),
+                _ => return Err(sql_error::unsupported()),
+            };
+            let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
+            arguments.push(Expr::Case(Box::new(query::CaseExpr {
+                operand: None, comparison_type: Default::default(),
+                arms: vec![[condition, value]], otherwise: Expr::Null,
+                nullable: true, return_type, display_width: ColumnWidth::Default,
+            })));
         }
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {

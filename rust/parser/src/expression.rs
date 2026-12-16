@@ -546,7 +546,34 @@ impl Node {
         self.unparenthesized().kind == Kind::MatchScore
     }
 
-    fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
+    pub(crate) fn with_aggregate_filter(mut self, filter: Option<Node>) -> Result<Self, &'static str> {
+        if let Some(condition) = filter {
+            if !matches!(self.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg) {
+                return Err("FILTER requires a supported aggregate");
+            }
+            if condition.depth >= crate::node::MAX_DEPTH {
+                return Err("expression depth below 1024 levels");
+            }
+            self.depth = self.depth.max(condition.depth + 1);
+            self.children.push(Node::new(Kind::Where, vec![condition]));
+        }
+        Ok(self)
+    }
+
+    pub fn aggregate_filter(&self) -> Option<&Node> {
+        child(self.unparenthesized(), Kind::Where)?.children.first()
+    }
+
+    pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
+        let node = self.unparenthesized();
+        (node.kind(), call_arguments(node), aggregate_quantifier(node))
+    }
+
+    pub fn aggregate_sort_keys(&self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'_>> {
+        aggregate_order(self.unparenthesized()).iter().map(crate::query::sort_key)
+    }
+
+    pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
         let node = self.unparenthesized();
         (node.kind == Kind::WindowFunction)
             .then(|| (window_function(node), WindowSpec(window_definition(node))))
