@@ -491,13 +491,13 @@ impl Session {
             Statement::Session(SessionCommand::Identity { local, authorization, name }) => {
                 let role = if let Some(name) = name {
                     let name = std::str::from_utf8(name)?;
-                    let id = self.read_access()?.resolver()?.role_id(name)?;
+                    let (id, superuser) = self.read_access()?.resolver()?.role_identity(name)?;
                     let session = self.settings.session_role();
-                    if !authorization && session != 10 && session != id.0 {
+                    if !authorization && !self.settings.session_superuser() && session != id.0 {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                             format!(r#"permission denied to set role "{name}""#)).into());
                     }
-                    Some((id.0, name.to_owned()))
+                    Some((id.0, name.to_owned(), superuser))
                 } else { None };
                 self.settings.set_identity(authorization, role, local, self.active.is_some());
                 Ok(Reply::Command(if name.is_some() { "SET" } else { "RESET" }, None))

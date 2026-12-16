@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE admin2 SUPERUSER;
+CREATE ROLE guest NOSUPERUSER;
+SET ROLE guest;
+--error 42501
+CREATE ROLE forbidden SUPERUSER;
+CREATE TABLE secured (x int);
+RESET ROLE;
+--kill
+--start
+SET SESSION AUTHORIZATION admin2;
+SHOW is_superuser;
+ALTER TABLE secured ADD COLUMN y int;
+CREATE ROLE other;
+SET ROLE guest;
+SHOW is_superuser;
+RESET ROLE;
+SHOW is_superuser;
+DROP TABLE secured;
+DROP ROLE other;
+RESET SESSION AUTHORIZATION;
+DROP ROLE admin2;
+DROP ROLE guest;

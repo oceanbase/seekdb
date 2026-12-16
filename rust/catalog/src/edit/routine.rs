@@ -44,7 +44,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::FunctionExists(name.table.into()));
             }
             self.lock_procedure(old.oid, ObjectLockMode::AccessExclusive)?;
-            if self.actor != role::SUPERUSER && self.actor != old.proowner {
+            if !self.superuser()? && self.actor != old.proowner {
                 return Err(Error::NotOwner("function", old.proname.clone()));
             }
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {

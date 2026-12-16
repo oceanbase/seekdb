@@ -24,13 +24,13 @@ impl Session {
     pub(super) fn enter_schema(&mut self, name: &str, owner: Option<&str>) -> error::Result<SessionSettings> {
         let mut scoped = self.settings.clone();
         if let Some(owner) = owner {
-            let role = self.read_access()?.resolver()?.role_id(owner)?;
+            let (role, superuser) = self.read_access()?.resolver()?.role_identity(owner)?;
             let actor = scoped.current_role();
-            if actor != 10 && actor != role.0 {
+            if !scoped.superuser() && actor != role.0 {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     format!(r#"must be able to SET ROLE "{owner}""#)).into());
             }
-            scoped.set_identity(false, Some((role.0, owner.to_owned())), false, false);
+            scoped.set_identity(false, Some((role.0, owner.to_owned(), superuser)), false, false);
         }
         let name = if name.is_empty() { scoped.current_user() } else { name };
         let path = std::iter::once(name)

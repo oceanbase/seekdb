@@ -16,9 +16,15 @@ use super::*;
 
 pub(super) const SUPERUSER: Oid = Oid(10);
 
+impl Reader<'_> {
+    pub(crate) fn superuser(self, actor: Oid) -> Result<bool, Error> {
+        Ok(actor == SUPERUSER || self.get::<Role>(actor)?.ok_or(Error::RoleNotFound)?.rolsuper != 0)
+    }
+}
+
 impl ClusterEdit<'_> {
-    pub fn create_role(&self, actor: Oid, name: &str, login: bool) -> Result<(), Error> {
-        if actor != SUPERUSER {
+    pub fn create_role(&self, actor: Oid, name: &str, login: bool, superuser: bool) -> Result<(), Error> {
+        if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("create role"));
         }
         check_name(name)?;
@@ -29,20 +35,20 @@ impl ClusterEdit<'_> {
         w.insert(&Role {
             oid: w.oid()?,
             rolname: name.into(),
-            rolsuper: 0,
+            rolsuper: superuser.into(),
             rolcanlogin: login.into(),
         })
     }
 
     pub fn drop_role(&self, actor: Oid, name: &str) -> Result<bool, Error> {
-        if actor != SUPERUSER {
+        if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("drop role"));
         }
         let w = self.shared();
         let Some(role) = w.read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
             return Ok(false);
         };
-        if role.oid == SUPERUSER {
+        if role.oid == SUPERUSER || role.oid == actor {
             return Err(Error::PermissionDenied("drop current user"));
         }
         if w.read
@@ -71,8 +77,12 @@ impl CatalogEdit<'_> {
         Ok(self)
     }
 
+    pub(super) fn superuser(&self) -> Result<bool, Error> {
+        self.writer().read.superuser(self.actor)
+    }
+
     pub(super) fn require_owner(&self, class: &Class) -> Result<(), Error> {
-        if self.actor == SUPERUSER || self.actor == class.relowner {
+        if self.actor == class.relowner || self.superuser()? {
             return Ok(());
         }
         let kind = match class.relkind.as_str() {
@@ -94,7 +104,7 @@ impl CatalogEdit<'_> {
             self.lock_alteration_root(name, expected, catalog_storage::ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let owner = w.read.role_id(to)?;
-        if self.actor != SUPERUSER && self.actor != owner {
+        if self.actor != owner && !self.superuser()? {
             return Err(Error::PermissionDenied("change owner"));
         }
         if owner == before.relowner {

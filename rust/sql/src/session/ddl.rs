@@ -302,8 +302,8 @@ impl Session {
                 }
                 "DROP PUBLICATION"
             }
-            CreateRole { name, login } => {
-                ddl.create_role(name, login)?;
+            CreateRole { name, login, superuser } => {
+                ddl.create_role(name, login, superuser)?;
                 "CREATE ROLE"
             }
             DropRole { name, if_exists } => {

@@ -27,7 +27,7 @@ impl Reader<'_> {
         ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolcanlogin == 1)?;
         for role in self.all::<Role>()? {
             if role.oid != root.oid {
-                ensure(role.oid >= Oid(crate::FIRST) && role.rolsuper == 0)?;
+                ensure(role.oid >= Oid(crate::FIRST) && matches!(role.rolsuper, 0 | 1))?;
                 crate::check_name(&role.rolname)?;
             }
         }

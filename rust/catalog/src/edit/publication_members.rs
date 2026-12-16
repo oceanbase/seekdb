@@ -42,7 +42,7 @@ impl CatalogEdit<'_> {
         options: PublicationOptions,
     ) -> Result<(), Error> {
         check_name(name)?;
-        if self.actor != role::SUPERUSER {
+        if !self.superuser()? {
             return Err(Error::PermissionDenied("create publication"));
         }
         let w = self.writer();
@@ -155,7 +155,7 @@ impl CatalogEdit<'_> {
         else {
             return Ok(None);
         };
-        if self.actor != role::SUPERUSER && self.actor != row.pubowner {
+        if !self.superuser()? && self.actor != row.pubowner {
             return Err(Error::NotOwner("publication", name.into()));
         }
         self.lock_record(

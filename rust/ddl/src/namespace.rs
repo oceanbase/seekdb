@@ -101,9 +101,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_role(&self, name: &str, login: bool) -> error::Result<()> {
+    pub fn create_role(&self, name: &str, login: bool, superuser: bool) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login)?))
+        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login, superuser)?))
     }
 
     pub fn drop_role(&self, name: &str) -> error::Result<bool> {

@@ -3948,7 +3948,9 @@ peg::parser! {
 
         rule pg_role() -> Node = enabled(mode.postgres) command:(
             kw("create") kind:(kw("role") { Kind::PgCreateRole } / kw("user") { Kind::PgCreateUser })
-                name:ident() { Node::name(name).with_kind(kind) }
+                name:ident() flag:(kw("with")? value:(kw("superuser") { true } / kw("nosuperuser") { false }) { value })? {
+                    Node::name(name).with_kind(kind).value(flag.unwrap_or(false) as u64)
+                }
             / kw("drop") (kw("role") / kw("user")) present:if_exists()? name:ident() {
                 Node::name(name).with_kind(if present.is_some() { Kind::PgDropRoleIfExists } else { Kind::PgDropRole })
             }

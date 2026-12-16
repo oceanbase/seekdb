@@ -172,6 +172,7 @@ pub(crate) enum DdlStatement<'sql> {
     CreateRole {
         name: &'sql str,
         login: bool,
+        superuser: bool,
     },
     DropRole {
         name: &'sql str,
@@ -242,6 +243,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgCreateRole | NodeKind::PgCreateUser => DdlStatement::CreateRole {
             name: std::str::from_utf8(node.as_text())?,
             login: node.kind() == NodeKind::PgCreateUser,
+            superuser: node.superuser_role(),
         },
         NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {
             name: std::str::from_utf8(node.as_text())?,

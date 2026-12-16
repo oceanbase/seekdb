@@ -41,17 +41,17 @@ impl Source {
 // assignment until transaction end, including after a savepoint rollback.
 #[derive(Clone, Default)]
 struct RoleSetting {
-    session: Option<(u32, Value)>,
-    local: Option<Option<(u32, Value)>>,
+    session: Option<(u32, Value, bool)>,
+    local: Option<Option<(u32, Value, bool)>>,
 }
 
 impl RoleSetting {
-    fn get(&self) -> Option<&(u32, Value)> {
+    fn get(&self) -> Option<&(u32, Value, bool)> {
         self.local.as_ref().unwrap_or(&self.session).as_ref()
     }
 
-    fn assign(&mut self, role: Option<(u32, String)>, local: bool) {
-        let value = role.map(|(oid, name)| (oid, Value::Text(name.into())));
+    fn assign(&mut self, role: Option<(u32, String, bool)>, local: bool) {
+        let value = role.map(|(oid, name, superuser)| (oid, Value::Text(name.into()), superuser));
         if local {
             self.local = Some(value);
         } else {
@@ -169,9 +169,9 @@ impl SessionSettings {
             _ => key,
         };
         match key {
-            Key::Role => return self.values.role.get().map(|(_, name)| name),
-            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name)| name),
-            Key::IsSuperuser => return Some(if self.current_role() == 10 { &Value::Bool(true) } else { &Value::Bool(false) }),
+            Key::Role => return self.values.role.get().map(|(_, name, _)| name),
+            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name),
+            Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
             _ => {}
         }
         key.session().then(|| {
@@ -242,11 +242,19 @@ impl SessionSettings {
     }
 
     pub fn current_role(&self) -> u32 {
-        self.values.role.get().map_or_else(|| self.session_role(), |(oid, _)| *oid)
+        self.values.role.get().map_or_else(|| self.session_role(), |(oid, _, _)| *oid)
     }
 
     pub fn session_role(&self) -> u32 {
-        self.values.authorization.get().map_or(10, |(oid, _)| *oid)
+        self.values.authorization.get().map_or(10, |(oid, _, _)| *oid)
+    }
+
+    pub fn superuser(&self) -> bool {
+        self.values.role.get().or(self.values.authorization.get()).is_none_or(|(_, _, flag)| *flag)
+    }
+
+    pub fn session_superuser(&self) -> bool {
+        self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
     }
 
     pub fn session_user(&self) -> &str {
@@ -265,7 +273,7 @@ impl SessionSettings {
 
     /// Identity changes follow the GUC transaction and savepoint stack,
     /// but only the SQL role resolver can set them.
-    pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String)>, local: bool, transaction: bool) {
+    pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String, bool)>, local: bool, transaction: bool) {
         if local && !transaction {
             return;
         }

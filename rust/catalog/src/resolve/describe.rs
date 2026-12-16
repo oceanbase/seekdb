@@ -95,6 +95,11 @@ impl Resolver<'_, '_> {
         }
     }
 
+    pub fn role_identity(self, name: &str) -> Result<(Oid, bool)> {
+        let role = self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.ok_or(Error::RoleNotFound)?;
+        Ok((role.oid, role.rolsuper != 0))
+    }
+
     pub fn role_id(self, name: &str) -> Result<Oid> {
         self.reader.role_id(name)
     }

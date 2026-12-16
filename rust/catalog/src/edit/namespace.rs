@@ -19,7 +19,7 @@ impl CatalogEdit<'_> {
     // The catalog namespace is permanent. Superusers may move user
     // relations into it, but never acquire a DDL target on a built-in.
     pub(super) fn relation_namespace(&self, r: Reader<'_>, schema: &str) -> Result<Oid, Error> {
-        if schema == "pg_catalog" && self.actor == role::SUPERUSER {
+        if schema == "pg_catalog" && self.superuser()? {
             return Ok(Oid(11));
         }
         Ok(self.lock_namespace(r, schema, false)?.oid)
@@ -49,7 +49,7 @@ impl CatalogEdit<'_> {
             }
             return Ok(ns);
         }
-        if exclusive && self.actor != role::SUPERUSER && self.actor != ns.nspowner {
+        if exclusive && !self.superuser()? && self.actor != ns.nspowner {
             return Err(Error::NotOwner("schema", ns.nspname));
         }
         let object = catalog_storage::LockObject {
