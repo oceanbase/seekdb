@@ -811,7 +811,38 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     SessionCall { function: SessionFunction, arguments: Vec<T> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
-    MinMax {
+    Constant(ScalarValue),
+    Binary(BinaryOp, T, T),
+    And(Vec<T>),
+    Or(Vec<T>),
+    Xor(Vec<T>),
+    Not(T),
+    Truth(T),
+    IsNull(T),
+    IsNotNull(T),
+    IsTruth {
+        input: T,
+        expected: Truth,
+        negated: bool,
+    },
+    Between {
+        operators: [Comparison; 2],
+        input: T,
+        lower: T,
+        upper: T,
+        collations: [Option<TextCollation>; 2],
+        negated: bool,
+    },
+    In {
+        operator: Comparison,
+        input: T,
+        members: Vec<T>,
+        collation: Option<TextCollation>,
+        /// NOT IN uses <> ALL, IN uses = ANY.
+        all: bool,
+    },
+    Extremum { inputs: Vec<T>, greatest: bool },
+    FirstNonNull {
         inputs: Vec<T>,
         greatest: bool,
         collation: Option<TextCollation>,
@@ -1007,6 +1038,10 @@ impl<T> PhysicalExprKind<T> {
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 all,
             },
+            Self::Extremum { inputs, greatest } => PhysicalExprKind::Extremum {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                greatest,
+            },
             Self::FirstNonNull { inputs, text_type } => PhysicalExprKind::FirstNonNull {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
@@ -1115,7 +1150,8 @@ impl<T> PhysicalExprKind<T> {
                 visit(input);
                 members.iter().for_each(&mut visit);
             }
-            Self::MinMax { inputs, .. }
+            Self::Extremum { inputs, .. }
+            | Self::FirstNonNull { inputs, .. }
             | Self::Array { inputs, .. }
             | Self::Record { inputs, .. }
             | Self::FirstNonNull { inputs, .. }
@@ -1684,6 +1720,20 @@ impl PhysicalExpr {
                     }
                 }
                 Ok(result.into())
+            }
+            PhysicalExprKind::Extremum { inputs, greatest } => {
+                let wanted = if *greatest { Ordering::Greater } else { Ordering::Less };
+                let ty = self.result_type();
+                let mut result = ScalarValue::NULL;
+                for (index, expr) in inputs.iter().enumerate() {
+                    context.check_iteration(index)?;
+                    let value = child(expr)?;
+                    if value.is_null() { continue; }
+                    if result.is_null() || value.view(ty)?.compare_for_ordering(result.view(ty)?, values::NullOrder::First)? == wanted {
+                        result = value;
+                    }
+                }
+                Ok(result)
             }
             PhysicalExprKind::FirstNonNull { inputs, text_type } => {
                 for (index, id) in inputs.iter().enumerate() {

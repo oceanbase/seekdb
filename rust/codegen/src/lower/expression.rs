@@ -446,6 +446,11 @@ impl<'a> Lowering<'a> {
                     .map(|v| v.sql_type().unwrap_or(sql_types::postgres::Oid::TEXT.sql_type()))
                     .collect(),
             },
+            Expr::Call { function: query::Function::Extremum { greatest }, operands, .. } =>
+                PhysicalExprKind::Extremum {
+                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
+                    greatest: *greatest,
+                },
             Expr::Call { function, operands, return_type, .. } => {
                 use sql_types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {

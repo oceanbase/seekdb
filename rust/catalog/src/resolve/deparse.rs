@@ -825,10 +825,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         _ => format!("({text})::{ty}"),
                     }
                 }
-                Function::MinMax { greatest } => {
-                    let name = if *greatest { "GREATEST" } else { "LEAST" };
-                    format!("{name}({})", self.args(operands)?)
-                }
+                Function::Extremum { greatest } => format!("{}({})", if *greatest { "GREATEST" } else { "LEAST" }, self.args(operands)?),
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
                 Function::Procedure(p) => {
                     if let Some(oid) = p.operator {

@@ -112,6 +112,9 @@ fn implicit_name(mut expr: &query::Expr) -> &'static str {
             if *greatest { "greatest" } else { "least" }
         }
         Expr::Call {
+            function: Function::Extremum { greatest }, ..
+        } => if *greatest { "greatest" } else { "least" },
+        Expr::Call {
             function: Function::NullIf(_),
             ..
         } => "nullif",

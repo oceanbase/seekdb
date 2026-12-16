@@ -870,6 +870,17 @@ pub(crate) fn bind_at(
     values: Vec<Expr>,
     source: &[parser::Node],
 ) -> error::Result<Expr> {
+    if let (None, CallName::Function(label @ ("greatest" | "least"))) = (schema, name) {
+        if values.is_empty() { return Err(sql_error::syntax()); }
+        let mut values = values;
+        let greatest = label == "greatest";
+        let ty = common(catalog, &mut values, if greatest { "GREATEST" } else { "LEAST" })?;
+        let nullable = values.iter().all(|value| value.nullable());
+        return Ok(Expr::Call {
+            sql: None, function: Function::Extremum { greatest }, operands: values.into(),
+            return_type: ty.sql_type, nullable,
+        });
+    }
     let inputs: Vec<_> = values.iter().map(input).collect();
     let candidates = match name {
         CallName::Function(name) => {
