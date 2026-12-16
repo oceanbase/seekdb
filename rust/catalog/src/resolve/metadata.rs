@@ -218,7 +218,7 @@ impl Resolver<'_, '_> {
                             let d = reader
                                 .lookup::<DefaultExpr>(Oid(2656), &pair(c.oid, a.attnum))?
                                 .ok_or(Error::InvalidCatalog)?;
-                            self.expression_definition(&d.adbin, c.oid)?
+                            self.expression_definition(&d.adbin, c.oid, false)?
                                 .map_or(ScalarValue::NULL, text)
                         } else {
                             ScalarValue::NULL

@@ -94,7 +94,15 @@ impl Session {
                 schema: clause.source.schema.map(parser::Node::as_text),
                 name: clause.source.table.as_text(),
             })?;
-            let source = resolver.relation(source)?.ok_or(catalog::Error::TableNotFound)?;
+            let source = resolver.relation(source)?.ok_or_else(|| {
+                let name = if source.schema.is_empty() {
+                    source.table.to_owned()
+                } else {
+                    format!("{}.{}", source.schema, source.table)
+                };
+                sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE, format!(r#"relation "{name}" does not exist"#))
+                    .at_offset(clause.source.schema.unwrap_or(clause.source.table).span().start)
+            })?;
             copies.push(ddl.copy_definition(source.name(), catalog::LikeOptions {
                 defaults: clause.defaults,
                 constraints: clause.constraints,

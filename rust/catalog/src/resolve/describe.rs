@@ -393,27 +393,24 @@ fn identifier(name: &str) -> String {
 }
 
 impl Resolver<'_, '_> {
-    pub fn expression_definition(self, node: &str, relation: Oid) -> Result<Option<String>> {
+    pub fn expression_definition(self, node: &str, relation: Oid, pretty: bool) -> Result<Option<String>> {
         if node.is_empty() {
             return Ok(None);
         }
         if relation != Oid::INVALID {
             let Some(class) = self.reader.get::<Class>(relation)? else { return Ok(None) };
-            if class.relkind == "p" {
-                let table = self.reader.require::<Partitioned>(relation)?;
-                if table.partexprs.as_deref() == Some(node) {
-                    let (exprs, _) = query::codec::decode_expressions(relation, node.as_bytes(), &self)
-                        .map_err(|_| Error::InvalidCatalog)?;
-                    return Ok(Some(self.render_expressions(relation, &exprs)?.join(", ")));
-                }
-            }
             if class.relpartbound.as_deref() == Some(node) {
                 return self.partition_bound(&class).map(Some);
             }
         }
-        let value = query::codec::decode_default(node.as_bytes(), &self)
-            .or_else(|_| self.generation_expression(relation, node.as_bytes()))?;
-        Ok(self.render_expressions(relation, &[value])?.pop())
+        if let Ok(expr) = query::codec::decode_default(node.as_bytes(), &self) {
+            return self.render_expression(relation, &expr, pretty).map(Some);
+        }
+        let (values, _) = query::codec::decode_expressions(relation, node.as_bytes(), &self)
+            .map_err(|_| Error::InvalidCatalog)?;
+        let expressions = values.iter().map(|expr| self.render_expression(relation, expr, pretty))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(expressions.join(", ")))
     }
 
     pub fn statistics_columns(self, oid: Oid) -> Result<Option<String>> {

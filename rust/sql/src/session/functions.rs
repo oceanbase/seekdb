@@ -400,10 +400,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 )?
                     .map_or(ScalarValue::NULL, text))
             }
-            (ExpressionDef, [node, rel, ..]) =>{let node=node.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let rel=rel.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
+            (ExpressionDef, [node, rel, rest @ ..]) =>{let node=node.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let rel=rel.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let node = std::str::from_utf8(node).map_err(|_| sql_error::invalid_row())?;
-                Ok(self.access.resolver()?.expression_definition(node, Oid(rel as u32))?
+                let pretty = rest.first().is_some_and(|v| v.as_i64() == Ok(Some(1)));
+                Ok(self.access.resolver()?.expression_definition(node, Oid(rel as u32), pretty)?
                     .map_or(ScalarValue::NULL, text))
 
             }

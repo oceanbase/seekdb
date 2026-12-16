@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE expr_source(a integer, b integer GENERATED ALWAYS AS (a*2) STORED);
+CREATE TABLE expr_dest(x text, LIKE expr_source INCLUDING GENERATED);
+DROP TABLE expr_source;
+ALTER TABLE expr_dest RENAME COLUMN a TO n;
+INSERT INTO expr_dest(n) VALUES (12);
+SELECT n,b FROM expr_dest;
+SELECT pg_get_expr(adbin,adrelid) AS raw, pg_get_expr(adbin,adrelid,false) AS normal, pg_get_expr(adbin,adrelid,true) AS pretty FROM pg_attrdef WHERE adrelid='expr_dest'::regclass;
+DROP TABLE expr_dest;
