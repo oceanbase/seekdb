@@ -613,9 +613,12 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::BinaryOperator { operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::Call(call) => call.scalar_arguments()
-            .is_some_and(|args| args.iter().all(|value| is_insert_scalar(value, allow_predicate))),
-        OperandInput::Record(operands) | OperandInput::Array(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(operands) => operands
+        OperandInput::Concat(crate::ConcatSyntax::Operator, operands)
+        | OperandInput::Record(operands) | OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands, _) | OperandInput::Numeric(_, _, operands)
+        | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
+        | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
+        | OperandInput::CharsetFunction { values: operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::NamedCast(value, ..)

@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE write_payload(id int PRIMARY KEY, label text, data jsonb);
+INSERT INTO write_payload VALUES (1,'a'||'b','{"a":1}'::jsonb || jsonb_build_object('b',2));
+INSERT INTO write_payload VALUES (1,'c'||'d','{}'::jsonb || jsonb_build_object('b',3))
+ON CONFLICT(id) DO UPDATE SET data=write_payload.data || EXCLUDED.data, label=EXCLUDED.label || write_payload.label;
+SELECT * FROM write_payload;
+DROP TABLE write_payload;
