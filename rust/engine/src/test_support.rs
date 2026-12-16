@@ -131,7 +131,7 @@ pub fn copy_roots(
 
 pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {
     db.tablets
-        .remove_retired_tablet(id, NonZeroUsize::MIN)
+        .remove_retired_tablets(&[id], NonZeroUsize::MIN)
         .unwrap();
 }
 
@@ -166,7 +166,7 @@ pub fn checkpoint_without_flush(db: &StorageEngine) {
 }
 
 pub fn retirement_pending(db: &StorageEngine) -> bool {
-    db.engine.next_retired_tablet(None).unwrap().is_some()
+    !db.engine.retirement_batch(None, 1).unwrap().is_empty()
 }
 
 pub fn resident_row_bytes(db: &StorageEngine) -> usize {

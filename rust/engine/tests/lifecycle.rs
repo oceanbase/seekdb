@@ -809,3 +809,34 @@ fn retirement_finishes_even_when_other_tablets_need_older_redo() {
     ));
     db.abort(&tx).unwrap();
 }
+
+#[test]
+fn retirement_retries_after_restart_and_drains_a_batch() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..16).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    put(&db, ids[0], b"flushed");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    db.checkpoint().unwrap();
+    test_support::reclaim_retired(&db);
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    // Lose the in-memory completion before it is checkpointed. Some roots had
+    // SSTables, others were empty, and every deletion must be safe to repeat.
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}

@@ -506,6 +506,7 @@ impl Engine {
             return Err(Error::InvalidCheckpoint);
         }
         state.retired_tablets.remove(&tablet);
+        state.live.retirement_floors.remove(&(version, tablet));
         state.transactions.records.mark_topology(tablet);
         state.transactions.records.mark_storage(tablet);
         Ok(())

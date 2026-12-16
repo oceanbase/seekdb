@@ -2053,8 +2053,8 @@ impl Reader {
     pub(crate) fn new(mut state: State) -> Arc<Self> {
         state.live.selected_read_floor = state.checkpoint_read_floor;
         state.live.selected_checkpoint_tablets = state.physical_dependencies.clone();
-        state.live.retirement_floors = state.retired_tablets.iter().filter_map(|(&id,&v)|
-            (v > state.checkpoint_read_floor).then_some((v,id))).collect();
+        state.live.retirement_floors = state.retired_tablets.iter()
+            .map(|(&id, &version)| (version, id)).collect();
         let physical_read_pins = PhysicalReadPins::from_state(&state);
         let fenced = AtomicBool::new(state.live.fenced);
         Arc::new(Self {
@@ -2823,7 +2823,8 @@ impl Engine {
     pub fn has_checkpoint_changes(&self) -> bool {
         let state = self.reader.state.read().unwrap();
         // The last reader can release a retired root without writing WAL.
-        state.transactions.records.has_changes() || state.live.retirement_floors.first()
+        state.transactions.records.has_changes() || state.live.retirement_floors
+            .range((Excluded((state.checkpoint_read_floor, TabletId(u64::MAX))), Unbounded)).next()
             .is_some_and(|&(retired, _)| retired <= state.read_floor(&self.reader.snapshots))
     }
 
@@ -2902,15 +2903,16 @@ impl Engine {
                 |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
             // A captured image can be published after a new hold is staged.
             // Only admit holds that every such image can recover.
+            let previous_floor = state.checkpoint_read_floor;
             state.checkpoint_read_floor = state.checkpoint_read_floor
                 .max(state.read_floor(&self.reader.snapshots));
             let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| {
                 let State { live, checkpoint_read_floor, transactions, redo, .. } = &mut *state;
                 // Retirement may stop requiring a root long after DROP, when
                 // a snapshot finally lets the recovery read floor pass it.
-                while let Some(&(version, tablet)) = live.retirement_floors.first() {
+                let start = Excluded((previous_floor, TabletId(u64::MAX)));
+                for &(version, tablet) in live.retirement_floors.range((start, Unbounded)) {
                     if version > *checkpoint_read_floor { break; }
-                    live.retirement_floors.pop_first();
                     transactions.records.mark_storage(tablet);
                 }
                 for (id, _) in redo.iter() {
@@ -2985,14 +2987,16 @@ impl Engine {
         Ok(())
     }
 
-    /// Enumerate durable tablet retirements and their commit SCNs in ID order.
-    pub fn next_retired_tablet(&self, after: Option<TabletId>) -> Result<Option<(TabletId, u64)>> {
-        use std::ops::Bound::{Excluded, Unbounded};
-
+    /// A bounded pass over retirements covered by the selected checkpoint.
+    /// Rebuilt from the durable retirement records on every restart.
+    pub fn retirement_batch(
+        &self, after: Option<(u64, TabletId)>, limit: usize,
+    ) -> Result<Vec<(u64, TabletId)>> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        let after = after.map_or(Unbounded, Excluded);
-        Ok(state.retired_tablets.range((after, Unbounded)).next().map(|(&tablet, &version)| (tablet, version)))
+        Ok(state.live.retirement_floors.range((after.map_or(Unbounded, Excluded), Unbounded))
+            .take_while(|(version, _)| *version <= state.live.selected_read_floor)
+            .take(limit).copied().collect())
     }
 
     /// Close the WAL interval through a storage cutoff. Later commits get

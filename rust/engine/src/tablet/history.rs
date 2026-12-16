@@ -176,46 +176,62 @@ impl TabletStore {
         }
     }
 
-    /// The caller has verified that the selected transaction checkpoint includes
-    /// the retirement and that readable snapshots no longer need this tablet.
-    /// A published empty shell keeps retries discoverable until this finishes.
-    pub fn remove_retired_tablet(
+    /// The caller pins checkpoint selection and excludes readers and publishers.
+    /// Remove roots together, then clean up auxiliary metadata under the durable
+    /// tombstones. A missing root and marker mean an earlier attempt finished.
+    pub(crate) fn remove_retired_tablets(
         &self,
-        tablet: TabletId,
+        ids: &[TabletId],
         budget: NonZeroUsize,
-    ) -> Result<bool, Error> {
-        let _guard = self.lock_publisher(tablet)?;
-        let tombstone = Key::Retired.for_tablet(tablet);
-        if let Some(old) = self.tables.pin_existing(tablet)? {
-            let had_tables = !old.tables.is_empty();
-            self.tables.publish(Change::Retire(old))?;
-            if had_tables {
-                return Ok(false);
+    ) -> Result<Vec<TabletId>, Error> {
+        let _guards = self.lock_publishers(ids.iter().copied())?;
+        let roots = self.tables.pin_batch(ids)?;
+        let mut changes = Vec::new();
+        let mut cleanup = Vec::new();
+        for (&id, root) in ids.iter().zip(roots) {
+            if let Some(old) = root {
+                let had_tables = !old.tables.is_empty();
+                changes.push(Change::Retire(old));
+                if had_tables {
+                    continue;
+                }
             }
+            cleanup.push(id);
         }
+        if !changes.is_empty() {
+            self.tables.publish_group(changes)?;
+        }
+
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&tombstone)?.is_none() {
-            return Ok(true);
-        }
-        let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
-        let mut records = snapshot.scan_keys(range)?;
+        let mut remaining = budget.get();
         let mut keys = Vec::new();
-        for _ in 0..budget.get().min(256) {
-            let Some(key) = records.next().transpose()? else { break };
-            keys.push(key);
-        }
-        let more = records.next().transpose()?.is_some();
-        let mut write = self.store.begin()?;
-        for key in keys {
-            write.delete(&key)?;
-        }
-        if !more {
-            for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
-                write.delete(&key.for_tablet(tablet))?;
+        let mut finished = Vec::new();
+        for id in cleanup {
+            if snapshot.get(&Key::Retired.for_tablet(id))?.is_some() {
+                let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(id));
+                let mut records = snapshot.scan_keys(range)?;
+                for _ in 0..remaining.min(256) {
+                    let Some(key) = records.next().transpose()? else { break };
+                    keys.push(key);
+                    remaining -= 1;
+                }
+                if records.next().transpose()?.is_some() {
+                    continue;
+                }
+                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                    keys.push(key.for_tablet(id).to_vec());
+                }
             }
+            finished.push(id);
         }
-        write.commit()?;
-        Ok(!more)
+        if !keys.is_empty() {
+            let mut write = self.store.begin()?;
+            for key in keys {
+                write.delete(&key)?;
+            }
+            write.commit()?;
+        }
+        Ok(finished)
     }
 
     /// Rewrite one whole tablet while preserving the current snapshot anchors.

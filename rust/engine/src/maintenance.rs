@@ -31,7 +31,7 @@ pub(super) struct Maintenance {
     pub(super) wake: Option<std::sync::mpsc::SyncSender<()>>,
     history: HistorySchedule,
     space_after: Option<transaction::TabletId>,
-    retired_after: Option<transaction::TabletId>,
+    retired_after: Option<(u64, transaction::TabletId)>,
 }
 
 #[derive(Default)]
@@ -317,23 +317,21 @@ impl Maintenance {
     }
 
     pub(super) fn reclaim_retired(&mut self, instance: &StorageEngine, pool: Option<&Pool>) -> Result<(), Error> {
+        const BATCH: usize = 64;
         let engine = instance.transaction_engine();
-        let retired = engine
-            .next_retired_tablet(self.retired_after)
+        let mut candidates = engine.retirement_batch(self.retired_after, BATCH + 1)
             .map_err(Error::transaction)?;
-        self.retired_after = retired.map(|(tablet, _)| tablet);
-        let Some((tablet, retired_scn)) = retired else {
-            return Ok(());
-        };
-
-        if pool.is_some_and(|p| p.flushing(tablet) || p.merging(tablet)) { return Ok(()); }
-        instance.checkpoint.reclaim_retired(
-            engine,
-            instance.tablets(),
-            tablet,
-            retired_scn,
-            RETIRED_METADATA_BATCH,
-        )
+        let more = candidates.len() > BATCH;
+        candidates.truncate(BATCH);
+        self.retired_after = if more { candidates.last().copied() } else { None };
+        candidates.retain(|&(_, id)| !pool.is_some_and(|p| p.flushing(id) || p.merging(id)));
+        let worked = !candidates.is_empty() && instance.checkpoint.reclaim_retired(
+            engine, instance.tablets(), &candidates, RETIRED_METADATA_BATCH,
+        )?;
+        if more || worked {
+            if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
+        }
+        Ok(())
     }
 }
 
