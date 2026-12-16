@@ -333,9 +333,21 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(after) = self.session.before_row(self.tx, storage, before, Some(after), assigned, &mut self.trigger_checks)? else {
+        let Some(candidate) = self.session.before_row(self.tx, storage, before, Some(after), assigned, &mut self.trigger_checks)? else {
             return Ok(false);
         };
+        // UPDATE OF is selected by the original SET list. Persistence and
+        // index maintenance must also see fields changed by BEFORE triggers.
+        let mut written = std::borrow::Cow::Borrowed(assigned);
+        if matches!(candidate, std::borrow::Cow::Owned(_)) {
+            for (slot, (input, output)) in after.iter().zip(candidate.iter()).enumerate() {
+                let id = storage.codec().columns()[slot].id;
+                if input != output && !written.contains(&id) {
+                    written.to_mut().push(id);
+                }
+            }
+        }
+        let after = candidate.as_ref();
         self.fire_update(storage, true, assigned, before, after)?;
         let target_columns = assigned;
         let old = before;
@@ -345,7 +357,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
         let values = dest.leaf_values(after)?;
-        let mut ids = dest.leaf_ids(assigned)?;
+        let mut ids = dest.leaf_ids(&written)?;
         for (slot, _) in dest.generated_columns() {
             let id = dest.codec().columns()[*slot].id;
             if !ids.contains(&id) {

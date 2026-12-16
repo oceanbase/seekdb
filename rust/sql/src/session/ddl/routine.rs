@@ -287,6 +287,7 @@ impl Session {
                                 | parser::BlockStatement::RowCount(_)
                                 | parser::BlockStatement::Execute(_)
                                 | parser::BlockStatement::Read { .. }
+                                | parser::BlockStatement::AssignField { .. }
                                 | parser::BlockStatement::SelectInto { .. }
                                 | parser::BlockStatement::If { .. }
                                 | parser::BlockStatement::ForQuery { .. }

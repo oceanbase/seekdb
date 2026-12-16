@@ -128,7 +128,7 @@ impl CatalogEdit<'_> {
         if old_table.is_some() && !matches!(event, 8 | 16) {
             return Err(Error::UnsupportedConstraint);
         }
-        match proc.trigger_program()? {
+        match proc.trigger_program_for(event)? {
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Block(_) if event & 3 == 3 && event & !(3 | 8 | 16) == 0 => {}

@@ -669,7 +669,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                         .map_err(|_| Error::InvalidCatalog)?
                         .split_terminator('\0').map(str::to_owned).collect(),
                     function: resolver.function_label(trigger.tgfoid)?,
-                    program: function.trigger_program()?,
+                    program: function.trigger_program_for(trigger.tgtype)?,
                 });
             }
             table.triggers = Some(triggers.into());

@@ -33,6 +33,7 @@ pub enum BlockStatement {
     Perform(Vec<u8>),
     Read { name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
+    AssignField { name: String, field: String, query: Vec<u8> },
     SelectInto { names: Vec<String>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
     ForQuery { name: String, query: Vec<u8>, body: Vec<BlockStatement> },
@@ -2947,6 +2948,11 @@ peg::parser! {
                 BlockStatement::SelectInto {
                     names:names.into_iter().map(|n| n.text).collect(),
                     query:[values,b" ",tail].concat(),
+                }
+            }
+            / name:ident() "." _ field:ident() (":=" / "=") _ value:$(expr(0) block_from()?) {
+                BlockStatement::AssignField {
+                    name: name.text, field: field.text, query: [b"SELECT ".as_slice(), value].concat(),
                 }
             }
             / name:ident() (":=" / "=") _ source:ident() "." _ field:ident() &";" {

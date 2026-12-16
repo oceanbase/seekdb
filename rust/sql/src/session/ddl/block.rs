@@ -25,7 +25,7 @@ use values::{record, ScalarValue};
 #[derive(Clone)]
 enum Datum {
     Void,
-    ReturnedRow { old: bool },
+    ReturnedRow { old: bool, changes: BTreeMap<String, ScalarValue> },
     Null,
     Text(String),
     Named(Oid, Vec<Datum>),
@@ -114,6 +114,9 @@ impl Datum {
 
 #[derive(Default)]
 struct BlockFrame {
+    // Keep only changed transition fields. Untouched columns retain their
+    // exact physical values rather than round-tripping through PL text.
+    changes: BTreeMap<String, BTreeMap<String, ScalarValue>>,
     variables: BTreeMap<String, Variable>,
     checks: Option<std::cell::RefCell<crate::rows::DeferredChecks>>,
     row_count: u64,
@@ -458,10 +461,11 @@ impl Session {
         &self, tx: &engine::Transaction, table: &catalog::Relation,
         old: &'a [ScalarValue], new: Option<&'a [ScalarValue]>, assigned: &[u64],
         pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<Option<&'a [ScalarValue]>> {
+    ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
         use catalog::{TriggerEvent, TriggerProgram};
+        use std::borrow::Cow;
         let (event, op) = if new.is_some() { (TriggerEvent::Update, "UPDATE") } else { (TriggerEvent::Delete, "DELETE") };
-        let mut candidate = new.unwrap_or(old);
+        let mut candidate = Cow::Borrowed(new.unwrap_or(old));
         for trigger in table.row_triggers(event).filter(|trigger| trigger.before()) {
             if new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
@@ -478,7 +482,7 @@ impl Session {
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
             let mut variables = BTreeMap::new();
-            for (name, values) in [("old", Some(old)), ("new", new.map(|_| candidate))] {
+            for (name, values) in [("old", Some(old)), ("new", new.map(|_| candidate.as_ref()))] {
                 let mut fields = Vec::new();
                 for (slot, column) in table.codec().columns().iter().enumerate() {
                     if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
@@ -507,9 +511,19 @@ impl Session {
             self.block_depth.set(depth);
             self.notices.borrow_mut().extend(notices.0);
             match result? {
-                Some(Datum::ReturnedRow { old: true }) => candidate = old,
-                Some(Datum::ReturnedRow { old: false }) if new.is_some() => {}
-                Some(Datum::ReturnedRow { old: false } | Datum::Null) => return Ok(None),
+                Some(Datum::ReturnedRow { old: false, .. }) if new.is_none() => return Ok(None),
+                Some(Datum::ReturnedRow { old: restore, changes }) => {
+                    if restore {
+                        candidate = Cow::Borrowed(old);
+                    }
+                    for (name, value) in changes {
+                        let slot = table.codec().columns().iter()
+                            .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
+                            .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
+                        candidate.to_mut()[slot] = value;
+                    }
+                }
+                Some(Datum::Null) => return Ok(None),
                 _ => return Err(sql_error::unsupported()),
             }
         }
@@ -566,6 +580,7 @@ impl Session {
             )
         })?;
         let mut frame = BlockFrame {
+            changes: BTreeMap::new(),
             variables,
             checks: pending.as_ref().map(|_| Default::default()),
             row_count: 0,
@@ -759,6 +774,26 @@ impl Session {
                     let value = rows.record(resolver, first)?;
                     assign_into(&mut frame.variables, names, value)?;
                 }
+                BlockStatement::AssignField { name, field, query } => {
+                    let value = self.block_query(&access, query, frame, control)?;
+                    let variable = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+                    let Datum::Row(fields) = &mut variable.value else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let (_, ty, target) = fields.iter_mut().find(|(n, _, _)| n == field)
+                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                    let scalar = match value {
+                        Datum::Null => ScalarValue::NULL,
+                        Datum::Text(text) => scalar::postgres_input(
+                            text, ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod(),
+                        )?,
+                        _ => return Err(sql_error::unsupported()),
+                    };
+                    *target = Datum::read(resolver, ty.clone(), scalar.clone())?;
+                    if matches!(name.as_str(), "old" | "new") && frame.variables.contains_key("tg_op") {
+                        frame.changes.entry(name.clone()).or_default().insert(field.clone(), scalar);
+                    }
+                }
                 BlockStatement::Read { name, query } => {
                     let value = self.block_query(&access, query, frame, control)?;
                     frame.variables
@@ -819,7 +854,9 @@ impl Session {
                     let name = if *old { "old" } else { "new" };
                     let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
                     return Ok(Some(if value.ty == Oid::RECORD && frame.variables.contains_key("tg_op") {
-                        Datum::ReturnedRow { old: *old }
+                        Datum::ReturnedRow {
+                            old: *old, changes: frame.changes.remove(name).unwrap_or_default(),
+                        }
                     } else {
                         value.value.clone()
                     }));
