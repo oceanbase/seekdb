@@ -19,6 +19,20 @@ async function open() {
     SELECT * FROM items; -- trailing comment`);
   assert.equal(seed.length, 3);
   assert.deepEqual(seed[2].rows, [['1', '中文;文本']]);
+  // An unfiltered projection takes the streaming path. LIMIT or WHERE can hide
+  // an attempt to read a physical layout for a virtual relation.
+  const [tables] = run('SELECT * FROM information_schema.tables;');
+  assert.equal(tables.error, undefined);
+  assert.deepEqual(tables.columns, ['table_catalog', 'table_schema', 'table_name', 'table_type']);
+  assert.deepEqual(tables.rows.find((row) => row[1] === 'public' && row[2] === 'items'), [
+    'test',
+    'public',
+    'items',
+    'BASE TABLE',
+  ]);
+  const [columns] = run('SELECT table_name, column_name FROM information_schema.columns;');
+  assert.equal(columns.error, undefined);
+  assert(columns.rows.some(([table, name]) => table === 'items' && name === 'label'));
   assert.deepEqual(run('BEGIN; DELETE FROM items; ROLLBACK; SELECT id FROM items;').at(-1).rows, [['1']]);
   assert.equal(run('BEGIN; SELECT 1 / 0;').at(-1).code, '22012');
   assert.equal(run('SELECT 1;')[0].code, '25P02');
@@ -27,7 +41,7 @@ async function open() {
   ]);
   const other = await open();
   assert.equal(other('SELECT * FROM items;')[0].code, '42P01');
-  console.log('PASS SQL batches, transactions, diagnostics, values and instance isolation');
+  console.log('PASS SQL batches, system views, transactions, diagnostics, values and instance isolation');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
