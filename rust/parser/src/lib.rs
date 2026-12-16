@@ -128,6 +128,7 @@ pub use select_into::{
 
 pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, setting_target_value};
 pub use ddl::{StatisticsCommand, LikeClause, TablePrimaryKey, TableRenameSyntax};
+pub use ddl::{CastAction, CastSyntax};
 pub use ddl::{OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
 pub use ddl::{FunctionSyntax, SqlBodySyntax, FunctionVolatility};
 pub use query::name_parts;

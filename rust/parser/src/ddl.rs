@@ -2318,6 +2318,21 @@ pub(crate) fn primary_key_comment(node: &Node) -> &Node {
     &node.children[2]
 }
 
+pub struct CastSyntax<'a> {
+    pub source: &'a Node,
+    pub target: &'a Node,
+    pub action: CastAction<'a>,
+}
+
+pub enum CastAction<'a> {
+    Create {
+        function: TableNameSyntax<'a>,
+        signature: Option<&'a [Node]>,
+        context: sql_types::postgres::routines::Coercion,
+    },
+    Drop { if_exists: bool },
+}
+
 pub struct OperatorSyntax<'a> {
     pub name: TableNameSyntax<'a>,
     pub left: &'a Node,
@@ -2547,6 +2562,24 @@ impl Node {
             _ => return None,
         };
         Some((owner, target, nodes.next().map(Node::as_text)))
+    }
+
+    pub fn cast_ddl(&self) -> Option<CastSyntax<'_>> {
+        let action = match self.kind {
+            Kind::CreateCast => CastAction::Create {
+                function: TableNameSyntax::from_relation(&self.children[2]),
+                signature: self.children.get(3).map(|args| args.children.as_slice()),
+                context: match self.value {
+                    0 => sql_types::postgres::routines::Coercion::Explicit,
+                    1 => sql_types::postgres::routines::Coercion::Assignment,
+                    2 => sql_types::postgres::routines::Coercion::Implicit,
+                    _ => return None,
+                },
+            },
+            Kind::DropCast => CastAction::Drop { if_exists: self.children.len() == 3 },
+            _ => return None,
+        };
+        Some(CastSyntax { source: &self.children[0], target: &self.children[1], action })
     }
 
     pub fn binary_operator_ddl(&self) -> Option<OperatorSyntax<'_>> {

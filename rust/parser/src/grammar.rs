@@ -2884,6 +2884,21 @@ peg::parser! {
                 nodes.extend(comment);
                 Ok(Node::new(Kind::CommentRelation,nodes).value(target.0))
             }
+            / enabled(mode.postgres) kw("create") kw("cast")
+                "(" _ source:data_type() kw("as") target:data_type() ")" _
+                kw("with") kw("function") name:relation_name()
+                signature:("(" _ args:(data_type() ** ("," _)) ")" _ { Node::new(Kind::ExprList, args) })?
+                context:(kw("as") kw("assignment") {1} / kw("as") kw("implicit") {2} / {0}) {?
+                let mut args = vec![source, target, Node::relation(name)?];
+                args.extend(signature);
+                Ok(Node::new(Kind::CreateCast, args).value(context))
+            }
+            / enabled(mode.postgres) kw("drop") kw("cast") exists:if_exists()?
+                "(" _ source:data_type() kw("as") target:data_type() ")" _ behavior:drop_behavior() {
+                let mut args = vec![source, target];
+                args.extend(exists);
+                Node::new(Kind::DropCast, args).value(behavior)
+            }
             / enabled(mode.postgres) kw("create") kw("operator") kw("class") name:relation_name() default:kw("default")?
                 kw("for") kw("type") input:data_type() kw("using") method:ident()
                 kw("as") members:(operator_member() ++ ("," _)) {?

@@ -391,6 +391,8 @@ pub enum NodeKind {
     PgPartitionKey,
     PgPartitionElement,
     CommentRelation,
+    CreateCast,
+    DropCast,
     CreateOperator,
     TransferOperator,
     DropOperator,
