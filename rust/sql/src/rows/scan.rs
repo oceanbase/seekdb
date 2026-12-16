@@ -49,7 +49,11 @@ impl Access<'_> {
                     crate::Session::settings_rows(config, settings, self.owner)
                 }
                 catalog::SystemView::FileSettings => crate::system_view::file_settings(config)?,
-                _ => self.resolver()?.metadata(view)?,
+                _ => {
+                    let tx = self.owner.map(|owner| self.instance.engine().catalog_transaction(owner));
+                    self.resolver()?.metadata(view, catalog::Oid(settings.current_role()),
+                        tx.as_ref().map(|tx| tx as &dyn catalog_storage::Edit))?
+                }
             };
             return Ok(BaseRead::Virtual {
                 layout: crate::system_view::layout(view),

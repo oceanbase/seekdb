@@ -25,6 +25,10 @@ use std::ops::{Bound::Unbounded, Range};
 use storage_row::{Layout, RowRead, ScannedRow, StatementWrite};
 
 impl View for Snapshot {
+    fn sequence_allocations(&self, tablet: TabletId) -> error::Result<u64> {
+        Ok(self.tablets.sequence_upper_bound(tablet)? - 1)
+    }
+
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64> {
         Ok(self.tablets.pin_read(tablet, &self.view)?.sstable_bytes())
     }

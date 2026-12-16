@@ -102,15 +102,7 @@ impl CatalogEdit<'_> {
                 // Anchor the new counter at the last value produced using the old
                 // increment. The next call advances using the new increment.
                 let counter = crate::SequenceCounter::new(class.relname.clone(), root, old);
-                old.first = match counter.value_at(allocated - 1) {
-                    Ok(value) => value,
-                    Err(Error::SequenceLimit { .. }) => {
-                        let limit = if old.increment > 0 { old.max } else { old.min };
-                        let distance = i128::from(limit) - i128::from(old.first);
-                        limit - (distance % i128::from(old.increment)) as i64
-                    }
-                    Err(e) => return Err(e),
-                };
+                old.first = counter.last_value(allocated)?.ok_or(Error::InvalidCatalog)?;
                 called = true;
             }
         }

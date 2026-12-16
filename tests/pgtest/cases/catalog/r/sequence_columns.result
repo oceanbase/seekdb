@@ -1,0 +1,11 @@
+column_name	is_identity	identity_generation	identity_start	identity_increment	identity_maximum	identity_minimum	identity_cycle	is_generated	generation_expression
+id	YES	BY DEFAULT	7	3	32767	1	YES	NEVER	NULL
+x	NO	NULL	NULL	NULL	NULL	NULL	NO	NEVER	NULL
+y	NO	NULL	NULL	NULL	NULL	NULL	NO	ALWAYS	(x * 2)
+sequence_name	data_type	numeric_precision	start_value	increment	cycle_option
+free_counter	integer	32	6	2	NO
+nextval
+6
+sequencename	start_value	increment_by	last_value
+free_counter	6	2	6
+it_id_seq	7	3	NULL

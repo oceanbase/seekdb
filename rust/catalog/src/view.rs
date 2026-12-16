@@ -143,6 +143,22 @@ system_views! {
         ("schema_name", Oid::NAME, false),
         ("schema_owner", Oid::NAME, false),
     ];
+    Sequences 12048 "pg_sequences" 12050 11 [
+        ("schemaname", Oid::NAME, false), ("sequencename", Oid::NAME, false),
+        ("sequenceowner", Oid::NAME, false), ("data_type", Oid::REGTYPE, false),
+        ("start_value", Oid::INT8, false), ("min_value", Oid::INT8, false),
+        ("max_value", Oid::INT8, false), ("increment_by", Oid::INT8, false),
+        ("cycle", Oid::BOOL, false), ("cache_size", Oid::INT8, false),
+        ("last_value", Oid::INT8, true),
+    ];
+    InfoSequences 13635 "sequences" 13637 13207 [
+        ("sequence_catalog", Oid::NAME, false), ("sequence_schema", Oid::NAME, false),
+        ("sequence_name", Oid::NAME, false), ("data_type", Oid::TEXT, false),
+        ("numeric_precision", Oid::INT4, false), ("numeric_precision_radix", Oid::INT4, false),
+        ("numeric_scale", Oid::INT4, false), ("start_value", Oid::TEXT, false),
+        ("minimum_value", Oid::TEXT, false), ("maximum_value", Oid::TEXT, false),
+        ("increment", Oid::TEXT, false), ("cycle_option", Oid::TEXT, false),
+    ];
     InfoTables 13674 "tables" 13676 13207 [
         ("table_catalog", Oid::NAME, false),
         ("table_schema", Oid::NAME, false),
@@ -171,7 +187,14 @@ system_views! {
         ("udt_schema", Oid::NAME, false),
         ("udt_name", Oid::NAME, false),
         ("is_identity", Oid::TEXT, false),
+        ("identity_generation", Oid::TEXT, true),
+        ("identity_start", Oid::TEXT, true),
+        ("identity_increment", Oid::TEXT, true),
+        ("identity_maximum", Oid::TEXT, true),
+        ("identity_minimum", Oid::TEXT, true),
+        ("identity_cycle", Oid::TEXT, false),
         ("is_generated", Oid::TEXT, false),
+        ("generation_expression", Oid::TEXT, true),
     ];
 }
 

@@ -199,6 +199,21 @@ impl SequenceCounter {
         self.value_at(index)
     }
 
+    pub(crate) fn last_value(&self, allocated: u64) -> Result<Option<i64>> {
+        let Some(index) = allocated.checked_sub(1) else { return Ok(None) };
+        match self.value_at(index) {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::SequenceLimit { .. }) => {
+                // Failed reservations beyond the limit do not change last_value.
+                let spec = self.options;
+                let limit = if spec.increment > 0 { spec.max } else { spec.min };
+                let distance = i128::from(limit) - i128::from(spec.first);
+                Ok(Some(limit - (distance % i128::from(spec.increment)) as i64))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) fn value_at(&self, index: u64) -> Result<i64> {
         let spec = self.options;
         let step = i128::from(spec.increment);

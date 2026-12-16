@@ -71,6 +71,7 @@ pub struct LockSnapshot {
 
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
+    fn sequence_allocations(&self, tablet: TabletId) -> error::Result<u64>;
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;

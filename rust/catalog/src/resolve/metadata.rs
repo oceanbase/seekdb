@@ -68,7 +68,7 @@ impl Resolver<'_, '_> {
         Ok(rows)
     }
 
-    pub fn metadata(self, view: SystemView) -> Result<Vec<Vec<ScalarValue>>> {
+    pub fn metadata(self, view: SystemView, role: Oid, tx: Option<&dyn catalog_storage::Edit>) -> Result<Vec<Vec<ScalarValue>>> {
         use SystemView::*;
         let reader = self.reader;
         let mut rows = Vec::new();
@@ -131,6 +131,40 @@ impl Resolver<'_, '_> {
             let ns = text(&schema.nspname);
             let name = text(&c.relname);
             match (view, kind) {
+                (Sequences | InfoSequences, "S") => {
+                    let owner = self.user_name(c.relowner)?;
+                    let permitted = role == c.relowner || self.has_role(&self.user_name(role)?, &owner, "USAGE")?;
+                    let seq = reader.require::<Sequence>(c.oid)?;
+                    let int = ScalarValue::bigint;
+                    if view == InfoSequences {
+                        if !permitted || reader.outgoing(ObjectAddress::relation(c.oid))?.iter().any(|d| d.deptype == "i") {
+                            continue;
+                        }
+                        let ty = Oid::as_builtin(seq.seqtypid).ok_or(Error::InvalidCatalog)?;
+                        rows.push(vec![
+                            database.clone(), ns, name, text(ty.display_name()), int(i64::from(ty.len_bytes()) * 8),
+                            int(2), int(0), text(seq.seqstart.to_string()), text(seq.seqmin.to_string()),
+                            text(seq.seqmax.to_string()), text(seq.seqincrement.to_string()),
+                            text(if seq.seqcycle != 0 { "YES" } else { "NO" }),
+                        ]);
+                    } else {
+                        let last = if permitted {
+                            let root = c.root(reader.db)?;
+                            let count = match tx {
+                                Some(tx) => tx.allocated_row_ids(root)?,
+                                None => reader.snapshot.sequence_allocations(root)?,
+                            };
+                            crate::SequenceCounter::new(c.relname.clone(), root, seq.specification()).last_value(count)?
+                        } else {
+                            None
+                        };
+                        rows.push(vec![
+                            ns, name, text(owner), int(seq.seqtypid.into()), int(seq.seqstart),
+                            int(seq.seqmin), int(seq.seqmax), int(seq.seqincrement), int(seq.seqcycle),
+                            int(seq.seqcache), last.map_or(ScalarValue::NULL, int),
+                        ]);
+                    }
+                }
                 (Tables, "r" | "p") => rows.push(vec![
                     ns,
                     name,
@@ -180,7 +214,7 @@ impl Resolver<'_, '_> {
                                 (Oid::RECORD, text("USER-DEFINED"), text(ns.nspname), text(ty.typname))
                             }
                         };
-                        let default = if a.atthasdef != 0 && a.attgenerated.is_empty() {
+                        let expression = if a.atthasdef != 0 {
                             let d = reader
                                 .lookup::<DefaultExpr>(Oid(2656), &pair(c.oid, a.attnum))?
                                 .ok_or(Error::InvalidCatalog)?;
@@ -188,6 +222,21 @@ impl Resolver<'_, '_> {
                                 .map_or(ScalarValue::NULL, text)
                         } else {
                             ScalarValue::NULL
+                        };
+                        let (default, generation) = if a.attgenerated.is_empty() {
+                            (expression, ScalarValue::NULL)
+                        } else {
+                            (ScalarValue::NULL, expression)
+                        };
+                        let identity = if a.attidentity.is_empty() {
+                            None
+                        } else {
+                            let kind = catalog_types::column_history::ColumnKind::Signed(
+                                ty.sql_type().integer_width().ok_or(Error::InvalidCatalog)?);
+                            Some(reader.identity(&a, kind)?)
+                        };
+                        let option = |get: fn(catalog_types::column_history::SequenceOptions) -> i64| {
+                            identity.map_or(ScalarValue::NULL, |id| text(get(id.options).to_string()))
                         };
                         let m = a.atttypmod;
                         let length = match ty {
@@ -222,7 +271,11 @@ impl Resolver<'_, '_> {
                             udt_schema,
                             udt_name,
                             text(if a.attidentity.is_empty() { "NO" } else { "YES" }),
+                            identity.map_or(ScalarValue::NULL, |id| text(if id.always { "ALWAYS" } else { "BY DEFAULT" })),
+                            option(|s| s.start), option(|s| s.increment), option(|s| s.max), option(|s| s.min),
+                            text(if identity.is_some_and(|id| id.options.cycle) { "YES" } else { "NO" }),
                             text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),
+                            generation,
                         ]);
                     }
                 }
