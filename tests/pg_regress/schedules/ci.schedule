@@ -4,3 +4,4 @@ test: create_index
 test: index_including
 test: alter_table
 test: truncate
+test: create_schema
