@@ -92,3 +92,39 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         String::from_utf8(result).map_err(|_| Error::InvalidText)?,
     ))
 }
+
+/// Row ordering stops at the first unequal pair, including an indeterminate
+/// pair. Equality can still be disproved by a later pair after a NULL.
+pub(super) fn compare<'a, T>(
+    operator: super::Comparison,
+    left: &'a [T],
+    right: &'a [T],
+    evaluate: impl Fn(&'a T) -> Result<super::EvalValue<'a>, Error>,
+) -> Result<ScalarValue, Error> {
+    use super::{Comparison, Truth};
+    use std::cmp::Ordering;
+    if left.len() != right.len() {
+        return Err(Error::TypeMismatch);
+    }
+    let mut unknown = false;
+    for (l, r) in left.iter().zip(right) {
+        let left = evaluate(l)?;
+        let a = left.view()?;
+        let right = evaluate(r)?;
+        let b = right.view()?;
+        if a.is_null() || b.is_null() {
+            match operator {
+                Comparison::Eq | Comparison::Ne => unknown = true,
+                Comparison::NullSafeEq if a.is_null() != b.is_null() => return Ok(Truth::from(false).into()),
+                Comparison::NullSafeEq => {}
+                _ => return Ok(Truth::Unknown.into()),
+            }
+            continue;
+        }
+        let order = super::compare_choice(a, b, None)?;
+        if order != Ordering::Equal {
+            return Ok(Truth::from(operator.test(order)).into());
+        }
+    }
+    Ok(if unknown { Truth::Unknown } else { Truth::from(operator.test(Ordering::Equal)) }.into())
+}

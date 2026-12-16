@@ -437,6 +437,21 @@ fn bind_comparison(
     right: &mut Expr,
     predicate: bool,
 ) -> error::Result<sql_types::postgres::Comparison> {
+    if let (
+        Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
+        Expr::Call { function: Function::Record, operands: b, return_type: bt, .. },
+    ) = (&mut *left, &mut *right) {
+        if at.builtin() == Some(Oid::TEXT) && bt.builtin() == Some(Oid::TEXT) {
+            if a.len() != b.len() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                    "unequal number of entries in row expressions").into());
+            }
+            for (l, r) in a.iter_mut().zip(b.iter_mut()) {
+                bind_comparison(catalog, op, l, r, predicate)?;
+            }
+            return Ok(op);
+        }
+    }
     if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
         if a == b
             && a.is_composite()

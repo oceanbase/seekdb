@@ -1542,6 +1542,14 @@ impl PhysicalExpr {
                 left,
                 right,
             ) => {
+                if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
+                    (left.kind(), right.kind())
+                {
+                    if left.result_type().builtin() == Some(Oid::TEXT) && right.result_type().builtin() == Some(Oid::TEXT) {
+                        let (BinaryOp::Compare(operator) | BinaryOp::CompareText(operator, _)) = *op else { unreachable!() };
+                        return record::compare(operator, a, b, operand);
+                    }
+                }
                 let left = operand(left)?;
                 let left = left.view()?;
                 if left.is_null() && op.skips_null_right() {
