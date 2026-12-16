@@ -252,7 +252,7 @@ pub(crate) enum SessionCommand<'sql> {
     AlterSystem(Vec<VariableAssignment<'sql>>),
     ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
-    Identity { authorization: bool, name: Option<&'sql [u8]> },
+    Identity { local: bool, authorization: bool, name: Option<&'sql [u8]> },
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
@@ -288,6 +288,7 @@ pub(crate) enum SessionValue<'sql> {
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
         NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
+            local: root.local_identity(),
             authorization: root.kind() == NodeKind::PgSetAuthorization,
             name: (!root.as_text().is_empty()).then(|| root.as_text()),
         }),

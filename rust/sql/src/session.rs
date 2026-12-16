@@ -488,7 +488,7 @@ impl Session {
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 self.emit_rows(self.show_parameter(name)?, &mut emit)
             }
-            Statement::Session(SessionCommand::Identity { authorization, name }) => {
+            Statement::Session(SessionCommand::Identity { local, authorization, name }) => {
                 let role = if let Some(name) = name {
                     let name = std::str::from_utf8(name)?;
                     let id = self.read_access()?.resolver()?.role_id(name)?;
@@ -499,7 +499,7 @@ impl Session {
                     }
                     Some((id.0, name.to_owned()))
                 } else { None };
-                self.settings.set_identity(authorization, role, self.active.is_some());
+                self.settings.set_identity(authorization, role, local, self.active.is_some());
                 Ok(Reply::Command(if name.is_some() { "SET" } else { "RESET" }, None))
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {

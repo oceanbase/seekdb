@@ -3919,12 +3919,12 @@ peg::parser! {
             / kw("drop") (kw("role") / kw("user")) present:if_exists()? name:ident() {
                 Node::name(name).with_kind(if present.is_some() { Kind::PgDropRoleIfExists } else { Kind::PgDropRole })
             }
-            / reset:(kw("set") { false } / kw("reset") { true })
+            / action:(kw("set") local:kw("local")? { (false, local.is_some()) } / kw("reset") { (true, false) })
                 kind:(kw("role") { Kind::PgSetRole } / kw("session") kw("authorization") { Kind::PgSetAuthorization })
-                role:(enabled(reset) { Node::missing() }
+                role:(enabled(action.0) { Node::missing() }
                     / kw("default") { Node::missing() }
                     / enabled(kind == Kind::PgSetRole) kw("none") { Node::missing() }
-                    / name:ident() { Node::name(name) } / string()) { role.with_kind(kind) }
+                    / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
         rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()

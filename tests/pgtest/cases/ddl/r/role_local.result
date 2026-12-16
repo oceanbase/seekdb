@@ -1,0 +1,12 @@
+who	login
+alice	alice
+who	login
+root	root
+who	login
+alice	alice
+who	login
+bob	root
+who	login
+alice	root
+who	login
+bob	root

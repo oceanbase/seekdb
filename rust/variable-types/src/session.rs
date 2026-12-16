@@ -37,12 +37,36 @@ impl Source {
     }
 }
 
+// The name and OID must move together. A local RESET masks a session
+// assignment until transaction end, including after a savepoint rollback.
+#[derive(Clone, Default)]
+struct RoleSetting {
+    session: Option<(u32, Value)>,
+    local: Option<Option<(u32, Value)>>,
+}
+
+impl RoleSetting {
+    fn get(&self) -> Option<&(u32, Value)> {
+        self.local.as_ref().unwrap_or(&self.session).as_ref()
+    }
+
+    fn assign(&mut self, role: Option<(u32, String)>, local: bool) {
+        let value = role.map(|(oid, name)| (oid, Value::Text(name.into())));
+        if local {
+            self.local = Some(value);
+        } else {
+            self.local = None;
+            self.session = value;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Overrides {
     session: BTreeMap<Key, Value>,
     local: BTreeMap<Key, Value>,
-    authorization: Option<u32>,
-    role: Option<u32>,
+    authorization: RoleSetting,
+    role: RoleSetting,
 }
 
 /// Only modified values are copied, on the first change after a savepoint.
@@ -144,8 +168,11 @@ impl SessionSettings {
             Key::TransactionReadOnly if !self.configured(key) => Key::DefaultReadOnly,
             _ => key,
         };
-        if matches!(key, Key::Role | Key::SessionAuthorization | Key::IsSuperuser) {
-            return self.values.session.get(&key);
+        match key {
+            Key::Role => return self.values.role.get().map(|(_, name)| name),
+            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name)| name),
+            Key::IsSuperuser => return Some(if self.current_role() == 10 { &Value::Bool(true) } else { &Value::Bool(false) }),
+            _ => {}
         }
         key.session().then(|| {
             self.values
@@ -215,11 +242,11 @@ impl SessionSettings {
     }
 
     pub fn current_role(&self) -> u32 {
-        self.values.role.or(self.values.authorization).unwrap_or(10)
+        self.values.role.get().map_or_else(|| self.session_role(), |(oid, _)| *oid)
     }
 
     pub fn session_role(&self) -> u32 {
-        self.values.authorization.unwrap_or(10)
+        self.values.authorization.get().map_or(10, |(oid, _)| *oid)
     }
 
     pub fn session_user(&self) -> &str {
@@ -238,25 +265,18 @@ impl SessionSettings {
 
     /// Identity changes follow the GUC transaction and savepoint stack,
     /// but only the SQL role resolver can set them.
-    pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String)>, transaction: bool) {
+    pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String)>, local: bool, transaction: bool) {
+        if local && !transaction {
+            return;
+        }
         self.report_pending = true;
         let values = self.edit(transaction);
-        let key = if authorization {
-            values.role = None;
-            values.session.remove(&Key::Role);
-            values.authorization = role.as_ref().map(|(id, _)| *id);
-            Key::SessionAuthorization
+        if authorization {
+            values.role.assign(None, local);
+            values.authorization.assign(role, local);
         } else {
-            values.role = role.as_ref().map(|(id, _)| *id);
-            Key::Role
-        };
-        if let Some((_, name)) = role {
-            values.session.insert(key, Value::Text(name.into()));
-        } else {
-            values.session.remove(&key);
+            values.role.assign(role, local);
         }
-        let superuser = values.role.or(values.authorization).unwrap_or(10) == 10;
-        values.session.insert(Key::IsSuperuser, Value::Bool(superuser));
     }
 
     pub fn reset_all(&mut self, transaction: bool) {
@@ -302,8 +322,11 @@ impl SessionSettings {
             self.report_pending = true;
             if !commit {
                 self.values = old;
-            } else if !self.values.local.is_empty() {
-                Arc::make_mut(&mut self.values).local.clear();
+            } else if !self.values.local.is_empty() || self.values.role.local.is_some() || self.values.authorization.local.is_some() {
+                let values = Arc::make_mut(&mut self.values);
+                values.local.clear();
+                values.role.local = None;
+                values.authorization.local = None;
             }
             self.path.take();
         }

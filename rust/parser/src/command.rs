@@ -39,6 +39,10 @@ pub struct RelationLock<'a> {
 }
 
 impl Node {
+    pub fn local_identity(&self) -> bool {
+        matches!(self.kind, Kind::PgSetRole | Kind::PgSetAuthorization) && self.value != 0
+    }
+
     pub fn relation_lock(&self) -> Option<RelationLock<'_>> {
         if self.kind != Kind::LockRelation {
             return None;
