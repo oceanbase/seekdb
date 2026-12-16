@@ -21,6 +21,8 @@ use values::ScalarValue;
 pub(super) struct Conflict {
     arbiters: Vec<engine::TabletId>,
     keys: Vec<usize>,
+    partial: bool,
+    guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
     update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
@@ -53,6 +55,7 @@ impl Conflict {
         use parser::query::ConflictTarget;
         let mut keys = Vec::new();
         let mut arbiters = Vec::new();
+        let mut partial = false;
         match target {
             ConflictTarget::Constraint(name) => {
                 let oid = access
@@ -100,6 +103,23 @@ impl Conflict {
                 }
                 keys.sort_unstable();
                 keys.dedup();
+                // A full unique index is always eligible, even when the
+                // inference clause has a predicate. For partial indexes
+                // require the same bound expression, not SQL text equality.
+                let resolver = access.resolver()?;
+                let inference = write.node.conflict_predicate().map(|node| {
+                    let lookup = crate::catalog::Snapshot::new(
+                        |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
+                        crate::catalog::Parameters::Simple, Some(resolver),
+                    );
+                    let predicate = binding::bind_row_expression(node, table.metadata(), table.name.as_bytes(),
+                        write.settings.binding(table.schema_name.as_bytes(), false), &lookup)?;
+                    if predicate.sql_type() != Some(sql_types::Oid::BOOL.sql_type()) {
+                        return Err(error::Error::from(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            "argument of WHERE must be type boolean")));
+                    }
+                    Ok(predicate)
+                }).transpose()?;
                 arbiters.extend(
                     std::iter::once(leaf.base.tablet)
                         .chain(
@@ -117,6 +137,18 @@ impl Conflict {
                             })
                         }),
                 );
+                if let Some(inference) = inference {
+                    partial = arbiters.is_empty();
+                    for index in leaf.indexes.iter().filter(|i| i.unique && i.predicate.is_some()) {
+                        let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
+                        slots.sort_unstable();
+                        if slots != keys { continue; }
+                        let descriptor = table.index_for_tablet(index.tablet).ok_or_else(sql_error::invalid_row)?;
+                        if resolver.index_predicate(descriptor.oid)?.as_ref() == Some(&inference) {
+                            arbiters.push(index.tablet);
+                        }
+                    }
+                }
             }
         }
         if arbiters.is_empty() {
@@ -136,11 +168,12 @@ impl Conflict {
             .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet));
         let action = write
             .node
-            .conflict_action(&names, &keys, nulls_not_distinct)
+            .conflict_action(&names, &keys, nulls_not_distinct, partial)
             .ok_or_else(sql_error::unsupported)?;
         let mut parameters = Vec::new();
+        let mut guard = Vec::new();
         let update = action
-            .map(|(node, count)| {
+            .map(|(node, count, condition)| {
                 let mut params = columns
                     .iter()
                     .map(|c| Some(c.column_type.sql_type.clone()))
@@ -166,12 +199,28 @@ impl Conflict {
                 if count > 0 {
                     parameters = update.parameter_types(params.len()).split_off(columns.len());
                 }
+                if let Some(condition) = condition {
+                    let plan = compile_write(access, crate::WriteSource { node: &condition, ..write },
+                        crate::catalog::Parameters::Prepared(&params))?;
+                    if count > 0 {
+                        for (slot, inferred) in parameters.iter_mut().zip(
+                            plan.parameter_types(params.len()).into_iter().skip(columns.len())) {
+                            if slot.is_none() { *slot = inferred; }
+                        }
+                    }
+                    let executor::plan::write::WriteOperation::Update { rows, .. } = plan.operation else {
+                        return Err(sql_error::unsupported());
+                    };
+                    guard = rows.condition;
+                }
                 Ok(update)
             })
             .transpose()?;
         Ok(Self {
             arbiters,
             keys,
+            partial,
+            guard,
             nulls_not_distinct,
             update,
             parameters,
@@ -194,20 +243,30 @@ impl Conflict {
         let Some(update) = &self.update else {
             return Ok(inserted);
         };
+        if inserted && self.partial {
+            let target = table.leaf()?.indexes.iter().find(|index| self.arbiters.contains(&index.tablet))
+                .ok_or_else(sql_error::invalid_row)?;
+            let predicate = target.predicate.as_ref().ok_or_else(sql_error::invalid_row)?;
+            if predicate.evaluate(row)?.as_i64().map_err(scalar::Error::from)? != Some(1) {
+                return Ok(true);
+            }
+        }
         let values = self
             .keys
             .iter()
             .map(|&slot| row[slot].clone())
             .collect::<Vec<_>>();
+        let mut new_key = None;
         if self.nulls_not_distinct || values.iter().all(|value| !value.is_null()) {
             let key = row_store::not_distinct_key(&values)?;
-            if !affected.insert(key) {
+            if affected.contains(&key) {
                 return Err(Diagnostic::error(
                     SqlState::CARDINALITY_VIOLATION,
                     "ON CONFLICT DO UPDATE command cannot affect row a second time",
                 )
                 .into());
             }
+            new_key = Some(key);
         }
         if !inserted {
             let combined;
@@ -218,7 +277,16 @@ impl Conflict {
                 combined = [row, args].concat();
                 &combined
             };
-            let (matched, _) = update.execute(writer, table, values, eval, control)?;
+            let mut skipped = false;
+            let (matched, _) = executor::execute_write_checked(
+                &update.operation, values, writer, table, eval, control, |writer, before| {
+                    if !self.guard.is_empty() {
+                        writer.reserve_old_key(table, before.values())?;
+                        skipped = !scalar::matches_filter(&self.guard, before, values, eval)?;
+                    }
+                    Ok(!skipped)
+                })?;
+            if skipped { return Ok(false); }
             if matched == 0 {
                 // A concurrent transaction committed after the statement snapshot.
                 return Err(engine::TransactionError::Outcome(
@@ -230,6 +298,7 @@ impl Conflict {
                 return Err(sql_error::invalid_row());
             }
         }
+        if let Some(key) = new_key { affected.insert(key); }
         Ok(true)
     }
 }

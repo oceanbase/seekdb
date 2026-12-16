@@ -521,6 +521,11 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    pub fn index_predicate(self, oid: Oid) -> Result<Option<query::Expr>> {
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
+    }
+
     pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {
             return Ok(None);

@@ -88,6 +88,16 @@ pub fn execute_write<W: StatementWriter>(
     eval: EvalContext<'_>,
     control: ExecContext<'_>,
 ) -> Result<(u64, u64), W::Error> {
+    execute_write_checked(operation, parameters, writer, storage, eval, control, |_, _| Ok(true))
+}
+
+/// A conflict action must lock the existing row before checking its guard,
+/// and skip assignment evaluation altogether if the guard is false.
+pub fn execute_write_checked<W: StatementWriter>(
+    operation: &WriteOperation, parameters: &[ScalarValue], writer: &mut W,
+    storage: &W::Storage, eval: EvalContext<'_>, control: ExecContext<'_>,
+    mut before_update: impl FnMut(&mut W, &Row) -> Result<bool, W::Error>,
+) -> Result<(u64, u64), W::Error> {
     control.check()?;
     let execution = control.execution();
     let eval = eval.with_control(&execution);
@@ -117,6 +127,7 @@ pub fn execute_write<W: StatementWriter>(
             let mut changed = 0;
             for (index, before) in rows.into_iter().enumerate() {
                 control.check()?;
+                if !before_update(writer, &before)? { continue; }
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });

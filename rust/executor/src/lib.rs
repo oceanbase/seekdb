@@ -107,4 +107,4 @@ mod tests {
 }
 
 mod write;
-pub use write::{execute_insert, execute_write, StatementWriter};
+pub use write::{execute_insert, execute_write, execute_write_checked, StatementWriter};

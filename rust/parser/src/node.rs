@@ -573,9 +573,14 @@ impl Node {
         Some((target, insert))
     }
 
+    pub fn conflict_predicate(&self) -> Option<&Self> {
+        let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
+        clause.children.iter().find(|n| n.kind == Kind::ConflictPredicate)?.children.first()
+    }
+
     /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
     /// The target row keeps its regular UPDATE namespace.
-    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool) -> Option<Option<(Self, usize)>> {
+    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool, partial: bool) -> Option<Option<(Self, usize, Option<Self>)>> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
             return Some(None);
@@ -586,7 +591,9 @@ impl Node {
         // The generated UPDATE binds EXCLUDED first. Keep the original
         // command parameters in a disjoint suffix in their original order.
         let mut external = 0;
+        let mut guard = clause.children.iter().find(|n| n.kind == Kind::Where).map(Self::copy_subtree);
         let mut todo = vec![&mut assignments];
+        todo.extend(guard.as_mut());
         while let Some(node) = todo.pop() {
             if node.kind == Kind::Select { return None; }
             if node.kind == Kind::Parameter {
@@ -618,9 +625,16 @@ impl Node {
                 Some(left) => Self::binary("and".into(), left, test).ok()?,
             });
         }
+        let mut predicate = predicate?;
+        if partial {
+            predicate = Self::binary("and".into(), predicate, self.conflict_predicate()?.copy_subtree()).ok()?;
+        }
+        let from = Self::new(Kind::FromList, vec![table]);
+        let guard = guard.map(|condition| Self::new(Kind::Update,
+            vec![from.copy_subtree(), assignments.copy_subtree(), condition]));
         Some(Some((Self::new(Kind::Update, vec![
-            Self::new(Kind::FromList, vec![table]), assignments, Self::new(Kind::Where, vec![predicate?]),
-        ]), external)))
+            from, assignments, Self::new(Kind::Where, vec![predicate]),
+        ]), external, guard)))
     }
 
     /// Reuse the VALUES assignment path for one row produced by a SELECT.

@@ -1,0 +1,19 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE guard_locks(id int PRIMARY KEY, k int, active boolean);
+CREATE UNIQUE INDEX guard_unique ON guard_locks(k) WHERE active;
+INSERT INTO guard_locks VALUES(1,42,false),(2,42,true);
+BEGIN;
+INSERT INTO guard_locks VALUES(3,42,true) ON CONFLICT (k) WHERE active DO UPDATE SET id=EXCLUDED.id WHERE false;
+--switch waiter
+--error 55P03
+SELECT id FROM guard_locks WHERE id=2 FOR UPDATE NOWAIT;
+SELECT id FROM guard_locks WHERE id=1 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--switch waiter
+SELECT id FROM guard_locks WHERE id=2 FOR UPDATE NOWAIT;
+--switch default
+--disconnect observer
+--disconnect waiter
+DROP TABLE guard_locks;

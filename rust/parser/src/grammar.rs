@@ -1790,10 +1790,11 @@ peg::parser! {
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
             conflict:(enabled(mode.postgres && !replace) kw("on") kw("conflict")
-                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ {
-                    Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect())
-                } / kw("on") kw("constraint") name:ident() { Node::name(name) })? kw("do")
-                action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments() { Some(list) }) {
+                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
+                    (Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect()),pred)
+                } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
+                action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
+                    guard:(kw("where") value:expr(0) { value })? { Some((list,guard)) }) {
                     (keys,action)
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
@@ -1817,10 +1818,14 @@ peg::parser! {
                     .map(|mut node| {
                         node.children.extend(command_with);
                         match conflict {
-                            Some((Some(keys), action)) => {
+                            Some((Some((keys, predicate)), action)) => {
                                 let mut parts = vec![keys];
-                                if let Some(assignments) = action {
+                                if let Some(predicate) = predicate {
+                                    parts.push(Node::new(Kind::ConflictPredicate, vec![predicate]));
+                                }
+                                if let Some((assignments, guard)) = action {
                                     parts.push(Node::new(Kind::AssignList, assignments));
+                                    if let Some(guard) = guard { parts.push(Node::new(Kind::Where, vec![guard])); }
                                 }
                                 if let Some(alias) = target_alias {
                                     parts.push(Node::new(Kind::TableAlias, vec![Node::name(alias)]));

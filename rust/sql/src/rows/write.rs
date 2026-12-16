@@ -90,7 +90,7 @@ impl Writer<'_> {
         self.session.row_blocks(self.tx, table, true, None, Some(row), &[], &mut self.trigger_checks)
     }
 
-    fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+    pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let leaf = table.leaf()?;
         let key = row[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
             .ok_or_else(sql_error::invalid_row)?;
