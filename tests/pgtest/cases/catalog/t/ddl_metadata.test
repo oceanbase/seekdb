@@ -1,0 +1,21 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+CREATE TYPE pair AS (x int, y int);
+CREATE TABLE mixed(id int GENERATED ALWAYS AS IDENTITY, score int DEFAULT 42, doubled int GENERATED ALWAYS AS (score*2) STORED, payload pair, CONSTRAINT valid_score CHECK(score>0));
+CREATE INDEX by_value ON mixed ((score+1));
+SELECT column_name, data_type, udt_schema, udt_name, column_default, is_identity, is_generated FROM information_schema.columns WHERE table_schema='public' AND table_name='mixed' ORDER BY ordinal_position;
+SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname='valid_score';
+SELECT indexname, indexdef FROM pg_indexes WHERE indexname='by_value';
+--kill
+--start
+SET application_name TO 'metadata_test';
+CREATE TABLE report AS SELECT current_setting('application_name') AS setting,current_schema() AS ns;
+SELECT setting,ns FROM report;
+RESET application_name;
+DROP TABLE report,mixed;
+DROP TYPE pair;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die dropping objects left catalog rows
+}

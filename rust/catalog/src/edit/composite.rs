@@ -1,0 +1,353 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub struct RecordChange {
+    pub width: usize,
+    pub projection: Vec<Option<usize>>,
+    pub tables: Vec<(TableEdit, values::record::RecordPaths)>,
+}
+
+impl CatalogEdit<'_> {
+    /// Lock each referenced type before inspecting its attributes. An ALTER
+    /// cannot introduce a path back to its own row type, even through a
+    /// composite that already contains another composite.
+    pub(super) fn validate_and_lock_columns(
+        &self,
+        target: Option<&Class>,
+        schema: &VersionedColumns,
+    ) -> Result<(), Error> {
+        // Dropped attributes keep their numbers. The internal row locator
+        // has no pg_attribute entry and consumes no SQL column slot.
+        const MAX_HEAP_ATTRIBUTES: usize = 1600;
+        if schema.columns.len() > MAX_HEAP_ATTRIBUTES
+            && schema
+                .columns
+                .iter()
+                .filter(|c| c.definition.visible)
+                .count()
+                > MAX_HEAP_ATTRIBUTES
+        {
+            return Err(Error::TooManyColumns(MAX_HEAP_ATTRIBUTES));
+        }
+        let pending = schema
+            .columns
+            .iter()
+            .filter(|col| col.lifetime.contains(schema.generation))
+            .filter_map(|col| col.definition.sql_type.clone())
+            .filter(|ty| ty.oid() >= Oid(FIRST))
+            .map(|ty| ty.oid())
+            .collect();
+        self.lock_column_types(target, pending)
+    }
+
+    pub fn check_attribute_type(&self, target: ColumnTarget<'_>, oid: Oid) -> Result<(), Error> {
+        self.lock_column_types(Some(target.class), BTreeSet::from([oid]))
+    }
+
+    pub(super) fn lock_column_types(
+        &self,
+        target: Option<&Class>,
+        mut pending: BTreeSet<Oid>,
+    ) -> Result<(), Error> {
+        let reader = self.writer().read;
+        let mut visited = BTreeSet::new();
+        while let Some(oid) = pending.pop_first() {
+            if oid < Oid(FIRST) || !visited.insert(oid) {
+                continue;
+            }
+            if let Some(class) = target.filter(|class| class.reltype == oid) {
+                return Err(Error::RecursiveType(class.relname.clone()));
+            }
+            let ty = self.bound_type(oid)?;
+            if matches!(ty.typtype.as_str(), "d" | "e") {
+                self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
+                if ty.typbasetype != Oid::INVALID { pending.insert(ty.typbasetype); }
+                continue;
+            }
+            if ty.typelem != Oid::INVALID {
+                // The array is internally owned by the element type. Its
+                // lifetime is protected by the element's lock.
+                pending.insert(ty.typelem);
+                continue;
+            }
+            let owner = reader.require::<Class>(ty.typrelid)?;
+            if ty.typtype != "c" || owner.reltype != oid || owner.oid < Oid(FIRST) {
+                return Err(Error::WrongObjectType);
+            }
+            let ns = reader.require::<Namespace>(owner.relnamespace)?;
+            self.lock_class(
+                TableName {
+                    schema: &ns.nspname,
+                    table: &owner.relname,
+                },
+                &owner.relkind,
+                catalog_storage::ObjectLockMode::AccessShare,
+            )?;
+            // A freshly allocated type cannot already be referenced.
+            if target.is_some() {
+                pending.extend(
+                    reader
+                        .attributes(owner.oid)?
+                        .into_iter()
+                        .filter(|a| a.attisdropped == 0 && a.atttypid >= Oid(FIRST))
+                        .map(|a| a.atttypid),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn lock_composite_schema(
+        &self, name: TableName<'_>,
+    ) -> Result<(Oid, VersionedColumns), Error> {
+        let old = self.lock_class(name, "c", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let mut schema = self.writer().read.column_schema(&old)?;
+        schema.generation = schema.generation.checked_add(1).ok_or(Error::IdExhausted)?;
+        Ok((old.oid, schema))
+    }
+
+    pub fn revise_composite(
+        &self, oid: Oid, schema: VersionedColumns,
+    ) -> Result<Option<RecordChange>, Error> {
+        let w = self.writer();
+        let old = w.read.require::<Class>(oid)?;
+        self.validate_and_lock_columns(Some(&old), &schema)?;
+        let plan = self.record_change(&old, &schema, |_| false)?;
+        let mut class = old.clone();
+        class._generation = schema.generation.into();
+        class._revision = class._revision.checked_add(1).ok_or(Error::IdExhausted)?;
+        class.relnatts = schema
+            .columns
+            .len()
+            .try_into()
+            .map_err(|_| Error::IdExhausted)?;
+        w.change(Some(&old), Some(&class))?;
+        self.attributes(&class, &schema, &[])?;
+        Ok(plan)
+    }
+
+    pub fn table_record_change(
+        &self,
+        edit: ColumnTarget<'_>,
+        schema: &VersionedColumns,
+        generated: impl Fn(&[u8]) -> bool,
+    ) -> Result<Option<RecordChange>, Error> {
+        self.record_change(edit.class, schema, generated)
+    }
+
+    fn record_change(
+        &self,
+        class: &Class,
+        schema: &VersionedColumns,
+        generated: impl Fn(&[u8]) -> bool,
+    ) -> Result<Option<RecordChange>, Error> {
+        let r = self.writer().read;
+        let deps = r.record_dependents(class.reltype)?;
+        if deps.is_empty() {
+            return Ok(None);
+        }
+        let attrs = r.attributes(class.oid)?;
+        let mut projection = Vec::new();
+        let mut requires_value = false;
+        let mut width = 0;
+        for (i, c) in schema
+            .columns
+            .iter()
+            .filter(|c| c.definition.visible)
+            .enumerate()
+        {
+            let old = attrs.get(i).filter(|a| a.attisdropped == 0);
+            if c.lifetime.contains(schema.generation) {
+                if let Some(a) = old {
+                    if !c.definition.sql_type.as_ref().is_some_and(|ty| {
+                        ty.oid() == a.atttypid && i64::from(ty.typmod()) == a.atttypmod
+                    }) {
+                        // Stored row constructors encode the field types. Changing a
+                        // field under a dependent expression makes it undecodable.
+                        for dep in &deps {
+                            let object = if dep.classid == Rewrite::DEF.oid {
+                                let rule = r.require::<Rewrite>(dep.objid)?;
+                                let view = r.require::<Class>(rule.ev_class)?;
+                                format!("rule {} on view {}", rule.rulename, view.relname)
+                            } else if dep.classid == Constraint::DEF.oid {
+                                let key = r.require::<Constraint>(dep.objid)?;
+                                let table = r.require::<Class>(key.conrelid)?;
+                                format!("constraint {} on table {}", key.conname, table.relname)
+                            } else if dep.classid == Class::DEF.oid {
+                                let owner = r.require::<Class>(dep.objid)?;
+                                if matches!(owner.relkind.as_str(), "i" | "I") {
+                                    format!("index {}", owner.relname)
+                                } else if dep.objsubid > 0 {
+                                    let attr = r.require::<Attribute>((i64::from(owner.oid) << 16) | dep.objsubid)?;
+                                    format!(r#"column "{}.{}""#, owner.relname, attr.attname)
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                continue;
+                            };
+                            return Err(Error::RowTypeInUse(class.relname.clone(), object));
+                        }
+                        return Err(Error::DependentObjects);
+                    }
+                    projection.push(Some(width));
+                } else {
+                    requires_value |= generated(&c.definition.name)
+                        || c.definition.generated
+                        || c.definition.storage.has_current_default
+                        || c.definition.storage.has_original_default;
+                    projection.push(None)
+                }
+            }
+            width += usize::from(old.is_some());
+        }
+        if projection.iter().copied().eq((0..width).map(Some)) {
+            return Ok(None);
+        }
+        self.plan_records(class, width, projection, requires_value)
+    }
+
+    pub(super) fn plan_records(
+        &self,
+        class: &Class,
+        width: usize,
+        projection: Vec<Option<usize>>,
+        requires_value: bool,
+    ) -> Result<Option<RecordChange>, Error> {
+        let r = self.writer().read;
+        let mut owners = BTreeMap::<Oid, values::record::RecordPaths>::new();
+        let mut pending = vec![(class.reltype, Vec::<usize>::new())];
+        let mut visited = BTreeSet::new();
+        while let Some((ty, path)) = pending.pop() {
+            if !visited.insert((ty, path.clone())) {
+                continue;
+            }
+            if path.len() > 64 {
+                return Err(Error::DependentObjects);
+            }
+            for dep in r.record_dependents(ty)? {
+                if class.relkind == "p"
+                    && dep.classid == Class::DEF.oid
+                    && dep.objid == class.oid
+                    && dep.objsubid == 0
+                {
+                    continue;
+                }
+                if dep.classid == Proc::DEF.oid && r.require::<Proc>(dep.objid)?.prorettype == ty {
+                    // Stored record constructors are remapped by attnum on load.
+                    continue;
+                }
+                if dep.classid == Rewrite::DEF.oid {
+                    if requires_value {
+                        let rule = r.require::<Rewrite>(dep.objid)?;
+                        let view = r.require::<Class>(rule.ev_class)?;
+                        return Err(Error::RowTypeInUse(
+                            class.relname.clone(),
+                            format!("rule {} on view {}", rule.rulename, view.relname),
+                        ));
+                    }
+                    continue;
+                }
+                if dep.classid != Class::DEF.oid || dep.objsubid == 0 || dep.objid == class.oid {
+                    return Err(Error::DependentObjects);
+                }
+                let owner = r.require::<Class>(dep.objid)?;
+                let (slot, attr) = r
+                    .attributes(owner.oid)?
+                    .into_iter()
+                    .filter(|a| a.attisdropped == 0)
+                    .enumerate()
+                    .find(|(_, a)| a.attnum == i64::from(dep.objsubid))
+                    .ok_or(Error::InvalidCatalog)?;
+                if attr.atttypid != ty {
+                    return Err(Error::InvalidCatalog);
+                }
+                match owner.relkind.as_str() {
+                    "r" => {
+                        if requires_value {
+                            return Err(Error::RowTypeInUse(
+                                class.relname.clone(),
+                                format!("column \"{}.{}\"", owner.relname, attr.attname),
+                            ));
+                        }
+                        owners
+                            .entry(owner.oid)
+                            .or_default()
+                            .entry(ty)
+                            .or_default()
+                            .insert(path.clone());
+                    }
+                    "c" => {
+                        let ns = r.require::<Namespace>(owner.relnamespace)?;
+                        self.lock_class(
+                            TableName {
+                                schema: &ns.nspname,
+                                table: &owner.relname,
+                            },
+                            "c",
+                            catalog_storage::ObjectLockMode::AccessExclusive,
+                        )?;
+                    }
+                    _ => return Err(Error::DependentObjects),
+                }
+                let mut next = vec![slot];
+                next.extend_from_slice(&path);
+                pending.push((owner.reltype, next));
+            }
+        }
+        let mut tables = Vec::new();
+        for (oid, paths) in owners {
+            let owner = r.require::<Class>(oid)?;
+            if owner.relkind != "r" {
+                return Err(Error::DependentObjects);
+            }
+            let ns = r.require::<Namespace>(owner.relnamespace)?;
+            let table = self.table(TableName {
+                schema: &ns.nspname,
+                table: &owner.relname,
+            })?;
+            if table.table.oid != oid {
+                return Err(Error::InvalidCatalog);
+            }
+            tables.push((table, paths));
+        }
+        Ok(Some(RecordChange {
+            width,
+            projection,
+            tables,
+        }))
+    }
+}
+
+impl Reader<'_> {
+    fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
+        let mut records = Vec::new();
+        for dep in self.incoming(ObjectAddress::row_type(ty))? {
+            // Companion arrays have no separate layout. A typed table has its
+            // own row type and follows the normal ALTER TABLE path instead.
+            if dep.classid == TypeDefinition::DEF.oid && dep.deptype == "i" {
+                continue;
+            }
+            if dep.classid == Class::DEF.oid && dep.objsubid == 0
+                && self.require::<Class>(dep.objid)?.reloftype == ty {
+                continue;
+            }
+            records.push(dep);
+        }
+        Ok(records)
+    }
+}

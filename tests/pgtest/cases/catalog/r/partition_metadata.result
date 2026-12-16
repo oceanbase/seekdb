@@ -1,0 +1,33 @@
+relname	pg_get_partkeydef	pg_get_expr	pg_get_partition_constraintdef
+dt	RANGE (d)	NULL	NULL
+dt1	NULL	FOR VALUES FROM ('2001-01-01') TO (MAXVALUE)	((d IS NOT NULL) AND (d >= '2001-01-01'::date))
+li	LIST ("Key")	NULL	NULL
+li1	NULL	FOR VALUES IN ('b', 'a', 'c''c', NULL)	(("Key" IS NULL) OR ("Key" = ANY (ARRAY['b'::text, 'a'::text, 'c''c'::text])))
+li2	NULL	FOR VALUES IN ('f')	(("Key" IS NOT NULL) AND ("Key" = 'f'::text))
+li3	NULL	DEFAULT	(NOT (("Key" IS NULL) OR ("Key" = ANY (ARRAY['a'::text, 'b'::text, 'c''c'::text, 'f'::text]))))
+p1	NULL	FOR VALUES FROM (1, 2) TO (4, 3)	((id IS NOT NULL) AND (b IS NOT NULL) AND ((id > 1) OR ((id = 1) AND (b >= 2))) AND ((id < 4) OR ((id = 4) AND (b < 3))))
+p2	NULL	FOR VALUES FROM (5, MINVALUE) TO (10, MAXVALUE)	((id IS NOT NULL) AND (b IS NOT NULL) AND (id >= 5) AND (id <= 10))
+p3	NULL	DEFAULT	(NOT ((id IS NOT NULL) AND (b IS NOT NULL) AND ((((id > 1) OR ((id = 1) AND (b >= 2))) AND ((id < 4) OR ((id = 4) AND (b < 3)))) OR ((id >= 5) AND (id <= 10)))))
+pt	RANGE (id, b)	NULL	NULL
+relid
+p1
+pt
+relid
+pt
+pg_partition_root	pg_partition_root
+pt	pt
+pg_get_partkeydef	pg_get_partition_constraintdef
+RANGE ("New", b)	(("New" IS NOT NULL) AND (b IS NOT NULL) AND ("New" >= 5) AND ("New" <= 10))
+pg_get_partition_constraintdef	pg_get_partition_constraintdef
+NULL	(NOT (("Key" IS NOT NULL) AND ("Key" = 'f'::text)))
+pg_get_partkeydef	pg_get_partition_constraintdef
+RANGE (id, b)	(NOT (("Key" IS NULL) OR ("Key" = ANY (ARRAY['a'::text, 'b'::text, 'c''c'::text, 'f'::text]))))
+pg_get_partkeydef	pg_get_expr	constraint_text
+HASH (i)	FOR VALUES WITH (modulus 4, remainder 1)	satisfies_hash_partition('parent'::oid, 4, 1, i)
+relname	pg_get_expr	pg_get_partition_constraintdef
+num_rest	DEFAULT	(NOT ((i IS NULL) OR (i = '-1'::integer)))
+number_neg	FOR VALUES IN ('-1')	((i IS NOT NULL) AND (i = '-1'::integer))
+number_null	FOR VALUES IN (NULL)	(i IS NULL)
+same_prefix	FOR VALUES FROM (1, 3) TO (1, 8)	((i IS NOT NULL) AND (j IS NOT NULL) AND (i = 1) AND (j >= 3) AND (j < 8))
+spare	DEFAULT	(NOT ((i IS NOT NULL) AND (j IS NOT NULL) AND ((i = 1) AND (j >= 3) AND (j < 8))))
+word	FOR VALUES IN ('abc')	((i IS NOT NULL) AND ((i)::text = 'abc'::character varying(40)))

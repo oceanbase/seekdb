@@ -167,10 +167,13 @@ dependencies = [
  "kv-api",
  "query",
  "row-store",
+ "serde",
+ "serde_json",
  "sql-types",
  "storage-row",
  "tempfile",
  "thiserror",
+ "values",
 ]
 
 [[package]]
@@ -247,6 +250,16 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
  "windows-link",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf",
 ]
 
 [[package]]
@@ -350,6 +363,7 @@ dependencies = [
  "error",
  "query",
  "row-store",
+ "sql-types",
  "storage-row",
 ]
 
@@ -896,6 +910,7 @@ dependencies = [
 name = "parser"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "peg",
  "psm",
  "sql-types",
@@ -966,6 +981,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "chrono",
  "derive-new",
  "futures",
  "hex",
@@ -985,6 +1001,24 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "x509-certificate",
+]
+
+[[package]]
+name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
 ]
 
 [[package]]
@@ -1025,6 +1059,7 @@ checksum = "3902ad2ac8331c9df9985aeeb2f8b194fbbdae9d9ad5f00c33e9cf6aa1536a08"
 dependencies = [
  "array-init",
  "bytes",
+ "chrono",
  "fallible-iterator",
  "postgres-protocol",
 ]
@@ -1279,6 +1314,10 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "error",
+ "fastrand",
+ "json",
+ "pg_interval",
+ "regex",
  "sql-error",
  "sql-types",
  "thiserror",
@@ -1335,6 +1374,8 @@ dependencies = [
  "async-trait",
  "bytes",
  "charset",
+ "chrono",
+ "chrono-tz",
  "error",
  "futures-channel",
  "futures-util",
@@ -1342,9 +1383,11 @@ dependencies = [
  "kv-api",
  "libc",
  "logger",
+ "pg_interval",
  "pgwire",
  "postgres-types",
  "rand",
+ "rustix",
  "socket2",
  "sql",
  "sql-error",
@@ -1401,6 +1444,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "siphasher"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1455,8 +1504,11 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog",
+ "catalog-storage",
  "catalog-types",
  "charset",
+ "chrono",
+ "chrono-tz",
  "codegen",
  "ddl",
  "engine",
@@ -1471,6 +1523,7 @@ dependencies = [
  "rewrite",
  "row-store",
  "scalar",
+ "serde_json",
  "sql-error",
  "sql-types",
  "storage-row",
@@ -1819,6 +1872,7 @@ name = "variable-types"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "chrono-tz",
  "logger",
 ]
 

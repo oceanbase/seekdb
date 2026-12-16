@@ -15,17 +15,116 @@
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
-type Ddl<'a> = ::ddl::Ddl<engine::CatalogTransaction<'a>>;
+type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
 use catalog_types::native_table::VersionedColumns;
 
+#[derive(Default)]
+struct Notices(Vec<super::Notice>);
+
+impl Notices {
+    fn push(&mut self, (state, message): (sql_error::SqlState, String)) {
+        self.0.push(super::Notice::new("NOTICE", state, message));
+    }
+
+    fn detail(&mut self, message: String, detail: String) {
+        let mut notice = super::Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message);
+        notice.detail = Some(detail);
+        self.0.push(notice);
+    }
+
+    fn warning(&mut self, state: sql_error::SqlState, message: String) {
+        self.0.push(super::Notice::new("WARNING", state, message));
+    }
+}
+
+fn report_drop(
+    result: error::Result<()>,
+    behavior: ::ddl::DropBehavior,
+    label: String,
+    dependents: Vec<impl Into<::catalog::Dependent>>,
+    notices: &mut Notices,
+) -> error::Result<()> {
+    let dependents: Vec<::catalog::Dependent> = dependents.into_iter().map(Into::into).collect();
+    if let Err(err) = result {
+        if behavior == ::ddl::DropBehavior::Restrict
+            && matches!(err.downcast_ref(), Some(catalog::Error::DependentObjects))
+        {
+            return Err(catalog::Error::ObjectInUse(label, dependents).into());
+        }
+        return Err(err);
+    }
+    report_cascade(&dependents, notices);
+    Ok(())
+}
+
+fn report_dropped(objects: Vec<String>, notices: &mut Notices) {
+    let dependents: Vec<_> = objects.into_iter().map(catalog::Dependent::from).collect();
+    report_cascade(&dependents, notices);
+}
+
+fn report_cascade(dependents: &[catalog::Dependent], notices: &mut Notices) {
+    let message = match dependents {
+        [] => return,
+        [object] => format!("drop cascades to {}", object.object),
+        many => format!("drop cascades to {} other objects", many.len()),
+    };
+    if dependents.len() > 1 {
+        let detail = dependents.iter().map(|d| format!("drop cascades to {}", d.object)).collect::<Vec<_>>().join("\n");
+        notices.detail(message, detail);
+    } else {
+        notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+    }
+}
+
+fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
+    for name in merged {
+        notices.push((
+            sql_error::SqlState::SUCCESSFUL_COMPLETION,
+            format!(r#"merging constraint "{name}" with inherited definition"#),
+        ));
+    }
+}
+
+fn missing_relation(notices: &mut Notices, name: &[u8]) {
+    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+        format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
+}
+
+mod alter_table;
 mod column_changes;
+mod composite;
 mod create;
+mod partition;
+mod create_as;
+mod checks;
+mod foreign_key;
+mod routine;
+mod support;
+mod trigger;
+mod block;
+mod opclass;
 #[cfg(test)]
 mod tests;
 mod view;
+
+/// Report a namespace collision consistently for relation-creating commands.
+/// The catalog still owns arbitration between concurrent creators.
+fn relation_exists(
+    name: &str,
+    if_not_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<()> {
+    let message = format!(r#"relation "{name}" already exists"#);
+    let state = sql_error::SqlState::DUPLICATE_TABLE;
+    if !if_not_exists {
+        return Err(sql_error::Diagnostic::error(state, message).into());
+    }
+    notices.push((state, format!("{message}, skipping")));
+    Ok(())
+}
 
 /// `IF [NOT] EXISTS` suppresses only the expected object error, never
 /// storage, permission or constraint failures from the same operation.
@@ -46,11 +145,23 @@ impl Session {
         &mut self,
         command: DdlStatement<'s>,
         parsed: &'s crate::ParsedStatement<'_>,
-    ) -> error::Result<&'static str> {
+    ) -> error::Result<super::Reply> {
+        if let DdlStatement::AlterTable { table, actions } = &command {
+            if let [crate::ddl::alter::AlterTableCmd::Partition {
+                child, action: parser::PartitionAction::Concurrent,
+            }] = actions.commands.as_slice() {
+                return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
+            }
+        }
         let database_command = matches!(
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
         );
+        if self.active.is_some() && matches!(command, DdlStatement::Maintenance { vacuum: true, .. }) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "VACUUM cannot run inside a transaction block",
+            ).into());
+        }
         if database_command && self.active.is_some() {
             return Err(error::Error::from(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
@@ -72,7 +183,9 @@ impl Session {
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }
-        let mut result = self.stage_ddl(command);
+        let mut notices = Notices::default();
+        let mut settings = None;
+        let mut result = self.stage_ddl(command, &mut notices, &mut settings);
         // A concurrent rename or rewrite can win while binding waits.
         // Ddl::execute unwinds that attempt to its statement savepoint.
         // Rebind from the original syntax, never the displaced descriptor.
@@ -82,12 +195,15 @@ impl Session {
             {
                 break;
             }
+            notices.0.clear();
+            self.notices.get_mut().clear();
             result = match parsed.classify() {
-                Ok(crate::Statement::Ddl(retry)) => self.stage_ddl(retry),
+                Ok(crate::Statement::Ddl(retry)) => self.stage_ddl(retry, &mut notices, &mut settings),
                 Ok(_) => Err(sql_error::invalid_row()),
                 Err(error) => Err(error),
             };
         }
+        self.notices.get_mut().extend(notices.0);
         if implicit {
             self.transaction(if result.is_ok() {
                 TransactionCommand::Commit
@@ -95,27 +211,82 @@ impl Session {
                 TransactionCommand::Rollback
             })?;
         }
-        result.map_err(|error| match error.downcast::<crate::ddl::MissingType>() {
-            Ok(missing) => {
-                let mut diagnostic = sql_error::Diagnostic::error(
-                    sql_error::SqlState::UNDEFINED_OBJECT,
-                    missing.to_string(),
-                );
-                diagnostic.position = parsed.position(missing.offset);
-                diagnostic.into()
-            }
-            Err(error) => error,
-        })
+        if result.is_ok() {
+            self.publish_settings(settings);
+        }
+        result.map_err(|error| parsed.locate(error))
     }
 
-    fn stage_ddl(&self, command: DdlStatement<'_>) -> error::Result<&'static str> {
+    fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
+        Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
+            .with_pending_triggers(&self.deferred)
+            .as_role(catalog::Oid(self.settings.current_role())))
+    }
+
+    fn stage_ddl(
+        &self,
+        command: DdlStatement<'_>,
+        notices: &mut Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<super::Reply> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let notice = |message| self.function_notice(message);
+        let ddl = self.ddl_context(tx)?.with_notice(&notice);
+        self.stage_utility(ddl, command, notices, settings)
+    }
+
+    fn stage_utility(
+        &self,
+        ddl: Ddl<'_>,
+        command: DdlStatement<'_>,
+        notices: &mut Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<super::Reply> {
+        let tx = ddl.storage().transaction();
         if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
-        let ddl = Ddl::in_transaction(self.instance.catalog()?.database_oid(), self.instance.engine().catalog_transaction(tx));
         use DdlStatement::*;
+        let target = match &command {
+            CreateTable(table) => Some(table.target),
+            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. } => Some(*target),
+            _ => None,
+        };
+        if target.is_some_and(|target| target.schema == Some(b"pg_temp")) {
+            let namespace = self.temporary.get_or_init(Default::default);
+            ddl.ensure_temporary_namespace(namespace)?;
+        }
         let tag = match command {
+            CreatePublication { name, tables, schemas, options } => {
+                let mut members = Vec::with_capacity(tables.len());
+                for (table, columns) in tables {
+                    let name = self.lookup_name(tx, table)?;
+                    members.push(catalog::PublicationTable { name, columns });
+                }
+                ddl.create_publication(name, &members, &schemas, options)?;
+                "CREATE PUBLICATION"
+            }
+            DropPublication { names, if_exists } => {
+                for name in ddl.drop_publications(&names, if_exists)? {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        format!(r#"publication "{name}" does not exist, skipping"#)));
+                }
+                "DROP PUBLICATION"
+            }
+            CreateRole { name, login } => {
+                ddl.create_role(name, login)?;
+                "CREATE ROLE"
+            }
+            DropRole { name, if_exists } => {
+                if !ddl.drop_role(name)? {
+                    let message = format!(r#"role "{name}" does not exist"#);
+                    if !if_exists {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT, message).into());
+                    }
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
+                }
+                "DROP ROLE"
+            }
             CreateDatabase {
                 name,
                 if_not_exists,
@@ -134,6 +305,21 @@ impl Session {
                 })?;
                 "DROP DATABASE"
             }
+            CreateSequence { target, ty, options, if_not_exists, unlogged } => {
+                let access = self.read_access()?;
+                let resolver = access.resolver()?;
+                let name = resolver.creation_target(table_name(target)?)?;
+                if resolver.builtin_type(ty.name())? != Some(ty) {
+                    return Err(catalog::Error::InvalidCatalog.into());
+                }
+                match ddl.create_sequence(name, ty, options, unlogged) {
+                    Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
+                        relation_exists(name.table, if_not_exists, notices)?;
+                    }
+                    other => { other?; }
+                }
+                "CREATE SEQUENCE"
+            }
             CreateSchema { name, if_absent } => {
                 ddl.create_schema(name, if_absent)?;
                 "CREATE SCHEMA"
@@ -147,49 +333,271 @@ impl Session {
                 behavior,
                 if_exists,
             } => {
-                ddl.drop_schemas(names, behavior, if_exists)?;
+                report_dropped(ddl.drop_schemas(names, behavior, if_exists, self.search_path())?, notices);
                 "DROP SCHEMA"
             }
+            AlterViewOptions(target, changes) => {
+                ddl.alter_view_options(self.existing_name(target)?, &changes)?;
+                "ALTER VIEW"
+            }
+            AlterView { target, change } => {
+                ddl.alter_view(self.existing_name(target)?, change)?;
+                "ALTER VIEW"
+            }
             CreateView {
+                options, replace,
                 target,
                 columns,
                 query,
             } => {
-                self.create_view(ddl, target, columns, query)?;
+                self.create_view(ddl, target, columns, query, replace, &options)?;
                 "CREATE VIEW"
             }
-            CreateTable(table) => {
-                self.create_table(ddl, tx, table)?;
+            AlterSequencePersistence { target, unlogged } => {
+                ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
+                "ALTER SEQUENCE"
+            }
+            CreateAs {
+                storage,
+                target,
+                query,
+                aliases,
+                data,
+                if_not_exists,
+                unlogged,
+            } => {
+                let rows =
+                    self.create_as(ddl, target, query, aliases, data, if_not_exists, unlogged, &storage, notices, settings)?;
+                return Ok(super::Reply::Command("SELECT", Some(rows)));
+            }
+            CreatePartition {
+                storage,
+                partition,
+                options,
+                unlogged,
+                target,
+                parent,
+                bound,
+            } => {
+                self.partition_command(
+                    &ddl, self.lookup_name(tx, parent)?, table_name(target)?,
+                    partition::Action::Create { bound, unlogged, options, partition, storage: &storage }, settings, notices,
+                )?;
                 "CREATE TABLE"
+            }
+            Support(syntax) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
+            }
+            Rule { update, view, name, target } => {
+                let owner = self.lookup_name(tx, view)?;
+                let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                ddl.change_insert_rule(owner, name, target, update)?;
+                if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
+            }
+            Maintenance { table, vacuum, columns } => {
+                let name = self.lookup_name(tx, table)?;
+                ddl.maintain_table(name, &columns, vacuum)?;
+                if vacuum { "VACUUM" } else { "ANALYZE" }
+            }
+            Comment(target, object, text) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let relation = resolver.relation(name)?
+                    .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+                ddl.comment(relation.name(), object, text)?;
+                "COMMENT"
+            }
+            BinaryOperator(syntax, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                opclass::binary_operator(&ddl, resolver, syntax, behavior, notices)?
+            }
+            OperatorClass(syntax, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                opclass::execute(&ddl, resolver, syntax, behavior, notices)?
+            }
+            Block(source) => {
+                self.run_block(&ddl, source, notices, settings)?;
+                "DO"
+            }
+            Trigger(syntax) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                trigger::execute(&ddl, resolver, syntax, notices)?
+            }
+            Function(syntax, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                self.function_ddl(&ddl, resolver, syntax, behavior, notices)?
+            }
+            CreateEnum(target, labels) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let labels = labels.iter().map(|label| std::str::from_utf8(label.as_text()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                ddl.create_enum(resolver.creation_target(table_name(target)?)?, &labels)?;
+                "CREATE TYPE"
+            }
+            CreateDomain(target, base, checks) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self
+                    .instance
+                    .catalog()?
+                    .resolver(&snapshot)
+                    .with_search_path(self.search_path());
+                let name = resolver.creation_target(table_name(target)?)?;
+                // The domain depends on its declared base type. Creating it
+                // does not materialize a column or require a table codec.
+                let array = if let Some(oid) = crate::ddl::declared_type_oid(resolver, base)? {
+                    resolver.array_type(oid)?
+                } else {
+                    None
+                };
+                let ty = if let Some(array) = array {
+                    array
+                } else {
+                    let mut column = binding::ddl::bind_column_type(1, target.name, base, true, true)
+                        .map_err(crate::ddl::column_error)?;
+                    crate::ddl::resolve_column_type(resolver, base, &mut column)?;
+                    column.sql_type.ok_or_else(sql_error::unsupported)?
+                };
+                let checks = checks.iter().map(|expr| {
+                    let scope = catalog_types::Table {
+                        id: catalog::Oid::INVALID,
+                        schema: name.schema.as_bytes().to_vec(),
+                        version: std::num::NonZeroU64::MIN,
+                        has_triggers: false,
+                        columns: vec![catalog_types::Column {
+                            id: 1, name: b"value".to_vec(), width:catalog_types::ColumnWidth::Default,
+                            visibility: catalog_types::ColumnVisibility::Visible,
+                            not_null_for_read: false, generated: false, auto_increment: false,
+                            column_type: binding::column_type(ty.clone(), true)?,
+                        }],
+                    };
+                    self.bind_row_expression(name, resolver, scope, expr, ddl::ExpressionUse::Check)
+                }).collect::<error::Result<Vec<_>>>()?;
+                ddl.create_domain(name, ty, checks)?;
+                "CREATE DOMAIN"
+            }
+            DropDomain(target, behavior, if_exists) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self
+                    .instance
+                    .catalog()?
+                    .resolver(&snapshot)
+                    .with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let schema = (!name.schema.is_empty()).then_some(name.schema);
+                let state = sql_error::SqlState::SUCCESSFUL_COMPLETION;
+                if let Some(oid) = resolver.type_oid(schema, name.table)? {
+                    let dropped = resolver.type_dependents(oid)?;
+                    report_drop(
+                        ddl.drop_scalar_type(oid, behavior, true), behavior,
+                        format!("type {}", resolver.format_type(oid, None)?), dropped, notices,
+                    )?;
+                } else if if_exists {
+                    notices.push((
+                        state,
+                        format!(r#"type "{}" does not exist, skipping"#, name.table),
+                    ));
+                } else {
+                    return Err(catalog::Error::TypeNotFound(name.table.into()).into());
+                }
+                "DROP DOMAIN"
+            }
+            CreateComposite(table) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self
+                    .instance
+                    .catalog()?
+                    .resolver(&snapshot)
+                    .with_search_path(self.search_path());
+                let name = resolver.creation_target(table_name(table.target)?)?;
+                let mut bound = table.bind_elements()?;
+                table.resolve_types(resolver, &mut bound.columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+                if !bound.indexes.is_empty()
+                    || !bound.checks.is_empty()
+                    || bound.columns.iter().any(|c| {
+                        c.key_position != 0 || !c.nullable || c.storage.has_current_default
+                    })
+                {
+                    return Err(sql_error::unsupported());
+                }
+                ddl.create_composite(
+                    name,
+                    &catalog_types::native_table::VersionedColumns::initial(bound.columns),
+                )?;
+                "CREATE TYPE"
+            }
+            MoveType { target, schema, domain } => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                if domain {
+                    let name = table_name(target)?;
+                    let source = (!name.schema.is_empty()).then_some(name.schema);
+                    let oid = resolver.type_oid(source, name.table)?
+                        .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                    ddl.transfer(catalog::SchemaObject::Domain(oid), schema)?;
+                    "ALTER DOMAIN"
+                } else {
+                    let owner = composite::type_source(resolver, target)?;
+                    ddl.transfer(catalog::SchemaObject::Composite(owner), schema)?;
+                    "ALTER TYPE"
+                }
+            }
+            CreateTyped(target, ty) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let table = resolver.creation_target(table_name(target)?)?;
+                ddl.create_typed_table(table, composite::type_source(resolver, ty)?)?;
+                "CREATE TABLE"
+            }
+            AlterComposite(target, actions) => {
+                self.alter_composite(ddl, target, actions, notices)?;
+                "ALTER TYPE"
+            }
+            DropComposite(target, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                if resolver.is_enum(oid)? {
+                    let dropped = resolver.type_dependents(oid)?;
+                    report_drop(ddl.drop_scalar_type(oid, behavior, false), behavior,
+                        format!("type {}", resolver.format_type(oid, None)?), dropped, notices)?;
+                } else {
+                    report_dropped(ddl.drop_composite(self.existing_name(target)?, behavior, self.search_path())?, notices);
+                }
+                "DROP TYPE"
+            }
+            CreateTable(table) => {
+                self.create_table(ddl, tx, table, notices)?;
+                "CREATE TABLE"
+            }
+            ClusterTable(table, index) => {
+                ddl.cluster_table(self.existing_name(table)?, index)?;
+                "CLUSTER"
+            }
+            ReindexIndex(index) => {
+                ddl.reindex(self.existing_name(index)?)?;
+                "REINDEX"
             }
             TruncateTable(table) => {
                 ddl.truncate_table(self.existing_name(table)?)?;
                 "TRUNCATE TABLE"
             }
-            RenameTable { from, to } => {
-                let from = self.existing_name(from)?;
-                let to = catalog::TableName {
-                    schema: from.schema,
-                    ..table_name(to)?
-                };
-                ddl.rename_table(from, to)?;
-                "ALTER TABLE"
-            }
-            AlterColumn { table, change } => {
-                self.alter_column(ddl, table, change)?;
-                "ALTER TABLE"
-            }
-            DropConstraint {
-                table,
-                name,
-                behavior,
-            } => {
-                ddl.drop_constraint(self.existing_name(table)?, name, behavior)?;
-                "ALTER TABLE"
-            }
-            AddUnique { index, generated } => {
-                self.create_index(ddl, index, ::ddl::IndexKind::UniqueConstraint { generated })?;
-                "ALTER TABLE"
+            AlterTable { table, actions } => {
+                use crate::ddl::alter::AlterTableCmd;
+                let index = matches!(actions.commands.first(),
+                    Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
+                        | AlterTableCmd::Rename { index: true, .. }));
+                self.alter_table(&ddl, table, actions, notices, settings)?;
+                if index { "ALTER INDEX" } else { "ALTER TABLE" }
             }
             CreateIndex(index) => {
                 let kind = if index.unique {
@@ -197,7 +605,7 @@ impl Session {
                 } else {
                     ::ddl::IndexKind::Ordinary
                 };
-                self.create_index(ddl, index, kind)?;
+                self.create_index(&ddl, index, kind, notices)?;
                 "CREATE INDEX"
             }
             DropIndex { table, name } => {
@@ -220,6 +628,11 @@ impl Session {
                             if if_exists {
                                 continue;
                             }
+                            if matches!(kind, DropKind::View) {
+                                let name = table_name(relation)?;
+                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
+                                    format!(r#"view "{}" does not exist"#, name.table)).into());
+                            }
                             if matches!(kind, DropKind::Index) {
                                 return Err(catalog::Error::IndexNotFound.into());
                             }
@@ -229,12 +642,16 @@ impl Session {
                     }
                 }
                 match kind {
+                    DropKind::Sequence => {
+                        ddl.drop_sequences(names, if_exists, behavior)?;
+                        "DROP SEQUENCE"
+                    }
                     DropKind::View => {
                         ddl.drop_views(names, if_exists, behavior)?;
                         "DROP VIEW"
                     }
                     DropKind::Table => {
-                        ddl.drop_tables(names, if_exists, behavior)?;
+                        report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP TABLE"
                     }
                     DropKind::Index => {
@@ -244,6 +661,6 @@ impl Session {
                 }
             }
         };
-        Ok(tag)
+        Ok(super::Reply::Command(tag, None))
     }
 }

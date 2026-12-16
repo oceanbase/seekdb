@@ -1,0 +1,18 @@
+k
+blue
+red
+NULL
+relname	bound
+firsts	FOR VALUES IN (1, 2)
+rest	DEFAULT
+staged	FOR VALUES IN (8)
+relname	pg_get_expr	pg_get_partition_constraintdef
+bf	FOR VALUES IN (false, NULL)	((a IS NULL) OR (a = false))
+bt	FOR VALUES IN (true)	((a IS NOT NULL) AND (a = true))
+a
+t
+a
+f
+NULL
+k
+b

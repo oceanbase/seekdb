@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE targets(id int PRIMARY KEY);
+INSERT INTO targets VALUES(1),(2);
+CREATE TABLE links(id int);
+ALTER TABLE links ADD CONSTRAINT positive CHECK(id>0) NOT VALID;
+--connect other
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+ALTER TABLE links SET (fillfactor=80), VALIDATE CONSTRAINT positive;
+--switch other
+INSERT INTO links VALUES(1);
+--switch default
+COMMIT;
+BEGIN;
+ALTER TABLE links SET (parallel_workers=2), ADD FOREIGN KEY(id) REFERENCES targets;
+--switch other
+SELECT * FROM links;
+SELECT * FROM targets ORDER BY id;
+--error 55P03
+INSERT INTO links VALUES(2);
+--error 55P03
+DELETE FROM targets WHERE id=1;
+--switch default
+COMMIT;
+--switch other
+--error 23503
+INSERT INTO links VALUES(3);
+--switch default
+BEGIN;
+ALTER TABLE links ADD COLUMN more int, SET (fillfactor=90);
+--switch other
+--error 55P03
+SELECT id FROM links;
+--switch default
+ROLLBACK;
+--switch other
+SELECT * FROM links;
+SELECT reloptions FROM pg_class WHERE relname='links';
+--disconnect other
+--switch default
+DROP TABLE links,targets;

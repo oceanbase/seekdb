@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE root (k int,v int,n int NOT NULL) PARTITION BY RANGE(k);
+CREATE TABLE branch PARTITION OF root (n NOT NULL) FOR VALUES FROM (0) TO (10) PARTITION BY LIST(v);
+CREATE TABLE a PARTITION OF branch FOR VALUES IN (1);
+CREATE TABLE b PARTITION OF branch DEFAULT;
+CREATE TABLE c PARTITION OF root DEFAULT;
+INSERT INTO root VALUES(1,1,8),(2,3,6),(20,1,7);
+--error 42P16
+ALTER TABLE root DROP COLUMN v;
+--error 42P16
+ALTER TABLE root ALTER v TYPE bigint;
+ALTER TABLE root ALTER n DROP NOT NULL;
+INSERT INTO c VALUES (21,1,NULL);
+--error 23502
+INSERT INTO a VALUES (1,1,NULL);
+ALTER TABLE root ADD COLUMN tag int DEFAULT 9, ADD CONSTRAINT valid CHECK(n < tag);
+--error 23514
+INSERT INTO branch VALUES (1,1,15,3);
+--error 23514
+INSERT INTO b VALUES (1,2,15,3);
+--error 42P16
+ALTER TABLE branch DROP CONSTRAINT valid;
+SELECT r.relname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON r.oid=conrelid WHERE conname='valid' ORDER BY relname;
+ALTER TABLE root RENAME COLUMN v TO category;
+--kill
+--start
+SELECT pg_get_partkeydef('branch'::regclass);
+SELECT * FROM root ORDER BY k;
+ALTER TABLE root DROP CONSTRAINT valid;
+INSERT INTO root VALUES (3,1,15,3);
+ALTER TABLE root DROP COLUMN tag;
+TRUNCATE root;
+SELECT count(*) FROM root;
+DROP TABLE root;

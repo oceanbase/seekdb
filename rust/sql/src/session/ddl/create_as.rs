@@ -1,0 +1,147 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! CREATE TABLE AS streams a normal read plan into a new heap in the
+//! caller's transaction. The read snapshot predates target publication.
+use super::{Ddl, Session};
+use crate::{catalog::Parameters, QuerySource, TableReference};
+use catalog_types::{
+    change::FIRST_USER_COLUMN_ID,
+    column_history::{ColumnDefinition, ColumnKind},
+    native_table::{row_id, VersionedColumns},
+};
+use std::{collections::BTreeSet, num::NonZeroUsize};
+use values::ScalarValue;
+
+impl Session {
+    pub(super) fn create_as(
+        &self,
+        ddl: Ddl<'_>,
+        target: TableReference<'_>,
+        query: QuerySource<'_>,
+        aliases: &[parser::Node],
+        data: bool,
+        if_not_exists: bool,
+        unlogged: bool,
+        options: &[catalog::RelationOption<'_>],
+        notices: &mut super::Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<u64> {
+        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let engine = self.instance.engine();
+        let access = self.read_access()?;
+        let resolver = access.resolver()?;
+        let name = resolver.creation_target(crate::rows::table_name(target)?)?;
+        // CTAS analyzes its query even when creation will be skipped.
+        // Execution and volatile expressions still require a new target.
+        let statement = query.node.named_execution().map(|name| self.select_statement(name)).transpose()?;
+        let parsed;
+        let query = if let Some(saved) = &statement {
+            parsed = saved.parse(query.settings)?;
+            saved.select(&parsed)?
+        } else {
+            query
+        };
+        let plan = super::super::compile_read(&access, query, Parameters::Simple)?;
+        if let Some(saved) = &statement {
+            saved.validate_result(plan.columns())?;
+        }
+        if if_not_exists && resolver.relation(name)?.is_some() {
+            return super::relation_exists(name.table, true, notices).map(|()| 0);
+        }
+        if aliases.len() > plan.columns().len() {
+            return Err(sql_error::syntax());
+        }
+        let mut columns = vec![row_id()];
+        let mut seen = BTreeSet::new();
+        for (slot, output) in plan.columns().iter().enumerate() {
+            let name = aliases
+                .get(slot)
+                .map_or(output.name.as_slice(), parser::Node::as_text);
+            crate::ddl::check_column_name(name)?;
+            if !seen.insert(name) {
+                return Err(crate::diagnostic::duplicate_column());
+            }
+            let ty = output.descriptor.sql_type.clone();
+            let (kind, size) = if ty.builtin().is_some() {
+                crate::ddl::storage_type(ty.clone())?
+            } else {
+                resolver.composite_fields(ty.oid())?;
+                (ColumnKind::Composite, u16::MAX.into())
+            };
+            let mut definition = ColumnDefinition::for_create(
+                FIRST_USER_COLUMN_ID + slot as i64,
+                name.to_vec(),
+                kind,
+                size,
+                0,
+                true,
+            );
+            if kind == ColumnKind::Composite || ty.is_domain() {
+                definition.sql_type = Some(ty);
+            }
+            columns.push(definition);
+        }
+        row_store::RowCodec::validate_layout(&columns)?;
+        let schema = VersionedColumns::initial(columns);
+        let result = engine.with_savepoint(tx, || -> error::Result<u64> {
+            ddl.create_table(
+                name,
+                catalog::TableDefinition {
+                    unlogged,
+                    options,
+                    ..(&schema).into()
+                },
+            )?;
+            if !data {
+                return Ok(0);
+            }
+            let current = engine.catalog_snapshot(tx)?;
+            let table = self
+                .instance
+                .catalog()?
+                .resolver(&current)
+                .with_search_path(self.search_path())
+                .relation(name)?
+                .ok_or(catalog::Error::InvalidCatalog)?
+                .open()?;
+            let statement = engine.begin_statement(tx)?;
+            let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
+            let mut count = 0;
+            let functions = super::super::functions::Calls::new(self, &access);
+            let result = functions.evaluate(|eval| {
+                plan.execute(&[], &access, Default::default(), eval, |mut batches| {
+                    while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
+                        for mut row in batch {
+                            row.insert(0, ScalarValue::NULL);
+                            writer.insert(table.leaf()?, &row)?;
+                            count += 1;
+                        }
+                    }
+                    Ok(())
+                })
+            });
+            engine.end_statement(tx, &statement, result.is_err())?;
+            result?;
+            *settings = functions.changes();
+            Ok(count)
+        });
+        match result {
+            Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
+                super::relation_exists(name.table, if_not_exists, notices).map(|()| 0)
+            }
+            other => other,
+        }
+    }
+}

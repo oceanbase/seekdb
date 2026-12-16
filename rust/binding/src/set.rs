@@ -197,6 +197,41 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
         SetInput::Values { rows: value_rows, generated }
     } else {
+        if let Some(builtins) = catalog.builtins().filter(|_| union) {
+            // The output type must describe actual branch values. Coerce
+            // mixed PostgreSQL inputs before passing rows to Append.
+            for (index, column) in projection.iter_mut().enumerate() {
+                if branches.iter().all(|b| b.query.projection[index].sql_type == column.sql_type) {
+                    continue;
+                }
+                let ty = crate::overload::common(builtins,
+                    branches.iter_mut().map(|b| &mut b.query.projection[index].expression), "UNION")?;
+                for branch in &mut branches {
+                    let width = branch.query.projection.len();
+                    let input = &mut branch.query.projection[index];
+                    let target = input.expression.sql_type();
+                    if input.sql_type != target {
+                        if let (Some(set), Some(target)) = (&mut branch.query.set, target.clone()) {
+                            // Values emits its cells directly. A cast on the output
+                            // reference alone cannot change the values seen by Append.
+                            if let SetInput::Values { rows, .. } = &mut set.input {
+                                for cell in rows.iter_mut().skip(index).step_by(width) {
+                                    let source = std::mem::replace(cell, Expr::Null);
+                                    *cell = crate::overload::coerce(builtins, source, target.clone(),
+                                        sql_types::postgres::routines::Coercion::Implicit)?;
+                                }
+                                input.expression = Expr::OutputRef {
+                                    index: crate::OutputOrdinal(index), return_type:Some(ty.sql_type.clone()),nullable:ty.nullable,display_width:catalog_types::ColumnWidth::Default,
+                                };
+                            }
+                        }
+                    }
+                    input.sql_type = target;
+                }
+                column.sql_type = branches[0].query.projection[index].sql_type.clone();
+                column.expression = Expr::OutputRef { index: crate::OutputOrdinal(index), return_type:Some(ty.sql_type.clone()),nullable:ty.nullable,display_width:catalog_types::ColumnWidth::Default };
+            }
+        }
         SetInput::Compound(branches)
     };
     finish_set(
@@ -243,7 +278,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
             // The optimizer can assign a table name and column_N aliases to VALUES.
             match error.downcast_ref() {
                 Some(LookupError::SetOrderTable(_)) => return Ok(None),
-                Some(LookupError::UnknownColumn(name, crate::ColumnScope::Order))
+                Some(LookupError::UnknownColumn(name, crate::ColumnScope::Order, _))
                     if name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
                 _ => return Err(error),
             }

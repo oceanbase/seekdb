@@ -1,0 +1,34 @@
+--disable_query_log
+create schema alter1;
+create schema alter2;
+create type alter1.ctype as (f1 int, f2 text);
+
+create function alter1.same(alter1.ctype, alter1.ctype) returns boolean language sql
+as 'select $1.f1 is not distinct from $2.f1 and $1.f2 is not distinct from $2.f2';
+
+create operator alter1.=(procedure = alter1.same, leftarg  = alter1.ctype, rightarg = alter1.ctype);
+
+create operator class alter1.ctype_hash_ops default for type alter1.ctype using hash as
+  operator 1 alter1.=(alter1.ctype, alter1.ctype);
+select row(1,null)::alter1.ctype operator(alter1.=) row(1,null)::alter1.ctype as eq;
+alter operator class alter1.ctype_hash_ops using hash set schema alter2;
+alter operator family alter1.ctype_hash_ops using hash set schema alter2;
+alter operator alter1.=(alter1.ctype, alter1.ctype) set schema alter2;
+alter function alter1.same(alter1.ctype, alter1.ctype) set schema alter2;
+alter type alter1.ctype set schema alter1; -- no-op, same schema
+alter type alter1.ctype set schema alter2;
+--kill
+--start
+select row(1,null)::alter2.ctype operator(alter2.=) row(2,null)::alter2.ctype as eq;
+drop schema alter1;
+select opcname, opcdefault, opfname, oprname, oprcode from pg_opclass c join pg_opfamily f on c.opcfamily=f.oid join pg_amop a on f.oid=a.amopfamily join pg_operator o on a.amopopr=o.oid where c.opcname='ctype_hash_ops';
+--error 2BP01
+drop function alter2.same(alter2.ctype,alter2.ctype);
+--error 2BP01
+drop operator alter2.=(alter2.ctype,alter2.ctype);
+drop operator class alter2.ctype_hash_ops using hash;
+drop operator family alter2.ctype_hash_ops using hash;
+drop operator alter2.=(alter2.ctype,alter2.ctype);
+drop function alter2.same(alter2.ctype,alter2.ctype);
+drop type alter2.ctype;
+drop schema alter2;

@@ -1,0 +1,19 @@
+id	stamp
+1	referred
+rel
+referred
+rel
+referred
+relname
+conname
+id
+1
+id	stamp
+1	referred
+id	rel
+2	pg_class
+id	rel
+2	pg_class
+id
+1
+2

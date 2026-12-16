@@ -1,0 +1,265 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::{CheckState, DependencyEdge};
+use query::{codec, Expr};
+
+impl Reader<'_> {
+    pub(crate) fn check_expression(self, row: &Constraint) -> Result<(Expr, codec::References), Error> {
+        let bytes = row.conbin.as_ref().ok_or(Error::InvalidCatalog)?;
+        let (values, refs) =
+            codec::decode_expressions(row.conrelid, bytes.as_bytes(), &self.resolver())
+                .map_err(|_| Error::InvalidCatalog)?;
+        let [value] = values.try_into().map_err(|_| Error::InvalidCatalog)?;
+        if !matches!(value, Expr::Null)
+            && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type())
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok((value, refs))
+    }
+}
+
+pub(super) enum CheckOrigin {
+    Local { no_inherit: bool },
+    Inherited,
+}
+
+impl CatalogEdit<'_> {
+    /// ONLY severs the direct inheritance link for the named constraint.
+    /// Descendants of each immediate partition still inherit from it.
+    pub fn localize_partition_constraints(
+        &self,
+        parent: Oid,
+        checks: &[Vec<u8>],
+        required: &[Vec<u8>],
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        for link in w.read.children::<Inheritance>(Oid(2187), parent)? {
+            for old in w.read.children::<Constraint>(Oid(2665), link.inhrelid)? {
+                if old.coninhcount != 1 { continue; }
+                let keep = match old.contype.as_str() {
+                    "c" => checks.iter().any(|name| name == old.conname.as_bytes()),
+                    "n" if !required.is_empty() => {
+                        let attr = w.read.required_column(&old)?;
+                        required.iter().any(|name| name == attr.attname.as_bytes())
+                    }
+                    _ => false,
+                };
+                if keep {
+                    let next = Constraint { conislocal: 1, coninhcount: 0, ..old.clone() };
+                    w.change(Some(&old), Some(&next))?;
+                    w.invalidate_relation(link.inhrelid)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn replace_check(
+        &self,
+        table: &crate::Relation,
+        stored: StoredCheck,
+        expression: Expr,
+    ) -> Result<Option<crate::Check>, Error> {
+        let w = self.writer();
+        let mut next = stored.row.clone();
+        let check = crate::Check::compile(
+            w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.codec(),
+            table.virtual_columns(),
+            next.conname.clone(),
+            &expression,
+        )?;
+        let (bytes, refs) =
+            codec::encode_expressions(table.oid(), vec![expression], &w.read.resolver())
+                .map_err(|_| Error::UnsupportedConstraint)?;
+        if refs != stored.refs || next.conrelid != table.oid() {
+            return Err(Error::InvalidCatalog);
+        }
+        next.conbin = Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
+        w.change(Some(&stored.row), Some(&next))?;
+        Ok((next.convalidated != 0).then_some(check))
+    }
+
+    /// An ordinary descendant may already have a local definition. Unlike
+    /// attaching a partition, merging must preserve its local ownership.
+    pub fn merge_ordinary_check(
+        &self,
+        table: &crate::Relation,
+        name: &str,
+        expression: &Expr,
+        state: CheckState,
+    ) -> Result<bool, Error> {
+        let w = self.writer();
+        let Some(old) = w.read.children::<Constraint>(Oid(2665), table.oid())?
+            .into_iter().find(|row| row.conname == name) else {
+            return Ok(false);
+        };
+        let (bytes, _) = codec::encode_expressions(table.oid(), vec![expression.clone()], &w.read.resolver())
+            .map_err(|_| Error::UnsupportedConstraint)?;
+        if old.contype != "c" || old.connoinherit != 0
+            || old.conbin.as_deref().map(str::as_bytes) != Some(&bytes)
+            || (state.validated() && old.convalidated == 0)
+            || (state.enforced() && old.conenforced == 0)
+        {
+            return Err(Error::DuplicateConstraint(name.into(), table.name.clone()));
+        }
+        // The final inheritance pass recomputes the count for multiple parents.
+        if old.coninhcount == 0 {
+            let mut next = old.clone();
+            next.coninhcount = 1;
+            w.change(Some(&old), Some(&next))?;
+        }
+        Ok(true)
+    }
+
+    pub fn stage_check(
+        &self,
+        table: &crate::Relation,
+        name: Option<&str>,
+        expression: Expr,
+        state: CheckState,
+        no_inherit: bool,
+    ) -> Result<crate::Check, Error> {
+        self.insert_check(table, name, expression, state, CheckOrigin::Local { no_inherit })
+    }
+
+    pub(super) fn insert_check(
+        &self,
+        table: &crate::Relation,
+        name: Option<&str>,
+        expression: Expr,
+        state: CheckState,
+        origin: CheckOrigin,
+    ) -> Result<crate::Check, Error> {
+        let w = self.writer();
+        let class = &w.read.require::<Class>(table.oid())?;
+        let inherited = matches!(origin, CheckOrigin::Inherited);
+        let no_inherit = matches!(origin, CheckOrigin::Local { no_inherit: true });
+        if no_inherit && class.relkind == "p" {
+            return Err(Error::NonInheritableCheck(class.relname.clone()));
+        }
+        let mut check = crate::Check::compile(
+            w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.codec(),
+            table.virtual_columns(),
+            String::new(),
+            &expression,
+        )?;
+        let (bytes, refs) =
+            codec::encode_expressions(class.oid, vec![expression], &w.read.resolver()).map_err(
+                |e| match e {
+                    codec::Error::Catalog(e) => e,
+                    _ => Error::UnsupportedConstraint,
+                },
+            )?;
+        let generated = match refs.relations[&class.oid].len() {
+            1 => {
+                let num = i64::from(*refs.relations[&class.oid].first().unwrap());
+                let attr = w
+                    .read
+                    .require::<Attribute>((i64::from(class.oid) << 16) | num)?;
+                format!("{}_{}_check", class.relname, attr.attname)
+            }
+            _ => format!("{}_check", class.relname),
+        };
+        let conname = w.object_name(
+            class,
+            name.unwrap_or(&generated),
+            name.is_none(),
+            NameScope::Constraint,
+        )?;
+        let oid = w.oid()?;
+        w.insert(&Constraint {
+            oid,
+            conname: conname.clone(),
+            connamespace: class.relnamespace,
+            contype: "c".into(),
+            conrelid: class.oid,
+            conindid: Oid::INVALID,
+            condeferrable: 0,
+            condeferred: 0,
+            conperiod: 0,
+            conparentid: Oid::INVALID,
+            confrelid: Oid::INVALID,
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+            connoinherit: no_inherit.into(),
+            contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", refs.relations[&class.oid].iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
+            conislocal: (!inherited).into(),
+            coninhcount: inherited.into(),
+            conenforced: state.enforced().into(),
+            convalidated: state.validated().into(),
+            conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
+        })?;
+        self.lock_references(&refs)?;
+        for edge in
+            DependencyEdge::references(ObjectAddress::constraint(oid), &refs, Some(class.oid))?
+        {
+            w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+        }
+        let mut next = class.clone();
+        next.relchecks = class.relchecks.checked_add(1).ok_or(Error::IdExhausted)?;
+        w.change(Some(class), Some(&next))?;
+        check.name = conname;
+        Ok(check)
+    }
+
+    pub fn validation_target(&self, rel: Oid, name: &[u8]) -> Result<ValidationTarget, Error> {
+        let row = self.writer().read.children::<Constraint>(Oid(2665), rel)?
+            .into_iter().find(|c| c.conname.as_bytes() == name)
+            .ok_or(Error::ConstraintNotFound)?;
+        match row.contype.as_str() {
+            "c" => Ok(ValidationTarget::Check { inherit: row.connoinherit == 0 }),
+            "f" => Ok(ValidationTarget::ForeignKey(row.oid)),
+            "n" => Ok(ValidationTarget::NotNull(row.oid)),
+            _ => Err(Error::WrongObjectType),
+        }
+    }
+
+    pub fn stage_validation(
+        &self,
+        table: &crate::Relation,
+        name: &[u8],
+    ) -> Result<Option<crate::Check>, Error> {
+        let w = self.writer();
+        let row = w
+            .read
+            .children::<Constraint>(Oid(2665), table.oid())?
+            .into_iter()
+            .find(|c| c.conname.as_bytes() == name)
+            .ok_or(Error::ConstraintNotFound)?;
+        if row.contype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        if row.conenforced == 0 {
+            return Err(Error::CheckNotEnforced);
+        }
+        if row.convalidated != 0 {
+            return Ok(None);
+        }
+        let (expr, _) = w.read.check_expression(&row)?;
+        let mut next = row.clone();
+        next.convalidated = 1;
+        w.change(Some(&row), Some(&next))?;
+        Ok(Some(crate::Check::compile(
+            w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.codec(),
+            table.virtual_columns(),
+            row.conname,
+            &expr,
+        )?))
+    }
+}

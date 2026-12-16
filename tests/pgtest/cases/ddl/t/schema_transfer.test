@@ -1,0 +1,44 @@
+--disable_query_log
+create schema one;
+create schema two;
+create table one.t(id serial primary key, n int check(n>0));
+create view one.v as select * from one.t;
+create function one.plus1(int) returns int as 'select $1+1' language sql;
+create type one.c as (a int);
+create domain one.d as int;
+insert into one.t(n) values(10);
+CREATE TABLE two.t_pkey(a int);
+--error 42P07
+ALTER TABLE one.t SET SCHEMA two;
+SELECT * FROM one.t;
+DROP TABLE two.t_pkey;
+BEGIN;
+SAVEPOINT before_move;
+ALTER TABLE one.t SET SCHEMA two;
+SELECT * FROM two.t;
+ROLLBACK TO before_move;
+SELECT * FROM one.t;
+COMMIT;
+alter table one.t set schema one;
+alter table one.t set schema two;
+alter table one.v set schema two;
+alter type one.c set schema two;
+alter domain one.d set schema two;
+alter function one.plus1(int) set schema two;
+drop schema one;
+insert into two.t(n) values(20);
+select * from two.v order by id;
+select two.plus1(6);
+select pg_get_serial_sequence('two.t','id');
+select c.relname, c.relkind from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='two' order by c.relname;
+select t.typname from pg_type t join pg_namespace n on n.oid=t.typnamespace where n.nspname='two' order by t.typname;
+SELECT conname FROM pg_constraint c JOIN pg_namespace n ON c.connamespace=n.oid WHERE n.nspname='two' ORDER BY conname;
+--kill
+--start
+SELECT * FROM two.v ORDER BY id;
+SELECT two.plus1(10);
+--error 23514
+INSERT INTO two.t(n) VALUES(-2);
+--error 23505
+INSERT INTO two.t(id,n) VALUES(1,3);
+DROP SCHEMA two CASCADE;

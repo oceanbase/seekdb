@@ -167,20 +167,30 @@ impl<'a> Project<'a> {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
-        let (items, memo) = match self.projection {
-            Projection::Prefix(width) => {
-                if *width > row.len() {
-                    return Err(Error::InvalidRow);
-                }
-                row.truncate(*width);
-                return Ok(row);
+        if let Projection::Prefix(width) = self.projection {
+            if *width > row.len() {
+                return Err(Error::InvalidRow);
             }
+            row.truncate(*width);
+            return Ok(row);
+        }
+        self.project_slots(|slot| row.get(slot).ok_or(Error::MissingInput), params, eval)
+    }
+
+    pub(super) fn project_slots<'v>(
+        &self,
+        get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<ScalarValue>, Error> {
+        let (items, memo) = match self.projection {
+            Projection::Prefix(width) => return (0..*width).map(|i|get(i).cloned()).collect(),
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
         let mut result = Vec::with_capacity(items.len());
         for item in items {
             let value = match item {
-                ProjectionItem::Forward(slot) => row.get(slot.0).ok_or(Error::MissingInput)?.clone(),
+                ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
                 ProjectionItem::Constant(value) => value.clone(),
                 ProjectionItem::Compute { .. } => ScalarValue::NULL,
             };
@@ -189,7 +199,7 @@ impl<'a> Project<'a> {
         PhysicalExpr::evaluate_projection_into(
             self.computed.iter().copied(),
             memo,
-            |slot, declaration| Ok(row.get(slot.0).ok_or(Error::MissingInput)?.view(declaration)?),
+            |slot, declaration| Ok(get(slot.0)?.view(declaration)?),
             params,
             eval,
             |slot, value| {

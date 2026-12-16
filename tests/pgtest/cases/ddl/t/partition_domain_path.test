@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE SCHEMA left_ns;
+CREATE SCHEMA right_ns;
+CREATE DOMAIN left_ns.rating AS int;
+CREATE DOMAIN right_ns.rating AS bigint;
+SET search_path TO left_ns,right_ns,public;
+CREATE TABLE ratings (id int, value rating);
+INSERT INTO ratings VALUES(1,2);
+SELECT pg_typeof(value) AS declared,pg_typeof(value+1) AS computed FROM ratings;
+SET search_path TO right_ns,left_ns,public;
+SELECT pg_typeof(value) AS declared,pg_typeof(value+1) AS computed FROM ratings;
+BEGIN;
+DROP DOMAIN rating;
+ROLLBACK;
+DROP DOMAIN rating;
+--error 2BP01
+DROP DOMAIN rating;
+DROP TABLE ratings;
+DROP DOMAIN rating;
+RESET search_path;
+DROP SCHEMA left_ns;
+DROP SCHEMA right_ns;

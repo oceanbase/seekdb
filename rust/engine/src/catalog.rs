@@ -25,6 +25,35 @@ use std::ops::{Bound::Unbounded, Range};
 use storage_row::{Layout, RowRead, ScannedRow, StatementWrite};
 
 impl View for Snapshot {
+    fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64> {
+        Ok(self.tablets.pin_read(tablet, &self.view)?.sstable_bytes())
+    }
+
+    fn lock_activity(&self) -> error::Result<catalog_storage::LockSnapshot> {
+        let snapshot = self.view.lock_activity().map_err(crate::TransactionError::classify)?;
+        let owners = snapshot.owners.into_iter().map(|(id, pid)| (id.0, pid)).collect();
+        let objects = snapshot.objects.into_iter()
+            .filter(|lock| lock.object.kind == transaction::ObjectLockKind::Table)
+            .map(|lock| catalog_storage::RelationLock {
+                id: lock.id.0,
+                client_id: lock.client_id,
+                relation: lock.object.id,
+                mode: match lock.mode {
+                    transaction::ObjectLockMode::AccessShare => ObjectLockMode::AccessShare,
+                    transaction::ObjectLockMode::RowShare => ObjectLockMode::RowShare,
+                    transaction::ObjectLockMode::RowExclusive => ObjectLockMode::RowExclusive,
+                    transaction::ObjectLockMode::ShareUpdateExclusive => ObjectLockMode::ShareUpdateExclusive,
+                    transaction::ObjectLockMode::Share => ObjectLockMode::Share,
+                    transaction::ObjectLockMode::ShareRowExclusive => ObjectLockMode::ShareRowExclusive,
+                    transaction::ObjectLockMode::Exclusive => ObjectLockMode::Exclusive,
+                    transaction::ObjectLockMode::AccessExclusive => ObjectLockMode::AccessExclusive,
+                },
+                fast_path: lock.fast_path,
+                waiting_since: lock.waiting_since,
+            }).collect();
+        Ok(catalog_storage::LockSnapshot { owners, objects })
+    }
+
     fn version(&self) -> u64 {
         self.version()
     }
@@ -94,7 +123,11 @@ impl StorageEngine {
     }
 }
 
-impl CatalogTransaction<'_> {
+impl<'a> CatalogTransaction<'a> {
+    pub fn transaction(&self) -> &'a Transaction {
+        self.tx
+    }
+
     fn run_statement<T>(
         &self,
         stage: impl FnOnce(&crate::Statement) -> error::Result<T>,
@@ -175,6 +208,12 @@ impl Edit for CatalogTransaction<'_> {
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()> {
         Ok(self.change_record(tablet, mutation)?)
     }
+    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64> {
+        Ok(self.engine.allocated_row_ids(self.tx, tablet)?)
+    }
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>> {
+        Ok(self.engine.reserve_row_ids(self.tx, tablet, count, self.tx.deadline())?)
+    }
     fn reserve(
         &self,
         tablet: TabletId,
@@ -221,6 +260,11 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(self.engine.stage_retire_tablets(self.tx, tablets)?)
     }
 
+    fn flush_and_reclaim(&self, tablet: TabletId) -> error::Result<()> {
+        self.engine.tablets().flush_and_reclaim(self.engine.transaction_engine(), tablet, 0, None).result?;
+        Ok(())
+    }
+
     fn stage_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()> {
         Ok(self
             .engine
@@ -235,6 +279,7 @@ impl NewIndex for StagedTablet<'_> {
         revision: NonZeroU64,
         unique: bool,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
         let tx = self.tx;
         // Fence stale writers before scanning the caller's latest private changes.
@@ -259,7 +304,13 @@ impl NewIndex for StagedTablet<'_> {
                         } else {
                             Mutation::put(&key, &primary)
                         };
-                        self.write(statement, mutation)?;
+                        if let Err(error) = self.write(statement, mutation) {
+                            let error = error::Error::from(error);
+                            if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
+                                return duplicate(self.id(), &primary, &row.value, error);
+                            }
+                            return Err(error);
+                        }
                         crate::catalog_step("backfill");
                     }
                 }

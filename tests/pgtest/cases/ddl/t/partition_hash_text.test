@@ -1,0 +1,65 @@
+--disable_query_log
+CREATE TABLE names (k varchar) PARTITION BY HASH (k);
+--error 42P16
+CREATE TABLE fail PARTITION OF names DEFAULT;
+--error 42P16
+CREATE TABLE fail PARTITION OF names FOR VALUES WITH (modulus 0, remainder 1);
+--error 42P16
+CREATE TABLE fail PARTITION OF names FOR VALUES WITH (modulus 4, remainder 4);
+CREATE TABLE h0 PARTITION OF names FOR VALUES WITH (modulus 3, remainder 0);
+CREATE TABLE h1 PARTITION OF names FOR VALUES WITH (modulus 3, remainder 1);
+CREATE TABLE h2 PARTITION OF names FOR VALUES WITH (modulus 3, remainder 2);
+--error 42P17
+CREATE TABLE fail PARTITION OF names FOR VALUES WITH (modulus 5, remainder 0);
+INSERT INTO names VALUES ('abc'),('def'),('abcde'),('0123456789ab'),('0123456789abc'),(''),('汉字'),(NULL);
+SELECT * FROM h0 ORDER BY k NULLS LAST;
+SELECT * FROM h1 ORDER BY k;
+SELECT length(k) AS size FROM h2 ORDER BY k;
+DROP TABLE names;
+CREATE TABLE h (id int, s text, i bigint, b bool) PARTITION BY HASH (s,i,b);
+CREATE TABLE p0 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 0);
+CREATE TABLE p1 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 1);
+CREATE TABLE p2 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 2);
+CREATE TABLE p3 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 3);
+CREATE TABLE p4 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 4);
+CREATE TABLE p5 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 5);
+CREATE TABLE p6 PARTITION OF h FOR VALUES WITH (MODULUS 7, REMAINDER 6);
+INSERT INTO h VALUES
+  (0,'',0,true),
+  (1,'汉',1,false),
+  (2,'汉字',-2,NULL),
+  (3,'汉字Z',4294967298,true),
+  (4,'汉字Z汉',-9000000000,false),
+  (5,'汉字Z汉字',0,NULL),
+  (6,'汉字Z汉字Z',1,true),
+  (7,'汉字Z汉字Z汉',-2,false),
+  (8,'汉字Z汉字Z汉字',4294967298,NULL),
+  (9,'汉字Z汉字Z汉字Z',-9000000000,true),
+  (10,'汉字Z汉字Z汉字Z汉',0,false),
+  (11,'汉字Z汉字Z汉字Z汉字',1,NULL),
+  (12,'汉字Z汉字Z汉字Z汉字Z',-2,true),
+  (13,'汉字Z汉字Z汉字Z汉字Z汉',4294967298,false),
+  (14,'汉字Z汉字Z汉字Z汉字Z汉字',-9000000000,NULL),
+  (15,'汉字Z汉字Z汉字Z汉字Z汉字Z',0,true),
+  (16,'汉字Z汉字Z汉字Z汉字Z汉字Z汉',1,false),
+  (17,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字',-2,NULL),
+  (18,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z',4294967298,true),
+  (19,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉',-9000000000,false),
+  (20,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字',0,NULL),
+  (21,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z',1,true),
+  (22,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉',-2,false),
+  (23,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字',4294967298,NULL),
+  (24,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z',-9000000000,true),
+  (25,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉',0,false),
+  (26,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字',1,NULL),
+  (27,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z',-2,true),
+  (28,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉',4294967298,false),
+  (29,'汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字Z汉字',-9000000000,NULL);
+SELECT id AS bucket_0 FROM p0 ORDER BY id;
+SELECT id AS bucket_1 FROM p1 ORDER BY id;
+SELECT id AS bucket_2 FROM p2 ORDER BY id;
+SELECT id AS bucket_3 FROM p3 ORDER BY id;
+SELECT id AS bucket_4 FROM p4 ORDER BY id;
+SELECT id AS bucket_5 FROM p5 ORDER BY id;
+SELECT id AS bucket_6 FROM p6 ORDER BY id;
+DROP TABLE h;

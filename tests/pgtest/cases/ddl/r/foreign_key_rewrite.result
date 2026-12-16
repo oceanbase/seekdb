@@ -1,0 +1,12 @@
+i	pg_typeof
+1	bigint
+id	pg_typeof
+1	bigint
+convalidated
+t
+convalidated
+f
+a	pg_typeof
+1	bigint
+convalidated
+t

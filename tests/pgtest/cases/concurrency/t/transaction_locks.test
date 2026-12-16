@@ -1,0 +1,24 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+SELECT pg_typeof(pg_current_xact_id()) AS full_xid, pg_typeof(pg_current_xact_id()::xid) AS xid;
+BEGIN;
+CREATE TABLE locked_data(i int);
+SELECT mode FROM pg_locks WHERE relation='locked_data'::regclass AND pid=pg_backend_pid();
+COMMIT;
+BEGIN;
+--let $tx = `SELECT pg_current_xact_id()`
+--eval SELECT pg_current_xact_id() = '$tx'::xid8 AS stable
+LOCK TABLE locked_data IN ACCESS EXCLUSIVE MODE;
+SELECT locktype,mode,granted FROM pg_locks WHERE transactionid=pg_current_xact_id()::xid;
+SELECT locktype,mode,granted FROM pg_locks WHERE virtualxid=virtualtransaction AND pid=pg_backend_pid();
+SELECT relation::regclass AS rel,mode FROM pg_locks WHERE virtualtransaction=(SELECT virtualtransaction FROM pg_locks WHERE transactionid=pg_current_xact_id()::xid) AND relation='locked_data'::regclass;
+--switch observer
+--eval SELECT count(*) AS visible FROM pg_locks WHERE transactionid='$tx'::xid8::xid AND pid<>pg_backend_pid()
+--switch default
+ROLLBACK;
+--switch observer
+--eval SELECT count(*) AS released FROM pg_locks WHERE transactionid='$tx'::xid8::xid
+--switch default
+--disconnect observer
+--disconnect waiter
+DROP TABLE locked_data;

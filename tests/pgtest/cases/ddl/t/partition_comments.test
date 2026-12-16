@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE note_root (a int,b text,c text) PARTITION BY LIST(a);
+CREATE TABLE note_child PARTITION OF note_root DEFAULT;
+COMMENT ON TABLE public.note_root IS 'root''s note';
+COMMENT ON COLUMN public.note_root.c IS 'payload';
+COMMENT ON COLUMN note_root.a IS 'partition key';
+SELECT obj_description('note_root'::regclass) AS root, col_description('note_root'::regclass,1) AS first, col_description('note_child'::regclass,1) AS child;
+BEGIN;
+COMMENT ON TABLE note_root IS 'changed';
+COMMENT ON COLUMN note_root.c IS NULL;
+SELECT obj_description('note_root'::regclass,'pg_class') AS root, col_description('note_root'::regclass,3) AS third;
+ROLLBACK;
+ALTER TABLE note_root RENAME COLUMN c TO extra;
+ALTER TABLE note_root DROP COLUMN b;
+SELECT obj_description('note_root'::regclass) AS root, col_description('note_root'::regclass,3) AS third;
+COMMENT ON TABLE note_root IS '';
+ALTER TABLE note_root DROP COLUMN extra;
+SELECT objsubid,description FROM pg_description WHERE objoid='note_root'::regclass AND classoid='pg_class'::regclass;
+DROP TABLE note_root;
+SELECT count(*) AS leaked FROM pg_description WHERE description='partition key';

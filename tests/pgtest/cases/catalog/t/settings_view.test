@@ -1,0 +1,50 @@
+--disable_query_log
+SELECT oid,relname,relkind,relfilenode FROM pg_class WHERE relkind='v' AND relnamespace=11 AND relname IN ('pg_settings','pg_file_settings') ORDER BY oid;
+--error 42501
+DROP VIEW pg_catalog.pg_settings;
+CREATE TABLE readings(id INT PRIMARY KEY, val INT, key_name TEXT);
+INSERT INTO readings VALUES(1,10,'application_name'),(2,20,'TimeZone'),(3,30,'unregistered');
+CREATE VIEW visible_readings(k,amount,setting_name) AS SELECT id,val+1,key_name FROM readings WHERE val>=10;
+CREATE VIEW nested_readings AS SELECT k,amount FROM visible_readings WHERE amount<30;
+SELECT * FROM nested_readings ORDER BY k;
+SELECT k FROM nested_readings WHERE amount=21;
+SELECT (SELECT count(*) FROM nested_readings) AS n;
+SELECT r.id,v.amount FROM readings r JOIN nested_readings v ON r.id=v.k ORDER BY r.id;
+SELECT v.k,r.val FROM nested_readings v JOIN readings r ON v.k=r.id ORDER BY v.k;
+SELECT a.k,b.amount FROM nested_readings a JOIN visible_readings b ON a.k=b.k ORDER BY a.k;
+SELECT id FROM readings r WHERE EXISTS (SELECT 1 FROM nested_readings n WHERE n.k=r.id) ORDER BY id;
+SELECT amount FROM (SELECT amount FROM nested_readings WHERE k=2) AS derived;
+SET application_name='first';
+CREATE VIEW live_settings AS SELECT name,setting,current_schema() AS active_schema FROM pg_catalog.pg_settings WHERE name='application_name';
+SELECT * FROM live_settings;
+SELECT r.id,s.setting FROM readings r JOIN pg_settings s ON r.key_name=s.name ORDER BY r.id;
+SELECT s.name,r.id FROM pg_settings s JOIN readings r ON r.key_name=s.name ORDER BY r.id;
+SELECT k FROM visible_readings v WHERE EXISTS (SELECT 1 FROM pg_settings s WHERE s.name=v.setting_name) ORDER BY k;
+SELECT name FROM (SELECT name FROM pg_settings) AS settings WHERE name='TimeZone';
+CREATE TABLE public.pg_settings (name TEXT);
+INSERT INTO public.pg_settings VALUES ('shadow');
+SELECT name FROM pg_settings WHERE name='TimeZone';
+SET search_path=public,pg_catalog;
+SELECT * FROM pg_settings;
+SELECT name FROM pg_catalog.pg_settings WHERE name='TimeZone';
+DROP TABLE public.pg_settings;
+RESET search_path;
+ALTER TABLE readings RENAME COLUMN val TO cost;
+ALTER TABLE readings RENAME TO measurements;
+CREATE TABLE readings(id INT PRIMARY KEY, val INT);
+INSERT INTO readings VALUES(1,999);
+SELECT * FROM nested_readings ORDER BY k;
+--kill
+--start
+SET application_name='restarted';
+SET search_path=pg_catalog,public;
+SELECT * FROM live_settings;
+SELECT * FROM nested_readings ORDER BY k;
+RESET search_path;
+DROP VIEW live_settings;
+--error 2BP01
+DROP VIEW visible_readings;
+DROP TABLE measurements CASCADE;
+--error 42P01
+SELECT * FROM nested_readings;
+DROP TABLE readings;

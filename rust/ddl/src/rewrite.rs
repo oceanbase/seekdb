@@ -12,98 +12,114 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, DropBehavior};
-use catalog::ConstraintTarget;
-use catalog::{CatalogEdit, TableChange, TableName};
+use super::{columns::StorageAction, Ddl};
+use catalog::{CatalogEdit, Check, Relation, TableEdit};
 use catalog_types::native_table::VersionedColumns;
 
-pub enum Rewrite<'a> {
-    Columns,
-    DropColumn(DropBehavior),
-    Primary {
-        name: Option<&'a str>,
-        drop: Option<(&'a [u8], DropBehavior)>,
-    },
+/// Work that survives catalog staging. Keep the two layouts, not the
+/// catalog snapshot or any row data. Old tablets are needed until the
+/// last row has been copied successfully.
+pub(super) struct RowWork<'a> {
+    pub source: Relation,
+    pub target: Relation,
+    pub schema: VersionedColumns,
+    pub checks: Vec<Check>,
+    pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
+    pub generated: Vec<(usize, row_store::RowExpression)>,
+    pub identities: Vec<(u64, catalog::SequenceCounter)>,
+    pub action: StorageAction,
+    pub retired: Vec<storage_row::TabletId>,
 }
 
-impl<S: catalog_storage::SchemaChange> Ddl<S> {
-    /// Re-encode rows into new roots, rebuilding all secondary indexes.
-    /// The caller has validated that existing values fit the new types.
-    pub fn rewrite_table(
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub(super) fn stage_altered_layout(
         &self,
-        name: TableName<'_>,
-        expected: catalog::RelationVersion,
+        catalog: &CatalogEdit<'_>,
+        edit: &mut TableEdit,
         schema: &VersionedColumns,
-        change: Rewrite<'_>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| {
-            let mut edit = catalog.table(name)?;
-            edit.require_identity(expected)?;
-            let primary = match change {
-                Rewrite::Columns => None,
-                Rewrite::DropColumn(behavior) => {
-                    let roots = catalog.revision_deletions(&edit, schema)?;
-                    self.delete_objects(
-                        &catalog,
-                        &roots,
-                        behavior,
-                        std::slice::from_mut(&mut edit),
-                    )?;
-                    return self.rewrite(catalog, edit, schema, None);
-                }
-                Rewrite::Primary { name, drop: None } => name,
-                Rewrite::Primary {
-                    name: primary,
-                    drop: Some((drop, behavior)),
-                } => {
-                    // The old descriptor still reads the clustered source. Remove
-                    // the constraint first so its name can be reused in this command.
-                    match catalog.constraint_target(&edit, drop)? {
-                        ConstraintTarget::Primary(address) => self.delete_objects(
-                            &catalog,
-                            &[address],
-                            behavior,
-                            std::slice::from_mut(&mut edit),
-                        )?,
-                        ConstraintTarget::Unique(address) => {
-                            if edit.table().schema().primary_key().is_some() {
-                                return Err(catalog::Error::MultiplePrimaryKeys.into());
-                            }
-                            self.remove_indexes(catalog, vec![edit], &[address], behavior)?;
-                        }
-                        ConstraintTarget::NotNull(_) => {
-                            return Err(catalog::Error::UnsupportedConstraint.into())
-                        }
-                    }
-                    return self.with_catalog(|catalog| {
-                        let edit = catalog.table(name)?;
-                        self.rewrite(catalog, edit, schema, primary)
-                    });
-                }
-            };
-            self.rewrite(catalog, edit, schema, primary)
-        })
+        action: StorageAction,
+    ) -> error::Result<Vec<storage_row::TabletId>> {
+        let mut old = Vec::new();
+        if action == StorageAction::Rewrite {
+            old.extend(edit.table().tablets());
+            let new = self.stage_table_roots(catalog, schema, edit.table().indexes.len())?;
+            edit.rewrite(&new, schema)?;
+        } else {
+            let changed = schema.generation != edit.table().schema().generation;
+            if changed {
+                edit.revise(schema)?;
+            } else {
+                edit.advance_revision()?;
+            }
+            let table = edit.table();
+            self.storage
+                .stage_revision(table.tablet, table.revision)?;
+            if changed {
+                self.stage_layout(table.tablet, schema)?;
+            }
+        }
+        Ok(old)
     }
 
-    pub(super) fn rewrite(
-        &self,
-        catalog: CatalogEdit<'_>,
-        mut edit: catalog::TableEdit,
-        schema: &VersionedColumns,
-        primary_name: Option<&str>,
-    ) -> error::Result<()> {
-        let old = edit.table().tablets().collect::<Vec<_>>();
-        let source = edit.table().clone().into_descriptor()?;
-        let read = self.storage.read(source.leaf().base.tablet)?;
-        let new = self.stage_table_roots(&catalog, schema, edit.table().indexes.len())?;
-        edit.rewrite(&new, schema)?;
-        let dest = edit.table().clone().into_descriptor()?;
-        self.storage.with_statement(|writes| {
-            let rows = row_store::RowWriter::new(writes);
-            Ok(rows.rewrite_rows(source.codec(), &read, dest.leaf())?)
-        })?;
-        self.retire(&old)?;
-        catalog.stage_table(edit, TableChange::Rewrite { primary_name })?;
+    pub(super) fn apply_rows(&self, work: RowWork<'_>) -> error::Result<()> {
+        let RowWork {
+            source, target, schema, checks, transforms, generated, identities, action, retired,
+        } = work;
+        let read = self
+            .storage
+            .read(source.leaf()?.base.tablet)?;
+        let leaf = target.leaf()?;
+        let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
+            let writer = statement.map(|statement| row_store::RowWriter::new(statement));
+            row_store::visit_altered_rows(source.codec(),
+                &read,
+                target.codec(),
+                &schema,
+                &transforms,
+                &generated,
+                |id| {
+                    let (_, sequence) = identities
+                        .iter()
+                        .find(|(column, _)| *column == id)
+                        .ok_or(catalog::Error::InvalidCatalog)?;
+                    Ok(sequence.next(&self.storage)?)
+                },
+                |row| {
+                    for check in &checks {
+                        check.validate_existing(&target.name, row, self.notice)?;
+                    }
+                    match (&writer, action) {
+                        (Some(writer), StorageAction::Rewrite) => {
+                            writer.insert(leaf, row)
+                                .map_err(|error| target.index_build_error(error, row))?;
+                            storage_row::catalog_step("rewrite");
+                        }
+                        (Some(writer), StorageAction::Backfill { first }) => {
+                            writer.backfill_indexes(leaf, first, row)
+                                .map_err(|error| target.index_build_error(error, row))?;
+                            storage_row::catalog_step("backfill");
+                        }
+                        (None, StorageAction::Validate) => storage_row::catalog_step("validate"),
+                        _ => return Err(catalog::Error::InvalidCatalog.into()),
+                    }
+                    Ok(())
+                },
+            ).map_err(|error| {
+                let Some(row_store::Error::NotNull { slot }) = error.downcast_ref() else {
+                    return error;
+                };
+                let name = &target.codec().columns()[*slot].name;
+                catalog::Error::ExistingNull(String::from_utf8_lossy(name).into_owned(), target.name.clone()).into()
+            })
+        };
+        if action == StorageAction::Validate {
+            visit(None)?;
+        } else {
+            self.storage.with_statement(|statement| visit(Some(statement)))?;
+        }
+        if !retired.is_empty() {
+            self.retire(&retired)?;
+        }
         Ok(())
     }
 }

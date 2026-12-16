@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE sample(x int, k int, flag int) PARTITION BY RANGE(x);
+CREATE TABLE a1 PARTITION OF sample FOR VALUES FROM (0) TO (10);
+INSERT INTO sample VALUES (1,1,1),(1,1,0),(1,1,0);
+CREATE UNIQUE INDEX ux ON sample(x,k) WHERE flag=1;
+--error 23505
+INSERT INTO sample VALUES (1,1,1);
+CREATE INDEX by_flag ON sample((flag=1));
+CREATE TABLE a2 PARTITION OF sample FOR VALUES FROM (10) TO (20);
+INSERT INTO sample VALUES (11,1,1),(11,1,0);
+--error 23505
+UPDATE sample SET flag=1 WHERE x=11 AND flag=0;
+SELECT relname,relkind,relispartition,pg_get_indexdef(oid,0,true) FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+SELECT inhrelid::regclass AS child,inhparent::regclass AS parent FROM pg_inherits ORDER BY inhrelid::regclass::text;
+SELECT objid::regclass AS child, refobjid::regclass AS owner, deptype FROM pg_depend WHERE deptype IN ('P','S') ORDER BY objid::regclass::text,deptype;
+--error 2BP01
+DROP INDEX a1_expr_idx;
+BEGIN;
+DROP INDEX by_flag;
+SELECT relname FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+ROLLBACK;
+ALTER TABLE sample DETACH PARTITION a1;
+SELECT relname,relispartition FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+--error 23505
+INSERT INTO a1 VALUES (1,1,1);
+ALTER TABLE sample ATTACH PARTITION a1 FOR VALUES FROM (0) TO (10);
+SELECT relname,relispartition FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+DROP INDEX ux;
+INSERT INTO sample VALUES (1,1,1);
+DROP TABLE a2;
+DROP TABLE sample;
+SELECT relname FROM pg_class WHERE relnamespace=2200 ORDER BY relname;

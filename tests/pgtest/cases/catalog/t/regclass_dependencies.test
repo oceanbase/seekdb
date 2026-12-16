@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE src(a int);
+CREATE TABLE other(a int);
+CREATE TABLE dst(id int PRIMARY KEY, a regclass DEFAULT 'src', b regclass DEFAULT 'other', c regclass DEFAULT '4000000000'::regclass);
+CREATE VIEW refview AS SELECT 'src'::regclass AS target;
+SELECT a.adnum,d.refobjid::regclass AS source FROM pg_attrdef a JOIN pg_depend d ON d.objid=a.oid WHERE d.classid='pg_attrdef'::regclass AND d.deptype='n' ORDER BY 1;
+ALTER TABLE src RENAME TO renamed;
+INSERT INTO dst(id) VALUES (1);
+SELECT * FROM dst;
+SELECT * FROM refview;
+--error 2BP01
+DROP TABLE renamed;
+ALTER TABLE dst ALTER b SET DEFAULT 'renamed';
+DROP TABLE other;
+--kill
+--start
+INSERT INTO dst(id) VALUES (2);
+SELECT * FROM dst WHERE id=2;
+BEGIN;
+DROP TABLE renamed CASCADE;
+SELECT attname,atthasdef FROM pg_attribute WHERE attrelid='dst'::regclass AND attnum>0 ORDER BY 1;
+ROLLBACK;
+SELECT * FROM refview;
+SELECT attname,atthasdef FROM pg_attribute WHERE attrelid='dst'::regclass AND attnum>0 ORDER BY 1;
+DROP TABLE renamed CASCADE;
+--kill
+--start
+INSERT INTO dst(id) VALUES (3);
+SELECT * FROM dst WHERE id=3;
+SELECT attname,atthasdef FROM pg_attribute WHERE attrelid='dst'::regclass AND attnum>0 ORDER BY 1;
+--error 42P01
+SELECT * FROM refview;
+DROP TABLE dst;

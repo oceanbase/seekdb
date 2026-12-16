@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE attr_root(i int) PARTITION BY RANGE(i);
+CREATE TABLE attr_leaf PARTITION OF attr_root FOR VALUES FROM (0) TO (10);
+CREATE TABLE attr_plain(i int,dead int);
+CREATE INDEX attr_idx ON attr_plain(i);
+CREATE VIEW attr_view AS SELECT i FROM attr_plain;
+CREATE TYPE attr_row AS (i int);
+INSERT INTO attr_root VALUES (2);
+ALTER TABLE attr_root ADD j int DEFAULT 7;
+ALTER TABLE attr_plain DROP dead;
+--error 42701
+ALTER TABLE attr_plain ADD ctid int;
+--error 42701
+CREATE TABLE bad_attrs(tableoid int);
+--error 42701
+ALTER TABLE attr_root RENAME j TO cmin;
+SELECT c.relname,a.attnum,a.attname,a.atttypid,a.attnotnull,a.attisdropped,a.atthasdef FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='attr_root' ORDER BY a.attnum;
+--kill
+--start
+SELECT * FROM attr_root;
+SELECT c.relname,c.relnatts,count(*) AS system_attrs FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('attr_root','attr_leaf','attr_plain','attr_row','attr_view','attr_idx') AND a.attnum<0 GROUP BY c.relname,c.relnatts ORDER BY c.relname;
+SELECT count(*) AS system_attrs FROM pg_attribute WHERE attrelid=1249 AND attnum<0;
+DROP VIEW attr_view;
+DROP TABLE attr_root,attr_plain;
+DROP TYPE attr_row;

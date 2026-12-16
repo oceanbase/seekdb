@@ -1,0 +1,36 @@
+--disable_query_log
+create table page (id int primary key, value int, tag text);
+insert into page values (1,2,'hi'),(2,5,'hey');
+create view page_edit (label, amount, id) with (security_barrier=true) as select tag,value,id from page;
+create view page_value (n) as select amount from page_edit;
+create table audit (tag text, amount int check (amount>0),id int);
+create rule page_report as on update to page_edit do also insert into audit values (new.*);
+--kill
+--start
+select reloptions from pg_class where relname='page_edit';
+update page_value set n = n+1 where n=2;
+select * from page order by id;
+select * from audit;
+--error 23514
+update page_value set n = 4-n;
+select * from page order by id;
+select * from audit;
+drop rule page_report on page_edit;
+update page_value set n = 10;
+select * from page order by id;
+select * from audit;
+drop view page_value;
+drop view page_edit;
+drop table audit,page;
+begin;
+create temp table points(x int, y int);
+insert into points values (1,7),(2,9);
+create temp view xy as select 1 as x;
+create temp view x_only as select * from xy;
+create or replace temp view xy with (security_barrier=true) as select * from points;
+create temp table changes(x int,y int);
+create rule track_xy as on update to xy do also insert into changes values (new.*);
+update x_only set x=x+1 where x=1;
+select * from points;
+select * from changes;
+rollback;

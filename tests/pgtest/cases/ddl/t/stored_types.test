@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE metrics(id int primary key, short real, longval double precision, taken date, stamp timestamp);
+INSERT INTO metrics VALUES(1,1.25,2.5,'2024-02-29','1969-12-31 23:59:59.125');
+INSERT INTO metrics VALUES(2,NULL,3,DATE '2000-01-01',TIMESTAMP '2025-01-02 03:04:05');
+--error 22007
+INSERT INTO metrics(id,taken) VALUES(3,'not-a-date');
+--error 22008
+SELECT DATE '2023-02-29';
+--error 22008
+INSERT INTO metrics(id,stamp) VALUES(3,'2024-02-29 12:63:00');
+--error 22008
+INSERT INTO metrics(id,taken) VALUES(3,'2024-02-30');
+CREATE UNIQUE INDEX by_date ON metrics(taken);
+--error 23505
+INSERT INTO metrics(id,taken) VALUES(3, '2024-02-29');
+SELECT * FROM metrics ORDER BY id;
+ALTER TABLE metrics ADD COLUMN extra float8;
+UPDATE metrics SET extra=4.75 WHERE id=1;
+CREATE TABLE copy_metrics AS SELECT * FROM metrics;
+--kill
+--start
+SELECT * FROM copy_metrics ORDER BY id;
+SELECT id FROM metrics WHERE taken < '2020-01-01'::date;
+DROP TABLE metrics,copy_metrics;

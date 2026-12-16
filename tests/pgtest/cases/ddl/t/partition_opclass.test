@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE unsigned_keys(n int) PARTITION BY RANGE(n pg_catalog.oid_ops);
+CREATE TABLE middle PARTITION OF unsigned_keys FOR VALUES FROM (0) TO (-2);
+CREATE TABLE high PARTITION OF unsigned_keys FOR VALUES FROM (-2) TO (MAXVALUE);
+--error 42P17
+CREATE TABLE empty_interval PARTITION OF unsigned_keys FOR VALUES FROM (-1) TO (1);
+--error 42P17
+CREATE TABLE overlapping PARTITION OF unsigned_keys FOR VALUES FROM (1) TO (-1);
+INSERT INTO unsigned_keys VALUES(-1),(-2),(-3),(0),(2147483647),(-2147483648);
+SELECT n FROM middle ORDER BY n;
+SELECT n FROM high ORDER BY n;
+--error 23514
+INSERT INTO high VALUES(1);
+SELECT pg_get_partkeydef('unsigned_keys'::regclass) AS keydef, pg_get_partition_constraintdef('high'::regclass) AS constraintdef;
+SELECT op.opcname, fam.opfname, op.opcintype, op.opcdefault FROM pg_opclass op JOIN pg_opfamily fam ON fam.oid=op.opcfamily WHERE op.opcname='oid_ops' AND op.opcmethod=403;
+CREATE TABLE mixed_keys(a int,b int,c text,d text) PARTITION BY RANGE(a oid_ops, (b+1), c COLLATE "default", d COLLATE "C" text_pattern_ops);
+CREATE TABLE collated(k text COLLATE "C") PARTITION BY RANGE(k);
+CREATE TABLE hash_keys(k varchar) PARTITION BY HASH(k);
+SELECT partrelid::regclass AS rel, partattrs, partclass, partcollation, pg_get_partkeydef(partrelid) AS keydef FROM pg_partitioned_table WHERE partrelid IN ('unsigned_keys'::regclass,'mixed_keys'::regclass,'collated'::regclass,'hash_keys'::regclass) ORDER BY partrelid;
+--error 42804
+CREATE TABLE bad(n int) PARTITION BY LIST(n text_ops);
+--error 42704
+CREATE TABLE bad(n int) PARTITION BY RANGE(n invalid_ops);
+--error 42804
+CREATE TABLE bad(n int) PARTITION BY RANGE(n COLLATE "C");
+DROP TABLE unsigned_keys, mixed_keys, collated, hash_keys;

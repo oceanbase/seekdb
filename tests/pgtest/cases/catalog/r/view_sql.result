@@ -1,0 +1,21 @@
+rendered
+SELECT ("v" + 1) AS "x" FROM "public"."base" WHERE ("id" > 0);
+rendered
+SELECT ("v" + 1) AS "x" FROM "public"."base" WHERE ("id" > 0);
+schemaname	viewname	viewowner
+public	metrics	root
+rendered
+SELECT ("value" + 1) AS "result" FROM "public"."readings" WHERE ("id" > 0);
+rendered
+NULL
+viewname
+rendered
+SELECT r1_1."x", r1_1."y", r1_2."z" FROM "public"."t1" AS r1_1 JOIN "public"."t2" AS r1_2 ON (r1_1."x" = r1_2."x");
+rendered
+SELECT r1_1."u" AS "x", r1_1."y", r1_2."z" FROM "public"."t1" AS r1_1 JOIN "public"."t2" AS r1_2 ON (r1_1."u" = r1_2."x");
+rendered
+SELECT COALESCE(r1_1."u", r1_2."x") AS "x", r1_1."y", r1_2."z" FROM "public"."t1" AS r1_1 FULL JOIN "public"."t2" AS r1_2 ON (r1_1."u" = r1_2."x");
+rendered
+SELECT '"order"'::regclass AS "target";
+rendered
+SELECT '"user"'::regclass AS "target";

@@ -1,0 +1,30 @@
+id	a	b	x	c
+1	2	3	7	5
+2	3	NULL	7	5
+id	a	b	c	v
+1	2	3	5	12
+2	3	9	5	12
+id	a	b	c	v	z
+1	2	3	5	12	6
+2	3	9	5	12	6
+4	7	8	8	34	6
+conname
+req
+req_z
+attnum	attisdropped
+-6	f
+-5	f
+-4	f
+-3	f
+-2	f
+-1	f
+1	f
+2	f
+3	f
+4	t
+5	t
+6	f
+7	f
+8	f
+x
+y

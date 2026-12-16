@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE accounting (id int PRIMARY KEY, qty int DEFAULT 2 UNIQUE, tax int);
+CREATE INDEX accounting_pair ON accounting(qty,tax);
+INSERT INTO accounting (id) VALUES(1);
+BEGIN;
+ALTER TABLE accounting RENAME COLUMN qty TO units;
+ALTER TABLE accounting ALTER COLUMN units SET DEFAULT 3;
+INSERT INTO accounting (id) VALUES(2);
+SELECT id,units FROM accounting ORDER BY id;
+ROLLBACK;
+SELECT id,qty FROM accounting;
+ALTER TABLE accounting RENAME COLUMN qty TO units;
+ALTER TABLE accounting ALTER COLUMN units SET DEFAULT 4;
+--error 42701
+ALTER TABLE accounting RENAME COLUMN units TO tax;
+INSERT INTO accounting (id) VALUES (2);
+--error 23505
+INSERT INTO accounting (id) VALUES (3);
+ALTER TABLE accounting ALTER COLUMN units DROP DEFAULT;
+CREATE TABLE by_year (yr int, units int) PARTITION BY LIST(yr);
+CREATE TABLE history (units int, yr int);
+ALTER TABLE by_year ATTACH PARTITION history FOR VALUES IN (2000);
+ALTER TABLE by_year RENAME COLUMN units TO qty;
+ALTER TABLE by_year ALTER COLUMN qty SET DEFAULT 9;
+INSERT INTO by_year(yr) VALUES(2000);
+ALTER TABLE history ALTER COLUMN qty SET DEFAULT 12;
+INSERT INTO history(yr) VALUES(2000);
+--kill
+--start
+INSERT INTO accounting(id) VALUES(3);
+SELECT id,units FROM accounting ORDER BY id;
+SELECT yr,qty FROM by_year ORDER BY qty;
+SELECT attrelid::regclass,attnum,atthasdef FROM pg_attribute WHERE attrelid IN ('history'::regclass,'by_year'::regclass) AND attname='qty' ORDER BY attnum;
+DROP TABLE accounting,by_year;

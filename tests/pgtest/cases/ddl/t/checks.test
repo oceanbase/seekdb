@@ -1,0 +1,41 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE TABLE samples(id int primary key, n int CHECK(n>=0), CONSTRAINT bounded CHECK(n < id+10));
+INSERT INTO samples VALUES (1,1),(2,NULL);
+--error 23514
+INSERT INTO samples VALUES (3,-1);
+--error 23514
+UPDATE samples SET n=100 WHERE id=1;
+--error 23514
+ALTER TABLE samples ADD CONSTRAINT high CHECK(n>3);
+ALTER TABLE samples ADD CONSTRAINT high CHECK(n>3) NOT VALID;
+SELECT conname,convalidated FROM pg_constraint q JOIN pg_class t ON q.conrelid=t.oid WHERE t.relname='samples' AND q.contype='c' ORDER BY conname;
+--error 23514
+INSERT INTO samples VALUES (3,4),(4,2);
+--error 23514
+ALTER TABLE samples VALIDATE CONSTRAINT high;
+SELECT * FROM samples ORDER BY id;
+UPDATE samples SET n=6 WHERE id=1;
+BEGIN;
+ALTER TABLE samples VALIDATE CONSTRAINT high;
+SELECT convalidated FROM pg_constraint WHERE conname='high';
+ROLLBACK;
+SELECT convalidated FROM pg_constraint WHERE conname='high';
+ALTER TABLE samples VALIDATE CONSTRAINT high;
+ALTER TABLE samples RENAME COLUMN n TO amount;
+--kill
+--start
+--error 23514
+INSERT INTO samples VALUES(4,2);
+ALTER TABLE samples DROP CONSTRAINT high;
+INSERT INTO samples VALUES(4,2);
+ALTER TABLE samples DROP COLUMN amount;
+SELECT conname FROM pg_constraint q JOIN pg_class t ON q.conrelid=t.oid WHERE t.relname='samples' AND q.contype='c';
+DROP TABLE samples;
+--error 42804
+CREATE TABLE bad(n int CHECK (n));
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die CHECK left catalog rows
+}

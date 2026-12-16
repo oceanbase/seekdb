@@ -57,7 +57,7 @@ pub struct ValuesColumn {
 pub enum RangeTableEntry<'sql> {
     Values { column_types: Vec<ValuesColumn>, cells: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
     #[serde(skip)]
-    Generator { argument: Expr, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
+    Generator { argument: Expr, function_source: bool, ordinality: bool, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
     #[serde(skip)]
     JsonTable(BoundJsonTable<'sql>),
     Table(RelationRef<'sql>),
@@ -90,6 +90,8 @@ pub enum RangeTableEntry<'sql> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RelationRef<'sql> {
+    #[serde(default)]
+    pub only: bool,
     pub id: catalog_types::Oid,
     #[serde(skip, default = "unresolved_revision")]
     pub version: std::num::NonZeroU64,

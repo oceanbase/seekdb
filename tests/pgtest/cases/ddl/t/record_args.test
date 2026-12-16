@@ -1,0 +1,20 @@
+--disable_query_log
+create schema alter1;
+create schema alter2;
+create type alter1.ctype as (f1 int, f2 text);
+
+create function alter1.same(alter1.ctype, alter1.ctype) returns boolean language sql
+as 'select $1.f1 is not distinct from $2.f1 and $1.f2 is not distinct from $2.f2';
+select alter1.same(row(1,'x')::alter1.ctype,row(1,'x')::alter1.ctype);
+select alter1.same(row(1,null)::alter1.ctype,row(2,null)::alter1.ctype);
+alter function alter1.same(alter1.ctype,alter1.ctype) set schema alter2;
+alter type alter1.ctype set schema alter2;
+--kill
+--start
+select alter2.same(row(1,null)::alter2.ctype,row(1,null)::alter2.ctype);
+drop schema alter1;
+--error 2BP01
+drop type alter2.ctype;
+drop function alter2.same(alter2.ctype,alter2.ctype);
+drop type alter2.ctype;
+drop schema alter2;

@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT current_database(),current_user,session_user,pg_get_userbyid(10),pg_type_is_visible(23);
+SELECT format_type(23,NULL),format_type(1043,14),format_type(1700,524294),format_type(NULL,NULL);
+CREATE SCHEMA another;
+CREATE TABLE public.shadowed(k int);
+CREATE TABLE another.shadowed(k int);
+SELECT n.nspname,pg_table_is_visible(c.oid),pg_type_is_visible(c.reltype) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid WHERE c.relname='shadowed' ORDER BY 1;
+SET search_path=another,public;
+SELECT n.nspname,pg_table_is_visible(c.oid),pg_type_is_visible(c.reltype) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid WHERE c.relname='shadowed' ORDER BY 1;
+RESET search_path;
+DROP TABLE public.shadowed;
+DROP TABLE another.shadowed;
+DROP SCHEMA another;
+SELECT 'pg_catalog.pg_class'::regclass, 2200::regnamespace, 'pg_class'::regclass::text, to_regclass('missing_relation');

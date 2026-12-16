@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE FUNCTION fallback(text) RETURNS text LANGUAGE sql RETURNS NULL ON NULL INPUT AS 'SELECT coalesce($1, ''fallback'');';
+SELECT fallback(NULL) AS value;
+BEGIN;
+ALTER FUNCTION fallback(text) CALLED ON NULL INPUT;
+SELECT fallback(NULL) AS value;
+ROLLBACK;
+SELECT fallback(NULL) AS value;
+ALTER FUNCTION fallback(text) CALLED ON NULL INPUT;
+--delimiter //
+CREATE FUNCTION allowed(int) RETURNS int IMMUTABLE STRICT LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'argument %% %', $1; RETURN coalesce($1,0); END; $$//
+--delimiter ;
+CREATE TABLE watched (n int);
+INSERT INTO watched VALUES(2),(NULL);
+ALTER TABLE watched ADD CONSTRAINT positive CHECK(allowed(n)>0) NOT VALID;
+ALTER TABLE watched VALIDATE CONSTRAINT positive;
+ALTER TABLE watched VALIDATE CONSTRAINT positive;
+INSERT INTO watched VALUES(NULL);
+ALTER FUNCTION allowed(int) CALLED ON NULL INPUT;
+--error 23514
+INSERT INTO watched VALUES(NULL);
+SELECT proname,proisstrict FROM pg_proc WHERE proname IN ('allowed','fallback') ORDER BY proname;
+--kill
+--start
+--error 23514
+INSERT INTO watched VALUES(NULL);
+SELECT allowed(NULL) AS n, fallback(NULL) AS value;
+ALTER FUNCTION allowed(int) STRICT;
+INSERT INTO watched VALUES(NULL);
+SELECT count(*) AS total FROM watched;
+DROP TABLE watched;
+DROP FUNCTION allowed(int);
+DROP FUNCTION fallback(text);

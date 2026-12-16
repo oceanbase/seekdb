@@ -1,0 +1,20 @@
+--disable_query_log
+create table text_input (id integer primary key, label text);
+insert into text_input values (1,'ABC'),(2,'abc');
+select id, label = 'abc'::text as matched from text_input order by id;
+select id, case label when 'abc'::text then 'yes' else 'no' end as matched from text_input order by id;
+create index by_label on text_input(label text_ops);
+select id from text_input where label = 'abc'::text;
+select json('{ "a" : 1, "a": 2 }') as raw;
+--error 22P02
+select json('{');
+create type shade as enum ('red','green');
+select 'red'::shade::text || '!' as color;
+select 1.1 as n union (select 2 union all select 2) order by 1;
+create function echo_i(int) returns int as 'SELECT $1' language sql;
+--error 0A000
+create view unsupported_generator as select * from echo_i(1);
+select count(*) as leftovers from pg_class where relname='unsupported_generator';
+drop function echo_i(int);
+drop type shade;
+drop table text_input;

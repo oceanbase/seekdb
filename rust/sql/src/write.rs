@@ -24,6 +24,7 @@ pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
+    pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub catalog: Table,
     pub name: Vec<u8>,
@@ -58,7 +59,11 @@ pub fn prepare_write<T>(
             catalog_types::RelationLookup::Missing
         })
     }, parameters, Some(resolver));
-    let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
+        apply_identity_override(&table, &mut bound, node.identity_override())?;
+    }
+    rewrite::expand_write(&mut bound, &table.virtuals);
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.
     if let query::BoundWrite::Update { assignments, .. } = &bound {
@@ -83,6 +88,49 @@ pub fn prepare_write<T>(
         operation,
         parameter_types,
     })
+}
+
+fn apply_identity_override<T>(
+    table: &WriteTable<T>, write: &mut query::BoundWrite, overriding: Option<parser::IdentityOverride>,
+) -> error::Result<()> {
+    let insert = matches!(write, query::BoundWrite::Insert(_));
+    let check = |assignment: &mut query::Assignment| -> error::Result<()> {
+        if !matches!(assignment.value, query::AssignmentValue::Default) {
+            let slot = table.columns.iter().position(|c| c.id == assignment.column.0)
+                .ok_or_else(sql_error::invalid_row)?;
+            if let ColumnDefault::Identity { always } = table.columns[slot].default {
+                match overriding {
+                    Some(parser::IdentityOverride::User) => {
+                        assignment.value = query::AssignmentValue::Default;
+                        return Ok(());
+                    }
+                    Some(parser::IdentityOverride::System) => return Ok(()),
+                    None if !always => return Ok(()),
+                    None => {}
+                }
+                let column = table.catalog.columns.iter().find(|c| c.id == assignment.column.0)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let name = String::from_utf8_lossy(&column.name);
+                let message = if insert {
+                    format!(r#"cannot insert a non-DEFAULT value into column "{name}""#)
+                } else {
+                    format!(r#"column "{name}" can only be updated to DEFAULT"#)
+                };
+                let mut report = sql_error::Diagnostic::error(sql_error::SqlState::GENERATED_ALWAYS, message);
+                report.detail = Some(format!(r#"Column "{name}" is an identity column defined as GENERATED ALWAYS."#));
+                if insert {
+                    report.hint = Some("Use OVERRIDING SYSTEM VALUE to override.".into());
+                }
+                return Err(report.into());
+            }
+        }
+        Ok(())
+    };
+    match write {
+        query::BoundWrite::Insert(rows) => rows.iter_mut().flatten().try_for_each(check),
+        query::BoundWrite::Update { assignments, .. } => assignments.iter_mut().try_for_each(check),
+        query::BoundWrite::Delete { .. } => Ok(()),
+    }
 }
 
 impl<T> CompiledWrite<T> {

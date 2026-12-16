@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE shape(i int,z text);
+CREATE TYPE item AS (id int, discarded int, label text);
+CREATE TABLE saved(id int primary key, a item, b item, c shape);
+INSERT INTO saved VALUES (1,'(1,2,"a,b")','(3,4,"")',ROW(42,'hello')),(2,'(5,6,)',NULL,NULL);
+CREATE TABLE copy_saved AS SELECT id,a,c FROM saved;
+BEGIN;
+ALTER TYPE item DROP ATTRIBUTE discarded;
+ALTER TABLE shape ADD COLUMN extra int;
+SELECT * FROM saved ORDER BY id;
+ROLLBACK;
+SELECT * FROM saved ORDER BY id;
+ALTER TABLE shape ADD COLUMN extra int;
+ALTER TABLE shape DROP COLUMN z;
+ALTER TYPE item DROP ATTRIBUTE discarded;
+ALTER TYPE item ADD ATTRIBUTE discarded text;
+SELECT * FROM saved ORDER BY id;
+UPDATE saved SET a.discarded='new', c.extra=9 WHERE id=1;
+--kill
+--start
+SELECT (a).label AS label,(a).discarded AS current_value,(c).extra AS extra FROM saved ORDER BY id;
+SELECT * FROM copy_saved ORDER BY id;
+DROP TABLE copy_saved;
+DROP TABLE saved;
+DROP TYPE item;
+DROP TABLE shape;

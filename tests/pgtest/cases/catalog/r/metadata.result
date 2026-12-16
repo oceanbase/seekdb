@@ -1,0 +1,23 @@
+schemaname	tablename	tableowner	hasindexes
+public	objects	root	t
+schemaname	tablename	indexname	indexdef
+public	objects	by_n	CREATE INDEX by_n ON public.objects USING btree (n)
+public	objects	objects_pkey	CREATE UNIQUE INDEX objects_pkey ON public.objects USING btree (id)
+viewname	definition
+readable	SELECT "id", "n" FROM "public"."objects";
+table_catalog	table_schema	table_name	table_type
+test	public	objects	BASE TABLE
+test	public	readable	VIEW
+column_name	ordinal_position	column_default	is_nullable	data_type	character_maximum_length
+id	1	NULL	NO	integer	NULL
+n	2	42	YES	integer	NULL
+v	3	NULL	YES	character varying	12
+conname	pg_get_constraintdef
+objects_id_not_null	NOT NULL id
+objects_pkey	PRIMARY KEY (id)
+pg_get_expr
+42
+pg_get_viewdef
+SELECT "id", "n" FROM "public"."objects";
+count
+0

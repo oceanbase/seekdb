@@ -28,10 +28,10 @@ def git(*args):
 
 
 def build_flags(profile):
-    # The workspace enables debug info in release and its inherited ci profile.
+    # The workspace keeps debug info in release builds.
     prefix = "CARGO_PROFILE_" + profile.upper().replace("-", "_") + "_"
     opt_level = os.environ.get(prefix + "OPT_LEVEL")
-    if opt_level == "0" or (opt_level is None and profile in ("dev", "test")):
+    if opt_level == "0" or (opt_level is None and profile in ("dev", "debug", "test")):
         return "Debug"
     debug = os.environ.get(prefix + "DEBUG", "true")
     return "Release" if debug in ("0", "false", "none") else "RelWithDebInfo"

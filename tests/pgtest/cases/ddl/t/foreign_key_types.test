@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE pair(a int, b inet, PRIMARY KEY (a,b));
+CREATE TABLE test_pair(x cidr, y timestamp);
+--error 42804
+ALTER TABLE test_pair ADD FOREIGN KEY (x,y) REFERENCES pair;
+DROP TABLE test_pair,pair;
+CREATE TABLE src(a int PRIMARY KEY);
+CREATE TABLE dst(b bigint REFERENCES src);
+INSERT INTO src VALUES(100);
+INSERT INTO dst VALUES(100);
+--error 23503
+INSERT INTO dst VALUES(4294967396);
+--error 42804
+CREATE TABLE exact_src(x numeric REFERENCES src);
+DROP TABLE dst,src;
+CREATE TABLE amounts (n numeric PRIMARY KEY);
+INSERT INTO amounts VALUES (42.00),(-2.30),(0),(0.01230),(2.30);
+--error 23505
+INSERT INTO amounts VALUES (2.3);
+SELECT n FROM amounts ORDER BY n;
+CREATE TABLE link (n int REFERENCES amounts(n) ON UPDATE CASCADE);
+INSERT INTO link VALUES(42);
+--error 23503
+INSERT INTO link VALUES(43);
+--kill
+--start
+UPDATE amounts SET n=50 WHERE n=42;
+SELECT * FROM link;
+--error 23503
+DELETE FROM amounts WHERE n=50;
+DROP TABLE link,amounts;
+CREATE TABLE precise (n numeric(8,2));
+INSERT INTO precise VALUES(1.234),(4);
+SELECT * FROM precise ORDER BY n;
+DROP TABLE precise;

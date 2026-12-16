@@ -1,0 +1,19 @@
+--disable_query_log
+--let $cols = c1 int
+--let $i = 2
+while ($i <= 1600) {
+  --let $cols = $cols,c$i int
+  --inc $i
+}
+--error 54011
+--eval CREATE TABLE wide($cols,too_many int)
+--eval CREATE TABLE wide($cols)
+INSERT INTO wide(c1,c1600) VALUES (42,100);
+SELECT c1,c1600 FROM wide;
+--error 54011
+ALTER TABLE wide ADD c1601 int;
+ALTER TABLE wide DROP c1;
+--error 54011
+ALTER TABLE wide ADD c1601 int;
+SELECT c1600 FROM wide;
+DROP TABLE wide;

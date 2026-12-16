@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+num-bigint = "0.4"
 peg = "=0.8.6"
 sql-types = { workspace = true }
 

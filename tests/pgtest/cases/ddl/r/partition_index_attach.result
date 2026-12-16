@@ -1,0 +1,17 @@
+relname	relispartition
+leaf	t
+leaf_k_v_idx	t
+nums	f
+sub	t
+sub_k_v_idx	t
+tmp	f
+uq	f
+relname	relkind	pg_get_indexdef
+leaf	r	NULL
+leaf_k_v_idx	i	CREATE UNIQUE INDEX leaf_k_v_idx ON leaf USING btree (k, v) WHERE v > 0
+nums	p	NULL
+sub	p	NULL
+sub_k_v_idx	I	CREATE UNIQUE INDEX sub_k_v_idx ON ONLY sub USING btree (k, v) WHERE v > 0
+tmp	r	NULL
+tmp_k_v_idx	i	CREATE UNIQUE INDEX tmp_k_v_idx ON tmp USING btree (k, v) WHERE v > 0
+uq	I	CREATE UNIQUE INDEX uq ON ONLY nums USING btree (k, v) WHERE v > 0

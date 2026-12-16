@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE base_key (n int, k int);
+CREATE TABLE child_key (extra int) INHERITS (base_key);
+INSERT INTO child_key VALUES (NULL,1,2);
+--error 23502
+ALTER TABLE base_key ADD CONSTRAINT base_pk PRIMARY KEY (n);
+SELECT count(*) AS remaining FROM pg_constraint WHERE conname='base_pk';
+DELETE FROM child_key;
+ALTER TABLE base_key ADD CONSTRAINT base_pk PRIMARY KEY (n);
+ALTER TABLE base_key RENAME CONSTRAINT base_pk TO renamed_pk;
+INSERT INTO child_key VALUES (1,2,1),(1,3,1);
+--error 23502
+INSERT INTO child_key VALUES(NULL,3,1);
+SELECT conrelid::regclass AS owner, contype, coninhcount FROM pg_constraint WHERE conrelid IN ('base_key'::regclass,'child_key'::regclass) ORDER BY conrelid,contype;
+CREATE TABLE base_pair (a int, b int);
+CREATE TABLE child_pair () INHERITS (base_pair);
+ALTER TABLE base_pair ADD PRIMARY KEY (a,b);
+--kill
+--start
+SELECT attname,attnotnull FROM pg_attribute WHERE attrelid='child_pair'::regclass AND attnum > 0 ORDER BY attnum;
+INSERT INTO child_pair VALUES (1,1),(1,1);
+DROP TABLE base_pair, base_key CASCADE;

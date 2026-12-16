@@ -1,0 +1,32 @@
+rulename	ev_type	is_instead
+_RETURN	1	t
+send_rows	3	t
+rulename	inserts
+_RETURN	f
+send_rows	t
+l	b	t
+cdab	c	x
+x	y
+13	explicit
+13	view
+19	view
+x	y
+13	explicit
+13	view
+17	view
+19	view
+x	y
+13	explicit
+13	view
+19	view
+NULL	view
+Warnings:
+NOTICE	00000	drop cascades to rule send_rows on view relay
+active_rules
+0
+a
+47
+Warnings:
+NOTICE	00000	drop cascades to rule send_rows on view relay
+active_rules
+0

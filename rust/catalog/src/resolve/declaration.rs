@@ -42,6 +42,14 @@ impl Resolver<'_, '_> {
         }
         let ty = if oid.is_builtin() {
             SqlType::from_catalog(oid, typmod, collation)
+        } else if row.typtype == "c" && oid >= Oid(FIRST) {
+            if typmod != -1 || collation != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            SqlType::composite(oid)
+        } else if row.typtype == "d" {
+            if typmod != -1 || !row.typbasetype.is_builtin() {return Err(Error::InvalidCatalog);}
+            SqlType::domain(oid, self.resolve_type(row.typbasetype,row.typtypmod.try_into()?,collation)?)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -89,7 +97,9 @@ impl TypeDefinition {
                 return Err(Error::InvalidCatalog);
             }
         } else if self.typtype == "c" {
-            if reader.require::<Class>(self.typrelid)?.row_type() != *self {
+            let mut expected = reader.require::<Class>(self.typrelid)?.row_type();
+            expected.typarray = self.typarray;
+            if expected != *self {
                 return Err(Error::InvalidCatalog);
             }
         } else {
@@ -117,7 +127,7 @@ impl Collation {
         if self.collnamespace != PG_CATALOG
             || self.collencoding != -1
             || self.collisdeterministic != 1
-            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider)| {
+            || !sql_types::postgres::COLLATIONS.iter().any(|&(oid, name, provider)| {
                 self.oid == oid && self.collname == name && self.collprovider == provider
             })
         {
@@ -145,7 +155,7 @@ impl Reader<'_> {
     /// newly inserted positions that differ from the order of their OIDs.
     pub(crate) fn enum_members(self, oid: Oid) -> Result<Vec<EnumMember>> {
         let members = self.children::<EnumMember>(EnumMember::ORDER_INDEX, oid)?;
-        if !members.is_sorted_by(|a, b| a.enumsortorder < b.enumsortorder)
+        if !members.is_sorted_by(|a, b| a.enumsortorder.value() < b.enumsortorder.value())
             || members
                 .iter()
                 .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST))

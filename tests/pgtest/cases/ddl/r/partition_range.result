@@ -1,0 +1,31 @@
+relname	relkind	relispartition	unbound
+early	r	t	f
+events	p	f	t
+late	r	t	f
+rest	r	t	f
+k	v
+1	1
+10	2
+19	3
+20	4
+NULL	5
+k	v
+11	1
+10	2
+19	3
+k	v
+21	1
+10	2
+19	3
+NULL	5
+k	v
+21	1
+count
+4
+k	v
+21	1
+NULL	5
+count
+0
+count
+0

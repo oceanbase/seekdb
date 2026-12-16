@@ -17,9 +17,14 @@ use std::sync::Arc;
 
 use super::PrimaryKeySelection;
 
+pub enum WriteValue {
+    Expression(Arc<PhysicalExpr>),
+    NextValue,
+}
+
 pub struct Assignment {
     pub slot: InputSlot,
-    pub value: Arc<PhysicalExpr>,
+    pub value: WriteValue,
 }
 
 pub struct WriteRows {

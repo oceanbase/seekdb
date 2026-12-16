@@ -232,5 +232,6 @@ pub trait RowRead {
     type Rows: Iterator<Item = error::Result<ScannedRow>>;
 
     fn columns(&self) -> Option<&[u32]>;
+    fn contains_key(&self, key: &[u8]) -> error::Result<bool>;
     fn scan(&self, range: ScanRange<'_>) -> error::Result<Self::Rows>;
 }

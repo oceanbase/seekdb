@@ -1,0 +1,37 @@
+tableoid	x	y
+corner	3	NULL
+corner	11	2
+other	11	11
+pg_get_partkeydef
+LIST ((positions.*))
+pg_get_partition_constraintdef
+(((corner.*)::positions IS DISTINCT FROM NULL) AND ((corner.*)::positions = ANY (ARRAY['(11,2)'::positions, '(3,)'::positions])))
+partclass	partattrs
+10034	0
+x	y
+3	NULL
+QUERY PLAN
+Seq Scan on corner positions
+  Filter: ((positions.*)::positions = '(11,2)'::positions)
+QUERY PLAN
+Seq Scan on other positions
+  Filter: ((positions.*)::positions = '(5,5)'::positions)
+tableoid	x	y
+below	-1	2
+above	1	11
+above	3	NULL
+below	9	3
+above	10	3
+pg_get_partkeydef
+RANGE ((ROW(y, x)::coords))
+x	y
+QUERY PLAN
+Seq Scan on above coords
+  Filter: (ROW(y, x)::coords = '(3,10)'::coords)
+QUERY PLAN
+Seq Scan on below coords
+  Filter: (ROW(y, x)::coords = '(-11,2)'::coords)
+y	x
+a,b	1
+	2
+NULL	2

@@ -1,0 +1,11 @@
+conname	connoinherit	definition
+local_nn	t	NOT NULL i NO INHERIT
+owner	conname	coninhcount	conislocal
+source_nn	shared_nn	0	t
+branch_nn	shared_nn	1	f
+owner	conislocal	coninhcount	connoinherit
+pa	t	0	f
+ch	f	1	f
+owner	conislocal	coninhcount	connoinherit
+pa	t	0	t
+ch	t	0	f

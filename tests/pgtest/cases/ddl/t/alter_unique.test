@@ -1,0 +1,42 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE batch_keys(a int, b int, extra int);
+INSERT INTO batch_keys VALUES(1,10,11),(2,10,12),(3,NULL,13);
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 23505
+ALTER TABLE batch_keys ADD UNIQUE(a), ADD UNIQUE(b), ALTER a SET NOT NULL, ADD CONSTRAINT positive CHECK(a>0);
+--error 23505
+ALTER TABLE batch_keys ADD x int DEFAULT 1, ADD UNIQUE(x);
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die failed index batch changed catalog
+}
+UPDATE batch_keys SET b=20 WHERE a=2;
+--let $base = `SELECT relfilenode FROM pg_class WHERE relname='batch_keys'`
+ALTER TABLE batch_keys ADD UNIQUE(a), ADD CONSTRAINT by_b UNIQUE(b), ALTER a SET NOT NULL, ADD CONSTRAINT positive CHECK(a>0), DROP extra, ADD x int DEFAULT 6;
+if ($base != `SELECT relfilenode FROM pg_class WHERE relname='batch_keys'`) {
+  --die index backfill replaced base
+}
+--error 23505
+INSERT INTO batch_keys VALUES(1,30,7);
+--error 23505
+INSERT INTO batch_keys VALUES(4,20,7);
+--error 23514
+INSERT INTO batch_keys VALUES(-1,30,7);
+INSERT INTO batch_keys VALUES(4,NULL,7);
+ALTER TABLE batch_keys ALTER a TYPE bigint, DROP CONSTRAINT by_b, ADD CONSTRAINT by_b UNIQUE(b), ADD UNIQUE(x2), ADD x2 int;
+--kill
+--start
+--error 23505
+INSERT INTO batch_keys VALUES(5,10,7,9);
+UPDATE batch_keys SET x2=13 WHERE a=4;
+--error 23505
+INSERT INTO batch_keys VALUES(5,40,7,13);
+SELECT * FROM batch_keys ORDER BY a;
+DROP TABLE batch_keys;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die index batch left dependencies
+}

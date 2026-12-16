@@ -15,6 +15,13 @@
 //! Exact decimal arithmetic, SQL scalars and rows.
 
 pub mod decimal;
+pub mod record;
+mod temporal;
+pub use temporal::{
+    CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
+    TemporalInputs, TimestampTimeZone,
+};
+
 mod row;
 mod scalar_value;
 mod scalar_value_view;
@@ -30,6 +37,9 @@ pub enum Error {
     MissingInput,
     TypeMismatch,
     FloatOutOfRange,
+    InvalidTemporal,
+    MissingStatementTimestamp,
+    UnexpectedTimeZoneTransition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

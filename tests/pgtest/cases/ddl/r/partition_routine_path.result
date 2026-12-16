@@ -1,0 +1,10 @@
+first	second
+4	3
+pg_get_partkeydef
+LIST (route(k))
+first	second
+3	4
+pg_get_partkeydef
+LIST (nested.route(k))
+k
+2

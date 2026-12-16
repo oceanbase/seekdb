@@ -34,6 +34,10 @@ struct StoredType<Members> {
     members: Option<Members>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opaque: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composite: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain_base: Option<(Oid, i32)>,
 }
 
 impl SqlType {
@@ -45,6 +49,8 @@ impl SqlType {
             width: self.0.width(),
             lob_size: self.lob_size(),
             members: self.enum_members(),
+            composite: self.is_composite().then_some(true),
+            domain_base: self.is_domain().then(|| (self.base_type().oid(), self.base_type().typmod())),
             opaque: matches!(self.type_info(), Some(TypeInfo::Opaque { .. })).then_some(true),
         }
     }
@@ -72,7 +78,33 @@ impl StoredType<EnumMembers> {
             lob_size,
             members,
             opaque,
+            composite,
+            domain_base,
         } = self;
+        if let Some(composite) = composite {
+            if !composite
+                || typmod != -1
+                || collation != Oid::INVALID
+                || domain_base.is_some()
+                || members.is_some()
+                || opaque.is_some()
+                || width.is_some()
+                || lob_size.is_some()
+            {
+                return None;
+            }
+            return SqlType::composite(oid);
+        }
+        if let Some((base, modifier)) = domain_base {
+            if typmod != -1 || members.is_some() || opaque.is_some() || width.is_some() || lob_size.is_some()
+            {
+                return None;
+            }
+            return SqlType::domain(oid, SqlType::from_catalog(base, modifier, collation)?);
+        }
+        if oid == Oid::RECORD {
+            return None;
+        }
         let plain = typmod == -1 && collation == Oid::INVALID;
         match (members, opaque, width, lob_size) {
             (None, None, None, None) => {

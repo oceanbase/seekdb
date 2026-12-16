@@ -1,0 +1,15 @@
+relname	conislocal	coninhcount
+a	f	1
+b	f	1
+branch	f	1
+c	f	1
+root	t	0
+pg_get_partkeydef
+LIST (category)
+k	category	n	tag
+1	1	8	9
+2	3	6	9
+20	1	7	9
+21	1	NULL	9
+count
+0

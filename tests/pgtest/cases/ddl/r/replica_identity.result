@@ -1,0 +1,16 @@
+relname	indisclustered	indisreplident
+cc_a	f	t
+cc_pkey	t	f
+relreplident
+i
+relname	indisclustered	indisreplident
+cc_pkey	t	t
+id	a	b
+1	10	NULL
+2	11	z
+relreplident
+d
+relreplident
+n
+relreplident
+f

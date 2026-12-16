@@ -1,0 +1,16 @@
+seq
+"App"."Items_id_seq"
+seq	missing
+"App"."Items_Source ID_seq"	NULL
+seq
+"App"."Items_id_seq"
+v
+1
+seq
+NULL
+seq
+"App"."Items_Source ID_seq"
+seq
+NULL
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

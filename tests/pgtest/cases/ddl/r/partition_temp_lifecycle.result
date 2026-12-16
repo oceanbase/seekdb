@@ -1,0 +1,28 @@
+k
+2
+k
+2
+k
+1
+k
+1
+k
+3
+relname	relpersistence
+owned_key	p
+owned_key	t
+owned_key_pkey	p
+owned_key_pkey	t
+k
+4
+k
+1
+a
+88
+id
+1
+relname	relpersistence
+derived	t
+numbered	t
+numbered_id_seq	t
+numbered_pkey	t

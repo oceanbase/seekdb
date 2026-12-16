@@ -82,10 +82,10 @@ fn stage(
                 1,
                 false,
             )]);
-            let roots = edit.new_tablets(1)?;
-            engine.stage_roots(tx, &roots).map_err(error::Error::from)?;
+            let roots = edit.new_relations(1)?;
+            engine.stage_roots(tx, &[roots[0].tablet()]).map_err(error::Error::from)?;
             let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
-            engine.stage_layout(tx, roots[0], Some(&layout)).map_err(error::Error::from)?;
+            engine.stage_layout(tx, roots[0].tablet(), Some(&layout)).map_err(error::Error::from)?;
             edit.stage_create_table(name, (&schema).into(), &roots)
         }
         Change::Rename => edit.stage_rename_table(
@@ -101,7 +101,7 @@ fn stage(
             schema.columns[0].definition.name = b"changed".to_vec();
             table.revise(&schema)?;
             engine.stage_tablet_write_revision(tx, table.table().tablet, table.table().revision).map_err(error::Error::from)?;
-            edit.stage_table(table, TableChange::Columns { not_null: &[] })
+            edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })
         }
         Change::Drop | Change::Recreate => {
             let table = edit.table(name)?;
@@ -203,7 +203,7 @@ fn paused_cache_fills_across_two_databases() -> error::Result<()> {
                         expected.as_ref().map(|c| c.oid)
                     );
                     if let (Some(a), Some(b)) = (&current, &peer_value) {
-                        assert_ne!(a.leaf().base.tablet, b.leaf().base.tablet);
+                        assert_ne!(a.leaf().unwrap().base.tablet, b.leaf().unwrap().base.tablet);
                     }
                     if !commit {
                         assert_eq!(expected, old);
@@ -275,7 +275,10 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
         let neighbor = cache.open(other_db, &before, peer)?.unwrap();
         assert_eq!(neighbor.oid(), old.oid());
         assert_eq!(neighbor.version(), old.version());
-        assert_ne!(neighbor.leaf().base.tablet, old.leaf().base.tablet);
+        assert_ne!(
+            neighbor.leaf().unwrap().base.tablet,
+            old.leaf().unwrap().base.tablet
+        );
         let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
         stage(engine, catalog, &tx, name, Change::Alter)?;
         engine.commit(&tx).map_err(error::Error::from)?;
@@ -285,7 +288,10 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
             .open(other_db, &engine.snapshot(None).map_err(error::Error::from)?, peer)?
             .unwrap();
         assert_eq!(still_peer.version(), neighbor.version());
-        assert_eq!(still_peer.leaf().base.tablet, neighbor.leaf().base.tablet);
+        assert_eq!(
+            still_peer.leaf().unwrap().base.tablet,
+            neighbor.leaf().unwrap().base.tablet
+        );
         assert_eq!(still_peer.codec().columns()[0].name, b"id");
         Ok(old)
     })?;
@@ -298,7 +304,10 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
     assert_ne!(hot.version(), old.version());
     let current = catalog.find_table(&now, name)?.unwrap().into_descriptor()?;
     assert_eq!(hot.version(), current.version());
-    assert_eq!(hot.leaf().base.tablet, current.leaf().base.tablet);
+    assert_eq!(
+        hot.leaf().unwrap().base.tablet,
+        current.leaf().unwrap().base.tablet
+    );
     Ok(())
 }
 

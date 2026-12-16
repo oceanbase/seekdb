@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE events(id int);
+CREATE FUNCTION mark_events() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE TABLE seen(id int)''; RETURN NULL; END';
+CREATE TRIGGER stamp AFTER INSERT ON events EXECUTE FUNCTION mark_events();
+--kill
+--start
+INSERT INTO events VALUES (1),(2);
+--error 42P07
+INSERT INTO events VALUES (3);
+SELECT * FROM events ORDER BY id;
+SELECT relname FROM pg_class WHERE relname='seen';
+BEGIN;
+DROP TRIGGER stamp ON events;
+ROLLBACK;
+--shutdown
+--start
+SELECT tgname,tgtype,tgrelid::regclass,tgfoid::regproc FROM pg_trigger WHERE tgname='stamp';
+DROP TRIGGER stamp ON events;
+DROP FUNCTION mark_events();
+--kill
+--start
+INSERT INTO events VALUES (3);
+SELECT * FROM events ORDER BY id;
+SELECT count(*) FROM pg_trigger WHERE tgname='stamp';
+DROP TABLE events;
+DROP TABLE seen;

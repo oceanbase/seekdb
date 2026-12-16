@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE metrics(x int);
+SELECT 1 = (SELECT x FROM metrics) AS is_one;
+INSERT INTO metrics VALUES (1);
+SELECT 1 = (SELECT x FROM metrics) AS is_one;
+SELECT 2 <> (SELECT x FROM metrics) AS different;
+INSERT INTO metrics VALUES (2);
+--error 21000
+SELECT 2 <> (SELECT x FROM metrics) AS different;
+DROP TABLE metrics;

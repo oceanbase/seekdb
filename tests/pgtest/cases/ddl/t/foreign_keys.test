@@ -1,0 +1,73 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE p(a int,b int, PRIMARY KEY(b,a));
+--error 42830
+CREATE TABLE broken(x int REFERENCES p(a));
+CREATE TABLE c(a int,b int, FOREIGN KEY(a,b) REFERENCES p(a,b) ON DELETE CASCADE ON UPDATE CASCADE);
+SELECT conname,conkey,confkey,conindid::regclass,confdeltype,confupdtype,confmatchtype,connoinherit,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='c'::regclass;
+INSERT INTO p VALUES(1,2),(2,1);
+INSERT INTO c VALUES(1,2),(1,2),(2,1),(1,NULL);
+--error 23503
+INSERT INTO c VALUES(1,2),(2,2);
+UPDATE p SET b=3 WHERE a=1;
+--kill
+--start
+DELETE FROM p WHERE a=2;
+SELECT * FROM c ORDER BY b;
+--error 2BP01
+DROP TABLE p;
+ALTER TABLE c DROP CONSTRAINT c_a_b_fkey;
+DROP TABLE p,c;
+CREATE TABLE parent_key(id int PRIMARY KEY);
+CREATE TABLE child_key(n int PRIMARY KEY, id int REFERENCES parent_key);
+INSERT INTO parent_key VALUES(1),(2);
+INSERT INTO child_key VALUES(10,1),(20,2);
+--error 23503
+UPDATE child_key SET id=9;
+--error 23503
+DELETE FROM parent_key;
+ALTER TABLE child_key DROP CONSTRAINT child_key_id_fkey;
+INSERT INTO child_key VALUES(30,3);
+--error 23503
+ALTER TABLE child_key ADD CONSTRAINT child_fk FOREIGN KEY(id) REFERENCES parent_key(id);
+--error 23503
+ALTER TABLE child_key ADD COLUMN extra int DEFAULT 5, ADD FOREIGN KEY(extra) REFERENCES parent_key;
+--error 42703
+SELECT extra FROM child_key;
+INSERT INTO parent_key VALUES(3);
+ALTER TABLE child_key ADD CONSTRAINT child_fk FOREIGN KEY(id) REFERENCES parent_key(id) ON DELETE SET NULL;
+BEGIN;
+DELETE FROM parent_key WHERE id=3;
+ROLLBACK;
+DELETE FROM parent_key WHERE id=1;
+SELECT * FROM child_key ORDER BY n;
+DROP TABLE parent_key CASCADE;
+INSERT INTO child_key VALUES(40,40);
+DROP TABLE child_key;
+CREATE TABLE nested_keys(id int PRIMARY KEY, owner int REFERENCES nested_keys ON DELETE CASCADE);
+INSERT INTO nested_keys VALUES(2,1),(1,NULL),(3,2);
+DELETE FROM nested_keys WHERE id=1;
+SELECT count(*) AS remaining FROM nested_keys;
+DROP TABLE nested_keys;
+CREATE TABLE target(k int PRIMARY KEY);
+CREATE TABLE guarded(k int DEFAULT 0 REFERENCES target ON DELETE SET DEFAULT);
+INSERT INTO target VALUES(1),(2);
+INSERT INTO guarded VALUES(1),(2);
+--error 23503
+DELETE FROM target;
+INSERT INTO target VALUES(0);
+DELETE FROM target WHERE k=1;
+SELECT k FROM guarded ORDER BY k;
+--error 0A000
+TRUNCATE target;
+--error 2BP01
+ALTER TABLE target DROP CONSTRAINT target_pkey;
+ALTER TABLE guarded RENAME k TO f;
+ALTER TABLE target RENAME k TO p;
+SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='guarded'::regclass AND contype='f';
+DROP TABLE guarded, target;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die foreign key dependencies leaked
+}

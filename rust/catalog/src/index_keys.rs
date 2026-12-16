@@ -1,0 +1,474 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! pg_index.indkey stores attribute numbers. Zeroes consume expressions
+//! from indexprs in order. Physical slots are assigned only when opening.
+use super::*;
+use query::{codec, Expr};
+use row_store::{KeyPart, RowCodec};
+
+#[derive(Clone, PartialEq)]
+pub enum IndexPart {
+    Column(u64),
+    Expression(Box<Expr>),
+}
+
+pub fn compile_index_predicate(
+    predicate: Option<&Expr>,
+    compiler: Option<RowExpressionCompiler>,
+    codec: &RowCodec,
+) -> Result<Option<row_store::RowExpression>> {
+    predicate.map(|expr| {
+        let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
+        compiler.ok_or(Error::UnsupportedConstraint)?(expr, &ids)
+    }).transpose()
+}
+
+pub fn compile_parts(
+    parts: &[IndexPart],
+    compiler: Option<RowExpressionCompiler>,
+    codec: &RowCodec,
+) -> Result<Vec<KeyPart>> {
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
+    parts
+        .iter()
+        .map(|part| match part {
+            IndexPart::Column(id) => Ok(KeyPart::Column(
+                ids.iter()
+                    .position(|v| v == id)
+                    .ok_or(Error::InvalidCatalog)?,
+            )),
+            IndexPart::Expression(expr) => Ok(KeyPart::Expression(compiler
+                .ok_or(Error::UnsupportedConstraint)?(
+                expr, &ids
+            )?)),
+        })
+        .collect()
+}
+
+pub(crate) fn merge_references(target: &mut codec::References, extra: codec::References) {
+    target.row_types.extend(extra.row_types);
+    target.procedures.extend(extra.procedures);
+    for (rel, columns) in extra.relations {
+        target.relations.entry(rel).or_default().extend(columns);
+    }
+}
+
+pub(crate) fn store_expressions(
+    resolver: &Resolver<'_, '_>,
+    owner: Oid,
+    expressions: Vec<Expr>,
+    refs: &mut codec::References,
+) -> Result<Option<String>> {
+    if expressions.is_empty() {
+        return Ok(None);
+    }
+    let (bytes, dependencies) = codec::encode_expressions(owner, expressions, resolver)
+        .map_err(|_| Error::UnsupportedConstraint)?;
+    merge_references(refs, dependencies);
+    Ok(Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?))
+}
+
+#[derive(Default)]
+pub(crate) struct StoredKeys {
+    pub parts: Vec<IndexPart>,
+    pub predicate: Option<Box<Expr>>,
+    pub refs: codec::References,
+}
+
+impl IndexEntry {
+    /// A single-column primary index can own its own tablet after USING
+    /// INDEX. Only a primary index sharing the base root is the row key.
+    pub(crate) fn is_clustered_key(&self, class: &Class) -> bool {
+        self.indisprimary != 0 && class.relkind == "i" && class.relfilenode.0 == 0
+    }
+
+
+    /// Only a primary key encoded in the row locator shares the heap tablet.
+    pub(crate) fn is_tuple(&self) -> bool {
+        self.indexprs.is_some() || self.indpred.is_some()
+            || self.indkey.contains(' ')
+            || self._column == 0 && self.indexrelid >= Oid(FIRST)
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn exclusion_operators(self, attrs: &[Attribute]) -> Result<String> {
+        let mut operators = Vec::with_capacity(attrs.len());
+        for attr in attrs {
+            let mut ty = sql_types::postgres::Oid::as_builtin(attr.atttypid)
+                .ok_or(Error::UnsupportedConstraint)?;
+            if ty == sql_types::postgres::Oid::VARCHAR {
+                ty = sql_types::postgres::Oid::TEXT;
+            }
+            let op = self.resolver().binary_operator("=", ty)?.ok_or(Error::UnsupportedConstraint)?;
+            operators.push(op.0.to_string());
+        }
+        Ok(format!("{{{}}}", operators.join(",")))
+    }
+
+    pub(crate) fn clustered_index(self, index: Oid) -> Result<bool> {
+        let entry = self.require::<IndexEntry>(index)?;
+        Ok(entry.is_clustered_key(&self.require::<Class>(index)?))
+    }
+
+    pub(crate) fn index_parts(self, entry: &IndexEntry) -> Result<StoredKeys> {
+        if !entry.is_tuple() {
+            return Ok(Default::default());
+        }
+        let rel = entry.indrelid;
+        let (exprs, mut refs) = match &entry.indexprs {
+            None => Default::default(),
+            Some(data) => codec::decode_expressions(rel, data.as_bytes(), &self.resolver())
+                .map_err(|_| Error::InvalidCatalog)?,
+        };
+        let mut exprs = exprs.into_iter();
+        let mut parts = Vec::new();
+        for key in entry.indkey.split(' ') {
+            let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
+            if num == 0 {
+                parts.push(IndexPart::Expression(Box::new(
+                    exprs.next().ok_or(Error::InvalidCatalog)?,
+                )));
+            } else {
+                let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
+                if attr.attisdropped != 0 || num < 1 {
+                    return Err(Error::InvalidCatalog);
+                }
+                refs.relations.entry(rel).or_default().insert(num);
+                parts.push(IndexPart::Column(attr._id.try_into()?));
+            }
+        }
+        if exprs.next().is_some() || parts.is_empty() {
+            return Err(Error::InvalidCatalog);
+        }
+        let predicate = if let Some(data) = &entry.indpred {
+            let (mut values, dependencies) = codec::decode_expressions(rel, data.as_bytes(), &self.resolver())
+                .map_err(|_| Error::InvalidCatalog)?;
+            let predicate = values.pop().ok_or(Error::InvalidCatalog)?;
+            if !values.is_empty() || predicate.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
+                return Err(Error::InvalidCatalog);
+            }
+            merge_references(&mut refs, dependencies);
+            Some(Box::new(predicate))
+        } else {
+            None
+        };
+        Ok(StoredKeys { parts, predicate, refs })
+    }
+
+    pub(crate) fn index_attributes(
+        self,
+        id: Oid,
+        rel: Oid,
+        parts: &[IndexPart],
+    ) -> Result<Vec<Attribute>> {
+        attributes(id, parts, &self.attributes(rel)?)
+    }
+}
+
+impl Attribute {
+    /// Index attributes carry the key type and column identity. Defaults
+    /// and generation expressions belong exclusively to the base column.
+    pub(crate) fn into_index(mut self, index: Oid, number: usize) -> Result<Self> {
+        self.set_inherited(false);
+        self.attrelid = index;
+        self.attnum = number.try_into()?;
+        self._key = (i64::from(index) << 16) | self.attnum;
+        self.atthasdef = 0;
+        self.attstattarget = None;
+        self.attoptions = None;
+        if let Some(key) = sql_types::postgres::Oid::as_builtin(self.atttypid)
+            .and_then(|ty| crate::opclass::index_key_type(crate::opclass::BTREE, ty))
+        {
+            self.atttypid = key;
+            self.attlen = key.len_bytes().into();
+            self.attstorage = key.storage().into();
+        }
+        self.attidentity.clear();
+        self.attgenerated.clear();
+        Ok(self)
+    }
+}
+
+fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
+    let mut names = std::collections::BTreeSet::new();
+    parts
+        .iter()
+        .enumerate()
+        .map(|(slot, part)| {
+            let mut attr = match part {
+                IndexPart::Column(column) => columns
+                    .iter()
+                    .find(|a| a._id as u64 == *column && a.attisdropped == 0)
+                    .ok_or(Error::InvalidCatalog)?
+                    .clone(),
+                IndexPart::Expression(e) => Attribute::computed(
+                    id,
+                    slot,
+                    "expr",
+                    e.sql_type().ok_or(Error::UnsupportedConstraint)?,
+                )?,
+            };
+            if !names.insert(attr.attname.clone()) {
+                let base = attr.attname;
+                let mut n = 1;
+                attr.attname = loop {
+                    let candidate = format!("{base}{n}");
+                    if names.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    n += 1;
+                };
+            }
+            attr.into_index(id, slot + 1)
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct KeyConstraint {
+    pub oid: Oid,
+    pub primary: bool,
+    pub parent: Oid,
+}
+
+pub(crate) struct TupleIndex<'a> {
+    pub exclusion: bool,
+    pub valid: bool,
+    pub constraint: Option<KeyConstraint>,
+    pub id: Oid,
+    pub name: &'a str,
+    pub tablet: Option<storage_row::TabletId>,
+    pub unique: bool,
+    pub parts: &'a [IndexPart],
+    pub predicate: Option<&'a Expr>,
+    pub parent: Option<Oid>,
+}
+
+impl Writer<'_> {
+    pub(crate) fn link_constraint(self, child: &Constraint) -> Result<()> {
+        let owner = ObjectAddress::constraint(child.oid);
+        self.record_dependency(owner, ObjectAddress::constraint(child.conparentid), DependencyKind::PartitionPrimary)?;
+        self.record_dependency(owner, ObjectAddress::relation(child.conrelid), DependencyKind::PartitionSecondary)
+    }
+
+    pub(crate) fn insert_key_constraint(
+        self,
+        base: &Class,
+        index: &Class,
+        keys: &[i16],
+        key: KeyConstraint,
+    ) -> Result<()> {
+        self.insert_index_constraint(base, index, keys, key, None)
+    }
+
+    fn insert_index_constraint(
+        self, base: &Class, index: &Class, keys: &[i16], key: KeyConstraint,
+        exclusion: Option<(String, &codec::References)>,
+    ) -> Result<()> {
+        let local = key.parent == Oid::INVALID;
+        let numbers = keys.iter().map(i16::to_string).collect::<Vec<_>>();
+        let constraint = Constraint {
+            conislocal: local.into(),
+            coninhcount: (!local).into(),
+            convalidated: 1,
+            conbin: None,
+            oid: key.oid,
+            conname: index.relname.clone(),
+            connamespace: base.relnamespace,
+            contype: if exclusion.is_some() { "x" } else if key.primary { "p" } else { "u" }.into(),
+            contypid: Oid::INVALID, conexclop: exclusion.as_ref().map(|(ops, _)| ops.clone()),
+            conrelid: base.oid,
+            condeferrable: 0,
+            condeferred: 0,
+            conperiod: 0, conenforced: 1,
+            conparentid: key.parent,
+            confrelid: Oid::INVALID,
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+            conkey: format!("{{{}}}", numbers.join(",")),
+            connoinherit: 0,
+            conindid: index.oid,
+        };
+        self.insert(&constraint)?;
+        if !local {
+            self.link_constraint(&constraint)?;
+        }
+        let owner = ObjectAddress::constraint(key.oid);
+        self.record_dependency(ObjectAddress::relation(index.oid), owner, DependencyKind::Internal)?;
+        if let Some((_, refs)) = exclusion {
+            for dep in DependencyEdge::references(owner, refs, Some(base.oid))? {
+                self.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
+            }
+            return Ok(());
+        }
+        for num in keys {
+            self.record_dependency(owner, ObjectAddress::column(base.oid, (*num).into())?, DependencyKind::Auto)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn link_index(self, class: &mut Class, rel: Oid, parent: Oid) -> Result<()> {
+        let id = class.oid;
+        class.relispartition = 1;
+        self.insert(&Inheritance::link(id, parent, 1))?;
+        self.record_dependency(ObjectAddress::relation(id), ObjectAddress::relation(parent), DependencyKind::PartitionPrimary)?;
+        self.record_dependency(ObjectAddress::relation(id), ObjectAddress::relation(rel), DependencyKind::PartitionSecondary)?;
+        Ok(())
+    }
+
+    pub(crate) fn refresh_index_attributes(
+        self,
+        entry: &IndexEntry,
+        parts: &[IndexPart],
+        schema: &VersionedColumns,
+    ) -> Result<()> {
+        let columns = schema
+            .columns
+            .iter()
+            .filter(|c| c.definition.visible)
+            .enumerate()
+            .map(|(i, c)| Attribute::new(entry.indrelid, i + 1, c))
+            .collect::<Result<Vec<_>>>()?;
+        let old = self.read.attributes(entry.indexrelid)?;
+        let mut next = attributes(entry.indexrelid, parts, &columns)?;
+        if old.len() != next.len() {
+            return Err(Error::InvalidCatalog);
+        }
+        if entry.indisexclusion != 0 {
+            let key = self.read.children::<Constraint>(Oid(2665), entry.indrelid)?.into_iter()
+                .find(|c| c.contype == "x" && c.conindid == entry.indexrelid)
+                .ok_or(Error::InvalidCatalog)?;
+            let ops = self.read.exclusion_operators(&next)?;
+            if key.conexclop.as_ref() != Some(&ops) {
+                let updated = Constraint { conexclop: Some(ops), ..key.clone() };
+                self.change(Some(&key), Some(&updated))?;
+            }
+        }
+        for (before, after) in old.iter().zip(&mut next) {
+            after.attstattarget = before.attstattarget;
+            if before != after {
+                self.change(Some(before), Some(after))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn insert_tuple_index(self, base: &Class, index: &Index, name: &str) -> Result<codec::References> {
+        self.write_tuple_index(base, TupleIndex {
+            exclusion: index.exclusion,
+            valid: true,
+            constraint: None,
+            id: index.oid, name, tablet: Some(index.tablet), unique: index.unique,
+            parts: &index.parts, predicate: index.predicate.as_deref(), parent: None,
+        })
+    }
+
+    pub(crate) fn write_tuple_index(self, base: &Class, index: TupleIndex<'_>) -> Result<codec::References> {
+        let TupleIndex { id, name, tablet, parent, .. } = index;
+        let rel = base.oid;
+        let columns = self.read.attributes(rel)?;
+        let mut exprs = Vec::new();
+        let mut keys = Vec::new();
+        for part in index.parts {
+            match part {
+                IndexPart::Column(column) => {
+                    let a = columns
+                        .iter()
+                        .find(|a| a._id as u64 == *column && a.attisdropped == 0)
+                        .ok_or(Error::InvalidCatalog)?;
+                    keys.push(i16::try_from(a.attnum)?);
+                }
+                IndexPart::Expression(e) => {
+                    exprs.push(e.as_ref().clone());
+                    keys.push(0);
+                }
+            }
+        }
+        let mut refs = codec::References::default();
+        let resolver = self.read.resolver();
+        let indexprs = store_expressions(&resolver, rel, exprs, &mut refs)?;
+        let predicate = index.predicate.into_iter().cloned().collect();
+        let indpred = store_expressions(&resolver, rel, predicate, &mut refs)?;
+        refs.relations.entry(rel)
+            .or_default()
+            .extend(keys.iter().copied().filter(|&k| k != 0));
+        let mut class = Class::relation(
+            id,
+            name,
+            base.relnamespace,
+            match tablet {
+                Some(tablet) => self.read.db.local_tablet(tablet)?,
+                None => LocalTabletId(0),
+            },
+            if tablet.is_some() { "i" } else { "I" },
+            Oid::INVALID,
+            keys.len(),
+        );
+        class.relowner = base.relowner;
+        class.relpersistence.clone_from(&base.relpersistence);
+        if let Some(parent) = parent {
+            self.link_index(&mut class, rel, parent)?;
+        }
+        self.insert(&class)?;
+        let attrs = attributes(id, index.parts, &columns)?;
+        for attr in &attrs {
+            self.insert(attr)?;
+        }
+        self.insert(&IndexEntry {
+            indexrelid: id,
+            indrelid: rel,
+            indisunique: (index.unique && !index.exclusion).into(),
+            indisexclusion: index.exclusion.into(),
+            indisprimary: index.constraint.is_some_and(|key| key.primary).into(),
+            indisvalid: index.valid.into(),
+            indisclustered: 0,
+            indisreplident: 0,
+            indisready: 1,
+            indislive: 1,
+            indnatts: keys.len().try_into()?,
+            indnkeyatts: keys.len().try_into()?,
+            indimmediate: 1,
+            indnullsnotdistinct: 0,
+            indpred,
+            indoption: vec!["0"; keys.len()].join(" "),
+            indkey: keys
+                .iter()
+                .map(i16::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            indexprs,
+            _column: 0,
+        })?;
+        if index.exclusion {
+            let key = KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID };
+            let operators = self.read.exclusion_operators(&attrs)?;
+            self.insert_index_constraint(base, &class, &keys, key, Some((operators, &refs)))?;
+            return Ok(refs);
+        }
+        if let Some(key) = index.constraint {
+            self.insert_key_constraint(base, &class, &keys, key)?;
+            return Ok(refs);
+        }
+        for edge in
+            DependencyEdge::references(ObjectAddress::relation(id), &refs, Some(rel))?
+        {
+            self.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+        }
+        Ok(refs)
+    }
+}

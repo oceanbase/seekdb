@@ -21,27 +21,98 @@ use catalog_types::native_table::VersionedColumns;
 use storage_row::TabletId;
 
 mod columns;
+mod composite;
 mod constraint;
+mod foreign_key;
+mod like;
 mod deletion;
+mod domain;
+mod routine;
+mod opclass;
 mod index;
 mod namespace;
+mod temporary;
+mod index_backfill;
 mod relation;
+mod sequence;
+mod partition;
 mod rewrite;
 mod view;
 
 pub use catalog::DropBehavior;
-pub use columns::NotNullCheck;
+pub use relation::CreateTable;
+pub use columns::{ConstraintDrop, ExpressionUse, Alteration, AlterMode, LockedTable};
+pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
 pub use index::IndexKind;
-pub use rewrite::Rewrite;
+pub use partition::{PartitionKey, PartitionOptions};
 
-pub struct Ddl<S> {
-    storage: S,
-    database: catalog_types::Oid,
+/// Only the transaction owner tracks deferred events and savepoint rollback.
+pub trait PendingTriggers {
+    fn has_pending(&self, relation: catalog::Oid) -> bool;
 }
 
-impl<S: SchemaChange> Ddl<S> {
-    pub fn in_transaction(database: catalog_types::Oid, storage: S) -> Self {
-        Self { storage, database }
+pub struct Ddl<'a, S> {
+    pending: Option<&'a dyn PendingTriggers>,
+    notice: Option<&'a dyn Fn(String)>,
+    storage: S,
+    catalog: DatabaseCatalog<'a>,
+    actor: catalog::Oid,
+    active: Option<catalog::Oid>,
+}
+
+impl<'a, S: SchemaChange> Ddl<'a, S> {
+    pub fn in_transaction(catalog: DatabaseCatalog<'a>, storage: S) -> Self {
+        Self {
+            storage,
+            catalog,
+            active: None,
+            pending: None,
+            notice: None,
+            actor: catalog::Oid(10),
+        }
+    }
+
+    pub fn with_pending_triggers(mut self, pending: &'a dyn PendingTriggers) -> Self {
+        self.pending = Some(pending);
+        self
+    }
+
+    pub fn check_pending_triggers(
+        &self,
+        id: catalog::Oid,
+        name: &str,
+        operation: &'static str,
+    ) -> error::Result<()> {
+        if self.pending.is_some_and(|events| events.has_pending(id)) {
+            return Err(catalog::Error::PendingTriggers(operation, name.into()).into());
+        }
+        Ok(())
+    }
+
+    pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
+        self.notice = Some(notice);
+        self
+    }
+
+    pub fn as_role(mut self, actor: catalog::Oid) -> Self {
+        self.actor = actor;
+        self
+    }
+
+    pub fn within_statement(mut self, relation: catalog::Oid) -> Self {
+        self.active = Some(relation);
+        self
+    }
+
+    pub fn storage(&self) -> &S {
+        &self.storage
+    }
+
+    fn check_inactive(&self, id: catalog::Oid, name: &str, operation: &'static str) -> error::Result<()> {
+        if self.active == Some(id) {
+            return Err(catalog::Error::ActiveRelation(operation, name.into()).into());
+        }
+        Ok(())
     }
 
     fn execute_cluster<T>(
@@ -67,8 +138,11 @@ impl<S: SchemaChange> Ddl<S> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        if self.actor != catalog::Oid(10) {
+            self.catalog.pin_roles(&self.storage)?;
+        }
         let snapshot = self.storage.view()?;
-        stage(DatabaseCatalog::for_ddl(self.database).edit(&self.storage, snapshot.as_ref()))
+        stage(self.catalog.edit(&self.storage, snapshot.as_ref()).as_role(self.actor)?)
     }
 
     /// Root order matches the catalog definition. The base table is first.

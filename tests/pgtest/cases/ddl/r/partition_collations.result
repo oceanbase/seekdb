@@ -1,0 +1,17 @@
+relname	attname	attcollation	collname
+first_tag	a	950	C
+first_tag	b	950	C
+first_tag	c	951	POSIX
+last_tag	a	950	C
+last_tag	b	950	C
+last_tag	c	951	POSIX
+tags	a	950	C
+tags	b	950	C
+tags	c	951	POSIX
+a	b	c
+apple	x	one
+a	b	c
+melon	y	two
+a	b
+apple	x
+melon	y

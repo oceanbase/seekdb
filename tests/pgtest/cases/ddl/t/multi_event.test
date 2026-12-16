@@ -1,0 +1,19 @@
+--disable_query_log
+create table items(id int);
+--delimiter //
+create function passthrough() returns trigger language plpgsql as $$ begin return new; end $$//
+--delimiter ;
+begin;
+create trigger audit before update or delete on items for each row execute procedure passthrough(1,'abc');
+select mode from pg_locks where relation='items'::regclass and pid=pg_backend_pid();
+commit;
+--kill
+--start
+select tgtype,tgnargs,pg_get_triggerdef(oid) from pg_trigger where tgname='audit';
+insert into items values(1);
+update items set id=2;
+delete from items;
+select * from items;
+drop trigger audit on items;
+drop table items;
+drop function passthrough();

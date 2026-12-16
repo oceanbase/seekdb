@@ -28,32 +28,51 @@ pub enum SubqueryTest {
     },
 }
 
+pub struct ScalarProbe<'sql> {
+    pub independent: bool,
+    pub count: u64,
+    pub input: LogicalPlan<'sql>,
+    pub predicates: Vec<Predicate>,
+    pub kind: query::SubqueryKind,
+    pub children: Vec<ScalarProbe<'sql>>,
+    pub order: Vec<SortKey>,
+    pub target: TargetEntry<'sql>,
+}
+
 pub enum LogicalPlan<'sql> {
     OneRow,
+    FunctionScan { argument: Expr, ordinality: bool },
     Scan {
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },
+    Append { branches: Vec<Self> },
     Values {
         cells: Vec<Expr>,
     },
     Inline {
         input: Box<Self>,
+        schema: Vec<u8>,
         alias: Vec<u8>,
         name: Vec<u8>,
     },
     ScalarSubquery {
         input: Box<Self>,
     },
+    ScalarApply {
+        outer: Box<Self>,
+        probes: Vec<ScalarProbe<'sql>>,
+    },
     SubqueryFilter {
         outer: Box<Self>,
-        inner: RelationRef<'sql>,
+        inner: Box<Self>,
         predicates: Vec<Predicate>,
         test: Box<SubqueryTest>,
     },
     Join {
         left: Box<Self>,
         right: Box<Self>,
+        preserve_left: bool,
         conditions: Vec<Predicate>,
     },
     Filter {

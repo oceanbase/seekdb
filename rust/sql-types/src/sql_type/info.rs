@@ -107,6 +107,13 @@ impl EnumMembers {
 
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
+    Composite {
+        oid: Oid,
+    },
+    Domain {
+        oid: Oid,
+        base: SqlType,
+    },
     NamedEnum {
         oid: Oid,
         members: EnumMembers,
@@ -130,6 +137,29 @@ impl SqlType {
 
     pub fn type_info(&self) -> Option<&TypeInfo> {
         self.0.definition()
+    }
+
+    pub fn composite(oid: Oid) -> Option<Self> {
+        user_defined(oid).then(|| Self::shared(TypeInfo::Composite { oid }))
+    }
+
+    pub fn is_composite(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Composite { .. }))
+    }
+
+    pub fn domain(oid: Oid, base: Self) -> Option<Self> {
+        (user_defined(oid) && base.builtin().is_some()).then(|| Self::shared(TypeInfo::Domain { oid, base }))
+    }
+
+    pub fn is_domain(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Domain { .. }))
+    }
+
+    pub fn base_type(&self) -> &Self {
+        match self.type_info() {
+            Some(TypeInfo::Domain { base, .. }) => base,
+            _ => self,
+        }
     }
 
     pub fn opaque(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {

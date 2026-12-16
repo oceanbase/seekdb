@@ -1,0 +1,18 @@
+changed
+f
+changed
+t
+label	unit	n	seq	note
+a	NULL	41	1	NULL
+NULL	NULL	41	2	NULL
+label	unit	n
+a	NULL	41
+NULL	NULL	41
+label	unit	n
+a	NULL	41
+NULL	NULL	41
+changed
+t
+label	unit	n	note	seq
+a	NULL	41	NULL	1
+NULL	NULL	41	NULL	2

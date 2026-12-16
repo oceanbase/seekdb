@@ -14,7 +14,7 @@ permissions:
 
 env:
   CARGO_TARGET_DIR: target
-  SEEKDB_BINARY_PATH: target/ci/seekdb
+  SEEKDB_BINARY_PATH: target/release/seekdb
   SEEKDB_CACHE_NFS_ROOT: /data/storage/jenkins_on_k8s/results/seekdb/_cache
 
 jobs:
@@ -253,3 +253,58 @@ jobs:
             printf '### pgtest\n\nNo pgtest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$RESULT"
+
+      - name: Cache PostgreSQL regression clients
+        id: pg-client
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/pg19-client
+          key: pg19-client-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/pg_regress/UPSTREAM_VERSION', 'tests/pg_regress/build_pg19_client.sh') }}
+
+      - name: Build pinned PostgreSQL regression clients
+        if: steps.pg-client.outcome == 'success' && steps.pg-client.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=$(sed -n 's/^upstream_commit=//p' tests/pg_regress/UPSTREAM_VERSION)
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          source_dir=$(mktemp -d "${RUNNER_TEMP:?}/postgres.XXXXXX")
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 --no-tags https://github.com/postgres/postgres.git "$commit"
+          tests/pg_regress/build_pg19_client.sh --pg-repo "$source_dir" --ref "$commit" -j 8
+
+      - name: Run PostgreSQL regression CI schedule
+        id: pg-regress
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          diff <(grep '^upstream_commit=' tests/pg_regress/UPSTREAM_VERSION) \
+               <(grep '^upstream_commit=' build/pg19-client/UPSTREAM_VERSION)
+          run_dir=$(mktemp -d "${RUNNER_TEMP:?}/pg-regress.XXXXXX")
+          echo "dir=$run_dir" >> "$GITHUB_OUTPUT"
+          status=0
+          tests/pg_regress/run.sh --schedule ci --max-connections 8 \
+            --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" --run-dir "$run_dir" \
+            --pg-bin-dir "$GITHUB_WORKSPACE/build/pg19-client/bin" || status=$?
+          if [[ -s "$run_dir/pg_regress_output/ci.md" ]]; then
+            cat "$run_dir/pg_regress_output/ci.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "PostgreSQL regression did not produce a report (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          exit "$status"
+
+      - name: Upload PostgreSQL regression results
+        if: always() && steps.pg-regress.outputs.dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pg-regress-ci
+          path: |
+            ${{ steps.pg-regress.outputs.dir }}/pg_regress_output/
+            ${{ steps.pg-regress.outputs.dir }}/seekdb_server.log
+            ${{ steps.pg-regress.outputs.dir }}/log/seekdb.log*
+          retention-days: 7
+          overwrite: true

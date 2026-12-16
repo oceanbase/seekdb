@@ -17,6 +17,7 @@ ROLLBACK TO before_view;
 SELECT rulename FROM pg_rewrite;
 CREATE VIEW stats(k) AS SELECT id, v+1 AS next_value FROM src WHERE v>0;
 COMMIT;
+CREATE VIEW session_value AS SELECT current_schema(), current_setting('application_name');
 --let $saved = query_digest("SELECT * FROM pg_rewrite")
 --error 42P07
 CREATE VIEW stats AS SELECT 1 AS n;
@@ -36,10 +37,8 @@ CREATE VIEW too_many(x,y) AS SELECT 1;
 CREATE VIEW bad AS SELECT * FROM absent;
 --error 42703
 CREATE VIEW bad AS SELECT absent FROM src;
---error 0A000
+--error 42P16
 CREATE OR REPLACE VIEW stats AS SELECT 1 AS n;
---error 0A000
-CREATE VIEW session_value AS SELECT current_schema();
 BEGIN;
 DROP VIEW stats;
 SELECT rulename FROM pg_rewrite;
@@ -54,6 +53,8 @@ TRUNCATE TABLE renamed;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored query changed on rename, layout change or restart
 }
+SELECT attname,atttypid FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='session_value' ORDER BY attnum;
+DROP VIEW reporting.session_value;
 SELECT c.relname,a.attname,a.attnum FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname='stats' ORDER BY a.attnum;
 --error 0A000
 ALTER TABLE renamed ALTER COLUMN amount TYPE BIGINT;
@@ -64,7 +65,7 @@ DROP TABLE renamed RESTRICT;
 --error 2BP01
 DROP SCHEMA reporting;
 ALTER TABLE renamed DROP COLUMN amount CASCADE;
-SELECT relname FROM pg_class WHERE relkind='v';
+SELECT relname FROM pg_class WHERE relkind='v' AND relnamespace='public'::regnamespace;
 SELECT rulename FROM pg_rewrite;
 DROP SCHEMA reporting;
 DROP TABLE renamed;

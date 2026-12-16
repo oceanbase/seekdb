@@ -1,0 +1,36 @@
+--disable_query_log
+create table leaves(x int, m int, s text);
+alter table leaves add exclude using btree (x with =) where (m>0);
+alter table leaves add constraint sameval exclude using btree (m with =, s with =);
+insert into leaves values (3,1,'a'),(3,0,'a'),(3,0,null),(3,0,null);
+--error 23P01
+insert into leaves values (3,3,'a');
+--error 23P01
+insert into leaves values (9,1,'a');
+select conname,contype,conkey,conexclop,pg_get_constraintdef(oid,true) as def from pg_constraint where conrelid='leaves'::regclass order by conname;
+select indisunique,indisexclusion from pg_index where indrelid='leaves'::regclass;
+--error 23P01
+alter table leaves add exclude using btree (x with =);
+alter table leaves alter x type bigint;
+--kill
+--start
+select conname,conexclop from pg_constraint where conrelid='leaves'::regclass order by conname;
+--error 23P01
+insert into leaves values (3,3,'a');
+begin;
+alter table leaves drop constraint leaves_x_excl;
+insert into leaves values (3,3,'a');
+rollback;
+select count(*) as total from leaves;
+--error 23P01
+insert into leaves values (3,3,'a');
+drop table leaves;
+create table tags(t varchar(10));
+insert into tags values ('foo'), ('a');
+alter table tags alter t type text, add exclude ((t like 'a') with =);
+--kill
+--start
+--error 23P01
+insert into tags values ('b');
+select pg_get_constraintdef(oid,true) as def from pg_constraint where conname='tags_expr_excl';
+drop table tags;

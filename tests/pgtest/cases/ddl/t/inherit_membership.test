@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE p1(i int NOT NULL, CONSTRAINT pos CHECK(i>0));
+CREATE TABLE p2(j int);
+CREATE TABLE c() INHERITS (p1,p2);
+INSERT INTO c VALUES(2,3);
+BEGIN;
+ALTER TABLE c NO INHERIT p1;
+SELECT count(*) FROM p1;
+ROLLBACK;
+SELECT count(*) FROM p1;
+ALTER TABLE c NO INHERIT p1;
+--error 42P01
+ALTER TABLE c NO INHERIT p1;
+--kill
+--start
+SELECT inhseqno FROM pg_inherits WHERE inhrelid='c'::regclass;
+SELECT attname,attinhcount,attislocal FROM pg_attribute WHERE attrelid='c'::regclass AND attnum>0 ORDER BY attname;
+SELECT conname,coninhcount,conislocal FROM pg_constraint WHERE conrelid='c'::regclass ORDER BY conname;
+ALTER TABLE c INHERIT p1;
+--error 42P07
+ALTER TABLE c INHERIT p1;
+--error 42P07
+ALTER TABLE p1 INHERIT c;
+--kill
+--start
+SELECT inhseqno FROM pg_inherits WHERE inhrelid='c'::regclass ORDER BY inhseqno;
+SELECT conname,coninhcount,conislocal FROM pg_constraint WHERE conrelid='c'::regclass ORDER BY conname;
+SELECT i FROM p1;
+CREATE TABLE bad (i int NOT NULL, CONSTRAINT pos CHECK (i < 0));
+--error 42804
+ALTER TABLE bad INHERIT p1;
+ALTER TABLE bad DROP CONSTRAINT pos;
+--error 42804
+ALTER TABLE bad INHERIT p1;
+DROP TABLE bad;
+DROP TABLE p1 CASCADE;
+DROP TABLE p2;

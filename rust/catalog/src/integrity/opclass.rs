@@ -1,0 +1,112 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use DependencyKind::{Auto, Internal, Normal};
+use ObjectAddress as Address;
+
+impl Reader<'_> {
+    pub(super) fn verify_operator_classes(self, edges: &mut BTreeSet<DependencyEdge>) -> Result<()> {
+        let first = Oid(FIRST);
+        let mut consume = |dependent, referenced, kind| {
+            ensure(edges.remove(&DependencyEdge {
+                dependent,
+                referenced,
+                kind,
+            }))
+        };
+        for op in self.all::<Operator>()?.into_iter().filter(|op| op.oid >= first) {
+            self.require::<Namespace>(op.oprnamespace)?;
+            ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
+            for target in op.references() {
+                consume(op.address(), target, Normal)?;
+            }
+        }
+        let mut defaults = BTreeSet::new();
+        for family in self
+            .all::<OperatorFamily>()?
+            .into_iter()
+            .filter(|f| f.oid >= first)
+        {
+            self.require::<Namespace>(family.opfnamespace)?;
+            IndexMethod::from_oid(family.opfmethod)?;
+            consume(
+                Address::opfamily(family.oid),
+                Address::namespace(family.opfnamespace),
+                Normal,
+            )?;
+        }
+        let mut operators = 0;
+        let mut procedures = 0;
+        for class in self
+            .all::<OperatorClass>()?
+            .into_iter()
+            .filter(|p| p.oid >= first)
+        {
+            let family = self.require::<OperatorFamily>(class.opcfamily)?;
+            self.require::<Namespace>(class.opcnamespace)?;
+            ensure(
+                class.opcmethod == family.opfmethod
+                    && family.oid >= first
+                    && (class.opcdefault == 0 || defaults.insert((class.opcmethod,class.opcintype)))
+                    && class.opckeytype == Oid::INVALID,
+            )?;
+            let owner = Address::opclass(class.oid);
+            consume(owner, Address::namespace(class.opcnamespace), Normal)?;
+            consume(owner, Address::opfamily(family.oid), Auto)?;
+            if class.opcintype >= first {
+                self.require::<TypeDefinition>(class.opcintype)?;
+                consume(owner, Address::row_type(class.opcintype), Normal)?;
+            }
+            let method = IndexMethod::from_oid(class.opcmethod)?;
+            for strategy in 1..=method.strategies() as i64 {
+                let member = class.operator(self, strategy)?;
+                let op = self.require::<Operator>(member.amopopr)?;
+                ensure(
+                    member.amopmethod == class.opcmethod
+                        && member.amoppurpose == "s"
+                        && member.amopsortfamily == Oid::INVALID
+                        && op.oprleft == class.opcintype
+                        && op.oprright == class.opcintype
+                        && op.oprresult == sql_types::postgres::Oid::BOOL,
+                )?;
+                consume(
+                    Address::whole(AccessOperator::DEF.oid, member.oid),
+                    owner,
+                    Internal,
+                )?;
+                if op.oid >= first {
+                    consume(Address::whole(AccessOperator::DEF.oid, member.oid), op.address(), Normal)?;
+                }
+                operators += 1;
+            }
+            let Some(support) = class.support_member(self)? else {
+                ensure(method == IndexMethod::Hash)?;
+                continue;
+            };
+            let function = self.require::<Proc>(support.amproc)?;
+            let input = sql_types::postgres::Oid::as_builtin(class.opcintype)
+                .ok_or(Error::InvalidCatalog)?;
+            ensure(method.accepts_support(input, &function))?;
+            let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
+            consume(member, owner, Internal)?;
+            consume(member, Address::procedure(support.amproc), Normal)?;
+            procedures += 1;
+        }
+        ensure(
+            self.all::<AccessOperator>()?.len() == operators
+                && self.all::<AccessProcedure>()?.len() == procedures,
+        )
+    }
+}

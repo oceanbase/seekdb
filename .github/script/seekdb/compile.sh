@@ -14,8 +14,7 @@ flock --close "$CARGO_HOME/.rustup-install.lock" \
 # Fetch it under the CI lock because Cargo skips its cache locks on NFS.
 flock --close "$CARGO_HOME/.seekdb-vendor.lock" \
   cargo fetch --locked 2>&1 | tee "$task_dir/compile_fetch.output"
-export CARGO_PROFILE_CI_DEBUG=line-tables-only
-python3 ./build.py build --offline --profile ci --jobs="${BUILD_JOBS:-24}" \
+python3 ./build.py build --offline --release --jobs="${BUILD_JOBS:-24}" \
   --message-format=json-render-diagnostics >"$task_dir/seekdb.cargo.jsonl" \
   2> >(tee "$task_dir/compile.output" >&2)
 PYTHONPATH="$workspace/package" python3 - "$task_dir/seekdb.cargo.jsonl" <<'PYCODE'

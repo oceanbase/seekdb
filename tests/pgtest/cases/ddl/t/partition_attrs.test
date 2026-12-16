@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE root (k int, v text) PARTITION BY LIST(k);
+CREATE TABLE child PARTITION OF root FOR VALUES IN(1);
+CREATE TABLE more (v text, k int);
+ALTER TABLE root ATTACH PARTITION more FOR VALUES IN(2);
+ALTER TABLE root ADD COLUMN tag int;
+ALTER TABLE root DROP COLUMN tag;
+SELECT relname,relreplident,attname,attislocal,attinhcount FROM pg_attribute JOIN pg_class ON attrelid=oid WHERE relname IN ('root','child','more') AND attnum > 0 ORDER BY relname,attnum;
+BEGIN;
+ALTER TABLE root DETACH PARTITION more;
+SELECT attname,attislocal,attinhcount FROM pg_attribute WHERE attrelid='more'::regclass AND attnum>0 ORDER BY attnum;
+ROLLBACK;
+--kill
+--start
+SELECT attname,attislocal,attinhcount FROM pg_attribute WHERE attrelid='more'::regclass AND attnum>0 ORDER BY attnum;
+DROP TABLE root;

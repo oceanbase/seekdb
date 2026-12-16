@@ -1,0 +1,2 @@
+conname	connoinherit	pg_get_constraintdef
+check_a	t	CHECK ((a > 0)) NO INHERIT

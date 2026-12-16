@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE base(id int primary key, v int);
+CREATE VIEW metrics(x) AS SELECT v+1 FROM base WHERE id>0;
+SELECT pg_get_viewdef('metrics') AS rendered;
+SELECT pg_get_viewdef(oid) AS rendered FROM pg_class WHERE relname='metrics';
+SELECT schemaname,viewname,viewowner FROM pg_catalog.pg_views WHERE viewname='metrics';
+ALTER TABLE base RENAME COLUMN v TO value;
+ALTER TABLE base RENAME TO readings;
+ALTER VIEW metrics RENAME COLUMN x TO result;
+SELECT pg_catalog.pg_get_viewdef('public.metrics',false) AS rendered;
+SELECT pg_get_viewdef(oid) AS rendered FROM pg_class WHERE relname='readings';
+DROP TABLE readings CASCADE;
+SELECT viewname FROM pg_views WHERE schemaname='public';
+CREATE TABLE t1(x int, y int);
+CREATE TABLE t2(x int, z int);
+CREATE VIEW j1 AS SELECT * FROM t1 JOIN t2 USING(x);
+CREATE VIEW j2 AS SELECT * FROM t1 FULL JOIN t2 USING(x);
+SELECT pg_get_viewdef('j1') AS rendered;
+ALTER TABLE t1 RENAME COLUMN x TO u;
+--kill
+--start
+SELECT pg_get_viewdef('j1') AS rendered;
+SELECT pg_get_viewdef('j2') AS rendered;
+DROP TABLE t1,t2 CASCADE;
+CREATE TABLE "order"(id int);
+CREATE VIEW refview AS SELECT 'public."order"'::regclass AS target;
+SELECT pg_get_viewdef('refview') AS rendered;
+ALTER TABLE "order" RENAME TO "user";
+SELECT pg_get_viewdef('refview') AS rendered;
+DROP TABLE "user" CASCADE;

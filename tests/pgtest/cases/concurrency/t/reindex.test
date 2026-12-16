@@ -1,0 +1,32 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE keyed(id int PRIMARY KEY, v int);
+CREATE UNIQUE INDEX by_value ON keyed(v);
+BEGIN;
+INSERT INTO keyed VALUES(1,10);
+--switch waiter
+--send
+REINDEX INDEX by_value;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT id FROM keyed WHERE v=10;
+--error 23505
+INSERT INTO keyed VALUES(2,10);
+
+--switch default
+BEGIN;
+REINDEX INDEX keyed_pkey;
+--switch waiter
+--send
+INSERT INTO keyed VALUES(2,20);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+SELECT id,v FROM keyed ORDER BY id;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE keyed;

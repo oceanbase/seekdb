@@ -1,0 +1,38 @@
+--disable_query_log
+SELECT 'pg_catalog.pg_class'::regclass AS c, 'pg_attribute'::regclass::oid AS a, 0::regclass AS z, 4000000000::regclass AS missing;
+SELECT oid::regclass AS class_name,oid::regclass::text AS label FROM pg_class WHERE relname='pg_type';
+--error 42P01
+SELECT 'absent'::regclass;
+SELECT '1259'::regclass AS oid_input, 'pg_class'::text::regclass AS cast_input;
+--error 42P01
+SELECT '2'::text::regclass;
+CREATE TABLE "2"(a int);
+SELECT '2'::text::regclass AS named;
+DROP TABLE "2";
+CREATE TABLE "user"(k int);
+CREATE TABLE "view"(k int);
+SELECT '"user"'::regclass AS reserved, 'view'::regclass AS ordinary;
+DROP TABLE "user","view";
+CREATE SCHEMA ns;
+CREATE TABLE public.objects(k int);
+CREATE TABLE ns.objects(k int);
+CREATE TABLE ns."Item Names"(id int GENERATED ALWAYS AS IDENTITY);
+SET search_path TO ns,public;
+SELECT 'public.objects'::regclass AS hidden,'ns.objects'::regclass AS visible,'ns."Item Names"'::regclass AS quoted;
+SELECT relname FROM pg_class WHERE oid='objects'::regclass;
+SELECT attname FROM pg_attribute WHERE attrelid='ns.objects'::regclass AND attnum>0;
+SELECT seqrelid::regclass AS seq FROM pg_sequence;
+CREATE TABLE handles(id int PRIMARY KEY, rel regclass);
+INSERT INTO handles VALUES(1,'ns.objects'),(2,'public.objects');
+SELECT id,rel,rel::text AS label FROM handles ORDER BY id;
+ALTER TABLE ns.objects RENAME TO renamed;
+SELECT id,rel,rel::text AS label FROM handles ORDER BY id;
+--kill
+--start
+SET search_path TO public,ns;
+SELECT id,rel,rel::text AS label FROM ns.handles ORDER BY id;
+DROP TABLE ns.handles;
+DROP TABLE ns.renamed;
+DROP TABLE ns."Item Names";
+DROP TABLE public.objects;
+DROP SCHEMA ns;

@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE positions(x int, y int) PARTITION BY LIST ((positions));
+CREATE TABLE corner PARTITION OF positions FOR VALUES IN ('(11,2)', '(3,)');
+CREATE TABLE other PARTITION OF positions DEFAULT;
+INSERT INTO positions VALUES (11,2),(3,NULL),(11,11);
+SELECT tableoid::regclass,x,y FROM positions ORDER BY x,y;
+SELECT pg_get_partkeydef('positions'::regclass);
+SELECT pg_get_partition_constraintdef('corner'::regclass);
+SELECT partclass,partattrs FROM pg_partitioned_table;
+SELECT * FROM positions WHERE positions = '(3,)'::positions;
+EXPLAIN (COSTS OFF) SELECT * FROM positions WHERE positions = '(11,2)'::positions;
+EXPLAIN (COSTS FALSE) SELECT * FROM positions WHERE positions = '(5,5)'::positions;
+DROP TABLE positions;
+CREATE TABLE coords(x int, y int) PARTITION BY RANGE ((ROW(y,x)::coords));
+CREATE TABLE below PARTITION OF coords FOR VALUES FROM (MINVALUE) TO ('(3,10)'::coords);
+CREATE TABLE above PARTITION OF coords FOR VALUES FROM ('(3,10)') TO (MAXVALUE);
+INSERT INTO coords VALUES (-1,2),(10,3),(1,11),(3,NULL),(9,3);
+SELECT tableoid::regclass,x,y FROM coords ORDER BY x,y;
+SELECT pg_get_partkeydef('coords'::regclass);
+SELECT * FROM coords WHERE ROW(y,x)::coords = '(10,3)'::coords;
+EXPLAIN (COSTS OFF) SELECT * FROM coords WHERE ROW(y,x)::coords = '(3,10)'::coords;
+EXPLAIN (COSTS OFF) SELECT * FROM coords WHERE ROW(y,x)::coords = '(-11,2)'::coords;
+DROP TABLE coords;
+CREATE TABLE mixed (x int, y text) PARTITION BY LIST ((mixed));
+CREATE TABLE edge PARTITION OF mixed FOR VALUES IN ('(1,"a,b")', '(2,"")', '(2,)');
+INSERT INTO mixed VALUES (1,'a,b'),(2,''),(2,NULL);
+SELECT y,x FROM mixed ORDER BY x,y;
+DROP TABLE mixed;

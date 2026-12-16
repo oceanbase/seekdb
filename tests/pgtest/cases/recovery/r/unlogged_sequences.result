@@ -1,0 +1,41 @@
+id	n
+2	8
+relname	relpersistence
+independent	p
+tickets	p
+tickets_id_seq	p
+tickets_n_seq	p
+transient	u
+relname	relpersistence
+independent	p
+tickets	u
+tickets_id_seq	u
+tickets_n_seq	u
+transient	u
+id	n	other
+1	5	42
+2	8	43
+standalone
+70
+standalone
+68
+id	n	other
+1	5	42
+2	8	43
+3	11	44
+id	n	advanced
+2	8	t
+standalone
+70
+relname	relpersistence
+independent	p
+tickets	p
+tickets_id_seq	p
+tickets_n_seq	p
+id	n	advanced
+2	8	t
+3	11	t
+s
+2
+k
+103

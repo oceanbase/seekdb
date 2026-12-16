@@ -82,6 +82,7 @@ pub(crate) fn bind_stored_expression(
         ScopedTable {
             id: RelationIndex(relation),
             relation: RangeTableEntry::Table(RelationRef {
+                only: false,
                 id: table.id, version: table.version, schema: Vec::new(), name: Vec::new(), alias: None,
                 schema_explicit: false, index_hints: None, sampling: None, snapshot: None, partitions: None,
             }),

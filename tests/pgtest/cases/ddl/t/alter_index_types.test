@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE t(id int primary key, x int, y int, z int);
+INSERT INTO t VALUES(1,1,2,1),(2,3,4,2);
+CREATE UNIQUE INDEX pair ON t(x,y);
+CREATE UNIQUE INDEX total ON t((x+y));
+CREATE UNIQUE INDEX scaled ON t(z,(x*2));
+ALTER TABLE t ADD CONSTRAINT valid_x CHECK(x>0);
+ALTER TABLE t ALTER COLUMN x TYPE bigint;
+--kill
+--start
+SELECT c.relname, a.attnum, a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('pair','total','scaled') AND a.attnum>0 ORDER BY c.relname,a.attnum;
+--error 23505
+INSERT INTO t VALUES(3,2,1,4);
+--error 23505
+INSERT INTO t VALUES(3,1,8,1);
+--error 23514
+INSERT INTO t VALUES(3,-1,3,5);
+INSERT INTO t VALUES(3,2147483647,3,3);
+SELECT * FROM t ORDER BY id;
+--error 22003
+ALTER TABLE t ALTER COLUMN x TYPE integer;
+--kill
+--start
+SELECT * FROM t ORDER BY id;
+CREATE VIEW depends AS SELECT x FROM t;
+--error 0A000
+ALTER TABLE t ALTER COLUMN x TYPE int;
+DROP VIEW depends;
+ALTER TABLE t DROP COLUMN x;
+SELECT relname FROM pg_class WHERE relname IN ('pair','total','scaled');
+DROP TABLE t;

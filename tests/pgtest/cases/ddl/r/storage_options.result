@@ -1,0 +1,15 @@
+reloptions
+{fillfactor=70,autovacuum_enabled=off,parallel_workers=0}
+reloptions
+{autovacuum_enabled=off,parallel_workers=0,fillfactor=80}
+reloptions
+{fillfactor=70,autovacuum_enabled=off,parallel_workers=0}
+relname	reloptions
+copied	{autovacuum_enabled=true,autovacuum_analyze_scale_factor=0.2}
+leaf_opts	{fillfactor=90}
+opts	{fillfactor=70}
+root_opts	NULL
+i
+10
+cleared
+t

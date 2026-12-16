@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE readings(i integer, s text);
+INSERT INTO readings VALUES (23,'a"b'), (27, NULL);
+CREATE VIEW source_rows AS SELECT * FROM readings r;
+CREATE VIEW snapshots AS SELECT *, to_json(x) AS doc FROM source_rows x;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM snapshots;
+SELECT * FROM snapshots ORDER BY i;
+BEGIN;
+CREATE OR REPLACE VIEW source_rows AS SELECT *, 2+2 AS extra FROM readings r;
+EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM snapshots;
+SELECT * FROM snapshots ORDER BY i;
+ROLLBACK;
+SELECT * FROM snapshots ORDER BY i;
+CREATE OR REPLACE VIEW source_rows AS SELECT *, true AS active FROM readings r;
+--kill
+--start
+SELECT * FROM snapshots ORDER BY i;
+SELECT to_json(10) AS n, to_json('hello'::text) AS s, to_json('{1,2,3}'::int[]) AS a;
+--error 42804
+SELECT to_json('unknown');
+DROP VIEW snapshots,source_rows;
+DROP TABLE readings;

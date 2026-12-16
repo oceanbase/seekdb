@@ -1,0 +1,218 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Generate metadata from the same catalog snapshot used for binding.
+use super::*;
+use values::ScalarValue;
+
+fn text(input: impl AsRef<[u8]>) -> ScalarValue {
+    ScalarValue::binary(input.as_ref().into())
+}
+
+impl Resolver<'_, '_> {
+    fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
+        use catalog_storage::ObjectLockMode::*;
+        let mut rows = Vec::new();
+        let snapshot = self.reader.snapshot.lock_activity()?;
+        for (id, pid) in snapshot.owners {
+            // SeekDB reserves a full transaction ID when it registers a
+            // transaction. PG's xid is the low 32 bits of that identifier.
+            let virtual_id = text(format!("{pid}/{}", id));
+            for (kind, vxid, xid, fast) in [
+                ("virtualxid", virtual_id.clone(), ScalarValue::NULL, 1),
+                ("transactionid", ScalarValue::NULL, ScalarValue::bigint(i64::from(id as u32)), 0),
+            ] {
+                rows.push(vec![
+                    text(kind), ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, vxid, xid, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    virtual_id.clone(), ScalarValue::bigint(i64::from(pid as i32)), text("ExclusiveLock"),
+                    ScalarValue::bigint(1), ScalarValue::bigint(fast), ScalarValue::NULL,
+                ]);
+            }
+        }
+        for lock in snapshot.objects {
+            let (database, relation) = DatabaseId::decode_relation_lock(lock.relation);
+            let mode = match lock.mode {
+                AccessShare => "AccessShareLock",
+                RowShare => "RowShareLock",
+                RowExclusive => "RowExclusiveLock",
+                ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+                Share => "ShareLock",
+                ShareRowExclusive => "ShareRowExclusiveLock",
+                Exclusive => "ExclusiveLock",
+                AccessExclusive => "AccessExclusiveLock",
+            };
+            let start = lock.waiting_since
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_micros()).ok())
+                .map(|us| ScalarValue::bigint(us))
+                .unwrap_or(ScalarValue::NULL);
+            rows.push(vec![
+                text("relation"), ScalarValue::bigint(database.0.into()), ScalarValue::bigint(relation.into()),
+                ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                text(format!("{}/{}", lock.client_id, lock.id)),
+                ScalarValue::bigint(i64::from(lock.client_id as i32)), text(mode),
+                ScalarValue::bigint(lock.waiting_since.is_none().into()), ScalarValue::bigint(lock.fast_path.into()), start,
+            ]);
+        }
+        Ok(rows)
+    }
+
+    pub fn metadata(self, view: SystemView) -> Result<Vec<Vec<ScalarValue>>> {
+        use SystemView::*;
+        let reader = self.reader;
+        let mut rows = Vec::new();
+        if view == Locks {
+            return self.lock_rows();
+        }
+        if view == Roles {
+            for r in reader.all::<Role>()? {
+                rows.push(vec![
+                    text(r.rolname),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(1),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolcanlogin),
+                    ScalarValue::bigint(0),
+                    ScalarValue::bigint(-1),
+                    ScalarValue::NULL,
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.oid.into()),
+                ]);
+            }
+            return Ok(rows);
+        }
+        let database = text(reader.require::<Database>(Oid(reader.db.0))?.datname);
+        let schemas = reader.all::<Namespace>()?;
+        if view == InfoSchemata {
+            for schema in schemas {
+                rows.push(vec![
+                    database.clone(),
+                    text(schema.nspname),
+                    text(self.user_name(schema.nspowner)?),
+                ]);
+            }
+            return Ok(rows);
+        }
+        for c in reader.all::<Class>()? {
+            let kind = c.relkind.as_str();
+            let schema = schemas
+                .iter()
+                .find(|n| n.oid == c.relnamespace)
+                .ok_or(Error::InvalidCatalog)?;
+            let ns = text(&schema.nspname);
+            let name = text(&c.relname);
+            match (view, kind) {
+                (Tables, "r" | "p") => rows.push(vec![
+                    ns,
+                    name,
+                    text(self.user_name(c.relowner)?),
+                    ScalarValue::NULL,
+                    ScalarValue::bigint(c.relhasindex),
+                    ScalarValue::bigint(c.relhasrules),
+                    ScalarValue::bigint(c.relhastriggers),
+                    ScalarValue::bigint(c.relrowsecurity),
+                ]),
+                (Views, "v") => rows.push(vec![
+                    ns,
+                    name,
+                    text(self.user_name(c.relowner)?),
+                    self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                ]),
+                (Indexes, "i" | "I") => {
+                    let index = reader.require::<IndexEntry>(c.oid)?;
+                    let base = reader.require::<Class>(index.indrelid)?;
+                    let sql = self
+                        .index_definition(c.oid, 0, false)?
+                        .ok_or(Error::InvalidCatalog)?;
+                    rows.push(vec![ns, text(base.relname), name, ScalarValue::NULL, text(sql)]);
+                }
+                (InfoTables, "r" | "p" | "v") => rows.push(vec![
+                    database.clone(),
+                    ns,
+                    name,
+                    text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
+                ]),
+                (InfoViews, "v") => rows.push(vec![
+                    database.clone(),
+                    ns,
+                    name,
+                    self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                ]),
+                (InfoColumns, "r" | "p" | "v") => {
+                    for a in reader.attributes(c.oid)? {
+                        if a.attisdropped != 0 {
+                            continue;
+                        }
+                        let (ty, data_type, udt_schema, udt_name) = match Oid::as_builtin(a.atttypid) {
+                            Some(ty) => (ty, text(ty.display_name()), text("pg_catalog"), text(ty.name())),
+                            None => {
+                                let ty = reader.require::<TypeDefinition>(a.atttypid)?;
+                                let ns = reader.require::<Namespace>(ty.typnamespace)?;
+                                (Oid::RECORD, text("USER-DEFINED"), text(ns.nspname), text(ty.typname))
+                            }
+                        };
+                        let default = if a.atthasdef != 0 && a.attgenerated.is_empty() {
+                            let d = reader
+                                .lookup::<DefaultExpr>(Oid(2656), &pair(c.oid, a.attnum))?
+                                .ok_or(Error::InvalidCatalog)?;
+                            self.expression_definition(&d.adbin, c.oid)?
+                                .map_or(ScalarValue::NULL, text)
+                        } else {
+                            ScalarValue::NULL
+                        };
+                        let m = a.atttypmod;
+                        let length = match ty {
+                            Oid::VARCHAR | Oid::BPCHAR if m >= 4 => ScalarValue::bigint(m - 4),
+                            _ => ScalarValue::NULL,
+                        };
+                        let (precision, scale) = match ty {
+                            Oid::INT2 | Oid::INT4 | Oid::INT8 => {
+                                (ScalarValue::bigint(i64::from(ty.len_bytes()) * 8), ScalarValue::bigint(0))
+                            }
+                            Oid::FLOAT4 => (ScalarValue::bigint(24), ScalarValue::NULL),
+                            Oid::FLOAT8 => (ScalarValue::bigint(53), ScalarValue::NULL),
+                            Oid::NUMERIC if m >= 4 => (
+                                ScalarValue::bigint((m - 4) >> 16),
+                                ScalarValue::bigint((((m - 4) & 2047) ^ 1024) - 1024),
+                            ),
+                            _ => (ScalarValue::NULL, ScalarValue::NULL),
+                        };
+                        rows.push(vec![
+                            database.clone(),
+                            ns.clone(),
+                            name.clone(),
+                            text(a.attname),
+                            ScalarValue::bigint(a.attnum),
+                            default,
+                            text(if a.attnotnull != 0 { "NO" } else { "YES" }),
+                            data_type,
+                            length,
+                            precision,
+                            scale,
+                            database.clone(),
+                            udt_schema,
+                            udt_name,
+                            text(if a.attidentity.is_empty() { "NO" } else { "YES" }),
+                            text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),
+                        ]);
+                    }
+                }
+                (Settings | FileSettings, _) => return Err(Error::WrongObjectType),
+                _ => {}
+            }
+        }
+        Ok(rows)
+    }
+}

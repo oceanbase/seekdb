@@ -5,7 +5,10 @@
 --let $attributes = query_digest("SELECT * FROM pg_attribute")
 --let $indexes = query_digest("SELECT * FROM pg_index")
 --let $constraints = query_digest("SELECT * FROM pg_constraint")
+--let $sequences = query_digest("SELECT * FROM pg_sequence")
 --let $defaults = query_digest("SELECT * FROM pg_attrdef")
 --let $rules = query_digest("SELECT * FROM pg_rewrite")
+--let $inheritance = query_digest("SELECT * FROM pg_inherits")
+--let $partitioning = query_digest("SELECT * FROM pg_partitioned_table")
 --let $dependencies = query_digest("SELECT * FROM pg_depend")
---let $catalog_state = $namespaces$classes$types$attributes$indexes$constraints$defaults$rules$dependencies
+--let $catalog_state = $namespaces$classes$types$attributes$indexes$constraints$defaults$sequences$rules$dependencies$inheritance$partitioning

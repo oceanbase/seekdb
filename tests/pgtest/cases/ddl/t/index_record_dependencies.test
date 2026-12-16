@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE record_owner(payload bytea);
+CREATE TABLE record_use (id int);
+CREATE INDEX record_use_idx ON record_use (('(\\x464958)'::record_owner = '(\\x464958)'::record_owner));
+SELECT count(*) AS type_edges FROM pg_depend WHERE objid='record_use_idx'::regclass AND refobjid='record_owner'::regtype AND deptype='n';
+--kill
+--start
+--error 0A000
+ALTER TABLE record_owner ALTER COLUMN payload TYPE text;
+INSERT INTO record_use VALUES(123);
+SELECT id FROM record_use;
+DROP INDEX record_use_idx;
+ALTER TABLE record_owner ALTER COLUMN payload TYPE text;
+DROP TABLE record_use,record_owner;

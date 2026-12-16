@@ -1,0 +1,6 @@
+amt	pg_typeof
+-1	integer
+id	amt
+1	-1
+id	amt	other
+1	1	7

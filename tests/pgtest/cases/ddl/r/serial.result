@@ -1,0 +1,49 @@
+attname	type	attnotnull	atthasdef	plain
+id	integer	t	t	t
+small	smallint	t	t	t
+big	bigint	t	t	t
+label	text	f	f	t
+name	type
+ids.records_big_seq	bigint
+ids.records_small_seq	smallint
+ids.records_id_seq	integer
+name	refobjsubid	deptype
+ids.records_id_seq	1	a
+ids.records_small_seq	2	a
+ids.records_big_seq	3	a
+id	small	big	label
+1	1	1	one
+2	2	2	two
+10	7	20	ten
+extra
+1
+2
+3
+id	small	big	label	extra
+3	3	3	three	4
+n
+4
+name
+ids.records_id_seq
+ids.records_big_seq
+ids.records_extra_seq
+rid	big	label	extra
+4	80	four	5
+count
+0
+a	b	c
+1	1	1
+Warnings:
+NOTICE	00000	drop cascades to table ids.aliases
+count
+0
+relname
+stuff_id_seq
+stuff_id_seq1
+id
+1
+3
+pk
+1
+2
+3

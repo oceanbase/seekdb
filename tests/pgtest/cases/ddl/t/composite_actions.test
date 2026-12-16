@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TYPE cursor_pos AS (x int, tag text);
+--error 42701
+ALTER TYPE cursor_pos ADD ATTRIBUTE x boolean;
+BEGIN;
+ALTER TYPE cursor_pos ALTER ATTRIBUTE tag SET DATA TYPE varchar, ADD ATTRIBUTE rank int;
+ALTER TYPE cursor_pos RENAME ATTRIBUTE tag TO label;
+SELECT attnum,attname,atttypid::regtype FROM pg_attribute WHERE attrelid='cursor_pos'::regclass AND attnum>0 ORDER BY attnum;
+ROLLBACK;
+--error 42701
+ALTER TYPE cursor_pos DROP ATTRIBUTE x, ADD ATTRIBUTE tag int;
+ALTER TYPE cursor_pos DROP ATTRIBUTE IF EXISTS unknown_col;
+SELECT attnum,attname,atttypid::regtype FROM pg_attribute WHERE attrelid='cursor_pos'::regclass AND attnum>0 ORDER BY attnum;
+ALTER TYPE cursor_pos DROP ATTRIBUTE x, ALTER ATTRIBUTE tag TYPE int, ADD ATTRIBUTE active boolean;
+ALTER TYPE cursor_pos RENAME ATTRIBUTE tag TO n;
+--kill
+--start
+SELECT attnum,attname,atttypid::regtype FROM pg_attribute WHERE attrelid='cursor_pos'::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum;
+DROP TYPE cursor_pos;

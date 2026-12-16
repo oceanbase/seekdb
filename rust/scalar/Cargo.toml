@@ -6,6 +6,10 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
+pg_interval = { version = "0.6", default-features = false }
+fastrand = "2.5"
+regex = "1"
+json = { workspace = true }
 thiserror = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }

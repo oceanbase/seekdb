@@ -1,0 +1,19 @@
+--disable_query_log
+SELECT substring('汉字abc' FROM 2 FOR 2) AS middle;
+SELECT substr('汉字ab',0,3) AS prefix, substr('汉字ab',-1,4) AS clipped, substr('xyz',2) AS tail, length(substr('abc',0,1)) AS empty_len;
+--error 22011
+SELECT substr('a',1,-1);
+CREATE TABLE words (a int,b text) PARTITION BY RANGE ((a+1), substr(b,1,5));
+CREATE TABLE shortwords PARTITION OF words FOR VALUES FROM (-1, 'aaaaa') TO (2, 'hello');
+INSERT INTO words VALUES (1,'alpha'), (0,'xyz');
+--error 23514
+INSERT INTO words VALUES (1,'hello world');
+--kill
+--start
+SELECT pg_get_partkeydef('words'::regclass);
+SELECT * FROM shortwords ORDER BY a;
+DROP TABLE words;
+CREATE TABLE txt (s text) PARTITION BY LIST (substring(s FROM 2 FOR 3));
+SELECT pg_get_expr(partexprs,partrelid) AS expr, pg_get_partkeydef(partrelid) AS keydef FROM pg_partitioned_table WHERE partrelid='txt'::regclass;
+SELECT oid::regproc AS proc FROM pg_proc WHERE oid IN (936,937,877,883) ORDER BY oid;
+DROP TABLE txt;

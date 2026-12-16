@@ -61,7 +61,9 @@ impl NumericSpec {
 
 impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
-        if matches!(self, Self::VARCHAR | Self::BPCHAR) {
+        if self == Self::TIMESTAMP && size <= 6 {
+            SqlType::from_catalog(self, size as i32, Oid::INVALID)
+        } else if matches!(self, Self::VARCHAR | Self::BPCHAR) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
             SqlType::from_catalog(self, typmod, self.default_collation())
         } else {
@@ -79,6 +81,7 @@ impl SqlType {
     /// catalog resolution.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
+            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + MAX_CHARACTERS).contains(&typmod)
@@ -88,7 +91,7 @@ impl SqlType {
         if !valid
             || collation != Oid::INVALID
                 && (oid.default_collation() == Oid::INVALID
-                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION))
+                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid(951)))
         {
             return None;
         }
@@ -147,7 +150,7 @@ impl SqlType {
     #[inline]
     pub fn oid(&self) -> Oid {
         match self.type_info() {
-            Some(TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
+            Some(TypeInfo::Composite { oid } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             None => self.0.inline_oid().expect("inline type"),
         }
     }
@@ -163,10 +166,19 @@ impl SqlType {
     #[inline]
     pub fn collation_oid(&self) -> Oid {
         match self.type_info() {
+            Some(TypeInfo::Domain { base, .. }) => base.collation_oid(),
             Some(TypeInfo::Opaque { collation, .. }) => *collation,
             Some(_) => Oid::INVALID,
             None => self.0.collation(),
         }
+    }
+
+    pub fn widens_varchar(&self, prior: &Self) -> bool {
+        self.builtin() == Some(Oid::VARCHAR)
+            && prior.builtin() == self.builtin()
+            && self.collation_oid() == prior.collation_oid()
+            && prior.typmod() >= 4
+            && (self.typmod() < 0 || self.typmod() > prior.typmod())
     }
 
     pub fn without_typmod(&self) -> Self {

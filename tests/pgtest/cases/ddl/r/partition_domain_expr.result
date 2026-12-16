@@ -1,0 +1,10 @@
+objsubid	refobjsubid	deptype
+1	0	i
+2	0	i
+2	0	i
+a	b	c
+3	2	1
+Warnings:
+NOTICE	00000	drop cascades to table keyed
+remaining
+0

@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE SCHEMA nested;
+CREATE FUNCTION public.route(k int) RETURNS int AS 'SELECT k+1' LANGUAGE SQL;
+CREATE FUNCTION nested.route(k int) RETURNS int AS 'SELECT k+2' LANGUAGE SQL;
+SET search_path = nested, public;
+CREATE TABLE routes(k int) PARTITION BY LIST (route(k));
+CREATE TABLE route_leaf PARTITION OF routes FOR VALUES IN (4);
+SELECT route(2) AS first, public.route(2) AS second;
+SELECT pg_get_partkeydef('routes'::regclass);
+SET search_path = public, nested;
+SELECT route(2) AS first, nested.route(2) AS second;
+SELECT pg_get_partkeydef('routes'::regclass);
+DROP FUNCTION route(int);
+--error 2BP01
+DROP FUNCTION nested.route(int);
+INSERT INTO routes VALUES (2);
+SELECT k FROM route_leaf;
+DROP TABLE routes;
+DROP FUNCTION nested.route(int);
+RESET search_path;
+DROP SCHEMA nested;

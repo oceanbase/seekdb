@@ -1,0 +1,18 @@
+Warnings:
+NOTICE	00000	moving and merging column "tag" with inherited definition
+id	qty
+1	7
+5	9
+id	tag	m	c	qty
+1	2	3	4	7
+5	NULL	NULL	NULL	9
+attname	attislocal	attinhcount
+id	f	1
+tag	t	0
+m	t	0
+qty	f	1
+id	tag	m	c
+1	2	3	4
+5	NULL	NULL	NULL
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

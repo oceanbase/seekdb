@@ -8,6 +8,8 @@ amount
 20
 amount
 30
+default_transaction_read_only
+on
 id	amount
 1	30
 2	20
@@ -16,3 +18,5 @@ DELETE 1
 id
 1
 2
+default_transaction_read_only
+on

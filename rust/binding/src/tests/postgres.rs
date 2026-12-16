@@ -85,7 +85,42 @@ impl Builtins for Catalog {
         })
     }
 
-    fn procedure_oids(&self, _: &str) -> error::Result<Vec<Oid>> {
+    fn composite_fields(&self, _: Oid) -> error::Result<Vec<(String, SqlType)>> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn regclass_input(&self, _: &str) -> error::Result<Oid> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        Ok(element.array_type())
+    }
+
+    fn operator_function(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        _: Oid,
+        _: Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(None)
+    }
+
+    fn function_candidates(
+        &self,
+        _: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>> {
+        Ok(self
+            .candidates(CallName::Function(name), args)?
+            .into_iter()
+            .map(query::Candidate::Builtin)
+            .collect())
+    }
+
+    fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
 
@@ -240,7 +275,7 @@ fn explicit_collations_are_validated_by_identity_even_with_the_same_ordering() {
         (r#"SELECT 1 COLLATE "C""#, SqlState::DATATYPE_MISMATCH),
         (
             "SELECT 'a' COLLATE utf8_bin",
-            SqlState::FEATURE_NOT_SUPPORTED,
+            SqlState::UNDEFINED_OBJECT,
         ),
         (
             "SELECT 1::numeric(1001,2)",

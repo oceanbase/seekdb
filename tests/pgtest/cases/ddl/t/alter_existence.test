@@ -1,0 +1,39 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+ALTER TABLE IF EXISTS missing ADD COLUMN c int, DROP COLUMN d;
+ALTER TABLE IF EXISTS missing RENAME TO absent;
+ALTER TABLE IF EXISTS missing ADD CONSTRAINT absent UNIQUE(id);
+CREATE TABLE opt(id int primary key, val int);
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+ALTER TABLE opt ADD COLUMN IF NOT EXISTS val missingtype;
+ALTER TABLE opt DROP IF EXISTS absent, DROP CONSTRAINT IF EXISTS missing;
+--error 42703
+ALTER TABLE IF EXISTS opt DROP missing;
+--error 42701
+ALTER TABLE IF EXISTS opt ADD val text;
+--error 42704
+ALTER TABLE opt ADD COLUMN IF NOT EXISTS fresh missingtype;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die no-op changed catalog
+}
+ALTER TABLE opt ADD COLUMN IF NOT EXISTS val text, DROP COLUMN IF EXISTS missing, ADD COLUMN IF NOT EXISTS more int;
+ALTER TABLE opt DROP CONSTRAINT IF EXISTS absent, ADD CONSTRAINT pos CHECK(val>0);
+ALTER TABLE opt DROP CONSTRAINT IF EXISTS pos, DROP CONSTRAINT IF EXISTS pos;
+ALTER TABLE opt DROP val, ADD IF NOT EXISTS val text;
+ALTER TABLE opt ADD v int, ADD IF NOT EXISTS v int;
+INSERT INTO opt VALUES(1,2,'text',3);
+SELECT * FROM opt;
+CREATE VIEW v_opt AS SELECT more FROM opt;
+--error 2BP01
+ALTER TABLE opt DROP COLUMN IF EXISTS more;
+ALTER TABLE opt DROP COLUMN IF EXISTS more CASCADE;
+--error 42P01
+SELECT * FROM v_opt;
+DROP TABLE opt;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die conditional ALTER left dependencies
+}

@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TYPE line_item AS (x int, memo text);
+CREATE TABLE stock OF line_item;
+CREATE TABLE warehouse () INHERITS (stock);
+INSERT INTO stock VALUES (1, 'root');
+INSERT INTO warehouse VALUES (2, 'child');
+SELECT reloftype::regtype::text AS reloftype, reltype::regtype FROM pg_class WHERE relname='stock';
+--error 42809
+ALTER TABLE stock ADD COLUMN price integer;
+--error 42809
+ALTER TABLE stock RENAME COLUMN x TO sku;
+--error 2BP01
+ALTER TYPE line_item ADD ATTRIBUTE price int;
+BEGIN;
+ALTER TYPE line_item ADD ATTRIBUTE price int CASCADE;
+SELECT * FROM stock ORDER BY x;
+ROLLBACK;
+SELECT * FROM stock ORDER BY x;
+ALTER TYPE line_item ADD ATTRIBUTE price int CASCADE;
+ALTER TYPE line_item ALTER ATTRIBUTE memo TYPE varchar CASCADE;
+ALTER TYPE line_item DROP ATTRIBUTE memo CASCADE;
+ALTER TYPE line_item RENAME ATTRIBUTE x TO sku CASCADE;
+--kill
+--start
+SELECT * FROM stock ORDER BY sku;
+SELECT * FROM warehouse;
+CREATE TYPE new_item AS (sku integer, price integer);
+ALTER TABLE stock OF new_item;
+DROP TYPE line_item;
+SELECT reloftype::regtype FROM pg_class WHERE relname='stock';
+--error 42809
+ALTER TABLE warehouse OF new_item;
+ALTER TABLE stock NOT OF;
+--error 42809
+ALTER TABLE stock NOT OF;
+DROP TYPE new_item;
+ALTER TABLE stock ADD COLUMN code text;
+SELECT * FROM stock ORDER BY sku;
+DROP TABLE warehouse, stock;
+CREATE TYPE coordinate AS (x int, y numeric(8,2));
+CREATE TABLE sample(x int, z text, y numeric(8,2));
+--error 42804
+ALTER TABLE sample OF coordinate;
+ALTER TABLE sample DROP COLUMN z;
+ALTER TABLE sample OF coordinate;
+--kill
+--start
+SELECT classid::regclass,objsubid,deptype FROM pg_depend WHERE objid='sample'::regclass AND refobjid='coordinate'::regtype;
+--error 2BP01
+DROP TYPE coordinate;
+DROP TABLE sample;
+DROP TYPE coordinate;

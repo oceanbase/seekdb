@@ -1,0 +1,17 @@
+n
+-2147483648
+-3
+0
+2147483647
+n
+-2
+-1
+keydef	constraintdef
+RANGE (n oid_ops)	((n IS NOT NULL) AND ((n)::oid >= '-2'::integer))
+opcname	opfname	opcintype	opcdefault
+oid_ops	oid_ops	26	t
+rel	partattrs	partclass	partcollation	keydef
+unsigned_keys	1	1981	0	RANGE (n oid_ops)
+mixed_keys	1 0 3 4	1981 1978 3126 4217	0 0 100 950	RANGE (a oid_ops, ((b + 1)), c, d COLLATE "C" text_pattern_ops)
+collated	1	3126	950	RANGE (k)
+hash_keys	1	10037	100	HASH (k)

@@ -89,7 +89,11 @@ impl WriteTarget<'_> {
             .map_err(crate::namespace::finish_lookup)
     }
 
-    fn finish(&self, bound: Option<BoundStatement<'_>>, catalog: &impl CatalogSnapshot) -> error::Result<Option<BoundWrite>> {
+    fn finish(
+        &self,
+        bound: Option<BoundStatement<'_>>,
+        catalog: &impl CatalogSnapshot,
+    ) -> error::Result<Option<BoundWrite>> {
         let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<Predicate>>| match filter {
             Some(filter) => Some(filter),
@@ -101,14 +105,6 @@ impl WriteTarget<'_> {
                 let Some(BoundInsertSource::Rows(input)) = insert.source else {
                     return Ok(None);
                 };
-                if input
-                    .column_order
-                    .iter()
-                    .copied()
-                    .ne(0..insert.columns.len())
-                {
-                    return Ok(None);
-                }
                 let mut rows = Vec::with_capacity(input.rows.len());
                 for values in input.rows {
                     let assignments = match values {
@@ -117,11 +113,10 @@ impl WriteTarget<'_> {
                         InsertRow::Error { error, .. } => return Err(error),
                     };
                     let mut row = Vec::with_capacity(assignments.len());
-                    for (column, value) in insert.columns.iter().zip(assignments) {
-                        row.push(bind_assignment(
-                            catalog, crate::CatalogColumnId(column.id),
-                            column.column_type.sql_type.clone(), value,
-                        )?);
+                    for (&position, value) in input.column_order.iter().zip(assignments) {
+                        let column = &insert.columns[position];
+                        let item=bind_assignment(catalog,crate::CatalogColumnId(column.id),column.column_type.sql_type.clone(),value)?;
+                        row.push(item);
                     }
                     rows.push(row);
                 }

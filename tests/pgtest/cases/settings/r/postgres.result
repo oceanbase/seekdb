@@ -1,0 +1,74 @@
+TimeZone
+UTC
+DateStyle
+ISO, MDY
+IntervalStyle
+postgres
+name	vartype	setting	enumvals
+IntervalStyle	enum	postgres	{postgres,postgres_verbose,sql_standard,iso_8601}
+IntervalStyle
+iso_8601
+current_setting
+postgres_verbose
+IntervalStyle
+sql_standard
+IntervalStyle
+postgres
+client_encoding
+UTF8
+default_transaction_isolation
+read committed
+min_val	max_val	boot_val	reset_val
+0	2147483647	0	0
+enumvals
+{"read committed","repeatable read"}
+current_setting
+UTC
+TimeZone
+Asia/Shanghai
+DateStyle
+SQL, DMY
+d
+06/05/2024
+DateStyle
+ISO, DMY
+d
+2024-05-06
+d
+2024-06-05
+name	setting	unit	source
+statement_timeout	120000	ms	session
+statement_timeout
+1500ms
+statement_timeout
+0
+statement_timeout
+1500ms
+statement_timeout
+2min
+set_config
+0
+statement_timeout
+0
+transaction_isolation
+repeatable read
+current_setting
+off
+setting
+repeatable read
+transaction_read_only
+on
+set_config	current_setting
+local	local
+application_name
+
+application_name
+
+application_name
+second
+default_transaction_isolation
+read committed
+transaction_read_only
+on
+transaction_isolation
+repeatable read

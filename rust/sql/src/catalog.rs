@@ -64,27 +64,49 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(())
     }
 
-    fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.current_schema()?)
-    }
-
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
     }
 
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+    fn current_schema(&self) -> error::Result<Option<&str>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.current_schema()?)
     }
-
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
     }
-
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
+    fn composite_fields(
+        &self,
+        oid: sql_types::postgres::Oid,
+    ) -> error::Result<Vec<(String, sql_types::SqlType)>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
-            .procedure_oids(name)?)
+            .composite_fields(oid)?)
+    }
+    fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid> {
+        crate::relation_names::input(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?, text)
+    }
+
+    fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.array_type_oid(element)?)
+    }
+
+    fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.resolve_type(oid, -1, Oid::INVALID)?)
+    }
+    fn is_enum(&self, oid: sql_types::postgres::Oid) -> error::Result<bool> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.is_enum(oid)?)
+    }
+
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+    }
+
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>> {
+        Ok(self
+            .resolver
+            .ok_or(::catalog::Error::InvalidCatalog)?
+            .procedure_oids(schema, name)?)
     }
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
@@ -108,6 +130,20 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
             .type_preference(ty)?)
     }
 
+    fn operator_function(&self, schema: Option<&str>, symbol: &str,
+        left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.operator_function(schema, symbol, left, right)?)
+    }
+
+    fn function_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.function_candidates(schema, name, args)?)
+    }
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(self
             .resolver

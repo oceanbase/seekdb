@@ -1,0 +1,39 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{Ddl, DropBehavior};
+use catalog::{Oid, TableName};
+use sql_types::SqlType;
+
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn create_domain(
+        &self,
+        name: TableName<'_>,
+        base: SqlType,
+        checks: Vec<query::Expr>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_domain(name, base, checks)?))
+    }
+
+    pub fn create_enum(&self, name: TableName<'_>, labels: &[&str]) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_enum(name, labels)?))
+    }
+
+    pub fn drop_scalar_type(&self, oid: Oid, behavior: DropBehavior, domain: bool) -> error::Result<()> {
+        self.execute(|catalog| {
+            let target = catalog.scalar_type_for_drop(oid, domain)?;
+            self.delete_objects(&catalog, &[target], behavior, &mut [])
+        })
+    }
+}

@@ -1,0 +1,12 @@
+current_database	current_user	session_user	pg_get_userbyid	pg_type_is_visible
+test	root	root	root	t
+format_type	format_type	format_type	format_type
+integer	character varying(10)	numeric(8,2)	NULL
+nspname	pg_table_is_visible	pg_type_is_visible
+another	f	f
+public	t	t
+nspname	pg_table_is_visible	pg_type_is_visible
+another	t	t
+public	f	f
+regclass	regnamespace	text	to_regclass
+pg_class	public	pg_class	NULL

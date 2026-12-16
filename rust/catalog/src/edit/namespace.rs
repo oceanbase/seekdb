@@ -16,6 +16,24 @@ use super::*;
 use catalog_storage::ObjectLockMode;
 
 impl CatalogEdit<'_> {
+    // The catalog namespace is permanent. Superusers may move user
+    // relations into it, but never acquire a DDL target on a built-in.
+    pub(super) fn relation_namespace(&self, r: Reader<'_>, schema: &str) -> Result<Oid, Error> {
+        if schema == "pg_catalog" && self.actor == role::SUPERUSER {
+            return Ok(Oid(11));
+        }
+        Ok(self.lock_namespace(r, schema, false)?.oid)
+    }
+
+    pub(super) fn relation_target(&self, r: Reader<'_>, name: TableName<'_>) -> Result<Option<Class>, Error> {
+        let ns = self.relation_namespace(r, name.schema)?;
+        let class = r.class(name.table, ns)?;
+        if class.as_ref().is_some_and(|c| c.oid < Oid(FIRST)) {
+            return Err(Error::ProtectedSchema);
+        }
+        Ok(class)
+    }
+
     pub(super) fn lock_namespace(
         &self,
         r: Reader<'_>,
@@ -60,6 +78,17 @@ impl CatalogEdit<'_> {
     }
 
     pub fn create_schema(&self, name: &str, if_absent: bool) -> Result<(), Error> {
+        if name.starts_with("pg_") {
+            return Err(Error::ProtectedSchema);
+        }
+        self.insert_namespace(name, if_absent)
+    }
+
+    pub fn ensure_temporary_namespace(&self, namespace: &TemporaryNamespace) -> Result<(), Error> {
+        self.insert_namespace(namespace.name(), true)
+    }
+
+    fn insert_namespace(&self, name: &str, if_absent: bool) -> Result<(), Error> {
         check_name(name)?;
         let w = self.writer();
         if w.read.namespace(name)?.is_some() {
@@ -68,9 +97,6 @@ impl CatalogEdit<'_> {
             } else {
                 Err(Error::SchemaExists)
             };
-        }
-        if name.starts_with("pg_") {
-            return Err(Error::ProtectedSchema);
         }
         w.insert(&Namespace {
             oid: w.oid()?,
@@ -83,7 +109,7 @@ impl CatalogEdit<'_> {
         check_name(dest)?;
         let w = self.writer();
         let old = self.lock_namespace(w.read, name, true)?;
-        if dest.starts_with("pg_") {
+        if temporary_schema(name) || dest.starts_with("pg_") {
             return Err(Error::ProtectedSchema);
         }
         if w.read.namespace(dest)?.is_some() {
@@ -96,11 +122,20 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&new))
     }
 
+    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<(TableEdit, Option<Oid>), Error> {
+        let (owner, address) = self.index_owner(name)?;
+        let edit = self.table(TableName { schema: name.schema, table: &owner })?;
+        let index = self.writer().read.require::<IndexEntry>(address.object_id)?;
+        if index.indrelid != edit.table.oid {
+            return Err(Error::IndexNotFound);
+        }
+        Ok((edit, (!self.writer().read.clustered_index(index.indexrelid)?).then_some(index.indexrelid)))
+    }
+
     pub fn index_owner(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {
         let r = self.writer().read;
-        let ns = self.lock_namespace(r, name.schema, false)?;
-        let class = r.class(name.table, ns.oid)?.ok_or(Error::IndexNotFound)?;
-        if class.relkind != "i" {
+        let class = self.relation_target(r, name)?.ok_or(Error::IndexNotFound)?;
+        if !matches!(class.relkind.as_str(), "i" | "I") {
             return Err(Error::WrongObjectType);
         }
         let index = r.require::<IndexEntry>(class.oid)?;

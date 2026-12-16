@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE items(k int, active int) PARTITION BY RANGE(k);
+CREATE TABLE sale PARTITION OF items DEFAULT;
+INSERT INTO sale VALUES (1,1),(1,0),(1,0);
+CREATE UNIQUE INDEX one_active ON items(k) WHERE active=1;
+CREATE INDEX active_flag ON items((active=1));
+--kill
+--start
+--error 23505
+INSERT INTO items VALUES (1,1);
+INSERT INTO items VALUES (1,0);
+ALTER TABLE items DETACH PARTITION sale;
+--shutdown
+--start
+--error 23505
+INSERT INTO sale VALUES (1,1);
+ALTER TABLE items ATTACH PARTITION sale DEFAULT;
+--kill
+--start
+SELECT relname,relkind,relispartition FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+DROP INDEX one_active;
+INSERT INTO items VALUES (1,1);
+SELECT k,active FROM items ORDER BY active;
+DROP TABLE items;

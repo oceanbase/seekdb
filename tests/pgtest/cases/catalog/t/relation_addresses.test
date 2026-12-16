@@ -1,0 +1,27 @@
+--disable_query_log
+SELECT null IS DISTINCT FROM null AS both_null, 1 IS DISTINCT FROM null AS one_null, 1 IS NOT DISTINCT FROM 1 AS same, 2 IS DISTINCT FROM 1 AS different;
+SELECT * FROM pg_relation_filenode(null) AS v;
+CREATE TABLE samples(id int PRIMARY KEY, note text);
+CREATE VIEW sample_view AS SELECT id FROM samples;
+SELECT pg_relation_filenode('sample_view'::regclass) IS NULL AS no_storage;
+DROP VIEW sample_view;
+--let $old = `SELECT pg_relation_filenode('samples'::regclass)`
+ALTER TABLE samples ALTER COLUMN id TYPE text;
+--eval SELECT pg_filenode_relation(0,$old) IS NULL AS retired
+SELECT relname, mapped_oid FROM pg_class, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid WHERE relname IN ('samples','samples_pkey','pg_class_oid_index') ORDER BY relname;
+SELECT count(*) AS mismatches FROM pg_class, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid WHERE relkind IN ('r','i','S','t','m') AND relpersistence != 't' AND mapped_oid IS DISTINCT FROM oid;
+SHOW allow_system_table_mods;
+--error 42501
+CREATE TABLE pg_catalog.forbidden(i int);
+--error 42501
+ALTER TABLE pg_catalog.pg_class SET SCHEMA public;
+ALTER TABLE samples SET SCHEMA pg_catalog;
+ALTER TABLE samples RENAME TO readings;
+CREATE INDEX readings_note ON readings(note);
+INSERT INTO readings VALUES ('a','ok');
+--kill
+--start
+SELECT * FROM pg_catalog.readings;
+ALTER TABLE readings SET SCHEMA public;
+SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relname IN ('readings','samples_pkey','readings_note') ORDER BY relname;
+DROP TABLE readings;

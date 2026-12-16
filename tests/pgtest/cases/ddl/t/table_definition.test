@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE TABLE direct (id int PRIMARY KEY, v int DEFAULT 5 NOT NULL CONSTRAINT direct_v_key UNIQUE UNIQUE, CONSTRAINT direct_range CHECK (v > id));
+CREATE TABLE changed (id int PRIMARY KEY);
+INSERT INTO changed VALUES (1);
+ALTER TABLE changed ADD COLUMN v int DEFAULT 5 NOT NULL CONSTRAINT changed_v_key UNIQUE UNIQUE, ADD CONSTRAINT changed_range CHECK (v > id);
+INSERT INTO direct VALUES (1);
+SELECT id,v FROM direct;
+SELECT id,v FROM changed;
+--error 23505
+INSERT INTO direct VALUES (2);
+--error 23505
+INSERT INTO changed VALUES (2);
+--error 23514
+UPDATE direct SET v=0;
+--error 23514
+UPDATE changed SET v=0;
+SELECT r.relname,c.conname,c.contype FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE r.relname IN ('direct','changed') ORDER BY 1,2;
+ALTER TABLE direct DROP COLUMN v;
+ALTER TABLE changed DROP COLUMN v;
+SELECT r.relname,c.conname,c.contype FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE r.relname IN ('direct','changed') ORDER BY 1,2;
+DROP TABLE direct,changed;
+--error 42703
+CREATE TABLE root (k int, CHECK (missing>0)) PARTITION BY LIST(k);
+CREATE TABLE root (k int, v int, CONSTRAINT positive CHECK (v>0)) PARTITION BY LIST(k);
+CREATE TABLE branch PARTITION OF root FOR VALUES IN (1) PARTITION BY RANGE(v);
+CREATE TABLE leaf PARTITION OF branch DEFAULT;
+ALTER TABLE root ADD CONSTRAINT small CHECK (v<10);
+--kill
+--start
+--error 23514
+INSERT INTO root VALUES(1,0);
+--error 23514
+INSERT INTO leaf VALUES(1,10);
+INSERT INTO root VALUES(1,5);
+SELECT tableoid::regclass,v FROM root;
+SELECT r.relname,c.conname,c.conislocal,c.coninhcount FROM pg_constraint c JOIN pg_class r ON c.conrelid=r.oid WHERE c.conname IN ('positive','small') ORDER BY 1,2;
+DROP TABLE root;
+CREATE TABLE renamed (old_col int, id int);
+ALTER TABLE renamed DROP COLUMN old_col;
+--error 42710
+ALTER TABLE renamed ADD COLUMN old_col int NOT NULL UNIQUE, ADD CONSTRAINT renamed_old_col_not_null CHECK (old_col>0);
+ALTER TABLE renamed ADD COLUMN old_col int NOT NULL UNIQUE, ADD CONSTRAINT valid_v CHECK (old_col>0);
+SELECT indkey FROM pg_index WHERE indrelid='renamed'::regclass;
+INSERT INTO renamed VALUES(1,10);
+--error 23505
+INSERT INTO renamed VALUES(2,10);
+DROP TABLE renamed;

@@ -25,10 +25,22 @@ use charset::TextCollation;
 
 use super::{Literal, Var, ColumnRef};
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SubqueryKind {
+    Scalar,
+    Set,
+    Array,
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Null,
     Literal(Box<Literal>),
+    StatementTimestamp {
+        utc: bool,
+        with_zone: bool,
+        precision: sql_types::FractionalSecondsPrecision,
+    },
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -64,7 +76,7 @@ pub enum Expr {
         return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
-        set: bool,
+        kind: SubqueryKind,
     },
     Quantified {
         query: Box<Expr>,
@@ -215,6 +227,8 @@ pub enum Expr {
     },
     Call {
         function: crate::Function,
+        #[serde(skip)]
+        sql: Option<std::sync::Arc<crate::SqlFunction>>,
         operands: Box<[Expr]>,
         return_type: SqlType,
         nullable: bool,
@@ -292,6 +306,7 @@ impl TargetEntry<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AggregateFunction {
+    ArrayAgg,
     Count,
     Sum,
     Avg,
@@ -306,6 +321,31 @@ pub enum AggregateFunction {
     BitAnd,
     BitOr,
     BitXor,
+    StringAgg,
+}
+
+impl AggregateFunction {
+    pub fn name(self) -> &'static str {
+        use AggregateFunction::*;
+        match self {
+            Count => "count",
+            ArrayAgg => "array_agg",
+            Sum => "sum",
+            Avg => "avg",
+            Min => "min",
+            Max => "max",
+            Stddev => "stddev",
+            StddevPop => "stddev_pop",
+            StddevSamp => "stddev_samp",
+            Variance => "variance",
+            VarPop => "var_pop",
+            VarSamp => "var_samp",
+            BitAnd => "bit_and",
+            BitOr => "bit_or",
+            BitXor => "bit_xor",
+            StringAgg => "string_agg",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -342,6 +382,7 @@ pub struct Arithmetic {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CaseExpr {
+    pub comparison_type: ComparisonType,
     pub operand: Option<Expr>,
     pub arms: Vec<[Expr; 2]>,
     pub otherwise: Expr,
@@ -549,21 +590,6 @@ impl CastOutput {
     }
 }
 
-impl Window {
-    pub fn expressions(&self) -> impl Iterator<Item = &Expr> {
-        self.arguments
-            .iter()
-            .chain(&self.specification.partition)
-            .chain(self.specification.order.iter().map(|key| &key.expression))
-            .chain(
-                self.frame_offsets
-                    .iter()
-                    .flatten()
-                    .map(|offset| &offset.value),
-            )
-    }
-}
-
 impl ConcatSyntax<&str> {
     pub fn own_names(self) -> ConcatSyntax<Box<[u8]>> {
         match self {
@@ -652,53 +678,32 @@ impl Expr {
     }
 
     pub fn uses_parameter(&self) -> bool {
-        match self {
-            Self::Parameter(_) | Self::Subquery { .. } => true,
-            Self::MatchAgainst { search, .. } => search.uses_parameter(),
-            Self::ElasticMatch {
-                columns,
-                search,
-                options,
-            } => {
-                search.uses_parameter()
-                    || options.uses_parameter()
-                    || columns.iter().any(|(_, boost)| boost.uses_parameter())
+        matches!(self, Self::Parameter(_) | Self::Subquery { .. })
+            || self.any_operand(Self::uses_parameter)
+    }
+
+    /// Classify the whole tree, including calls beneath casts, predicates
+    /// and CASE arms. The catalog has already selected each procedure.
+    pub fn exceeds_volatility(&self, limit: sql_types::postgres::routines::Volatility) -> bool {
+        use sql_types::postgres::routines::Volatility;
+
+        let local = match self {
+            Self::Call { function: crate::Function::Cast | crate::Function::AssignmentCast, operands, return_type, .. }
+                if matches!((operands.first().and_then(Self::try_return_type).and_then(|ty| ty.builtin()), return_type.builtin()),
+                    (Some(Oid::REGCLASS), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) | (Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR), Some(Oid::REGCLASS))) =>
+                Volatility::Stable,
+            Self::Call { sql: Some(f), operands, .. } => {
+                if let Some(inlined) = f.inline(operands) {
+                    return inlined.exceeds_volatility(limit);
+                }
+                f.volatility
             }
-            Self::Quantified { query, .. } => query.uses_parameter(),
-            Self::Arithmetic(expression) => {
-                expression.left.uses_parameter() || expression.right.uses_parameter()
-            }
-            Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. }
-            | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. }
-            | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. }
-            | Self::IfNull { operands, .. }
-            | Self::Concat { operands, .. }
-            | Self::Call { operands, .. }
-            | Self::CaseConversion { operands, .. }
-            | Self::StringLength { operands, .. }
-            | Self::StringInteger { operands, .. }
-            | Self::Trim { operands, .. }
-            | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. }
-            | Self::NullIf { operands, .. } => operands.iter().any(Self::uses_parameter),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => {
-                value.uses_parameter()
-            }
-            Self::Aggregate(aggregate) => aggregate
-                .arguments
-                .iter()
-                .chain(aggregate.order.iter().map(|key| &key.expression))
-                .any(Expr::uses_parameter),
-            Self::Window(window) => window.expressions().any(Expr::uses_parameter),
-            Self::Predicate(predicate) => predicate.uses_parameter(),
-            Self::Row(items) => items.iter().any(Expr::uses_parameter),
-            _ => false,
-        }
+            Self::Call { function, .. } => function.implementation()
+                .map_or(Volatility::Immutable, |implementation| implementation.volatility()),
+            Self::StatementTimestamp { .. } => Volatility::Stable,
+            _ => Volatility::Immutable,
+        };
+        local > limit || self.any_operand(|operand| operand.exceeds_volatility(limit))
     }
 
     /// Return the declaration of an already resolved scalar. Use
@@ -710,6 +715,8 @@ impl Expr {
     /// SQL NULL has a declaration. Only an unresolved result, an unbound
     /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&SqlType> {
+        static TS: SqlType = Oid::TIMESTAMP.sql_type();
+        static TSTZ: SqlType = Oid::TIMESTAMPTZ.sql_type();
         static NULL: SqlType = SqlType::NULL;
         static BOOL: SqlType = Oid::BOOL.sql_type();
         static I32: SqlType = Oid::INT4.sql_type();
@@ -718,6 +725,7 @@ impl Expr {
         static F64: SqlType = Oid::FLOAT8.sql_type();
         Some(match self {
             Self::Null => &NULL,
+            Self::StatementTimestamp { with_zone, .. } => if *with_zone { &TSTZ } else { &TS },
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
             Self::Parameter(BoundParameter::Prepare { sql_type, .. }) => sql_type.as_ref()?,
             Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
@@ -925,27 +933,6 @@ impl Expr {
 }
 
 impl Predicate {
-    pub fn any_operand(&self, mut test: impl FnMut(&Expr) -> bool) -> bool {
-        match self {
-            Self::NullTest { operand, .. }
-            | Self::AutoIncrementNullTest { operand, .. }
-            | Self::Not(operand)
-            | Self::Truth(operand)
-            | Self::Exists { query: operand, .. } => test(operand),
-            Self::Compare { left, right, .. } => test(left) || test(right),
-            Self::Like(operands) => operands.iter().any(test),
-            Self::Logical { operands, .. } => operands.iter().any(test),
-            Self::Between {
-                subject,
-                lower,
-                upper,
-                ..
-            } => test(subject) || test(lower) || test(upper),
-            Self::Membership {
-                subject, values, ..
-            } => test(subject) || values.iter().any(test),
-        }
-    }
 
     pub fn uses_parameter(&self) -> bool {
         self.any_operand(Expr::uses_parameter)
@@ -971,11 +958,164 @@ impl Predicate {
     }
 }
 
-impl CaseExpr {
-    pub fn expressions(&self) -> impl Iterator<Item = &Expr> {
-        self.operand
-            .iter()
-            .chain(self.arms.iter().flatten())
-            .chain(std::iter::once(&self.otherwise))
+// Keep inspection and substitution on the same operand tree. Both walks
+// must include nested predicates, CASE arms, sort keys and window frames.
+macro_rules! operands {
+    ($any:ident, $expressions:ident, $iter:ident, $deref:ident $(, $m:tt)?) => {
+        impl Window {
+            pub fn $expressions(&$($m)? self) -> impl Iterator<Item = &$($m)? Expr> {
+                self.arguments
+                    .$iter()
+                    .chain(&$($m)? self.specification.partition)
+                    .chain(self.specification.order.$iter().map(|key| &$($m)? key.expression))
+                    .chain(
+                        self.frame_offsets
+                            .$iter()
+                            .flatten()
+                            .map(|offset| &$($m)? offset.value),
+                    )
+            }
+        }
+        impl CaseExpr {
+            pub fn $expressions(&$($m)? self) -> impl Iterator<Item = &$($m)? Expr> {
+                self.operand
+                    .$iter()
+                    .chain(self.arms.$iter().flatten())
+                    .chain(std::iter::once(&$($m)? self.otherwise))
+            }
+        }
+        impl Expr {
+            pub(crate) fn $any(&$($m)? self, mut test: impl FnMut(&$($m)? Self) -> bool) -> bool {
+                match self {
+                    Self::MatchAgainst { search, .. } => test(search),
+                    Self::ElasticMatch {
+                        columns,
+                        search,
+                        options,
+                    } => {
+                        test(search)
+                            || test(options)
+                            || columns.$iter().any(|(_, boost)| test(boost))
+                    }
+                    Self::Quantified { query, .. } => test(query),
+                    Self::Arithmetic(expression) => {
+                        test(&$($m)? expression.left) || test(&$($m)? expression.right)
+                    }
+                    Self::Case(case) => case.$expressions().any(test),
+                    Self::Bitwise { operands, .. }
+                    | Self::Numeric { operands, .. }
+                    | Self::Round { operands, .. }
+                    | Self::Truncate { operands, .. }
+                    | Self::Power { operands, .. }
+                    | Self::Logarithm { operands, .. }
+                    | Self::IfNull { operands, .. }
+                    | Self::Concat { operands, .. }
+                    | Self::Call { operands, .. }
+                    | Self::CaseConversion { operands, .. }
+                    | Self::StringLength { operands, .. }
+                    | Self::StringInteger { operands, .. }
+                    | Self::Trim { operands, .. }
+                    | Self::StringEdit { operands, .. }
+                    | Self::JsonDocument { operands, .. }
+                    | Self::Coalesce { operands, .. }
+                    | Self::NullIf { operands, .. }
+                        => operands.$iter().any(test),
+                    Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => test(value),
+                    Self::Aggregate(aggregate) => aggregate
+                        .arguments
+                        .$iter()
+                        .chain(aggregate.order.$iter().map(|key| &$($m)? key.expression))
+                        .any(test),
+                    Self::Window(window) => window.$expressions().any(test),
+                    Self::Predicate(predicate) => predicate.$any(test),
+                    Self::Row(items) => items.$iter().any(test),
+                    _ => false,
+                }
+            }
+        }
+        impl Predicate {
+            pub fn $any(&$($m)? self, mut test: impl FnMut(&$($m)? Expr) -> bool) -> bool {
+                match self {
+                    Self::NullTest { operand, .. }
+                    | Self::AutoIncrementNullTest { operand, .. }
+                    | Self::Not(operand)
+                    | Self::Truth(operand)
+                    | Self::Exists { query: operand, .. } => test(operand),
+                    Self::Compare { left, right, .. } => test(left) || test(right),
+                    Self::Like(operands) => operands.$iter().any(test),
+                    Self::Logical { operands, .. } => operands.$iter().any(test),
+                    Self::Between {
+                        subject,
+                        lower,
+                        upper,
+                        ..
+                    } => test(subject) || test(lower) || test(upper),
+                    Self::Membership {
+                        subject, values, ..
+                    } => test(subject) || values.$iter().any(test),
+                }
+            }
+        }
+    };
+}
+operands!(any_operand, expressions, iter, as_deref);
+operands!(any_operand_mut, expressions_mut, iter_mut, as_deref_mut, mut);
+
+impl Expr {
+    pub fn contains_aggregate(&self) -> bool {
+        matches!(self, Self::Aggregate(_)) || self.any_operand(Self::contains_aggregate)
+    }
+
+    /// SQL inlining can remove unused parameters. This differs from
+    /// catalog dependencies, which must include every original argument.
+    pub fn depends_on_row(&self) -> bool {
+        match self {
+            Self::Column(_) => true,
+            Self::Call { sql: Some(f), operands, .. } => {
+                if let Some(inlined) = f.inline(operands) {
+                    return inlined.depends_on_row();
+                }
+                operands.iter().any(Self::depends_on_row)
+            }
+            _ => self.any_operand(Self::depends_on_row),
+        }
+    }
+
+    pub fn references_outer(&self) -> bool {
+        matches!(self, Self::OuterColumn { .. }) || self.any_operand(Self::references_outer)
+    }
+
+    pub fn references_column(&self, id: super::CatalogColumnId) -> bool {
+        match self {
+            Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),
+            _ => self.any_operand(|operand| operand.references_column(id)),
+        }
+    }
+
+    /// Visit the original variables once. Do not recurse into replacements.
+    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+        let replacement = match self {
+            Self::Column(ColumnRef::Column(var)) => f(var.clone(), 0),
+            Self::OuterColumn { value: ColumnRef::Column(var), levels } => f(var.clone(), *levels),
+            _ => {
+                self.any_operand_mut(|operand| {
+                    operand.substitute_columns(f);
+                    false
+                });
+                None
+            }
+        };
+        if let Some(replacement) = replacement {
+            *self = replacement;
+        }
+    }
+}
+
+impl Predicate {
+    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+        self.any_operand_mut(|operand| {
+            operand.substitute_columns(f);
+            false
+        });
     }
 }

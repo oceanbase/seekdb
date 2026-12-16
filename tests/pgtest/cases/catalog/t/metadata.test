@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE objects (id int primary key, n int default 42, v varchar(12));
+CREATE INDEX by_n ON objects(n);
+CREATE VIEW readable AS SELECT id,n FROM objects;
+SELECT schemaname,tablename,tableowner,hasindexes FROM pg_tables WHERE schemaname='public';
+SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY indexname;
+SELECT viewname,definition FROM pg_views WHERE schemaname='public';
+SELECT table_catalog,table_schema,table_name,table_type FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name;
+SELECT column_name,ordinal_position,column_default,is_nullable,data_type,character_maximum_length FROM information_schema.columns WHERE table_schema='public' AND table_name='objects' ORDER BY ordinal_position;
+SELECT conname,pg_get_constraintdef(oid) FROM pg_constraint WHERE conname ~ '^objects' ORDER BY conname;
+SELECT pg_get_expr(adbin,adrelid,true) FROM pg_attrdef;
+SELECT pg_get_viewdef(oid) FROM pg_class WHERE relname='readable';
+DROP VIEW readable;
+DROP TABLE objects;
+SELECT count(*) FROM pg_indexes WHERE schemaname='public';

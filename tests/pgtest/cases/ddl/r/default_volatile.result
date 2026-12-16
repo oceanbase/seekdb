@@ -1,0 +1,16 @@
+oid	proname	provolatile
+870	lower	i
+1402	current_schema	s
+1598	random	v
+2078	set_config	v
+k	in_range	stamp
+1	t	21
+2	t	21
+3	t	21
+distinct_values
+3
+k	in_range	stamp
+4	t	21
+5	t	21
+distinct_values
+2

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE src (a int, b text);
+CREATE TABLE dst (id int PRIMARY KEY, b text, c int DEFAULT 9);
+INSERT INTO src VALUES (1,'alpha'),(2,'beta'),(3,'gamma');
+INSERT INTO dst(id,b) SELECT a,b FROM src WHERE a<3;
+--error 23505
+INSERT INTO dst(id,b) SELECT a,b FROM src ORDER BY a DESC;
+INSERT INTO dst(id,b) SELECT id+10,b FROM dst;
+SELECT * FROM dst ORDER BY id;
+INSERT INTO dst(id,b) SELECT a,b FROM src WHERE a IS NULL;
+SELECT count(*) FROM dst;
+BEGIN;
+INSERT INTO dst(id) SELECT 20;
+ROLLBACK;
+SELECT count(*) FROM dst;
+DROP TABLE src,dst;

@@ -14,7 +14,24 @@
 
 use super::Ddl;
 
-impl<S: catalog_storage::SchemaChange> Ddl<S> {
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn create_support(&self, name: catalog::TableName<'_>, definition: catalog::SupportDefinition) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_support(name, definition)?))
+    }
+
+    pub fn drop_support(&self, kind: catalog::SupportKind, oid: catalog::Oid,
+        behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        self.execute(|catalog| {
+            let root = catalog.support_for_drop(kind, oid)?;
+            self.delete_with_notices(&catalog, &[root], behavior, &mut [], path)
+        })
+    }
+
+    pub fn transfer(&self, object: catalog::SchemaObject<'_>, schema: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.transfer(object, schema)?))
+    }
+
     pub fn create_schema(&self, name: &str, if_absent: bool) -> error::Result<()> {
         self.execute(|catalog| {
             catalog
@@ -36,7 +53,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<S> {
         mut names: Vec<&str>,
         behavior: catalog::DropBehavior,
         if_exists: bool,
-    ) -> error::Result<()> {
+        path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
         names.sort_unstable();
         names.dedup();
         self.execute(|catalog| {
@@ -47,8 +65,55 @@ impl<S: catalog_storage::SchemaChange> Ddl<S> {
                     value => roots.push(value?),
                 }
             }
-            self.delete_objects(&catalog, &roots, behavior, &mut [])
+            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
         })
+    }
+
+    pub fn create_publication(
+        &self,
+        name: &str,
+        tables: &[catalog::PublicationTable<'_>],
+        schemas: &[&str],
+        options: catalog::PublicationOptions,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.create_publication(name, tables, schemas, options)?))
+    }
+
+    pub fn drop_publications<'a>(
+        &self,
+        names: &[&'a str],
+        if_exists: bool,
+    ) -> error::Result<Vec<&'a str>> {
+        self.execute(|catalog| {
+            let mut roots = Vec::new();
+            let mut skipped = Vec::new();
+            for &name in names {
+                match catalog.lock_publication_for_drop(name)? {
+                    Some(root) => roots.push(root),
+                    None if if_exists => skipped.push(name),
+                    None => return Err(catalog::Error::PublicationNotFound(name.into()).into()),
+                }
+            }
+            if !roots.is_empty() {
+                self.delete_objects(&catalog, &roots, catalog::DropBehavior::Restrict, &mut [])?;
+            }
+            Ok(skipped)
+        })
+    }
+
+    pub fn create_role(&self, name: &str, login: bool) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login)?))
+    }
+
+    pub fn drop_role(&self, name: &str) -> error::Result<bool> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.drop_role(self.actor, name)?))
+    }
+
+    pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {
@@ -59,7 +124,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<S> {
         })
     }
 
+    pub fn alter_defaults(&self, database: Option<&str>, role: Option<&str>,
+        key: Option<&str>, value: Option<&str>) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.alter_defaults(database, role, key, value)?))
+    }
+
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| {
             let drop = catalog.prepare_drop_database(name)?;
             self.retire(drop.tablets())?;

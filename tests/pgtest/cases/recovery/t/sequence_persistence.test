@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE alloc(id serial, n int GENERATED ALWAYS AS IDENTITY (START 6 INCREMENT 3));
+INSERT INTO alloc DEFAULT VALUES;
+CREATE SEQUENCE counter START 15;
+SELECT nextval('counter') AS ticket;
+BEGIN;
+ALTER SEQUENCE counter SET UNLOGGED;
+ALTER SEQUENCE alloc_n_seq SET UNLOGGED;
+SELECT nextval('counter') AS ticket;
+INSERT INTO alloc DEFAULT VALUES;
+ROLLBACK;
+SELECT nextval('counter') AS ticket;
+ALTER SEQUENCE counter SET UNLOGGED;
+ALTER TABLE alloc_id_seq SET UNLOGGED;
+ALTER SEQUENCE alloc_n_seq SET UNLOGGED;
+INSERT INTO alloc DEFAULT VALUES;
+SELECT * FROM alloc ORDER BY id;
+SELECT nextval('counter') AS ticket;
+SELECT relname,relpersistence FROM pg_class WHERE relname IN ('alloc','alloc_id_seq','alloc_n_seq','counter') ORDER BY relname;
+--kill
+--start
+SELECT nextval('counter') AS ticket;
+INSERT INTO alloc DEFAULT VALUES;
+SELECT * FROM alloc ORDER BY id;
+ALTER SEQUENCE counter SET LOGGED;
+ALTER SEQUENCE alloc_n_seq SET LOGGED;
+ALTER SEQUENCE alloc_id_seq SET LOGGED;
+INSERT INTO alloc DEFAULT VALUES;
+SELECT * FROM alloc ORDER BY id;
+DROP TABLE alloc;
+DROP SEQUENCE counter;

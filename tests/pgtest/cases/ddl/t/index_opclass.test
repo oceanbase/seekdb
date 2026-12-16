@@ -1,0 +1,26 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE keyed (k int, label name);
+INSERT INTO keyed VALUES (2,'b'), (1,'a');
+CREATE UNIQUE INDEX keyed_k ON keyed USING btree (k pg_catalog.int4_ops);
+CREATE INDEX keyed_label ON keyed USING btree (label name_ops);
+CREATE INDEX keyed_pair ON keyed (label name_ops, k int4_ops);
+--error 42704
+CREATE INDEX bad_class ON keyed USING btree (k missing_ops);
+--error 42804
+CREATE INDEX wrong_type ON keyed USING btree (k text_ops);
+--error 0A000
+CREATE INDEX incompatible_order ON keyed USING btree (k oid_ops);
+--error 23505
+INSERT INTO keyed VALUES (2,'c');
+--kill
+--start
+SELECT c.relname, i.indkey FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid='keyed'::regclass ORDER BY c.relname;
+--error 23505
+INSERT INTO keyed VALUES (1,'c');
+DROP TABLE keyed;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die explicit operator class left catalog entries behind
+}

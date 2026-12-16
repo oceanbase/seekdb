@@ -17,22 +17,123 @@ use super::*;
 /// Extra information required when reconciling a locked table definition.
 pub enum TableChange<'a> {
     Storage,
-    Columns { not_null: &'a [NotNullName] },
-    Index { constraint: bool },
-    Rewrite { primary_name: Option<&'a str> },
+    Columns {
+        not_null: &'a [NotNullName],
+        primary_name: Option<&'a str>,
+    },
+    Index {
+        constraint: bool,
+    },
+}
+
+/// Storage effects required by the same transaction as the catalog edits.
+#[derive(Default)]
+pub struct PersistenceChange {
+    pub table: Option<(TabletId, std::num::NonZeroU64)>,
+    pub sequences: Vec<SequenceReplacement>,
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
-        let (unique_constraint, primary_name, not_null) = match change {
-            TableChange::Storage => (false, None, &[][..]),
-            TableChange::Columns { not_null } => (false, None, not_null),
-            TableChange::Index { constraint } => (constraint, None, &[][..]),
-            TableChange::Rewrite { primary_name } => (false, primary_name, &[][..]),
+    pub fn stage_persistence(
+        &self,
+        name: TableName<'_>,
+        unlogged: bool,
+    ) -> Result<PersistenceChange, Error> {
+        let unsupported = |kind| Error::UnsupportedAlter {
+            action: if unlogged {
+                "SET UNLOGGED"
+            } else {
+                "SET LOGGED"
+            },
+            relation: name.table.into(),
+            kind,
         };
+        let w = self.writer();
+        let class = self.persistence_target(name)?;
+        // PostgreSQL accepts ALTER TABLE on a sequence as well.
+        if class.relkind == "S" {
+            return self.sequence_persistence(class, unlogged);
+        }
+        let before = self.lock_definition(
+            name,
+            &["r", "p", "i", "v"],
+            catalog_storage::ObjectLockMode::AccessExclusive,
+        )?;
+        match before.relkind.as_str() {
+            "p" => return Err(unsupported("partitioned tables")),
+            "i" => return Err(unsupported("indexes")),
+            "v" => return Err(unsupported("views")),
+            _ => {}
+        }
+        let persistence = if unlogged { "u" } else { "p" };
+        if before.relpersistence == persistence {
+            return Ok(PersistenceChange::default());
+        }
+        self.check_foreign_persistence(&before, unlogged)?;
+        let sequences = self.change_owned_persistence(before.oid, persistence)?;
+        let table = self.publish_table_revision(&before, persistence)?;
+        for entry in w.read.children::<IndexEntry>(Oid(2678), class.oid)? {
+            let old = w.read.require::<Class>(entry.indexrelid)?;
+            let index = Class {
+                relpersistence: persistence.into(),
+                ..old.clone()
+            };
+            w.change(Some(&old), Some(&index))?;
+        }
+        Ok(PersistenceChange {
+            table: Some(table),
+            sequences,
+        })
+    }
+
+    pub(super) fn persistence_target(&self, name: TableName<'_>) -> Result<Class, Error> {
+        let read = self.writer().read;
+        let ns = read.namespace(name.schema)?.ok_or(Error::SchemaNotFound)?;
+        let class = read.class(name.table, ns)?.ok_or(Error::TableNotFound)?;
+        if class.relpersistence == "t" {
+            return Err(Error::TemporaryPersistence {
+                kind: if class.relkind == "S" { "sequence" } else { "table" },
+                name: class.relname,
+            });
+        }
+        Ok(class)
+    }
+
+    pub(super) fn publish_table_revision(
+        &self,
+        before: &Class,
+        persistence: &str,
+    ) -> Result<(TabletId, std::num::NonZeroU64), Error> {
+        let w = self.writer();
+        let mut class = before.clone();
+        class._revision = before._revision.checked_add(1).ok_or(Error::IdExhausted)?;
+        class.relpersistence = persistence.into();
+        w.sync_toast_owner(&class)?;
+        w.change(Some(before), Some(&class))?;
+        let revision =
+            std::num::NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?;
+        Ok((class.root(w.read.db)?, revision))
+    }
+
+    pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
+        let (unique_constraint, primary_name) = match change {
+            TableChange::Storage => (false, None),
+            TableChange::Columns { primary_name, .. } => (true, primary_name),
+            TableChange::Index { constraint } => (constraint, None),
+        };
+        if edit.before.relispartition != 0
+            && !edit.inherited
+            && !matches!(change, TableChange::Storage | TableChange::Index { .. })
+        {
+            return Err(Error::UnsupportedConstraint);
+        }
         let table = &edit.table;
         let w = self.writer();
-        let mut class = edit.before.clone();
+        let before = w.layout_base(&edit.before)?;
+        let mut class = before.clone();
+        if matches!(change, TableChange::Columns { .. }) {
+            self.validate_and_lock_columns(Some(&class), &table.schema)?;
+        }
         class.relfilenode = w.read.db.local_tablet(table.tablet)?;
         class._revision = table.revision.get().try_into()?;
         class._generation = table.schema.generation.into();
@@ -48,30 +149,42 @@ impl CatalogEdit<'_> {
         let declared = table.schema.primary_key().is_some();
         for idx in w.read.children::<IndexEntry>(Oid(2678), class.oid)? {
             // Deletions have already been staged by the dependency plan.
-            if idx.indisprimary != 0 && !declared {
-                continue;
-            }
             let secondary = table.indexes.iter().find(|i| i.oid == idx.indexrelid);
-            if idx.indisprimary == 0 && secondary.is_none() {
+            let old = w.read.require::<Class>(idx.indexrelid)?;
+            let clustered = idx.is_clustered_key(&old);
+            let idx = if clustered && !declared {
+                if !secondary.is_some_and(|index| index.primary) {
+                    continue;
+                }
+                let next = IndexEntry { _column: 0, ..idx.clone() };
+                w.change(Some(&idx), Some(&next))?;
+                next
+            } else {
+                idx
+            };
+            if !clustered && secondary.is_none() {
                 continue;
             }
-            if let Some(column) = table.schema.columns.iter().find(|c| {
+            if idx.is_tuple() {
+                if let Some(index) = secondary {
+                    w.refresh_index_attributes(&idx, &index.parts, &table.schema)?;
+                }
+            } else if let Some(column) = table.schema.columns.iter().find(|c| {
                 c.lifetime.dropped.is_none() && c.definition.storage.id == idx._column as u64
             }) {
                 let old = w
                     .read
                     .require::<Attribute>((i64::from(idx.indexrelid) << 16) | 1)?;
-                let mut new = Attribute::new(idx.indexrelid, 1, column)?;
-                new.atthasdef = 0;
+                let new =
+                    Attribute::new(idx.indexrelid, 1, column)?.into_index(idx.indexrelid, 1)?;
                 if old != new {
                     w.change(Some(&old), Some(&new))?;
                 }
             }
-            if idx.indisprimary != 0 {
+            if clustered && declared {
                 primary = true;
                 continue;
             }
-            let old = w.read.require::<Class>(idx.indexrelid)?;
             if let Some(index) = secondary {
                 let mut new = old.clone();
                 new.relfilenode = w.read.db.local_tablet(index.tablet)?;
@@ -87,46 +200,38 @@ impl CatalogEdit<'_> {
             if w.read.class(name, class.relnamespace)?.is_some() {
                 return Err(Error::IndexExists);
             }
-            let (n, column) = table
-                .schema
-                .columns
-                .iter()
-                .filter(|c| c.definition.visible)
-                .enumerate()
-                .find(|(_, c)| c.definition.storage.id == index.column)
-                .ok_or(Error::InvalidCatalog)?;
-            w.add_index(
-                &class,
-                Class::relation(
-                    index.oid,
-                    name,
-                    class.relnamespace,
-                    w.read.db.local_tablet(index.tablet)?,
-                    "i",
-                    Oid::INVALID,
-                    1,
-                ),
-                if unique_constraint {
-                    IndexRole::Constraint
-                } else if index.unique {
-                    IndexRole::Unique
-                } else {
-                    IndexRole::Ordinary
-                },
-                n + 1,
-                column,
-            )?;
+            if !index.parts.is_empty() && !unique_constraint {
+                let references = w.insert_tuple_index(&class, index, name)?;
+                self.lock_references(&references)?;
+                continue;
+            }
+            w.insert_column_index(&class, &table.schema, index, unique_constraint)?;
         }
         if declared && !primary {
             w.add_primary(&class, &table.schema, primary_name)?;
         }
+        if let TableChange::Columns { not_null, .. } = change {
+            if edit.inherited && class.relispartition != 0 {
+                w.reconcile_requirements(edit.before.oid, edit.table.schema(), not_null, inheritance::Membership::Alter)?;
+            }
+            self.attributes(&class, &table.schema, not_null)?;
+        }
         class.relhasindex = (declared || !table.indexes.is_empty()).into();
-        w.attributes(
-            self.catalog.resolver(self.snapshot),
-            &class,
-            &table.schema,
-            not_null,
-        )?;
-        w.change(Some(&edit.before), Some(&class))
+        let rewrite = class.relfilenode != before.relfilenode;
+        if rewrite || matches!(change, TableChange::Columns { .. }) {
+            w.reconcile_toast(&mut class, &table.schema, rewrite)?;
+        }
+        w.change(Some(&before), Some(&class))
+    }
+}
+
+impl Writer<'_> {
+    /// The dependency closure may already have removed checks or indexes
+    /// from a locked relation. Publish the new layout over those edits.
+    pub(super) fn layout_base(self, locked: &Class) -> Result<Class, Error> {
+        if locked.relchecks == 0 && locked.relkind != "p" {
+            return Ok(locked.clone());
+        }
+        self.read.require::<Class>(locked.oid)
     }
 }

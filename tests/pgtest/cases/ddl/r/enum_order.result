@@ -1,0 +1,13 @@
+enumlabel	enumsortorder
+low	1
+ok	2
+high	3
+min	max
+low	high
+remaining
+0
+g	best
+1	high
+2	ok
+remaining
+0

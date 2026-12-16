@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE dest(n integer default 7, s text default 'base');
+CREATE VIEW redirect AS SELECT n AS x,s AS y FROM dest;
+CREATE RULE send_rows AS ON INSERT TO redirect DO INSTEAD INSERT INTO dest SELECT NEW.*;
+ALTER TABLE redirect ALTER x SET DEFAULT 13;
+ALTER TABLE redirect ALTER y SET DEFAULT 'view';
+SELECT rulename, ev_type, is_instead FROM pg_rewrite WHERE ev_class='redirect'::regclass ORDER BY rulename;
+SELECT rulename, trim(trailing ';' FROM pg_get_ruledef(oid, true)) LIKE '%INSERT INTO dest (n, s)%' AS inserts FROM pg_rewrite WHERE ev_class='redirect'::regclass ORDER BY rulename;
+SELECT trim(leading 'ab' FROM 'abbcdab') AS l, trim(both 'xz' FROM 'xzzcx') AS b, trim(' x ') AS t;
+INSERT INTO redirect DEFAULT VALUES;
+INSERT INTO redirect(y) VALUES ('explicit');
+ALTER TABLE dest RENAME COLUMN n TO n2;
+--kill
+--start
+INSERT INTO redirect(x) VALUES (19);
+SELECT * FROM redirect ORDER BY x,y;
+BEGIN;
+ALTER TABLE redirect ALTER x SET DEFAULT 17;
+INSERT INTO redirect DEFAULT VALUES;
+SELECT * FROM redirect ORDER BY x,y;
+ROLLBACK;
+ALTER TABLE redirect ALTER x DROP DEFAULT;
+INSERT INTO redirect DEFAULT VALUES;
+SELECT * FROM redirect ORDER BY x,y;
+DROP RULE send_rows ON redirect;
+DROP VIEW redirect;
+DROP TABLE dest;
+CREATE TABLE origin(a int);
+CREATE TABLE sink(a int);
+CREATE VIEW relay AS SELECT a FROM origin;
+CREATE RULE send_rows AS ON INSERT TO relay DO INSTEAD INSERT INTO sink SELECT NEW.*;
+--error 2BP01
+DROP TABLE sink;
+BEGIN;
+DROP TABLE sink CASCADE;
+SELECT count(*) AS active_rules FROM pg_rewrite WHERE ev_class='relay'::regclass AND ev_type='3';
+ROLLBACK;
+INSERT INTO relay VALUES(47);
+SELECT * FROM sink;
+DROP TABLE sink CASCADE;
+--kill
+--start
+SELECT count(*) AS active_rules FROM pg_rewrite WHERE ev_class='relay'::regclass AND ev_type='3';
+DROP VIEW relay;
+DROP TABLE origin;

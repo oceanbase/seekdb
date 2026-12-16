@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 catalog-storage = { workspace = true }
+sql-types = { workspace = true }
 error = { workspace = true }
 row-store = { workspace = true }
 storage-row = { workspace = true }

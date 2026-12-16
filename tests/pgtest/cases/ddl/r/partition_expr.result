@@ -1,0 +1,28 @@
+partattrs	expr	keydef
+2 0	(k + 1)	RANGE (id, ((k + 1)))
+relname	bound
+early	FOR VALUES FROM (0, MINVALUE) TO (1, 4)
+late	FOR VALUES FROM (1, 4) TO (1, MAXVALUE)
+rest	DEFAULT
+id	k
+0	0
+1	2
+k	id
+3	1
+6	1
+id	k
+0	NULL
+2	9
+NULL	3
+pg_get_partkeydef
+RANGE (id, ((code + 1)))
+code	id
+3	1
+6	1
+10	1
+pg_get_partkeydef	bound
+LIST (abs(v))	FOR VALUES IN (2, 3)
+v
+-2
+2
+3

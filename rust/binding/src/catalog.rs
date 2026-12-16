@@ -18,15 +18,34 @@ use ::sql_types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
-    fn infer_parameter(&self, slot: usize, ty: &::sql_types::SqlType) -> error::Result<()>;
+    fn infer_parameter(&self, slot: usize, ty: &sql_types::SqlType) -> error::Result<()>;
     fn current_schema(&self) -> error::Result<Option<&str>>;
-    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
+    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
+    fn composite_fields(
+        &self,
+        oid: sql_types::postgres::Oid,
+    ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
+    fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid>;
+    fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
+        Err(sql_error::unsupported())
+    }
+    fn is_enum(&self, _oid: sql_types::postgres::Oid) -> error::Result<bool> { Ok(false) }
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>>;
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
+    fn operator_function(&self, schema: Option<&str>, symbol: &str,
+        left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
+    fn function_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>>;
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>>;
 }
 

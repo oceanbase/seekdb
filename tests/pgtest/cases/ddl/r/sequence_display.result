@@ -1,0 +1,7 @@
+expr
+nextval('ticket_id_seq'::regclass)
+nextval('ticket_id_seq'::regclass)::integer
+plain	keyword	quoted
+public	"user"	"A""b"
+seq
+t

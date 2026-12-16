@@ -74,6 +74,7 @@ impl ReadCatalog for LocalCatalog {
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
+            virtuals: Default::default(),
             handle: source.name == b"sample",
             name: source.name.to_vec(),
             columns: Table {
@@ -110,7 +111,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
+        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
@@ -179,7 +180,7 @@ impl IndexReader for PointReader {
         panic!("unexpected index lookup")
     }
 
-    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &ScalarValue)
+    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
         -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
@@ -481,7 +482,7 @@ fn extended_explain_describes_the_physical_operators() {
 }
 
 #[test]
-fn temporal_functions_are_rejected_during_planning() {
+fn temporal_functions_require_a_registered_implementation() {
     for sql in [
         "SELECT NOW(6)",
         "SELECT CURRENT_TIMESTAMP(6)",
@@ -502,12 +503,13 @@ fn temporal_functions_are_rejected_during_planning() {
             panic!("expected SELECT: {sql}");
         };
         let result = prepare_select(b"test", query, false, || Ok(LocalCatalog));
-        assert!(
-            matches!(result,
+        if sql.contains("FROM_UNIXTIME") {
+            assert!(matches!(result,
                 Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED)
-            ),
-            "{sql}"
-        );
+            ), "{sql}");
+        } else {
+            assert!(result.is_ok(), "{sql}");
+        }
     }
 }
 

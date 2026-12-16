@@ -1,0 +1,420 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Boundaries are typed once at DDL time. The same comparison handles
+//! overlap, validation of existing tuples, direct leaf writes and routing.
+use super::*;
+mod attributes;
+mod conflict;
+mod tree;
+pub(crate) use tree::Dispatch;
+mod keys;
+mod record;
+pub(crate) use record::RecordOrder;
+pub(crate) use attributes::AttributeMap;
+pub use conflict::Conflict;
+pub(crate) use keys::KeyDefinition;
+use values::ScalarValue;
+use serde::{Deserialize, Serialize};
+
+use std::cmp::Ordering;
+
+#[derive(Clone)]
+enum KeyOrder {
+    Native,
+    BlankPadded,
+    Unsigned,
+    Array(Oid),
+    Record(RecordOrder),
+    Sql(std::sync::Arc<row_store::RowExpression>),
+    Hash(std::sync::Arc<row_store::RowExpression>),
+}
+
+impl KeyOrder {
+    fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
+        if class.opcintype == Oid::ANYARRAY {
+            return Ok(Self::Array(input));
+        }
+        if class.oid >= Oid(crate::FIRST) {
+            let method = IndexMethod::from_oid(class.opcmethod)?;
+            let support = class.support(reader)?;
+            let (_, arguments, result) = method.partition_support(input);
+            let def = reader.resolver().load_function(reader.require::<Proc>(support.amproc)?)?;
+            if def.args.iter().map(|t| t.builtin()).ne(arguments.iter().copied().map(Some)) || def.result.oid() != result || def.returns_set {
+                return Err(Error::InvalidCatalog);
+            }
+            let query::FunctionBody::Expression(expr) = &def.body else {
+                return Err(Error::UnsupportedConstraint);
+            };
+            let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
+            let code = std::sync::Arc::new(code);
+            return Ok(match method {
+                IndexMethod::Btree => Self::Sql(code),
+                IndexMethod::Hash => Self::Hash(code),
+            });
+        }
+        if input == Oid::BPCHAR {
+            return Ok(Self::BlankPadded);
+        }
+        // Oid C, POSIX and the database default compare UTF-8 bytes.
+        // oid_ops reads the same 32 bits as int4, but in unsigned order.
+        Ok(if class.opcintype == Oid::OID { Self::Unsigned } else { Self::Native })
+    }
+
+    fn compare(&self, left: &Datum, right: &Datum) -> Result<Ordering> {
+        Ok(match (self, left, right) {
+            (Self::BlankPadded, Datum::Text(a), Datum::Text(b)) => unpad(a).cmp(unpad(b)),
+            (Self::Record(order), Datum::Text(a), Datum::Text(b)) => order.compare(a, b)?,
+            (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
+                let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
+                    .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
+                    .ok_or(Error::InvalidCatalog);
+                parse(a)?.compare(&parse(b)?, *ty).ok_or(Error::InvalidCatalog)?
+            }
+            (Self::Sql(program), Datum::Number(a), Datum::Number(b)) => {
+                let value = program.evaluate(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)])
+                    .map_err(Error::PartitionComparison)?;
+                let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
+                n.cmp(&0)
+            }
+            (Self::Unsigned, Datum::Number(a), Datum::Number(b)) => (*a as u32).cmp(&(*b as u32)),
+            _ => left.cmp(right),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    Range,
+    List,
+    Hash,
+}
+pub struct Key {
+    pub expression: query::Expr,
+    pub class: Oid,
+    pub collation: Oid,
+}
+
+impl Strategy {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Range => "r",
+            Self::List => "l",
+            Self::Hash => "h",
+        }
+    }
+}
+
+impl Partitioned {
+    pub(crate) fn strategy(&self) -> Result<Strategy> {
+        match self.partstrat.as_str() {
+            "r" => Ok(Strategy::Range),
+            "l" => Ok(Strategy::List),
+            "h" => Ok(Strategy::Hash),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Datum {
+    Min,
+    Null,
+    Number(i64),
+    Text(Vec<u8>),
+    Max,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Bound {
+    Range(Vec<Datum>, Vec<Datum>),
+    List(Vec<Datum>),
+    Hash { modulus: u32, remainder: u32 },
+    Default,
+}
+
+impl Bound {
+    pub(crate) fn decode(class: &Class) -> Result<Self> {
+        serde_json::from_str(class.relpartbound.as_deref().ok_or(Error::InvalidCatalog)?)
+            .map_err(|_| Error::InvalidCatalog)
+    }
+
+    pub(crate) fn validate(&self, strategy: Strategy, types: &[Oid]) -> Result<()> {
+        let valid = |d: &Datum, t: Oid| match d {
+            Datum::Min | Datum::Max | Datum::Null => true,
+            Datum::Number(n) => match t {
+                Oid::BOOL => matches!(*n, 0 | 1),
+                Oid::INT2 => i16::try_from(*n).is_ok(),
+                Oid::INT4 | Oid::DATE => i32::try_from(*n).is_ok(),
+                Oid::INT8 | Oid::MONEY | Oid::TIMESTAMP => true,
+                _ => false,
+            },
+            Datum::Text(bytes) if t.category() == "A" => std::str::from_utf8(bytes).ok()
+                .and_then(|s| sql_types::postgres::Array::parse(s, t)).is_some(),
+            Datum::Text(bytes) if t == Oid::RECORD => values::record::parse(bytes).is_ok(),
+            Datum::Text(_) => matches!(t, Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR),
+        };
+        let range = |v: &[Datum]| {
+            v.len() == types.len()
+                && v.iter()
+                    .zip(types)
+                    .all(|(d, t)| *d != Datum::Null && valid(d, *t))
+                && v.windows(2)
+                    .all(|w| !matches!(w[0], Datum::Min | Datum::Max) || w[0] == w[1])
+        };
+        let ok = match self {
+            Self::Default => strategy != Strategy::Hash,
+            Self::Range(a, b) => strategy == Strategy::Range && range(a) && range(b),
+            Self::List(items) => {
+                strategy == Strategy::List
+                    && !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|d| !matches!(d, Datum::Min | Datum::Max) && valid(d, types[0]))
+            }
+            Self::Hash { modulus, remainder } => {
+                strategy == Strategy::Hash && remainder < modulus && *modulus <= i32::MAX as u32
+            }
+        };
+        ok.then_some(()).ok_or(Error::InvalidPartition)
+    }
+
+    fn contains(&self, map: &PartitionMap, key: &[Datum]) -> Result<bool> {
+        Ok(match self {
+            Self::Default => false,
+            Self::List(items) => map.list_contains(items, &key[0])?,
+            Self::Range(a, b) => {
+                !key.contains(&Datum::Null)
+                    && !map.compare(a, key)?.is_gt() && map.compare(key, b)?.is_lt()
+            }
+            Self::Hash { modulus, remainder } => {
+                hash_key(key, &map.orders)? % u64::from(*modulus) == u64::from(*remainder)
+            }
+        })
+    }
+}
+
+// PostgreSQL lookup3 with the partition seed. Equal integers of different
+// widths hash alike. Text uses its exact UTF-8 bytes under the C collation.
+fn mix(state: &mut [u32; 3]) {
+    for rot in [4, 6, 8, 16, 19, 4] {
+        state[0] = state[0].wrapping_sub(state[2]) ^ state[2].rotate_left(rot);
+        state[2] = state[2].wrapping_add(state[1]);
+        state.rotate_left(1);
+    }
+}
+
+const HASH_PARTITION_SEED: u64 = 0x7a5b22367996dcfd;
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let base = (0x9e3779b9u32 + 3923095).wrapping_add(bytes.len() as u32);
+    let mut state = [
+        base.wrapping_add((HASH_PARTITION_SEED >> 32) as u32),
+        base.wrapping_add(HASH_PARTITION_SEED as u32),
+        base,
+    ];
+    mix(&mut state);
+    let mut blocks = bytes.chunks_exact(12);
+    for chunk in &mut blocks {
+        for (word, bytes) in state.iter_mut().zip(chunk.chunks_exact(4)) {
+            *word = word.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()));
+        }
+        mix(&mut state);
+    }
+    // lookup3 reserves the low byte of the final word for the length.
+    for (i, &byte) in blocks.remainder().iter().enumerate() {
+        let shift = (i % 4 + usize::from(i >= 8)) * 8;
+        state[i / 4] = state[i / 4].wrapping_add(u32::from(byte) << shift);
+    }
+    for rot in [14, 11, 25, 16, 4, 14, 24] {
+        state[2] = (state[2] ^ state[1]).wrapping_sub(state[1].rotate_left(rot));
+        state.rotate_left(1);
+    }
+    (u64::from(state[0]) << 32) | u64::from(state[1])
+}
+
+// bpchar ignores only trailing ASCII spaces, including in hash support.
+fn unpad(value: &[u8]) -> &[u8] {
+    let end = value.iter().rposition(|&byte| byte != b' ').map_or(0, |i| i + 1);
+    &value[..end]
+}
+
+fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
+    let mut hash = 0u64;
+    for (value, order) in values.iter().zip(orders) {
+        let part = match (order, value) {
+            (_, Datum::Null | Datum::Min | Datum::Max) => continue,
+            (KeyOrder::Hash(program), _) => {
+                let input = match value {
+                    Datum::Number(n) => ScalarValue::bigint(*n),
+                    Datum::Text(bytes) => {
+                        ScalarValue::binary(bytes.as_slice().into())
+                    }
+                    _ => return Err(Error::InvalidPartition),
+                };
+                let value = program.evaluate(&[input, ScalarValue::bigint(HASH_PARTITION_SEED as i64)])
+                    .map_err(Error::PartitionComparison)?;
+                let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
+                n as u64
+            }
+            (_, Datum::Number(n)) => {
+                let high = (n >> 32) as u32;
+                let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
+                hash_bytes(&key.to_le_bytes())
+            }
+            (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
+            (_, Datum::Text(value)) => hash_bytes(value),
+        };
+        hash ^= part
+            .wrapping_add(0x49a0f4dd15e5a8e3)
+            .wrapping_add(hash << 54)
+            .wrapping_add(hash >> 7);
+    }
+    Ok(hash)
+}
+
+#[derive(Clone)]
+pub struct PartitionMap {
+    pub(crate) strategy: Strategy,
+    // Includes every input column of expression keys for ALTER/DROP checks.
+    pub(crate) slots: Vec<usize>,
+    sources: Vec<keys::Source>,
+    names: Vec<Option<String>>,
+    relation: String,
+    key_label: String,
+    pub(crate) types: Vec<Oid>,
+    orders: Vec<KeyOrder>,
+    pub(crate) items: Vec<(Oid, Bound)>,
+    pub(crate) default: Option<Oid>,
+}
+
+impl PartitionMap {
+    pub fn key_type(&self, i: usize) -> sql_types::SqlType {
+        match &self.orders[i] {
+            KeyOrder::Record(record) => record.ty.clone(),
+            _ => self.types[i].sql_type(),
+        }
+    }
+
+    pub fn types(&self) -> &[Oid] {
+        &self.types
+    }
+    pub fn compare(&self, a: &[Datum], b: &[Datum]) -> Result<Ordering> {
+        if a.len() != self.orders.len() || b.len() != self.orders.len() {
+            return Err(Error::InvalidPartition);
+        }
+        for (order, (a,b)) in self.orders.iter().zip(a.iter().zip(b)) {
+            let relation = order.compare(a,b)?;
+            if !relation.is_eq() { return Ok(relation); }
+        }
+        Ok(Ordering::Equal)
+    }
+
+    pub fn list_contains(&self, items: &[Datum], key: &Datum) -> Result<bool> {
+        for item in items {
+            if self.orders[0].compare(item, key)?.is_eq() { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    pub fn validate(&self, bound: &Bound) -> Result<()> {
+        bound.validate(self.strategy, &self.types)?;
+        if matches!(bound, Bound::Range(lo, hi) if !self.compare(lo, hi)?.is_lt()) {
+            return Err(Error::InvalidPartition);
+        }
+        if let Some(conflict) = self.conflict(bound)? {
+            return Err(Error::PartitionOverlap(conflict));
+        }
+        Ok(())
+    }
+    pub fn strategy(&self) -> Strategy {
+        self.strategy
+    }
+    pub fn column_name(&self, i: usize) -> Option<&str> {
+        self.names.get(i)?.as_deref()
+    }
+
+    fn key(&self, row: &[ScalarValue]) -> error::Result<Vec<Datum>> {
+        self.sources.iter().map(|source| source.eval(row)).collect()
+    }
+    fn route_index(&self, key: &[Datum]) -> Result<Option<usize>> {
+        Ok(self.matching_index(key)?.or_else(|| {
+            self.default.and_then(|id| self.items.iter().position(|(oid, _)| *oid == id))
+        }))
+    }
+
+    fn matching_index(&self, key: &[Datum]) -> Result<Option<usize>> {
+        for (index, (_, bound)) in self.items.iter().enumerate() {
+            if bound.contains(self, key)? { return Ok(Some(index)); }
+        }
+        Ok(None)
+    }
+
+    pub fn route(&self, row: &[ScalarValue]) -> error::Result<Oid> {
+        let index = self.route_index(&self.key(row)?)?.ok_or(Error::PartitionViolation)?;
+        Ok(self.items[index].0)
+    }
+    pub fn accepts(&self, bound: &Bound, row: &[ScalarValue]) -> error::Result<bool> {
+        let key = self.key(row)?;
+        Ok(if matches!(bound, Bound::Default) {
+            self.matching_index(&key)?.is_none()
+        } else {
+            bound.contains(self, &key)?
+        })
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn partition_map(
+        self,
+        class: &Class,
+        schema: &VersionedColumns,
+    ) -> Result<PartitionMap> {
+        Ok(self.partition_children(class, schema, true)?.0)
+    }
+
+    fn partition_children(
+        self,
+        class: &Class,
+        schema: &VersionedColumns,
+        include_pending: bool,
+    ) -> Result<(PartitionMap, Vec<Class>)> {
+        let mut children = Vec::new();
+        let p = self.require::<Partitioned>(class.oid)?;
+        let mut map = PartitionMap::load(self, class, &p, schema)?;
+        for link in self.children::<Inheritance>(Oid(2187), class.oid)? {
+            // A pending edge remains part of the constraint/dependency
+            // graph until FINALIZE. New scans and writes omit that edge.
+            if link.inhdetachpending != 0 && !include_pending { continue; }
+            let c = self.require::<Class>(link.inhrelid)?;
+            if c.relispartition != 1
+                || !matches!(c.relkind.as_str(), "r" | "p")
+                || link.inhseqno != 1
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            let bound = Bound::decode(&c)?;
+            map.validate(&bound).map_err(|_| Error::InvalidCatalog)?;
+            if bound == Bound::Default {
+                map.default = Some(c.oid);
+            }
+            map.items.push((c.oid, bound));
+            children.push(c);
+        }
+        if p.partdefid != map.default.unwrap_or(Oid::INVALID) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok((map, children))
+    }
+}

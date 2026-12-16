@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE TABLE tree(gone int,k int, v int, tag int) PARTITION BY LIST(k);
+ALTER TABLE tree DROP gone;
+CREATE TABLE part_a(tag int,v int, k int);
+INSERT INTO part_a VALUES(3,8,1);
+CREATE TABLE invalid_leaf(v int, k int, tag int);
+INSERT INTO invalid_leaf VALUES(1,2,3);
+--error 23514
+ALTER TABLE tree ATTACH PARTITION invalid_leaf FOR VALUES IN (1);
+DROP TABLE invalid_leaf;
+ALTER TABLE tree ATTACH PARTITION part_a FOR VALUES IN (1);
+CREATE TABLE part_b PARTITION OF tree DEFAULT;
+--kill
+--start
+INSERT INTO tree VALUES(2,6,4),(1,7,9);
+SELECT k,v,tag FROM tree ORDER BY v;
+SELECT * FROM part_a ORDER BY v;
+SELECT v FROM tree ORDER BY v;
+--error 23514
+INSERT INTO part_a VALUES(2,3,9);
+UPDATE tree SET tag=tag+10 WHERE k=1;
+UPDATE tree SET k=2 WHERE v=7;
+ALTER TABLE tree ALTER COLUMN v TYPE bigint, ADD COLUMN x int DEFAULT 9;
+UPDATE tree SET x=x+5 WHERE k=2;
+--kill
+--start
+SELECT * FROM tree ORDER BY v;
+SELECT * FROM part_a ORDER BY v;
+SELECT * FROM part_b ORDER BY v;
+SELECT relname,relnatts FROM pg_class WHERE relname IN ('part_a','part_b','tree') ORDER BY relname;
+DELETE FROM tree WHERE v=8;
+SELECT * FROM tree ORDER BY v;
+DROP TABLE tree;
+CREATE TABLE p(k int,v int NOT NULL) PARTITION BY LIST(k);
+CREATE TABLE bigger(k int,v int NOT NULL, extra int);
+CREATE TABLE smaller(k int);
+CREATE TABLE wrong(k int,v bigint NOT NULL);
+CREATE TABLE nullable(k int,v int);
+--error 42804
+ALTER TABLE p ATTACH PARTITION bigger FOR VALUES IN (1);
+--error 42804
+ALTER TABLE p ATTACH PARTITION smaller FOR VALUES IN (1);
+--error 42804
+ALTER TABLE p ATTACH PARTITION wrong FOR VALUES IN (1);
+--error 42804
+ALTER TABLE p ATTACH PARTITION nullable FOR VALUES IN (1);
+DROP TABLE p,bigger,smaller,wrong,nullable;

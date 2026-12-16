@@ -83,6 +83,15 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
+    pub fn begin_read_only(&self) -> Option<bool> {
+        if self.kind != Kind::Begin { return None; }
+        match self.children.as_slice() {
+            [access] if access.kind == Kind::ReadOnly => Some(true),
+            [access] if access.kind == Kind::ReadWrite => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn transaction_settings(&self) -> Option<TransactionSetting> {
         (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
     }

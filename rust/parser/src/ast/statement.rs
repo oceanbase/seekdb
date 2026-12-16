@@ -322,6 +322,8 @@ pub enum ViewCheck {
 }
 
 pub struct ViewDefinition<'a> {
+    pub temporary: bool,
+    pub options: &'a [Node],
     pub relation: &'a Node,
     pub definer: &'a [Node],
     pub columns: &'a [Node],

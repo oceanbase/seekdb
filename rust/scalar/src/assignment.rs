@@ -56,6 +56,10 @@ pub(super) fn apply(
     target_type: &SqlType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
+    if target_type.is_composite() || target_type.is_named_enum() || target_type.is_blob() {
+        value.validate_type(target_type)?;
+        return Ok(value);
+    }
     let source = value.view(source_type)?;
     let result = match source {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
@@ -83,7 +87,7 @@ pub(super) fn apply(
         ScalarValueView::Text { bytes, .. } if target_type.is_text_lob() => apply_policy(
             context,
             AssignmentIssue::TooLong,
-            |error| error == Error::ValueTooLong,
+            |error| *error == Error::ValueTooLong,
             |overflow| crate::assign_text(bytes, target_type, overflow),
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
@@ -96,7 +100,7 @@ pub(super) fn apply(
             apply_policy(
                 context,
                 AssignmentIssue::TooLong,
-                |error| error == Error::ValueTooLong,
+                |error| *error == Error::ValueTooLong,
                 |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
             )
         }
@@ -110,7 +114,7 @@ pub(super) fn apply(
             apply_policy(
                 context,
                 AssignmentIssue::TooLong,
-                |error| error == Error::ValueTooLong,
+                |error| *error == Error::ValueTooLong,
                 |overflow| {
                     if overflow == OverflowPolicy::Error {
                         Err(Error::ValueTooLong)
@@ -137,7 +141,7 @@ pub(super) fn apply(
 fn apply_policy(
     context: EvalContext<'_>,
     issue: AssignmentIssue,
-    is_conversion_issue: impl FnOnce(Error) -> bool,
+    is_conversion_issue: impl FnOnce(&Error) -> bool,
     convert: impl Fn(OverflowPolicy) -> Result<ScalarValue, Error>,
 ) -> Result<ScalarValue, Error> {
     let error = match convert(OverflowPolicy::Error) {
@@ -146,7 +150,7 @@ fn apply_policy(
     };
     let Some(site) = context
         .assignment_site
-        .filter(|_| is_conversion_issue(error))
+        .filter(|_| is_conversion_issue(&error))
     else {
         return Err(error);
     };

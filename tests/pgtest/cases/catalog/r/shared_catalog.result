@@ -1,5 +1,5 @@
-oid	datname	datdba	datallowconn
-5	test	10	t
+oid	datname	datdba	datallowconn	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
+5	test	10	t	6	b	C	C	C	NULL	NULL
 oid	rolname	rolsuper	rolcanlogin
 10	root	t	t
 oid	roleid	member	grantor

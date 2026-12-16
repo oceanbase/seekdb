@@ -1,0 +1,17 @@
+--disable_query_log
+create schema dest;
+create domain posnum integer check (value > 0) check (value < 100);
+create table amounts (id int primary key, n posnum);
+insert into amounts values (1,null),(2,10);
+--error 23514
+insert into amounts values (3,0);
+alter domain posnum set schema dest;
+--kill
+--start
+--error 23514
+update amounts set n = 101 where id = 2;
+select conname,pg_get_constraintdef(c.oid) from pg_constraint c join pg_type t on c.contypid=t.oid and c.connamespace=t.typnamespace where t.typname='posnum' order by conname;
+select * from amounts order by id;
+drop table amounts;
+drop domain dest.posnum;
+drop schema dest;
