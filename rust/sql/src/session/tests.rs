@@ -708,15 +708,20 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
 }
 
 #[test]
-fn routine_syntax_parses_without_preparing_the_body_for_execution() {
+fn sql_functions_execute_while_unsupported_procedures_only_parse() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let path = dir.path().join("etc/test.conf");
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
     let mut session = Session::new(instance.main, config, || false, 1);
+    let function = "CREATE FUNCTION f() RETURNS INT RETURN 1";
+    crate::parse_statement(function.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
+        .unwrap_or_else(|_| panic!("failed to parse {function}"));
+    query(&mut session, function).unwrap();
+    assert_eq!(query(&mut session, "SELECT f()").unwrap(), [vec![ScalarValue::integer(1)]]);
+
     for source in [
         "CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END",
-        "CREATE FUNCTION f() RETURNS INT RETURN 1",
         "CALL p()",
     ] {
         crate::parse_statement(source.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
