@@ -44,12 +44,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     /// Publish cardinality from the same snapshot for ANALYZE and VACUUM.
-    /// Reclamation preserves versions pinned by concurrent readers.
+    /// Storage maintenance owns flushing and reclaiming tablet generations.
     pub fn maintain_table(
         &self,
         name: TableName<'_>,
         columns: &[&str],
-        vacuum: bool,
     ) -> error::Result<()> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
@@ -65,11 +64,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 count += 1;
             }
             drop(read);
-            if vacuum {
-                for tablet in table.tablets() {
-                    self.storage.flush_and_reclaim(tablet)?;
-                }
-            }
             Ok(catalog.publish_cardinality(edit, count)?)
         })
     }

@@ -273,11 +273,6 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(self.engine.stage_retire_tablets(self.tx, tablets)?)
     }
 
-    fn flush_and_reclaim(&self, tablet: TabletId) -> error::Result<()> {
-        self.engine.tablets().flush_and_reclaim(self.engine.transaction_engine(), tablet, 0, None).result?;
-        Ok(())
-    }
-
     fn stage_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()> {
         Ok(self
             .engine

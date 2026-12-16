@@ -3,6 +3,9 @@ CREATE TABLE measured(id int primary key, label text);
 CREATE INDEX measured_label ON measured(label);
 INSERT INTO measured VALUES(1,'a'),(2,'b');
 SELECT reltuples,pg_typeof(reltuples) FROM pg_class WHERE oid='measured'::regclass;
+--enable_command_tag ONCE
+VACUUM measured;
+SELECT reltuples FROM pg_class WHERE oid='measured'::regclass;
 ANALYZE measured(label);
 --error 42703
 ANALYZE measured(missing);

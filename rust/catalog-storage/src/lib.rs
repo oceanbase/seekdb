@@ -136,6 +136,5 @@ pub trait SchemaChange: Edit {
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()>;
-    fn flush_and_reclaim(&self, tablet: TabletId) -> error::Result<()>;
     fn stage_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()>;
 }

@@ -431,7 +431,7 @@ impl Session {
             }
             Maintenance { table, vacuum, columns } => {
                 let name = self.lookup_name(tx, table)?;
-                ddl.maintain_table(name, &columns, vacuum)?;
+                ddl.maintain_table(name, &columns)?;
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
             Comment(target, object, text) => {

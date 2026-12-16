@@ -1,5 +1,8 @@
 reltuples	pg_typeof
 -1	real
+VACUUM
+reltuples
+2
 reltuples
 1
 mode
