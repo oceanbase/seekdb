@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod csv;
 mod text;
 
 use super::{Reply, Session, TransactionCommand};
@@ -36,6 +37,8 @@ struct Field {
 pub struct CopyRequest {
     table: Relation,
     fields: Vec<Field>,
+    csv: bool,
+    header: bool,
     insert: Option<WriteOperation>,
     path: Option<String>,
     implicit: bool,
@@ -182,6 +185,8 @@ impl Session {
             _ => None,
         };
         Ok(CopyRequest {
+            csv: syntax.csv,
+            header: syntax.header,
             table,
             fields,
             insert,
@@ -235,8 +240,11 @@ impl Session {
                 None,
             )?;
             let mut rows = row_store::scan(copy.table.codec(), &base, None, None)?;
+            if copy.header {
+                csv::write_header(&copy, output)?;
+            }
             while let Some(row) = rows.advance()? {
-                text::write_row(&copy.fields, row.values(), output)?;
+                text::write_row(&copy, row.values(), output)?;
             }
             output.flush()?;
             Ok(())

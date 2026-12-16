@@ -3805,10 +3805,17 @@ peg::parser! {
         rule pg_copy() -> Node = enabled(mode.postgres) kw("copy") table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
-                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) }) {?
+                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
+            csv:(kw("with")? header:(
+                kw("csv") flag:kw("header")? { flag.is_some() }
+                / "(" _ kw("format") kw("csv")
+                    flag:("," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
+                    ")" _ { flag.unwrap_or(false) }
+            ) { header })? {?
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1)];
                 children.extend(columns.unwrap_or_default());
-                Ok(Node::new(source.0, children))
+                let format = match csv { None => 0, Some(false) => 1, Some(true) => 2 };
+                Ok(Node::new(source.0, children).value(format))
             }
 
         rule publication_member() -> Node

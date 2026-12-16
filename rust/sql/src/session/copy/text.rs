@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{CopyRequest, Field};
+use super::{CopyRequest, csv};
 use row_data::Value;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Builtin;
@@ -26,10 +26,14 @@ pub(super) fn read_rows(
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());
     let mut count = 0;
+    let mut header = copy.header;
     loop {
         line.clear();
         if source.read_until(b'\n', &mut line)? == 0 {
             break;
+        }
+        if copy.csv {
+            csv::complete_record(source, &mut line)?;
         }
         if line.last() == Some(&b'\n') {
             line.pop();
@@ -40,10 +44,11 @@ pub(super) fn read_rows(
         if line == br"\." {
             break;
         }
+        if std::mem::take(&mut header) { continue; }
         count += 1;
         values.clear();
         if let Err(mut diagnostic) = parse(copy, &line, &mut values) {
-            let location = format!("COPY {}, line {count}", copy.table.name);
+            let location = format!("COPY {}, line {}", copy.table.name, count + u64::from(copy.header));
             let context = diagnostic
                 .context
                 .take()
@@ -69,19 +74,23 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<Value>) -> Result<(),
                 format!("missing data for column \"{}\"", name()),
             )
         })?;
-        let mut end = 0;
-        while end < input.len() && input[end] != b'\t' {
-            if input[end] == b'\\' && end + 1 < input.len() {
+        let (end, data) = if copy.csv {
+            csv::field(input)
+        } else {
+            let mut end = 0;
+            while end < input.len() && input[end] != b'\t' {
+                if input[end] == b'\\' && end + 1 < input.len() {
+                    end += 1;
+                }
                 end += 1;
             }
-            end += 1;
-        }
+            let raw = &input[..end];
+            (end, (raw != br"\N").then(|| unescape(raw)))
+        };
         rest = input.get(end + 1..);
         let raw = &input[..end];
-        if raw == br"\N" {
-            values.push(Value::Null);
-        } else {
-            let text = String::from_utf8(unescape(raw))
+        if let Some(data) = data {
+            let text = String::from_utf8(data)
                 .ok()
                 .filter(|s| !s.contains('\0'))
                 .ok_or_else(|| {
@@ -125,6 +134,8 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<Value>) -> Result<(),
                     })
                 })?;
             values.push(value);
+        } else {
+            values.push(Value::Null);
         }
     }
     if rest.is_some() {
@@ -177,18 +188,22 @@ fn unescape(raw: &[u8]) -> Vec<u8> {
 }
 
 pub(super) fn write_row(
-    fields: &[Field],
+    copy: &CopyRequest,
     row: &[Value],
     output: &mut impl Write,
 ) -> error::Result<()> {
-    for (i, field) in fields.iter().enumerate() {
+    for (i, field) in copy.fields.iter().enumerate() {
         if i != 0 {
-            output.write_all(b"\t")?;
+            output.write_all(if copy.csv { b"," } else { b"\t" })?;
         }
         match &row[field.slot] {
+            Value::Null if copy.csv => {}
             Value::Null => output.write_all(br"\N")?,
             Value::Signed(n) if field.ty == Builtin::Bool => {
                 output.write_all(if *n == 0 { b"f" } else { b"t" })?
+            }
+            value if copy.csv => {
+                csv::write_field(scalar::postgres_text(value, field.ty)?.as_bytes(), output)?;
             }
             value => {
                 for byte in scalar::postgres_text(value, field.ty)?.bytes() {

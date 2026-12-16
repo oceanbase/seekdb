@@ -317,6 +317,8 @@ impl Node {
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
             columns: &self.children[2..],
+            csv: self.value != 0,
+            header: self.value == 2,
             direction,
         })
     }
@@ -2343,6 +2345,8 @@ pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
+    pub csv: bool,
+    pub header: bool,
 }
 
 pub struct SupportSyntax<'a> {
