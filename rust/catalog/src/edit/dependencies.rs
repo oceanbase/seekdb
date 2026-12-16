@@ -1053,7 +1053,11 @@ impl CatalogEdit<'_> {
             let address = ObjectAddress::whole(T::DEF.oid, row.key());
             if current.get::<T>(row.key())?.as_ref() != Some(row)
                 || (mode == ObjectLockMode::AccessExclusive
-                    && r.incoming(address)? != current.incoming(address)?)
+                    && if address.class_id == TypeDefinition::DEF.oid {
+                        r.type_references(address.object_id)? != current.type_references(address.object_id)?
+                    } else {
+                        r.incoming(address)? != current.incoming(address)?
+                    })
             {
                 return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
             }

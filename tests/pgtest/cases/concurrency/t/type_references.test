@@ -1,0 +1,42 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TYPE metric AS (n int);
+BEGIN;
+CREATE TABLE readings(v metric[]);
+--switch waiter
+--error 2BP01
+--send
+DROP TYPE metric;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS types FROM pg_type WHERE typname IN ('metric','_metric');
+--switch default
+--disconnect waiter
+--disconnect observer
+INSERT INTO readings VALUES ('{(3)}');
+--kill
+--start
+SELECT v FROM readings;
+DROP TABLE readings;
+--source include/ddl_sessions.inc
+BEGIN;
+CREATE TABLE newest(v metric);
+--switch waiter
+--error 2BP01
+--send
+DROP TYPE metric;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO newest VALUES ('(7)');
+--switch default
+--disconnect waiter
+--disconnect observer
+--kill
+--start
+SELECT v FROM newest;
+DROP TABLE newest;
+DROP TYPE metric;

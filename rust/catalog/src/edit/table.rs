@@ -283,7 +283,10 @@ impl CatalogEdit<'_> {
                     None => false,
                 }
                 || (mode == catalog_storage::ObjectLockMode::AccessExclusive
-                    && self.writer().read.incoming(object)? != current.incoming(object)?)
+                    && (self.writer().read.incoming(object)? != current.incoming(object)?
+                        || (before.reltype != Oid::INVALID
+                            && self.writer().read.type_references(before.reltype)?
+                                != current.type_references(before.reltype)?)))
                 || (matches!(mode, catalog_storage::ObjectLockMode::AccessExclusive | catalog_storage::ObjectLockMode::ShareUpdateExclusive)
                     && self.writer().read.children::<Description>(Oid(2675),before.oid)? != current.children::<Description>(Oid(2675),before.oid)?)
             {

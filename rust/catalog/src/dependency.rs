@@ -136,6 +136,17 @@ impl Reader<'_> {
         self.dependency_rows(Oid(2673), object)
     }
 
+    /// An element and its automatically generated array share a lock.
+    /// An array column references only the array OID in pg_depend.
+    pub(crate) fn type_references(self, oid: Oid) -> Result<Vec<Dependency>> {
+        let mut uses = self.incoming(ObjectAddress::row_type(oid))?;
+        let array = self.require::<TypeDefinition>(oid)?.typarray;
+        if array != Oid::INVALID {
+            uses.extend(self.incoming(ObjectAddress::row_type(array))?);
+        }
+        Ok(uses)
+    }
+
     pub(crate) fn incoming(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
         self.dependency_rows(Oid(2674), object)
     }
