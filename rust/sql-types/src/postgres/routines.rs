@@ -239,6 +239,9 @@ pub enum SessionFunction {
     TablespaceSize,
     DatabaseSize,
     DatabasePrivilege,
+    SequencePrivilege,
+    SequenceParameters,
+    SequenceLastValue,
     HasRole,
     RemoveTextElement,
     ConcatWs,
@@ -283,10 +286,15 @@ impl Implementation {
 }
 
 impl SessionFunction {
-    /// OUT columns of set functions, in declaration order.
+    /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
+            Self::SequenceParameters => &[
+                ("start_value", Oid::INT8), ("minimum_value", Oid::INT8),
+                ("maximum_value", Oid::INT8), ("increment", Oid::INT8),
+                ("cycle_option", Oid::BOOL), ("cache_size", Oid::INT8), ("data_type", Oid::OID),
+            ],
             Self::PartitionTree => &[
                 ("relid", Oid::REGCLASS), ("parentrelid", Oid::REGCLASS),
                 ("isleaf", Oid::BOOL), ("level", Oid::INT4),
@@ -309,7 +317,7 @@ impl SessionFunction {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
-            Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
             _ => Volatility::Stable,
         }
     }
@@ -476,6 +484,14 @@ routines! {
     3778: pg_tablespace_location(OID) -> TEXT, Session(TablespaceLocation);
     2322: pg_tablespace_size(OID) -> INT8, Session(TablespaceSize);
     2168: pg_database_size(NAME) -> INT8, Session(DatabaseSize);
+    2181: has_sequence_privilege(NAME,TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
+    2182: has_sequence_privilege(NAME,OID,TEXT) -> BOOL, Session(SequencePrivilege);
+    2183: has_sequence_privilege(OID,TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
+    2184: has_sequence_privilege(OID,OID,TEXT) -> BOOL, Session(SequencePrivilege);
+    2185: has_sequence_privilege(TEXT,TEXT) -> BOOL, Session(SequencePrivilege);
+    2186: has_sequence_privilege(OID,TEXT) -> BOOL, Session(SequencePrivilege);
+    3078: pg_sequence_parameters(OID) -> RECORD, Session(SequenceParameters);
+    4032: pg_sequence_last_value(REGCLASS) -> INT8, Session(SequenceLastValue);
     2254: has_database_privilege(TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
     2709: pg_has_role(NAME,TEXT) -> BOOL, Session(HasRole);
     3167: array_remove(TEXT_ARRAY,TEXT) -> TEXT_ARRAY, Session(RemoveTextElement);

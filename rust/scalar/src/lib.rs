@@ -1413,7 +1413,8 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
-        if !matches!(self.kind(), PhysicalExprKind::SessionCall { function, .. } if function.returns_set()) {
+        if !matches!(self.kind(), PhysicalExprKind::SessionCall { function, .. }
+            if function.returns_set() || !function.output_fields().is_empty()) {
             // A scalar function in FROM, like a one-expression SQL function,
             // produces one row even when the expression evaluates to NULL.
             let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
@@ -1427,7 +1428,11 @@ impl PhysicalExpr {
             .map(|a| a.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context))
             .collect::<Result<Vec<_>, _>>()?;
         if function.strict() && args.iter().any(ScalarValue::is_null) {
-            return Ok(Box::new(std::iter::empty()));
+            if function.returns_set() {
+                return Ok(Box::new(std::iter::empty()));
+            }
+            let row = vec![ScalarValue::NULL; function.output_fields().len()];
+            return Ok(Box::new(std::iter::once(row)));
         }
         context.functions.ok_or(Error::MissingInput)?.call_set(*function, &args)
     }

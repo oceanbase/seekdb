@@ -21,6 +21,59 @@ fn text(input: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 impl Resolver<'_, '_> {
+    pub fn has_sequence_privilege(
+        self, oid: Oid, role: Oid, modes: sql_types::postgres::acl::Privileges,
+        options: sql_types::postgres::acl::Privileges,
+    ) -> Result<Option<bool>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        let granted = !self.reader.sequence_rights(&class, role)?.intersection(modes).is_empty()
+            || (!options.is_empty() && !self.reader.sequence_options(&class, role)?.intersection(options).is_empty());
+        Ok(Some(granted))
+    }
+
+    pub fn sequence_parameters(self, oid: Oid, role: Oid) -> Result<Vec<ScalarValue>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        self.reader.check_sequence(&class, role, crate::SequenceAccess::Parameters)?;
+        let s = self.reader.require::<Sequence>(oid)?;
+        Ok([s.seqstart, s.seqmin, s.seqmax, s.seqincrement, s.seqcycle, s.seqcache, i64::from(s.seqtypid)]
+            .into_iter().map(ScalarValue::bigint).collect())
+    }
+
+    pub fn sequence_last_value(
+        self, oid: Oid, role: Oid, tx: &dyn catalog_storage::Edit,
+    ) -> Result<Option<i64>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        let ns = self.reader.require::<Namespace>(class.relnamespace)?;
+        if !self.path.can_access(&ns.nspname) {
+            return Ok(None);
+        }
+        self.visible_sequence_value(&class, self.reader.sequence_rights(&class, role)?, Some(tx))
+    }
+
+    fn visible_sequence_value(
+        self, class: &Class, rights: sql_types::postgres::acl::Privileges, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Option<i64>> {
+        use sql_types::postgres::acl::Privileges;
+        if rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty() {
+            return Ok(None);
+        }
+        let root = class.root(self.reader.db)?;
+        let position = match tx {
+            Some(tx) => tx.sequence_position(root)?,
+            None => self.reader.snapshot.sequence_position(root)?,
+        };
+        Ok(position.filter(|p| p.called).map(|p| p.value))
+    }
+
     fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
         use catalog_storage::ObjectLockMode::*;
         let mut rows = Vec::new();
@@ -133,7 +186,6 @@ impl Resolver<'_, '_> {
             match (view, kind) {
                 (Sequences | InfoSequences, "S") => {
                     let owner = self.user_name(c.relowner)?;
-                    use sql_types::postgres::acl::Privileges;
                     let rights = reader.sequence_rights(&c, role)?;
                     let seq = reader.require::<Sequence>(c.oid)?;
                     let int = ScalarValue::bigint;
@@ -151,17 +203,7 @@ impl Resolver<'_, '_> {
                             text(if seq.seqcycle != 0 { "YES" } else { "NO" }),
                         ]);
                     } else {
-                        let can_read = !rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty();
-                        let last = if can_read {
-                            let root = c.root(reader.db)?;
-                            let position = match tx {
-                                Some(tx) => tx.sequence_position(root)?,
-                                None => reader.snapshot.sequence_position(root)?,
-                            };
-                            position.filter(|p| p.called).map(|p| p.value)
-                        } else {
-                            None
-                        };
+                        let last = self.visible_sequence_value(&c, rights, tx)?;
                         rows.push(vec![
                             ns, name, text(owner), int(seq.seqtypid.into()), int(seq.seqstart),
                             int(seq.seqmin), int(seq.seqmax), int(seq.seqincrement), int(seq.seqcycle),

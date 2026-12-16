@@ -34,10 +34,14 @@ impl<'a> SearchPath<'a> {
         Self { temporary: namespace.map(TemporaryNamespace::name), ..self }
     }
 
+    pub(super) fn can_access(self, schema: &str) -> bool {
+        !temporary_schema(schema) || self.temporary == Some(schema)
+    }
+
     fn accessible(self, schema: &'a str) -> Option<&'a str> {
         match schema {
             "pg_temp" => self.temporary,
-            _ if temporary_schema(schema) && Some(schema) != self.temporary => None,
+            _ if !self.can_access(schema) => None,
             _ => Some(schema),
         }
     }

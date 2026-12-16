@@ -168,9 +168,8 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        // A set-returning function with OUT columns produces rows with a known
-        // layout. Its RECORD result never crosses the scalar value boundary.
-        let fields = expression.returns_set() && !expression.output_fields().is_empty();
+        // OUT columns describe the row layout even for a single RECORD.
+        let fields = !expression.output_fields().is_empty();
         self.lower_expression(expression, fields)
     }
 

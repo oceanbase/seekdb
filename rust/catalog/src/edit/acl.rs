@@ -213,6 +213,14 @@ impl Reader<'_> {
         Ok(rights)
     }
 
+    pub(crate) fn sequence_options(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+        if self.superuser(actor)? || class.relowner == actor {
+            return Ok(Privileges::SEQUENCE);
+        }
+        let name = self.require::<Role>(actor)?.rolname;
+        Ok(Acl::sequence(self, class)?.options(&name))
+    }
+
     pub(crate) fn check_sequence(
         self,
         class: &Class,
