@@ -8,8 +8,8 @@ oid	rolname	rolsuper	rolinherit	rolcanlogin
 6182	pg_write_all_data	f	t	f
 6337	pg_maintain	f	t	f
 oid	roleid	member	grantor	admin_option	inherit_option	set_option
-dbid	classid	objid	refclassid	refobjid	deptype
-0	1262	5	1260	10	o
+dbid	classid	objid	objsubid	refclassid	refobjid	deptype
+0	1262	5	0	1260	10	o
 datname	datallowconn	dbid	classid	refclassid	rolname	deptype
 shared_probe	t	0	1262	1260	root	o
 test	t	0	1262	1260	root	o

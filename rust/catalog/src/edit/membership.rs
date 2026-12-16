@@ -64,6 +64,7 @@ impl Membership {
             dbid: Oid::INVALID,
             classid: Self::DEF.oid,
             objid: self.oid,
+            objsubid: 0,
             refclassid: Role::DEF.oid,
             refobjid: self.grantor,
             deptype: "a".into(),

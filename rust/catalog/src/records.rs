@@ -511,7 +511,7 @@ relations! {
     index 6302 pg_auth_members_grantor_index (grantor) false;
 
     table SharedDependency pg_shdepend 1214 true {
-        _key: HiddenInt, dbid: OID, classid: OID, objid: OID, refclassid: OID, refobjid: OID,
+        _key: HiddenInt, dbid: OID, classid: OID, objid: OID, objsubid: INT4, refclassid: OID, refobjid: OID,
         deptype: CHAR,
     }
 

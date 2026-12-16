@@ -471,10 +471,11 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 dbid	0	0	26	4	0	-1	0
 classid	0	0	26	4	0	-1	0
 objid	0	0	26	4	0	-1	0
+objsubid	0	0	23	4	0	-1	0
 refclassid	0	0	26	4	0	-1	0
 refobjid	0	0	26	4	0	-1	0
 deptype	0	0	18	1	0	-1	0
-dbid	classid	objid	refclassid	refobjid	deptype
+dbid	classid	objid	objsubid	refclassid	refobjid	deptype
 pg_shdescription
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 objoid	0	0	26	4	0	-1	0

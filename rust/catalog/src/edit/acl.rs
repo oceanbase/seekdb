@@ -524,6 +524,7 @@ impl Writer<'_> {
                 dbid: Oid(db.0),
                 classid: T::DEF.oid,
                 objid: class.key(),
+                objsubid: 0,
                 refclassid: Role::DEF.oid,
                 refobjid: role,
                 deptype: "a".into(),

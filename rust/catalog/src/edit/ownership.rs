@@ -34,6 +34,7 @@ pub(crate) trait OwnedRecord: Record<Key = Oid> {
             dbid: db,
             classid: address.class_id,
             objid: address.object_id,
+            objsubid: 0,
             refclassid: Role::DEF.oid,
             refobjid: owner,
             deptype: "o".into(),

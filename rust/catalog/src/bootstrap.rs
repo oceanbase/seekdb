@@ -282,6 +282,7 @@ impl Writer<'_> {
             dbid: Oid::INVALID,
             classid: Oid(1262),
             objid: Oid(id.0),
+            objsubid: 0,
             refclassid: Oid(1260),
             refobjid: Oid(10),
             deptype: "o".into(),
