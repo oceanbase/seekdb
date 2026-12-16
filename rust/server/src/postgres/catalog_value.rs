@@ -17,7 +17,7 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
-use ::types::postgres::{routines::procedure_label, Oid};
+use ::sql_types::postgres::{routines::procedure_label, Oid};
 use std::error::Error;
 
 #[derive(Debug)]

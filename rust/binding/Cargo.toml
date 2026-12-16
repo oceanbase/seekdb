@@ -13,4 +13,4 @@ error = { workspace = true }
 catalog-types = { workspace = true }
 json = { workspace = true }
 parser = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }

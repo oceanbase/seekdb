@@ -23,10 +23,10 @@ pub mod revision;
 
 mod column_width;
 pub use column_width::{integer_display_precision, ColumnWidth};
-pub use types::ColumnDesc;
+pub use sql_types::ColumnDesc;
 pub use charset::TextCollation;
 use std::num::NonZeroU64;
-pub use types::postgres::Oid;
+pub use sql_types::postgres::Oid;
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {

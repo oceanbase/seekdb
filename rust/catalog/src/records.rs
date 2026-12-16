@@ -18,7 +18,7 @@ use catalog_types::{
     native_table::VersionedColumns,
 };
 use storage_row::{Encoder, Fields, Layout};
-use types::IntegerWidth;
+use sql_types::IntegerWidth;
 
 pub(crate) struct IndexDefinition {
     pub oid: Oid,

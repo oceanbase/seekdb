@@ -17,7 +17,7 @@ use crate::plan::{
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
-use types::RowLayout;
+use sql_types::RowLayout;
 use scalar::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.

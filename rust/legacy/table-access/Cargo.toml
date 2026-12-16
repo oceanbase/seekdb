@@ -10,7 +10,7 @@ catalog-types = { path = "../../catalog-types" }
 cxx = "1"
 json = { path = "../../json" }
 charset = { path = "../../charset" }
-types = { path = "../../types" }
+sql-types = { path = "../../sql-types" }
 values = { path = "../../values" }
 table-scan = { path = "../table-scan" }
 transactions = { path = "../transactions" }

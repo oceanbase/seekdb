@@ -15,7 +15,7 @@
 //! Recover an immutable declaration from records visible to the binder.
 
 use super::*;
-use ::types::SqlType;
+use ::sql_types::SqlType;
 
 impl Resolver<'_, '_> {
     /// The visible pg_type row, including definitions without a local codec.

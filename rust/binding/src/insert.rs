@@ -264,7 +264,7 @@ impl<'sql> InsertSelect<'sql> {
 
 pub struct WriteColumn {
     pub id: u64,
-    pub column_type: ::types::ColumnDesc,
+    pub column_type: ::sql_types::ColumnDesc,
 }
 
 pub struct InsertRows {

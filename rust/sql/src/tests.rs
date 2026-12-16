@@ -26,9 +26,9 @@ use executor::{
 };
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use executor::plan::{AnnSearch, FulltextSearch};
-use types::{ColumnDesc, RowLayout};
+use sql_types::{ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
-use types::SqlType;
+use sql_types::SqlType;
 
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};

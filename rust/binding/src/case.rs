@@ -17,7 +17,7 @@ use parser::Node;
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::CaseExpr;

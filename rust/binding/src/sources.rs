@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::namespace::LookupError;
-use ::types::ColumnDesc;
+use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
 use crate::arithmetic::BindArithmeticOperator;
 use std::{
@@ -625,8 +625,8 @@ impl<'sql> SourceInput<'sql> {
                             generated: false,
                             not_null_for_read: false,
                             auto_increment: false,
-                            column_type: ::types::ColumnDesc::new(
-                                ::types::SqlType::I64,
+                            column_type: ::sql_types::ColumnDesc::new(
+                                ::sql_types::SqlType::I64,
                                 true,
                             ),
                             width: catalog_types::ColumnWidth::declared(20, 0),
@@ -1010,7 +1010,7 @@ fn json_table_column_type(
     kind: parser::JsonColumnKind,
     node: &Node,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
-    use ::types::{IntegerWidth, SqlType};
+    use ::sql_types::{IntegerWidth, SqlType};
     let (logical_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
         (
             SqlType::I64,

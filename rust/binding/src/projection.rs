@@ -80,7 +80,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             function: Function::Procedure(p),
             ..
         } if p.operator.is_none() => {
-            ::types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
+            ::sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
         }
         Expr::Call {
             function: Function::Cast,

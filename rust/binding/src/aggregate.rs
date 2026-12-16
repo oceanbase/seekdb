@@ -19,7 +19,7 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::{BindingContext, ColumnScope, Expr, Namespace, SortKey};
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::AggregateFunction;
@@ -193,7 +193,7 @@ pub(crate) fn result_type(
     }
     let argument = argument?;
     if context.catalog_types {
-        use ::types::postgres::Oid;
+        use ::sql_types::postgres::Oid;
         let source = argument.logical_type()?;
         let result = match function {
             Min | Max => source,

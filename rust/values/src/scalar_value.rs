@@ -19,8 +19,8 @@ use crate::scalar_value_view::ByteFormat;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use std::sync::Arc;
-use types::postgres::Oid;
-use types::{IntegerWidth, LobSize, SqlType};
+use sql_types::postgres::Oid;
+use sql_types::{IntegerWidth, LobSize, SqlType};
 
 #[derive(Clone, Debug)]
 pub struct ScalarValue(Repr);

@@ -22,7 +22,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
 use crate::catalog::Parameters;
-use types::{SqlType, Oid};
+use sql_types::{SqlType, Oid};
 use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,

@@ -19,7 +19,7 @@ mod logical_plan;
 pub use logical_plan::{LogicalPlan, SubqueryTest, Unsupported};
 
 use query::{Expr, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
-use types::query::SetOperator;
+use sql_types::query::SetOperator;
 
 pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows

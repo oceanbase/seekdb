@@ -16,8 +16,8 @@ use super::{system_view, QueryRows, Session, SessionCommand, Statement};
 use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
 use values::{ScalarValue, ScalarValueView};
-use ::types::postgres::{Oid, Procedure, SessionFunction};
-use ::types::SqlType;
+use ::sql_types::postgres::{Oid, Procedure, SessionFunction};
+use ::sql_types::SqlType;
 
 fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
     system_view::column(label, procedure.result)
@@ -69,7 +69,7 @@ fn boolean(node: &Node, values: &[ScalarValue]) -> error::Result<bool> {
         }
     }
     if node.literal().is_some_and(|l| matches!(l.kind, LiteralKind::String)) {
-        return ::types::postgres::parse_boolean(&text_value(node, values)?).ok_or_else(||
+        return ::sql_types::postgres::parse_boolean(&text_value(node, values)?).ok_or_else(||
             sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
                 "invalid input syntax for boolean").into());
     }

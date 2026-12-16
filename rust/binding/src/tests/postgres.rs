@@ -14,11 +14,11 @@
 
 use super::*;
 use crate::catalog::Builtins;
-use ::types::postgres::{
+use ::sql_types::postgres::{
     routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
     Oid,
 };
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use std::cell::OnceCell;
 
 #[derive(Default)]
@@ -127,7 +127,7 @@ impl Builtins for Catalog {
                 .copied()
                 .filter(|proc| proc.name == name && proc.args.len() == args.len())
                 .collect(),
-            CallName::Operator("=") => vec![::types::postgres::routines::routine(Oid(67)).unwrap()],
+            CallName::Operator("=") => vec![::sql_types::postgres::routines::routine(Oid(67)).unwrap()],
             CallName::Operator(symbol) => ARITHMETIC
                 .iter()
                 .filter(|(_, op, _)| op.symbol() == symbol)

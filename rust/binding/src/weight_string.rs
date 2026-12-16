@@ -133,7 +133,7 @@ impl WeightString {
         self,
         input: &Expr,
         connection_collation: charset::TextCollation,
-    ) -> Option<::types::SqlType> {
+    ) -> Option<::sql_types::SqlType> {
         let length = if self.result_length != 0 {
             self.result_length
         } else if self.binary != 0 {

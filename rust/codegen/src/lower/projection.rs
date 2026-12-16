@@ -126,7 +126,7 @@ impl Sharing {
     }
 }
 
-pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec<types::ColumnDesc>) -> Result<Projection, Error> {
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec<sql_types::ColumnDesc>) -> Result<Projection, Error> {
     if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
         return Ok(Projection::Prefix(expressions.len()));
     }
@@ -146,7 +146,7 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec
 #[test]
 fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
     use executor::plan::ProjectionItem;
-    use types::{Oid, ColumnDesc};
+    use sql_types::{Oid, ColumnDesc};
     use values::{ScalarValue, Truth};
 
     let literal = |kind: Oid, bytes: &[u8]| {

@@ -24,7 +24,7 @@ use fulltext::{
     bm25::{CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
-use types::RowLayout;
+use sql_types::RowLayout;
 use values::{RowAccess, ScalarValue};
 use row_store::IndexEncoding;
 use std::ops::RangeInclusive;

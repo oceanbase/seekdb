@@ -67,7 +67,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("local", 10, Local, Entry),
     ("kv", 10, Local, Entry),
     ("charset", 5, Data, Shared),
-    ("types", 5, Data, Shared),
+    ("sql_types", 5, Data, Shared),
     ("values", 20, Data, Shared),
     ("query", 20, Data, Shared),
     ("variables", 20, Settings, Shared),
@@ -98,13 +98,13 @@ pub fn check(workspace: &Workspace) {
         .check(workspace);
     rule("storage takes physical layouts only through storage-row")
         .modules(any_of(["engine", "storage", "transaction", "wal"]))
-        .must_not_use(any_of(["types", "charset", "values", "catalog_types", "binding", "sql"]))
+        .must_not_use(any_of(["sql_types", "charset", "values", "catalog_types", "binding", "sql"]))
         .only_kinds(PRODUCTION)
         .except_in_test_code()
         .check(workspace);
     rule("storage rows are independent of SQL and runtime values")
         .modules(any_of(["storage_row"]))
-        .must_not_use(any_of(["types", "charset", "values"]))
+        .must_not_use(any_of(["sql_types", "charset", "values"]))
         .only_kinds(PRODUCTION)
         .check(workspace);
 

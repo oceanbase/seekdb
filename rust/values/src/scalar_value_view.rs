@@ -18,8 +18,8 @@
 use crate::{Decimal, Error, ScalarValue};
 use charset::TextCollation;
 use std::cmp::Ordering;
-use types::postgres::Oid;
-use types::{IntegerWidth, LobSize, SqlType};
+use sql_types::postgres::Oid;
+use sql_types::{IntegerWidth, LobSize, SqlType};
 
 /// Inline attributes shared by short and long byte payloads. The enclosing
 /// view distinguishes text from binary and carries the declared length.
@@ -54,7 +54,7 @@ impl ByteFormat {
 /// Only checked constructors can create a constrained payload.
 /// ```compile_fail,E0639
 /// use values::ScalarValueView;
-/// let invalid = ScalarValueView::Signed { value: 0, declaration: &types::SqlType::I32 };
+/// let invalid = ScalarValueView::Signed { value: 0, declaration: &sql_types::SqlType::I32 };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarValueView<'a> {

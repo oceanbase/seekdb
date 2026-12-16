@@ -23,14 +23,14 @@ use executor::plan::{
     AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
-use types::{ColumnDesc, RowLayout};
+use sql_types::{ColumnDesc, RowLayout};
 use query::{
     AggregateFunction, Expr, SortKey, Predicate, TargetEntry, WindowFunction,
 };
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
-use types::SqlType;
+use sql_types::SqlType;
 use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
         use query::{BoundParameter, Function};
-        use types::SqlType;
+        use sql_types::SqlType;
         use values::decimal::{Decimal, DecimalError};
 
         let parameter = SqlType::NUMERIC;
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
     }
 
-    fn target(expression: Expr, ty: types::SqlType) -> query::TargetEntry<'static> {
+    fn target(expression: Expr, ty: sql_types::SqlType) -> query::TargetEntry<'static> {
         query::TargetEntry {
             logical_type: Some(ty),
             expression,
@@ -394,7 +394,7 @@ mod tests {
     fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::PhysicalNode;
-        use types::{Oid, SqlType};
+        use sql_types::{Oid, SqlType};
 
         let targets = [
             SqlType::BOOL,
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
-        use types::SqlType;
+        use sql_types::SqlType;
         let eval = |expr| {
             let value = Lowering::new(&[])
                 .expression(&expr)
@@ -470,7 +470,7 @@ mod tests {
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::SqlType;
+        use sql_types::SqlType;
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn unsupported_declarations_are_rejected_before_execution() {
         use query::BoundParameter;
-        use types::{SqlType, Oid};
+        use sql_types::{SqlType, Oid};
 
         for ty in [
             SqlType::numeric(300, 2).unwrap(),
@@ -549,8 +549,8 @@ mod tests {
                     id,
                 )),
                 generated: false,
-                column_type: types::ColumnDesc::new(
-                    ::types::postgres::Oid::VARCHAR.declared(20).unwrap(),
+                column_type: sql_types::ColumnDesc::new(
+                    ::sql_types::postgres::Oid::VARCHAR.declared(20).unwrap(),
                     true,
                 ),
                 width: catalog_types::ColumnWidth::Default,

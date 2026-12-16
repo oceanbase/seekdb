@@ -17,7 +17,7 @@ use std::{collections::VecDeque, sync::Arc};
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
 use values::ScalarValueView;
-use types::Oid;
+use sql_types::Oid;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;

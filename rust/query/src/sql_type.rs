@@ -16,7 +16,7 @@
 //! A runtime value or its slot layout cannot identify a PostgreSQL type.
 
 use crate::{Expr, LiteralForm, NumericFunction};
-use ::types::{SqlType, Oid};
+use ::sql_types::{SqlType, Oid};
 
 impl Expr {
     pub fn logical_type(&self) -> Option<SqlType> {
@@ -107,7 +107,7 @@ pub fn common(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::types::LobSize;
+    use ::sql_types::LobSize;
 
     #[test]
     fn literal_projections_retain_their_sql_type_at_integer_boundaries() {

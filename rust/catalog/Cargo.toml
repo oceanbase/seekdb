@@ -13,7 +13,7 @@ engine = { workspace = true }
 catalog-types = { workspace = true }
 query = { workspace = true }
 storage-row = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }
 
 [dev-dependencies]
 kv = { workspace = true }

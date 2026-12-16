@@ -38,7 +38,7 @@ fn double(reversed: bool) -> Projection {
 #[test]
 fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
     use scalar::Decimal;
-    use types::postgres::{
+    use sql_types::postgres::{
         routines::{Arithmetic, Implementation},
         Oid,
     };
@@ -108,7 +108,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
 
 #[test]
 fn collate_preserves_source_identity_and_selected_rows() {
-    use types::Oid;
+    use sql_types::Oid;
     let source = Oid::VARCHAR.declared(20).unwrap();
     let target = source.with_collation_oid(Oid::C_COLLATION).unwrap();
     let input = PhysicalExpr::input(InputSlot(0));

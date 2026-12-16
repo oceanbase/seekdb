@@ -115,7 +115,7 @@ impl Session {
                 let ty = syntax.integer_declaration()
                     .and_then(|input| {
                         input
-                            .map(types::declaration::IntegerDeclarationInput::bind)
+                            .map(sql_types::declaration::IntegerDeclarationInput::bind)
                             .transpose()
                     })
                     .map_err(|_| sql_error::unsupported())?
@@ -123,7 +123,7 @@ impl Session {
                 let logical_type = syntax
                     .integer_logical_type()
                     .ok_or_else(sql_error::unsupported)?;
-                let kind = if logical_type == types::SqlType::BOOL {
+                let kind = if logical_type == sql_types::SqlType::BOOL {
                     ColumnKind::Boolean
                 } else {
                     ColumnKind::Signed(ty.integer_type)

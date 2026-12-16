@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use ::types::IntegerWidth;
+use ::sql_types::IntegerWidth;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use engine::Isolation;
 use query::codec::Catalog;
@@ -46,13 +46,13 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
         (changed.max_chars(), changed.collation_oid()),
         (Some(0), default)
     );
-    let tiny = ColumnKind::Text(::types::LobSize::Tiny, charset::TextCollation::C)
+    let tiny = ColumnKind::Text(::sql_types::LobSize::Tiny, charset::TextCollation::C)
         .declared_type(255)
         .unwrap();
     let collated = resolver.with_collation(&tiny, c)?;
     assert_eq!(
         (collated.lob_size().unwrap(), collated.collation_oid()),
-        (::types::LobSize::Tiny, c)
+        (::sql_types::LobSize::Tiny, c)
     );
     let unspecified = resolver.resolve_type(varchar, 24, Oid::INVALID)?;
     assert_eq!(unspecified.collation_oid(), Oid::INVALID);
@@ -347,7 +347,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         ColumnDefinition::for_create(
             19,
             b"note".to_vec(),
-            ColumnKind::Text(::types::LobSize::Tiny, charset::TextCollation::C),
+            ColumnKind::Text(::sql_types::LobSize::Tiny, charset::TextCollation::C),
             255,
             0,
             true,
@@ -381,7 +381,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     let note = &columns[3].column_type.logical_type;
     assert_eq!((raw.oid(), raw.binary_width()), (Oid::BYTEA, Some(10)));
     assert_eq!(note.oid(), Oid::TEXT);
-    assert_eq!(note.lob_size(), Some(::types::LobSize::Tiny));
+    assert_eq!(note.lob_size(), Some(::sql_types::LobSize::Tiny));
     assert_eq!(note.collation_oid(), Oid::DEFAULT_COLLATION);
     let restored = db.resolver(&before).relation_by_oid(relation.oid())?;
     for (i, column) in columns.iter().enumerate() {

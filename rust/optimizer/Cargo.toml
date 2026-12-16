@@ -8,4 +8,4 @@ publish = false
 sql-error = { workspace = true }
 error = { workspace = true }
 query = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }

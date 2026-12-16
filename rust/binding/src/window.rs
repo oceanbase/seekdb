@@ -24,7 +24,7 @@ use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
 use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::WindowFunction;

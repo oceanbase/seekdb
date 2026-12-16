@@ -25,7 +25,7 @@ use crate::{
     tail::{TailInput, TailScope},
     BindingCatalog, BindingContext, Expr, Query, QueryUse, SelectOptions, Sources, TargetEntry,
 };
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use catalog_types::ColumnWidth;
 
 pub use query::{SetBranch, SetInput, SetOperation};

@@ -21,7 +21,7 @@ use charset::TextCollation;
 use scalar::{
     BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
 };
-use types::{IntegerWidth, SqlType, Oid};
+use sql_types::{IntegerWidth, SqlType, Oid};
 
 use query::{
     ArithmeticOperator, Literal, BoundParameter,
@@ -170,7 +170,7 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             Expr::Call { function, operands, return_type, .. } => {
-                use ::types::postgres::routines::Implementation;
+                use ::sql_types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
@@ -367,7 +367,7 @@ impl<'a> Lowering<'a> {
         if matches!(expression, Expr::Arithmetic(_) | Expr::Negate(_)
             | Expr::Numeric { function: NumericFunction::Abs, .. })
             || matches!(expression, Expr::Call { function, .. }
-                if matches!(function.implementation(), Some(::types::postgres::routines::Implementation::Arithmetic(_))))
+                if matches!(function.implementation(), Some(::sql_types::postgres::routines::Implementation::Arithmetic(_))))
         {
             let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
                 Some(Oid::INT2) => IntegerWidth::I16,
@@ -491,10 +491,10 @@ impl<'a> Lowering<'a> {
 }
 
 fn arithmetic(
-    op: ::types::postgres::routines::Arithmetic,
+    op: ::sql_types::postgres::routines::Arithmetic,
     ty: Oid,
 ) -> Result<BinaryOp, LoweringError> {
-    use ::types::postgres::routines::Arithmetic::*;
+    use ::sql_types::postgres::routines::Arithmetic::*;
     use scalar::FloatingOperation;
     Ok(match ty {
         Oid::INT2 | Oid::INT4 | Oid::INT8 => match op {

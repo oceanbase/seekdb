@@ -16,7 +16,7 @@
 
 use crate::plan::{AnnSearch, FulltextSearch};
 use values::{RowAccess, ScalarValue};
-use types::RowLayout;
+use sql_types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;

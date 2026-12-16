@@ -18,7 +18,7 @@ use parser::{
     ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
     NodeKind, TypeName,
 };
-use ::types::{declaration::IntegerDeclarationInput, SqlType};
+use ::sql_types::{declaration::IntegerDeclarationInput, SqlType};
 use charset::TextCollation;
 use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
@@ -256,7 +256,7 @@ fn bind_column_definitions<'a>(
                 if !syntax.has_length
                     || syntax.argument_count != 1
                     || syntax.length == 0
-                    || syntax.length > u64::from(::types::SqlType::MAX_VARBINARY_BYTES)
+                    || syntax.length > u64::from(::sql_types::SqlType::MAX_VARBINARY_BYTES)
                 {
                     return Err(ColumnError::Unsupported);
                 }
@@ -264,7 +264,7 @@ fn bind_column_definitions<'a>(
                     TypeName::VarBinary if binary => ColumnKind::Varbinary,
                     TypeName::VarChar | TypeName::Char => {
                         if syntax.name == TypeName::Char {
-                            if syntax.length > u64::from(::types::SqlType::MAX_CHAR_WIDTH) {
+                            if syntax.length > u64::from(::sql_types::SqlType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
                             ColumnKind::Char(text)
@@ -334,7 +334,7 @@ fn bind_column_definitions<'a>(
             // The database default and explicit C select the same UTF-8
             // comparison implementation, but pg_attribute distinguishes them.
             let oid = match text {
-                TextCollation::C => ::types::postgres::Oid::C_COLLATION,
+                TextCollation::C => ::sql_types::postgres::Oid::C_COLLATION,
             };
             let ty = definition.logical_type.as_ref().ok_or(ColumnError::Unsupported)?;
             definition.logical_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
@@ -380,14 +380,14 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: boo
         return None;
     }
     let (tier, binary) = match syntax.name {
-        TypeName::TinyText => (::types::LobSize::Tiny, false),
-        TypeName::Text => (::types::LobSize::Normal, false),
-        TypeName::MediumText => (::types::LobSize::Medium, false),
-        TypeName::LongText => (::types::LobSize::Long, false),
-        TypeName::TinyBlob => (::types::LobSize::Tiny, true),
-        TypeName::Blob => (::types::LobSize::Normal, true),
-        TypeName::MediumBlob => (::types::LobSize::Medium, true),
-        TypeName::LongBlob => (::types::LobSize::Long, true),
+        TypeName::TinyText => (::sql_types::LobSize::Tiny, false),
+        TypeName::Text => (::sql_types::LobSize::Normal, false),
+        TypeName::MediumText => (::sql_types::LobSize::Medium, false),
+        TypeName::LongText => (::sql_types::LobSize::Long, false),
+        TypeName::TinyBlob => (::sql_types::LobSize::Tiny, true),
+        TypeName::Blob => (::sql_types::LobSize::Normal, true),
+        TypeName::MediumBlob => (::sql_types::LobSize::Medium, true),
+        TypeName::LongBlob => (::sql_types::LobSize::Long, true),
         _ => return None,
     };
     if binary {
@@ -411,7 +411,7 @@ pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<O
         let value = match (syntax.form, literal.kind) {
             (DefaultForm::Literal, LiteralKind::Boolean) => literal.integer != 0,
             (DefaultForm::Literal, LiteralKind::String) => std::str::from_utf8(literal.text)
-                .ok().and_then(::types::postgres::parse_boolean)
+                .ok().and_then(::sql_types::postgres::parse_boolean)
                 .ok_or(ColumnError::InvalidBoolean)?,
             _ => return Err(ColumnError::TypeMismatch),
         };
@@ -460,7 +460,7 @@ pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<O
     let input_width = if literal.kind == LiteralKind::String {
         width
     } else {
-        ::types::IntegerWidth::I64
+        ::sql_types::IntegerWidth::I64
     };
     let IntegerDefault::Signed(value) = decode_integer(input_width, text.as_bytes())
         .map_err(ColumnError::IntegerDefault)? else {
@@ -483,7 +483,7 @@ mod tests {
         assert!(matches!(columns[1].data_type, ColumnKind::Varchar(TextCollation::C)));
         assert!(matches!(columns[2].data_type, ColumnKind::Char(TextCollation::C)));
         assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::C)));
-        use ::types::postgres::Oid;
+        use ::sql_types::postgres::Oid;
         let implicit = columns[1].logical_type.as_ref().unwrap();
         let explicit = columns[2].logical_type.as_ref().unwrap();
         assert_eq!((implicit.typmod(), implicit.collation_oid()), (8, Oid::DEFAULT_COLLATION));
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn integer_columns_require_matching_catalog_types() {
-        use ::types::Oid;
+        use ::sql_types::Oid;
         for (name, oid) in [
             ("SMALLINT", Oid::INT2),
             ("INT", Oid::INT4),

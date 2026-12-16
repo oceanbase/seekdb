@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{IntegerWidth, LobSize, SqlType};
+use sql_types::{IntegerWidth, LobSize, SqlType};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn integer_columns_require_an_exact_catalog_type() {
-        use types::Oid;
+        use sql_types::Oid;
         for (width, oid) in [
             (IntegerWidth::I16, Oid::INT2),
             (IntegerWidth::I32, Oid::INT4),

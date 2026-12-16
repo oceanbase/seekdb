@@ -24,7 +24,7 @@ rewrite = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }
 sql-error = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }
 storage-row = { workspace = true }
 variables = { workspace = true }
 

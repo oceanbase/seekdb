@@ -14,7 +14,7 @@
 
 use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
-use ::types::cast::{CastSyntax, StringCastKind};
+use ::sql_types::cast::{CastSyntax, StringCastKind};
 use parser::{Node, NodeKind};
 
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {

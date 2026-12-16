@@ -16,22 +16,22 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Boolean,
-    Signed(types::IntegerWidth),
+    Signed(sql_types::IntegerWidth),
     Float4,
     Varbinary,
     Varchar(charset::TextCollation),
     Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(types::LobSize, charset::TextCollation),
-    Blob(types::LobSize),
+    Text(sql_types::LobSize, charset::TextCollation),
+    Blob(sql_types::LobSize),
     Other,
 }
 
 impl ColumnKind {
     /// Combine the column storage constraints with its SQL type identity.
-    pub fn declared_type(self, size: u32) -> Option<::types::SqlType> {
-        use ::types::{SqlType, Oid};
+    pub fn declared_type(self, size: u32) -> Option<::sql_types::SqlType> {
+        use ::sql_types::{SqlType, Oid};
         match self {
             Self::Boolean => Some(SqlType::BOOL),
             Self::Signed(width) => SqlType::integer(width),
@@ -50,7 +50,7 @@ impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
         match self {
             Self::Boolean => true,
-            Self::Signed(width) => types::SqlType::integer(width).is_some(),
+            Self::Signed(width) => sql_types::SqlType::integer(width).is_some(),
             _ => false,
         }
     }
@@ -70,18 +70,18 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<types::IntegerWidth> {
+pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerWidth> {
     Some(match physical_id {
-        1 => types::IntegerWidth::I8,
-        2 => types::IntegerWidth::I16,
-        3 => types::IntegerWidth::I24,
-        4 => types::IntegerWidth::I32,
-        5 => types::IntegerWidth::I64,
-        6 => types::IntegerWidth::U8,
-        7 => types::IntegerWidth::U16,
-        8 => types::IntegerWidth::U24,
-        9 => types::IntegerWidth::U32,
-        10 => types::IntegerWidth::U64,
+        1 => sql_types::IntegerWidth::I8,
+        2 => sql_types::IntegerWidth::I16,
+        3 => sql_types::IntegerWidth::I24,
+        4 => sql_types::IntegerWidth::I32,
+        5 => sql_types::IntegerWidth::I64,
+        6 => sql_types::IntegerWidth::U8,
+        7 => sql_types::IntegerWidth::U16,
+        8 => sql_types::IntegerWidth::U24,
+        9 => sql_types::IntegerWidth::U32,
+        10 => sql_types::IntegerWidth::U64,
         _ => return None,
     })
 }
@@ -90,7 +90,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<types::IntegerWidth> {
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
-    pub logical_type: Option<::types::SqlType>,
+    pub logical_type: Option<::sql_types::SqlType>,
     pub data_type: ColumnKind,
     pub size: u32,
     pub key_position: i64,
@@ -176,6 +176,6 @@ mod tests {
         assert!(column_kind(22, 63) == ColumnKind::Varbinary);
         assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
         assert!(!ColumnKind::Varbinary.supports_native_index_key());
-        assert!(ColumnKind::Signed(types::IntegerWidth::I64).supports_native_index_key());
+        assert!(ColumnKind::Signed(sql_types::IntegerWidth::I64).supports_native_index_key());
     }
 }

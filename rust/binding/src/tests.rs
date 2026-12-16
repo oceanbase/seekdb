@@ -14,8 +14,8 @@
 
 use super::*;
 use crate::catalog::{Column, Table};
-use ::types::cast::CastSyntax;
-use ::types::IntegerWidth;
+use ::sql_types::cast::CastSyntax;
+use ::sql_types::IntegerWidth;
 use parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::namespace::LookupError;
@@ -39,7 +39,7 @@ fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
         fn resolve_comparison(
             &self,
             op: Comparison,
-            _: [::types::postgres::Oid; 2],
+            _: [::sql_types::postgres::Oid; 2],
         ) -> error::Result<Comparison> {
             Ok(op)
         }
@@ -87,7 +87,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         else {
             panic!("expected ROUND expression");
         };
-        assert_eq!(column_type, &::types::SqlType::F64);
+        assert_eq!(column_type, &::sql_types::SqlType::F64);
         assert_eq!((*precision, column_type.typmod()), (25, -1));
     }
 }
@@ -114,7 +114,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
         fn resolve_comparison(
             &self,
             op: Comparison,
-            _: [::types::postgres::Oid; 2],
+            _: [::sql_types::postgres::Oid; 2],
         ) -> error::Result<Comparison> {
             Ok(op)
         }
@@ -129,8 +129,8 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                     let mut body = table.columns[0].clone();
                     body.id = 21;
                     body.name = b"body".to_vec();
-                    body.column_type = ::types::ColumnDesc::new(
-                        ::types::SqlType::varchar(4, charset::TextCollation::DEFAULT),
+                    body.column_type = ::sql_types::ColumnDesc::new(
+                        ::sql_types::SqlType::varchar(4, charset::TextCollation::DEFAULT),
                         true,
                     );
                     table.columns.push(body);
@@ -253,7 +253,7 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use ::types::SqlType;
+    use ::sql_types::SqlType;
     use charset::TextCollation;
     use query::CollationCoercibility;
     let text = TextCollation::C;
@@ -267,14 +267,14 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     let mut columns = vec![
         SqlType::I64,
         decimal,
-        SqlType::blob(::types::LobSize::Normal),
+        SqlType::blob(::sql_types::LobSize::Normal),
     ];
     columns.extend([varchar, binary]);
     for logical_type in columns {
         let mut column = ColumnRef::Column(Var {
             relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
-            column_type: ::types::ColumnDesc::new(logical_type.clone(), false),
+            column_type: ::sql_types::ColumnDesc::new(logical_type.clone(), false),
             width: catalog_types::ColumnWidth::Default,
             generated: false,
         });
@@ -291,7 +291,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
 
 #[test]
 fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
-    use ::types::{SqlType, Oid};
+    use ::sql_types::{SqlType, Oid};
     let bind = |parameter_type| {
         Expr::Parameter(BoundParameter::Value {
             index: 0,
@@ -790,7 +790,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
         fn resolve_comparison(
             &self,
             op: Comparison,
-            _: [::types::postgres::Oid; 2],
+            _: [::sql_types::postgres::Oid; 2],
         ) -> error::Result<Comparison> {
             Ok(op)
         }
@@ -1272,7 +1272,7 @@ impl CatalogSnapshot for TestCatalog {
     fn resolve_comparison(
         &self,
         op: Comparison,
-        _: [::types::postgres::Oid; 2],
+        _: [::sql_types::postgres::Oid; 2],
     ) -> error::Result<Comparison> {
         Ok(op)
     }
@@ -1307,9 +1307,9 @@ impl ParameterFacts for TestCatalog {
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.schema == b"db" && name.name == b"integer_types" {
         let types = [
-            ("small_signed", ::types::IntegerWidth::I16, 6, false),
-            ("regular", ::types::IntegerWidth::I32, 11, false),
-            ("big_signed", ::types::IntegerWidth::I64, 20, true),
+            ("small_signed", ::sql_types::IntegerWidth::I16, 6, false),
+            ("regular", ::sql_types::IntegerWidth::I32, 11, false),
+            ("big_signed", ::sql_types::IntegerWidth::I64, 20, true),
         ];
         RelationLookup::Table(Table {
             schema: Vec::new(),
@@ -1326,8 +1326,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: !nullable,
                     auto_increment: false,
                     generated: false,
-                    column_type: ::types::ColumnDesc::new(
-                        ::types::SqlType::integer(integer).unwrap(),
+                    column_type: ::sql_types::ColumnDesc::new(
+                        ::sql_types::SqlType::integer(integer).unwrap(),
                         nullable,
                     ),
                     width: catalog_types::ColumnWidth::declared(precision, precision.into()),
@@ -1362,7 +1362,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: ::types::ColumnDesc::new(::types::SqlType::I32, true),
+                    column_type: ::sql_types::ColumnDesc::new(::sql_types::SqlType::I32, true),
                     width: catalog_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
@@ -1372,7 +1372,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: ::types::ColumnDesc::new(::types::SqlType::I64, false),
+                    column_type: ::sql_types::ColumnDesc::new(::sql_types::SqlType::I64, false),
                     width: catalog_types::ColumnWidth::declared(20, 8),
                 },
             ],
@@ -1452,10 +1452,10 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
         .unwrap()
         .unwrap();
     let expected = [
-        (::types::IntegerWidth::I64, 2, false),
-        (::types::IntegerWidth::I64, 4, false),
-        (::types::IntegerWidth::I64, 0, true),
-        (::types::IntegerWidth::I64, 5, false),
+        (::sql_types::IntegerWidth::I64, 2, false),
+        (::sql_types::IntegerWidth::I64, 4, false),
+        (::sql_types::IntegerWidth::I64, 0, true),
+        (::sql_types::IntegerWidth::I64, 5, false),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
@@ -1779,7 +1779,7 @@ fn multi_delete_uses_the_default_schema_for_physical_names_only() {
         fn resolve_comparison(
             &self,
             op: Comparison,
-            _: [::types::postgres::Oid; 2],
+            _: [::sql_types::postgres::Oid; 2],
         ) -> error::Result<Comparison> {
             Ok(op)
         }
@@ -2298,7 +2298,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: Expr::Null,
                 negated: false
             },
-        ] if expected == &::types::SqlType::I32
+        ] if expected == &::sql_types::SqlType::I32
     ));
 }
 
@@ -2326,7 +2326,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
                     logical_type: Some(expected),
-                }) if *index == slot && expected == &::types::SqlType::I32
+                }) if *index == slot && expected == &::sql_types::SqlType::I32
             ));
         }
     }
@@ -2443,7 +2443,7 @@ fn literals_outside_bigint_range_are_numeric() {
         .unwrap()
         .unwrap();
     for field in &query.projection {
-        assert_eq!(field.expression.return_type().oid(), ::types::Oid::NUMERIC);
+        assert_eq!(field.expression.return_type().oid(), ::sql_types::Oid::NUMERIC);
     }
 }
 
@@ -3093,7 +3093,7 @@ fn keeps_row_width_for_compared_subquery_results() {
 
 #[test]
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
-    use ::types::SqlType;
+    use ::sql_types::SqlType;
     let prepared = Expr::Parameter(BoundParameter::Prepare {
         logical_type: Some(SqlType::I32),
         index: 0,
@@ -3125,14 +3125,14 @@ fn identical_predicate_types_have_distinct_nullability() {
         .unwrap()
         .unwrap();
     for (field, nullable) in query.projection.iter().zip([true, false, false]) {
-        assert_eq!(field.expression.return_type(), &::types::SqlType::BOOL);
+        assert_eq!(field.expression.return_type(), &::sql_types::SqlType::BOOL);
         assert_eq!(field.expression.nullable(), nullable);
     }
 }
 
 #[test]
 fn bound_cast_keeps_only_irrecoverable_syntax() {
-    use ::types::cast::{CastLength, CastTarget, StringCastKind};
+    use ::sql_types::cast::{CastLength, CastTarget, StringCastKind};
     let sql = b"SELECT CAST(3 AS DECIMAL(0)), CAST(3 AS DECIMAL(10)), CAST('abc' AS CHAR), CAST('abc' AS CHAR(3)), BINARY 'abc'";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
@@ -3215,7 +3215,7 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
-    use ::types::{ColumnDesc, SqlType};
+    use ::sql_types::{ColumnDesc, SqlType};
     let prepare = |logical_type| Expr::Parameter(BoundParameter::Prepare { logical_type, index: 0 });
     assert!(prepare(None).projection_column().is_none());
     let parameter = prepare(Some(SqlType::I32));
@@ -3248,7 +3248,7 @@ fn identifier_lookup_preserves_non_ascii_aliases_and_column_names() {
 
 #[test]
 fn encoded_result_widths_use_the_input_declaration() {
-    use ::types::SqlType;
+    use ::sql_types::SqlType;
     use charset::TextCollation::C;
     for (input, sizes) in [
         ("CAST(id AS CHAR(4))", Some([32, 12, 64])),

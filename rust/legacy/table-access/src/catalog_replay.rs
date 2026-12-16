@@ -14,7 +14,7 @@
 
 use crate::ffi::{CatalogDeltaStorage, JournalReplayKind, JournalReplayStorage, TableKeyMutation};
 use crate::{checked, CatalogTable, Error, Result};
-use types::is_table_ddl_operation;
+use sql_types::is_table_ddl_operation;
 use std::pin::Pin;
 
 const CACHE_UNAVAILABLE: Error = Error::Engine(-4014);

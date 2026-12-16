@@ -15,7 +15,7 @@
 use parser::BinaryOperator;
 
 use crate::{BindingContext, BoundParameter, Expr};
-use ::types::SqlType;
+use ::sql_types::SqlType;
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
@@ -239,11 +239,11 @@ impl NumericSigns for Expr {
 /// operation. Division computes in groups of nine decimal digits.
 pub fn decimal_calculation(
     operator: ArithmeticOperator,
-    (left, left_scale): (&::types::SqlType, u8),
-    (right, right_scale): (&::types::SqlType, u8),
+    (left, left_scale): (&::sql_types::SqlType, u8),
+    (right, right_scale): (&::sql_types::SqlType, u8),
     increment: u8,
-) -> Option<(::types::SqlType, u8)> {
-    use ::types::SqlType;
+) -> Option<(::sql_types::SqlType, u8)> {
+    use ::sql_types::SqlType;
     use ArithmeticOperator::{Add, Divide, Multiply, Subtract};
     let (lp, ls) = left.decimal_parts()?;
     let (rp, rs) = right.decimal_parts()?;
@@ -278,7 +278,7 @@ pub fn decimal_calculation(
 #[cfg(test)]
 mod decimal_tests {
     use super::{decimal_calculation, ArithmeticOperator::*};
-    use ::types::SqlType;
+    use ::sql_types::SqlType;
 
     #[test]
     fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {

@@ -16,7 +16,7 @@ use binding::StatementContext;
 use catalog_types::Table;
 use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
-use types::SqlType;
+use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 

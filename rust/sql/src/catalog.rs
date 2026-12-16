@@ -17,8 +17,8 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use types::postgres::routines::{CallName, Coercion, Routine};
-use types::{SqlType, Oid};
+use sql_types::postgres::routines::{CallName, Coercion, Routine};
+use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
@@ -130,9 +130,9 @@ where
 
     fn resolve_comparison(
         &self,
-        operator: ::types::postgres::Comparison,
+        operator: ::sql_types::postgres::Comparison,
         operands: [Oid; 2],
-    ) -> error::Result<::types::postgres::Comparison> {
+    ) -> error::Result<::sql_types::postgres::Comparison> {
         match self.resolver {
             Some(resolver) => Ok(resolver.comparison(operator, operands)?),
             #[cfg(test)]

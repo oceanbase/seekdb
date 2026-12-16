@@ -892,10 +892,10 @@ impl Node {
         (target.kind == Kind::CastType).then(|| (cast_argument(node), type_syntax(target)))
     }
 
-    pub fn integer_cast(&self) -> Option<(&Node, types::IntegerWidth)> {
+    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerWidth)> {
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
-            TypeName::Signed => types::IntegerWidth::I64,
+            TypeName::Signed => sql_types::IntegerWidth::I64,
             _ => return None,
         };
         Some((argument, integer))

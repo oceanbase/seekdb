@@ -19,9 +19,9 @@ mod identity;
 use query::{Function, ArithmeticOperator, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
-use ::types::{ColumnDesc, SqlType};
-use ::types::postgres::routines::{CallName, Coercion, Implementation, Routine};
-use ::types::postgres::Oid;
+use ::sql_types::{ColumnDesc, SqlType};
+use ::sql_types::postgres::routines::{CallName, Coercion, Implementation, Routine};
+use ::sql_types::postgres::Oid;
 
 fn input(expr: &Expr) -> error::Result<Option<Oid>> {
     if matches!(expr, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
@@ -170,7 +170,7 @@ pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::R
     let [left, right] = values.as_mut_slice() else { return Err(sql_error::unsupported()) };
     // NULLIF returns the left argument after operator coercion, including a
     // varchar-to-text relabel that an index predicate can usually elide.
-    let op = bind_comparison(catalog, ::types::postgres::Comparison::Eq, left, right, false)?;
+    let op = bind_comparison(catalog, ::sql_types::postgres::Comparison::Eq, left, right, false)?;
     let result = left.logical_type().ok_or_else(sql_error::unsupported)?;
     Ok(call(Function::NullIf(op), values, result))
 }
@@ -390,20 +390,20 @@ pub(crate) fn explicit(
 
 pub(crate) fn comparison(
     catalog: &dyn Builtins,
-    op: ::types::postgres::Comparison,
+    op: ::sql_types::postgres::Comparison,
     left: &mut Expr,
     right: &mut Expr,
-) -> error::Result<::types::postgres::Comparison> {
+) -> error::Result<::sql_types::postgres::Comparison> {
     bind_comparison(catalog, op, left, right, true)
 }
 
 fn bind_comparison(
     catalog: &dyn Builtins,
-    op: ::types::postgres::Comparison,
+    op: ::sql_types::postgres::Comparison,
     left: &mut Expr,
     right: &mut Expr,
     predicate: bool,
-) -> error::Result<::types::postgres::Comparison> {
+) -> error::Result<::sql_types::postgres::Comparison> {
     let signature = [input(left)?, input(right)?];
     let name = CallName::Operator(op.symbol());
     let proc = select(

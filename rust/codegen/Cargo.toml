@@ -14,4 +14,4 @@ executor = { workspace = true }
 optimizer = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }

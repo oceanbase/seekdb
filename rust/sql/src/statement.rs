@@ -206,7 +206,7 @@ pub enum SavepointCommand<'sql> {
 pub enum SessionCommand<'sql> {
     LockRelation(parser::RelationLock<'sql>),
     Function {
-        procedure: &'static types::postgres::Procedure,
+        procedure: &'static sql_types::postgres::Procedure,
         args: &'sql [Node],
         label: &'sql [u8],
     },

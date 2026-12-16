@@ -15,7 +15,7 @@
 //! Relation identities, bound values and the logical FROM tree.
 //! The binder supplies predicates after resolving their column and operand types.
 
-use ::types::ColumnDesc;
+use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
 
 /// Position in a query scope. Each side of a self-join has its own slot.
@@ -28,7 +28,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Literal {
     pub bytes: Box<[u8]>,
-    pub return_type: ::types::SqlType,
+    pub return_type: ::sql_types::SqlType,
     pub form: LiteralForm,
 }
 
@@ -59,7 +59,7 @@ pub enum ColumnIdentity {
 pub struct Var {
     pub relation: RelationIndex,
     pub identity: ColumnIdentity,
-    pub column_type: ::types::ColumnDesc,
+    pub column_type: ::sql_types::ColumnDesc,
     pub width: catalog_types::ColumnWidth,
     pub generated: bool,
 }
@@ -78,13 +78,13 @@ pub enum ColumnRef {
     Column(Var),
     Coalesced {
         index: usize,
-        column_type: ::types::ColumnDesc,
+        column_type: ::sql_types::ColumnDesc,
         width: catalog_types::ColumnWidth,
     },
 }
 
 impl ColumnRef {
-    pub fn descriptor(&self) -> &::types::ColumnDesc {
+    pub fn descriptor(&self) -> &::sql_types::ColumnDesc {
         match self {
             Self::Column(column) => &column.column_type,
             Self::Coalesced { column_type, .. } => column_type,
@@ -194,7 +194,7 @@ pub use function::{
 mod expression;
 pub use expression::*;
 
-pub use ::types::query::FulltextMode;
+pub use ::sql_types::query::FulltextMode;
 
 /// One fulltext predicate satisfied by a chosen index.
 pub struct FulltextMatch {

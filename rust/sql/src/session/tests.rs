@@ -16,7 +16,7 @@ use error::transaction::Failure as TxFailure;
 use super::{RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
-use types::{SqlType, Oid};
+use sql_types::{SqlType, Oid};
 use values::ScalarValue;
 use std::path::Path;
 use std::sync::Arc;
@@ -164,7 +164,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    let blob = types::SqlType::blob(::types::LobSize::Long);
+    let blob = sql_types::SqlType::blob(::sql_types::LobSize::Long);
     assert!(rows == [vec![payload.with_type(&blob).unwrap()]]);
 }
 

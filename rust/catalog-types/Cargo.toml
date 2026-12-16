@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 charset = { workspace = true }
 serde = { workspace = true }
-types = { workspace = true }
+sql-types = { workspace = true }

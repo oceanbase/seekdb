@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use types::Oid;
+use sql_types::Oid;
 
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
@@ -74,7 +74,7 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
 #[test]
 fn failed_row_assignments_preserve_the_original_value_and_declared_limit() {
     use crate::Row;
-    use types::{ColumnDesc, RowLayout};
+    use sql_types::{ColumnDesc, RowLayout};
     let text = SqlType::varchar(20, charset::TextCollation::DEFAULT);
     let layout = RowLayout::new(vec![ColumnDesc::new(text.clone(), true)]);
     let wider = SqlType::varchar(80, charset::TextCollation::DEFAULT);

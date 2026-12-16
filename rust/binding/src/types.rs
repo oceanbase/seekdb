@@ -14,9 +14,9 @@
 
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
-use ::types::SqlType;
-pub use ::types::ColumnDesc;
-use ::types::LobSize;
+use ::sql_types::SqlType;
+pub use ::sql_types::ColumnDesc;
+use ::sql_types::LobSize;
 pub use catalog_types::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 

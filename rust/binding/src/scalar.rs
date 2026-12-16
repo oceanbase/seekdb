@@ -18,8 +18,8 @@ use crate::arithmetic::BindArithmeticOperator;
 use crate::arithmetic::BindArithmetic;
 use std::borrow::Cow;
 
-use ::types::cast::{CastSyntax, CastTarget, StringCastKind};
-use ::types::SqlType;
+use ::sql_types::cast::{CastSyntax, CastTarget, StringCastKind};
+use ::sql_types::SqlType;
 use charset::TextCollation;
 use parser::expression::ScalarFunction;
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
@@ -44,7 +44,7 @@ use crate::{
     BoundParameter, ColumnScope, Expr, LiteralForm, ParameterLookup,
     BindingContext, ColumnRef,
 };
-use ::types::{IntegerWidth, LobSize};
+use ::sql_types::{IntegerWidth, LobSize};
 
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
@@ -3108,7 +3108,7 @@ fn substring_type(operands: &[Expr], output: StringBounds) -> Option<StringBound
     if let Expr::Literal(literal) = &operands[0] {
         if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
             let bytes = &literal.bytes;
-            use ::types::substring::Unit;
+            use ::sql_types::substring::Unit;
             let unit = match output.collation {
                 Some(rule) => Unit::Characters(rule.charset()),
                 None => Unit::Bytes,

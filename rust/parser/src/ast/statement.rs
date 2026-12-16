@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use types::query::{SampleMethod, SampleScope, SetOperator};
+pub use sql_types::query::{SampleMethod, SampleScope, SetOperator};
 
 use super::*;
 

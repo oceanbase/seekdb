@@ -76,7 +76,7 @@ fn stage(
             let schema = VersionedColumns::initial(vec![ColumnDefinition::for_create(
                 16,
                 b"id".to_vec(),
-                ColumnKind::Signed(types::IntegerWidth::I32),
+                ColumnKind::Signed(sql_types::IntegerWidth::I32),
                 4,
                 1,
                 false,

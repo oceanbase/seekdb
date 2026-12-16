@@ -14,9 +14,9 @@
 
 use std::borrow::Cow;
 
-use ::types::cast::{CastSyntax, CastTarget};
-use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use ::types::SqlType;
+use ::sql_types::cast::{CastSyntax, CastTarget};
+use ::sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
+use ::sql_types::SqlType;
 use charset::TextCollation;
 
 use super::function::{
@@ -371,7 +371,7 @@ pub struct ProjectionTemplate {
     pub null_literal: bool,
 }
 
-pub use ::types::postgres::Comparison;
+pub use ::sql_types::postgres::Comparison;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonType {
@@ -793,9 +793,9 @@ impl Expr {
 
     /// Build a slot only after its type is known. A prepared parameter
     /// can reserve a nullable slot before it has a concrete value.
-    pub fn projection_column(&self) -> Option<::types::ColumnDesc> {
+    pub fn projection_column(&self) -> Option<::sql_types::ColumnDesc> {
         let declaration = self.try_return_type()?;
-        Some(::types::ColumnDesc::new(
+        Some(::sql_types::ColumnDesc::new(
             declaration.clone(),
             self.nullable(),
         ))

@@ -57,7 +57,7 @@ use sql_error::SqlState;
 use variables::instance::Config;
 
 use sql::{PreparedMetadata, Reply, Session};
-use ::types::Oid;
+use ::sql_types::Oid;
 
 pub(crate) enum Authentication {
     Local(RowStore),

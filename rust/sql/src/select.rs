@@ -19,7 +19,7 @@ use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
-use types::{ColumnDesc, SqlType};
+use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;

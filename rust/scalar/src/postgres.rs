@@ -15,9 +15,9 @@
 //! Built-in instructions selected at bind time. No catalog access on a row.
 use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
-use types::postgres::routines::{Arithmetic, Implementation};
-use types::postgres::Oid;
-use types::SqlType;
+use sql_types::postgres::routines::{Arithmetic, Implementation};
+use sql_types::postgres::Oid;
+use sql_types::SqlType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
 fn text(value: String) -> ScalarValue {
@@ -31,7 +31,7 @@ fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
 fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     Ok(match value.view() {
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
-            types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
+            sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
         }
         ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => {
@@ -63,7 +63,7 @@ fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
         ScalarValueView::Signed { value: n, .. } => n != 0,
         ScalarValueView::Text { bytes, .. } => {
             let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-            types::postgres::parse_boolean(s).ok_or(Error::InvalidText)?
+            sql_types::postgres::parse_boolean(s).ok_or(Error::InvalidText)?
         }
         _ => return Err(Error::TypeMismatch),
     };

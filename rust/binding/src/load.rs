@@ -342,7 +342,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(collation) = charset::TextCollation::from_sql_name(name) else {
             return Ok(None);
         };
-        if value.operand_type().and_then(::types::SqlType::text_collation)
+        if value.operand_type().and_then(::sql_types::SqlType::text_collation)
             .is_some_and(|rule| rule.charset() != collation.charset()) {
             return Ok(None);
         }

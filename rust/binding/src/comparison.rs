@@ -16,7 +16,7 @@
 
 use query::{Expr, Comparison};
 use crate::BindingCatalog;
-use ::types::postgres::Oid;
+use ::sql_types::postgres::Oid;
 
 pub(crate) fn resolve(
     catalog: &impl BindingCatalog,

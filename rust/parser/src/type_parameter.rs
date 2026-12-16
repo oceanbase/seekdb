@@ -14,7 +14,7 @@
 
 use crate::{Node, NodeKind};
 
-pub use types::declaration::IntegerDeclarationError;
+pub use sql_types::declaration::IntegerDeclarationError;
 
 /// Read the integer part of a numeric type parameter accepted by the grammar.
 pub fn type_parameter_integer_part(

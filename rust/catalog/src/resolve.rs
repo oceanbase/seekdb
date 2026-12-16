@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::*;
-use ::types::postgres::routines::{routine, CallName, Coercion, Routine};
-use ::types::postgres::{comparison_function, Comparison, Procedure, SESSION_PROCEDURES};
+use ::sql_types::postgres::routines::{routine, CallName, Coercion, Routine};
+use ::sql_types::postgres::{comparison_function, Comparison, Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
 /// binding. Compiled statements never own a snapshot or a cache reference.
@@ -71,7 +71,7 @@ impl Resolver<'_, '_> {
         };
         // Several casts share a conversion function through binary-compatible
         // arguments. Validate the complete edge before dispatch.
-        let declaration = ::types::postgres::routines::CASTS
+        let declaration = ::sql_types::postgres::routines::CASTS
             .iter()
             .find(|cast| cast.oid == row.oid)
             .ok_or(Error::InvalidCatalog)?;
@@ -323,7 +323,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> Result<(
             expected.map(|p| p.oid)
         );
     }
-    for entry in ::types::postgres::OPERATORS {
+    for entry in ::sql_types::postgres::OPERATORS {
         assert_eq!(
             resolver.comparison(entry.operation, entry.operands)?,
             entry.operation

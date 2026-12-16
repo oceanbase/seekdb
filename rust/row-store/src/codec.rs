@@ -17,8 +17,8 @@ use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
 use storage_row::{Encoder, Layout, Selection, StorageType};
-use types::{ColumnDesc, RowLayout};
-use types::{IntegerWidth, SqlType};
+use sql_types::{ColumnDesc, RowLayout};
+use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
 
 use super::Error;

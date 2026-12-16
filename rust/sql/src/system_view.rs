@@ -24,7 +24,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use values::{Row, RowAccess, ScalarValue};
-use types::{ColumnDesc, SqlType, Oid, RowLayout};
+use sql_types::{ColumnDesc, SqlType, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 

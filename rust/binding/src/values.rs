@@ -92,7 +92,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 } else {
                     column_types[index] = Some(ValuesColumn {
                         type_cell: cells.len(),
-                        column_type: ::types::ColumnDesc::new(
+                        column_type: ::sql_types::ColumnDesc::new(
                             declaration.clone(),
                             value.nullable(),
                         ),
@@ -129,7 +129,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 let precision = if !context.catalog_types
                     && matches!(cells[column.type_cell], Expr::SignedInteger { .. })
                 {
-                    crate::types::integer_display_precision(::types::IntegerWidth::I64)
+                    crate::types::integer_display_precision(::sql_types::IntegerWidth::I64)
                 } else {
                     crate::set::numeric_accuracy(declaration, column.width).0
                 };

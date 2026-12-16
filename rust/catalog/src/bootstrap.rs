@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::storage::Records;
-use ::types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
+use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
 use engine::{Isolation, ScanRange, METADATA_TABLET};
 use std::ops::Bound::Unbounded;
@@ -436,7 +436,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    ::types::postgres::SESSION_PROCEDURES
+    ::sql_types::postgres::SESSION_PROCEDURES
         .iter()
         .map(|p| (p.oid, p.name, p.args, p.result))
         .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result)))
@@ -451,7 +451,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
 }
 
 fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    use ::types::postgres::OPERATORS;
+    use ::sql_types::postgres::OPERATORS;
     let comparisons = OPERATORS.iter().map(|op| {
         (
             op.oid,
@@ -584,7 +584,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let schema = VersionedColumns::initial(vec![ColumnDefinition::for_create(
                     16,
                     b"id".to_vec(),
-                    ColumnKind::Signed(types::IntegerWidth::I32),
+                    ColumnKind::Signed(sql_types::IntegerWidth::I32),
                     4,
                     1,
                     false,

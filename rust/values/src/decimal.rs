@@ -15,7 +15,7 @@
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
 
-use types::SqlType;
+use sql_types::SqlType;
 
 pub const MAX_PRECISION: u8 = SqlType::MAX_DECIMAL_PRECISION;
 pub const MAX_SCALE: u8 = SqlType::MAX_DECIMAL_SCALE;

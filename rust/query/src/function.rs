@@ -15,7 +15,7 @@
 //! The catalog selects the procedure. A stored call retains the selected
 //! OIDs, while code generation uses an already resolved implementation.
 
-use ::types::postgres::{
+use ::sql_types::postgres::{
     routines::{routine, Implementation, Routine},
     Comparison, Oid,
 };

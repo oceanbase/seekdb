@@ -14,9 +14,9 @@
 
 use query::{Expr};
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
-use types::{ColumnDesc, RowLayout};
+use sql_types::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
-use types::SqlType;
+use sql_types::SqlType;
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 

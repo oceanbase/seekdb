@@ -30,7 +30,7 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
         ColumnDefinition::for_create(
             16,
             name.to_vec(),
-            ColumnKind::Signed(types::IntegerWidth::I64),
+            ColumnKind::Signed(sql_types::IntegerWidth::I64),
             8,
             1,
             false,
@@ -38,7 +38,7 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
         ColumnDefinition::for_create(
             17,
             b"payload".to_vec(),
-            ColumnKind::Blob(::types::LobSize::Long),
+            ColumnKind::Blob(::sql_types::LobSize::Long),
             0,
             0,
             false,

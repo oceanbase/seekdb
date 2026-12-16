@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
 use values::{RowAccess, ScalarValue, ScalarValueView};
-use types::RowLayout;
+use sql_types::RowLayout;
 use scalar::{Error, EvalContext};
 
 use crate::memory::MemoryBudget;

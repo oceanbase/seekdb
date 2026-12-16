@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use types::{IntegerWidth, SqlType};
+use sql_types::{IntegerWidth, SqlType};
 
 /// Display information that survives column aliases. Never copied to an
 /// execution slot or used to determine the storage or arithmetic range.

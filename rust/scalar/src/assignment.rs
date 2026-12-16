@@ -16,7 +16,7 @@ use crate::{
     assign_character, cast_integer, CharacterAssignment, Error, EvalContext, ScalarValue,
     ScalarValueView, Warning,
 };
-use types::SqlType;
+use sql_types::SqlType;
 use values::OverflowPolicy;
 
 #[derive(Clone, Copy)]
@@ -57,7 +57,7 @@ pub(super) fn apply(
 ) -> Result<ScalarValue, Error> {
     match value.view() {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-        _ if target_type.oid() == types::Oid::BOOL => Ok(value),
+        _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
         _ if let Some(target) = target_type.integer_width() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,

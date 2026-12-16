@@ -192,7 +192,7 @@ impl<C: Catalog> Context<'_, C> {
                 match *function {
                     Function::Procedure(proc) => {
                         self.catalog.check_procedure(proc).map_err(Error::Catalog)?;
-                        let routine = ::types::postgres::routines::routine(proc.oid)
+                        let routine = ::sql_types::postgres::routines::routine(proc.oid)
                             .ok_or(Error::InvalidDefinition)?;
                         if routine.args.len() != operands.len()
                             || routine.result != return_type.oid()

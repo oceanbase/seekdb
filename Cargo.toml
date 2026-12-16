@@ -5,7 +5,7 @@ members = [
     "rust/binding",
     "rust/catalog-types",
     "rust/values",
-    "rust/types",
+    "rust/sql-types",
     "rust/charset",
     "rust/checksum",
     "rust/codegen",
@@ -54,7 +54,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 binding = { path = "rust/binding" }
 catalog-types = { path = "rust/catalog-types" }
 values = { path = "rust/values" }
-types = { path = "rust/types" }
+sql-types = { path = "rust/sql-types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
 codegen = { path = "rust/codegen" }

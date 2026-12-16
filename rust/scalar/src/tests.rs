@@ -67,7 +67,7 @@ fn signed(value: i64) -> Node {
 
 #[test]
 fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
-    use types::postgres::routines::Implementation;
+    use sql_types::postgres::routines::Implementation;
 
     let cast = PhysicalExpr::try_new(PhysicalExprKind::Unary {
         function: Implementation::Convert,
@@ -92,7 +92,7 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
 
 #[test]
 fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
-    use types::postgres::routines::{Arithmetic, Implementation};
+    use sql_types::postgres::routines::{Arithmetic, Implementation};
     let numeric = SqlType::NUMERIC;
     let number = |text: &str| {
         ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
@@ -119,7 +119,7 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
 
 #[test]
 fn postgres_character_casts_apply_width_in_characters_and_preserve_collation() {
-    use types::postgres::routines::Implementation;
+    use sql_types::postgres::routines::Implementation;
     let source = ScalarValue::from_bytes(&SqlType::TEXT, "海星a".as_bytes()).unwrap();
     for (ty, width, expected) in [
         (Oid::VARCHAR, 2, "海星"),
@@ -482,7 +482,7 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
         .is_zero());
     assert_eq!(
         SqlType::decimal(65, 31),
-        Err(types::DecimalDeclarationError::ScaleTooLarge)
+        Err(sql_types::DecimalDeclarationError::ScaleTooLarge)
     );
 }
 
@@ -732,7 +732,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextCollation::C;
-    let target = SqlType::text(::types::LobSize::Tiny, text);
+    let target = SqlType::text(::sql_types::LobSize::Tiny, text);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -760,7 +760,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
-    let target = SqlType::blob(::types::LobSize::Tiny);
+    let target = SqlType::blob(::sql_types::LobSize::Tiny);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),

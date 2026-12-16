@@ -17,7 +17,7 @@
 
 use crate::*;
 use catalog_types::Oid;
-use ::types::SqlType;
+use ::sql_types::SqlType;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,

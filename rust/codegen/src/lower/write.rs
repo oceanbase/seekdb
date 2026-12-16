@@ -19,7 +19,7 @@ use executor::plan::{
 use query::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, ScalarValue};
 use std::sync::Arc;
-use types::SqlType;
+use sql_types::SqlType;
 
 use super::{Lowering, LoweringError};
 

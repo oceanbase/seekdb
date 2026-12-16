@@ -134,7 +134,7 @@ pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<S
             if column.column_type.logical_type.is_signed_integer() =>
             ScalarValue::bigint(*value).with_type(&column.column_type.logical_type).ok(),
         Expr::Literal(literal)
-            if column.column_type.logical_type.oid() == types::Oid::NAME
+            if column.column_type.logical_type.oid() == sql_types::Oid::NAME
                 && matches!(literal.form, query::LiteralForm::Text) =>
         {
             ScalarValue::from_bytes(&column.column_type.logical_type, &literal.bytes).ok()
@@ -181,7 +181,7 @@ mod tests {
     fn native_index_lookup_rejects_text_even_with_the_default_collation() {
         let lookup = |rule: TextCollation| {
             let column_type =
-                types::ColumnDesc::new(types::SqlType::varchar(12, rule), false);
+                sql_types::ColumnDesc::new(sql_types::SqlType::varchar(12, rule), false);
             let predicate = Predicate::Compare {
                 operator: Comparison::Eq,
                 comparison_type: ComparisonType::Text(rule),

@@ -14,7 +14,7 @@
 
 use crate::{Error, ScalarValueView, ScalarValue};
 
-use types::RowLayout;
+use sql_types::RowLayout;
 
 /// A read-only row. Borrowed values stay valid for the borrow of this row.
 /// A missing slot or failed read is distinct from a SQL NULL.

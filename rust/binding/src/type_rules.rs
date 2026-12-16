@@ -14,7 +14,7 @@
 
 //! Comparison admissibility and prepared parameter types.
 
-use ::types::{postgres::Oid, SqlType};
+use ::sql_types::{postgres::Oid, SqlType};
 use charset::TextCollation;
 use query::{
     same_comparison_type, Assignment, AssignmentValue, BoundParameter, ColumnRef, ComparisonType,
@@ -120,7 +120,7 @@ pub(crate) fn bind_assignment(
             let input = std::mem::replace(expression, Expr::Null);
             *expression = crate::overload::coerce(
                 catalog, input, &target_type.without_typmod(),
-                ::types::postgres::routines::Coercion::Assignment,
+                ::sql_types::postgres::routines::Coercion::Assignment,
             )?;
         } else {
             constrain_parameter(expression, Some(target_type.clone()));

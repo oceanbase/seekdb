@@ -19,12 +19,12 @@ use crate::{
     saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError, Node,
     NodeKind, TypeName, TypeSyntax,
 };
-use types::cast::{CastDeclaration, StringCastKind};
-use types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
+use sql_types::cast::{CastDeclaration, StringCastKind};
+use sql_types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
-    pub fn integer_type(&self) -> Option<types::IntegerWidth> {
+    pub fn integer_type(&self) -> Option<sql_types::IntegerWidth> {
         let width = match self.name {
             TypeName::TinyInteger | TypeName::Boolean => 8,
             TypeName::SmallInteger => 16,
@@ -33,7 +33,7 @@ impl<'a> TypeSyntax<'a> {
             TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => 64,
             _ => return None,
         };
-        types::IntegerWidth::from_integer_bits(
+        sql_types::IntegerWidth::from_integer_bits(
             width,
             self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
         )
@@ -41,11 +41,11 @@ impl<'a> TypeSyntax<'a> {
 
     /// Only a declared boolean may use the one-byte boolean representation.
     /// Other integer declarations require a matching catalog type.
-    pub fn integer_logical_type(&self) -> Option<types::SqlType> {
+    pub fn integer_logical_type(&self) -> Option<sql_types::SqlType> {
         if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
-            Some(types::SqlType::BOOL)
+            Some(sql_types::SqlType::BOOL)
         } else {
-            types::SqlType::integer(self.integer_type()?)
+            sql_types::SqlType::integer(self.integer_type()?)
         }
     }
 
@@ -81,8 +81,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => ::types::SqlType::F32,
-            TypeName::Double => ::types::SqlType::F64,
+            TypeName::Float => ::sql_types::SqlType::F32,
+            TypeName::Double => ::sql_types::SqlType::F64,
             _ => return Ok(None),
         };
         let mut precision = self.precision;
@@ -175,7 +175,7 @@ impl<'a> TypeSyntax<'a> {
             return None;
         }
         let target = match self.name {
-            TypeName::Signed => CastDeclaration::Integer(types::IntegerWidth::I64),
+            TypeName::Signed => CastDeclaration::Integer(sql_types::IntegerWidth::I64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),

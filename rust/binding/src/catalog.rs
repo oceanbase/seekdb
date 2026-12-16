@@ -14,11 +14,11 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
+use ::sql_types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
-    fn infer_parameter(&self, slot: usize, ty: &::types::SqlType) -> error::Result<()>;
+    fn infer_parameter(&self, slot: usize, ty: &::sql_types::SqlType) -> error::Result<()>;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;

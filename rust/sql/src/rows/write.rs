@@ -16,7 +16,7 @@ use super::scan::scan;
 use catalog::Relation;
 use engine::Snapshot;
 use executor::{ScanBounds, StatementWriter};
-use types::RowLayout;
+use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {

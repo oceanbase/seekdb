@@ -17,7 +17,7 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use types::Oid;
+use sql_types::Oid;
 
 mod postgres;
 mod diagnostic;
@@ -29,8 +29,8 @@ pub use diagnostics::overflow_details;
 mod control;
 pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use types::{IntegerWidth, SqlType};
-pub use types::{ColumnDesc, RowLayout};
+pub use sql_types::{IntegerWidth, SqlType};
+pub use sql_types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
 
@@ -262,13 +262,13 @@ pub enum BinaryOp {
     RoundDecimal,
     TruncateDecimal,
     NullIf(Comparison),
-    Numeric(types::postgres::routines::Arithmetic),
+    Numeric(sql_types::postgres::routines::Arithmetic),
     Decimal(DecimalOp, SqlType),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
 }
 
-pub use types::postgres::Comparison;
+pub use sql_types::postgres::Comparison;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DecimalOp {
@@ -401,7 +401,7 @@ impl BinaryOp {
             },
             _ if left.is_null() || right.is_null() => Ok(ScalarValue::NULL),
             RoundDecimal | TruncateDecimal => {
-                use types::postgres::routines::Implementation;
+                use sql_types::postgres::routines::Implementation;
                 let op = if matches!(self, RoundDecimal) { Implementation::Round } else { Implementation::Trunc };
                 let (Some(n), Some(places)) = (left.as_decimal()?, right.as_i64()?) else {
                     return Err(Error::TypeMismatch);
@@ -696,7 +696,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     Unary {
         input: T,
-        function: types::postgres::routines::Implementation,
+        function: sql_types::postgres::routines::Implementation,
         source: Oid,
         result: SqlType,
     },
@@ -1479,7 +1479,7 @@ impl PhysicalExpr {
                 else {
                     return Err(Error::TypeMismatch);
                 };
-                use types::substring::Unit;
+                use sql_types::substring::Unit;
                 let (bytes, unit) = match (input.view(), text_type) {
                     (ScalarValueView::Binary { bytes, .. }, None) => (bytes, Unit::Bytes),
                     (ScalarValueView::Text { bytes, collation, .. }, Some(rule))
@@ -1618,7 +1618,7 @@ impl PhysicalExpr {
                     ScalarValueView::Null(_) => None,
                     ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
                     | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
-                        use types::postgres::routines::Implementation;
+                        use sql_types::postgres::routines::Implementation;
                         return postgres::unary(Implementation::Convert, Oid::TEXT, target, value);
                     }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {

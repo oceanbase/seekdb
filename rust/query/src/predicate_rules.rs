@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
-use ::types::{SqlType, Oid};
+use ::sql_types::{SqlType, Oid};
 
 impl Predicate {
     pub fn membership(
@@ -101,7 +101,7 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
         (
             Expr::Parameter(BoundParameter::Value { parameter_type: left, .. }),
             Expr::Parameter(BoundParameter::Value { parameter_type: right, .. }),
-        ) if *left == ::types::SqlType::NULL && *right == ::types::SqlType::NULL => true,
+        ) if *left == ::sql_types::SqlType::NULL && *right == ::sql_types::SqlType::NULL => true,
         (Expr::Literal(left), Expr::Literal(right)) => {
             same_decimal_bound_type(&left.return_type, &right.return_type)
                 || (left.form == super::LiteralForm::Double
@@ -123,7 +123,7 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-fn same_decimal_bound_type(left: &::types::SqlType, right: &::types::SqlType) -> bool {
+fn same_decimal_bound_type(left: &::sql_types::SqlType, right: &::sql_types::SqlType) -> bool {
     // Decimal comparisons do not depend on the scale of either constant.
     left.is_decimal() && right.is_decimal()
 }
@@ -151,7 +151,7 @@ pub fn same_comparison_type(left: &SqlType, right: &SqlType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::same_comparison_type;
-    use ::types::{SqlType, Oid};
+    use ::sql_types::{SqlType, Oid};
 
     #[test]
     fn comparison_uses_the_sql_domain_even_when_the_buffer_is_identical() {
