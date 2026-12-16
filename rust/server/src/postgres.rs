@@ -352,6 +352,48 @@ impl QueryHandler {
         }
     }
 
+    // Rows are streamed directly to the socket. Complete each intermediate
+    // command before emitting the next row description, and delay the final
+    // completion until deferred constraints and the implicit commit succeed.
+    fn execute_batch<C>(&self, client: &mut C, statements: &[&str]) -> PgWireResult<Option<Tag>>
+    where
+        C: ClientInfo + ClientPortalStore,
+        C::PortalStore: PortalStore,
+    {
+        let mut pending: Option<Tag> = None;
+        for &sql in statements {
+            if let Some(tag) = pending.take() {
+                let message = pgwire::messages::response::CommandComplete::from(tag);
+                output::Rows::new(&self.output, &Format::UnifiedText, None)
+                    .send(&message).map_err(errors::query_error)?;
+            }
+            self.resume_at_savepoint(client, sql);
+            let status = client.transaction_status();
+            if status != TransactionStatus::Error {
+                self.session.lock().unwrap()
+                    .start_simple_statement(sql, status == TransactionStatus::Idle)
+                    .map_err(errors::query_error)?;
+            }
+            let response = self.execute(
+                sql, None, client.metadata().get("database").map(String::as_str),
+                &Format::UnifiedText, status == TransactionStatus::Error, client.portal_store(),
+            );
+            pending = Some(match self.finish_execution(client, sql, response)? {
+                Response::Execution(tag) => tag,
+                Response::TransactionStart(tag) => {
+                    client.set_transaction_status(TransactionStatus::Transaction);
+                    tag
+                }
+                Response::TransactionEnd(tag) => {
+                    client.set_transaction_status(TransactionStatus::Idle);
+                    tag
+                }
+                _ => return Err(errors::query_error(sql_error::unsupported())),
+            });
+        }
+        Ok(pending)
+    }
+
     fn execute(
         &self,
         sql: &str,
@@ -430,8 +472,40 @@ impl SimpleQueryHandler for QueryHandler {
         PgWireError: From<C::Error>,
     {
         self.start_query(client).await;
-        self.resume_at_savepoint(client, &query.query);
-        self._on_query(client, query).await
+        if !matches!(client.state(), pgwire::api::PgWireConnectionState::ReadyForQuery) {
+            return Err(PgWireError::NotReadyForQuery);
+        }
+        let batch = if query.query.contains(';') {
+            let mut session = self.session.lock().unwrap();
+            session.start(client.metadata().get("database").map(String::as_str))
+                .map_err(errors::query_error)?;
+            session.simple_batch(&query.query).map_err(errors::query_error)?
+        } else {
+            None
+        };
+        let Some(statements) = batch else {
+            self.resume_at_savepoint(client, &query.query);
+            return self._on_query(client, query).await;
+        };
+        if statements.len() <= 1 {
+            let single = statements.first().copied().unwrap_or_default();
+            self.resume_at_savepoint(client, single);
+            return self._on_query(client, Query::new(single.to_owned())).await;
+        }
+        client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
+        client.flush().await?;
+        let result = self.execute_batch(client, &statements);
+        if client.transaction_status() == TransactionStatus::Idle {
+            let mut session = self.session.lock().unwrap();
+            session.finish_simple_block(result.is_ok()).map_err(errors::query_error)?;
+            output::Rows::new(&self.output, &Format::UnifiedText, None)
+                .report(&mut session).map_err(errors::query_error)?;
+        }
+        let tag = result?.expect("a nonempty batch has a final command tag");
+        pgwire::api::query::send_execution_response(client, tag).await?;
+        client.set_state(pgwire::api::PgWireConnectionState::ReadyForQuery);
+        let status = client.transaction_status();
+        pgwire::api::query::send_ready_for_query(client, status).await
     }
 
     async fn do_query<C>(&self, client: &mut C, query: &str) -> PgWireResult<Vec<Response>>

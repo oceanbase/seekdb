@@ -353,6 +353,61 @@ impl Session {
         }
     }
 
+    /// PostgreSQL parses an entire simple query before executing any of it.
+    /// Leave the single-statement path (including cached point reads) untouched.
+    pub fn simple_batch<'q>(&self, sql: &'q str) -> error::Result<Option<Vec<&'q str>>> {
+        let settings = self.compile_settings();
+        let parts = parser::split_sql(
+            sql.as_bytes(),
+            crate::statement::postgres_mode(settings),
+            false,
+            parser::StackBounds { low: 0, high: usize::MAX },
+        );
+        if parts.ends.len() < 2 {
+            return Ok(None);
+        }
+        let mut statements = Vec::with_capacity(parts.ends.len());
+        let mut start = 0;
+        for end in parts.ends {
+            let text = sql.get(start..end).ok_or_else(sql_error::unsupported)?;
+            start = end;
+            let parsed = parse(text.as_bytes(), settings)?;
+            if !parsed.is_empty() {
+                statements.push(text);
+            }
+        }
+        Ok(Some(statements))
+    }
+
+    /// The frontend remains idle during the implicit block. BEGIN promotes
+    /// it to an explicit transaction, and COMMIT or ROLLBACK ends either kind.
+    pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
+        let parsed = parse(sql.as_bytes(), self.compile_settings())?;
+        match parsed.classify().map_err(|e| parsed.locate(e))? {
+            Statement::Copy(_) => return Err(sql_error::unsupported()),
+            Statement::Session(SessionCommand::Savepoint(_)) if implicit => {
+                return Err(crate::diagnostic::no_transaction());
+            }
+            Statement::Transaction(_) => return Ok(()),
+            _ => {}
+        }
+        if implicit && self.active.is_none() {
+            self.set_transaction_timestamp()?;
+            self.begin()?;
+        }
+        Ok(())
+    }
+
+    pub fn finish_simple_block(&mut self, commit: bool) -> error::Result<()> {
+        self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })
+    }
+
+    fn set_transaction_timestamp(&mut self) -> error::Result<()> {
+        self.transaction_timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?.as_micros().try_into()?;
+        Ok(())
+    }
+
     pub fn describe_prepared(
         &mut self, source: &[u8], supplied: &[Option<SqlType>],
     ) -> error::Result<Option<PreparedMetadata>> {
@@ -456,8 +511,7 @@ impl Session {
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries. An implicit read has no tx owner.
         if self.active.is_none() {
-            self.transaction_timestamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?.as_micros().try_into()?;
+            self.set_transaction_timestamp()?;
         }
         let settings = self.compile_settings();
         self.reset_wait_limits();

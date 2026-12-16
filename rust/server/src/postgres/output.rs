@@ -133,7 +133,7 @@ impl<'a> Rows<'a> {
 
     // The handler flushes pgwire before entering SQL execution. It is the only
     // writer on this worker until the synchronous executor returns.
-    fn send(&mut self, message: &impl Message) -> error::Result<()> {
+    pub(super) fn send(&mut self, message: &impl Message) -> error::Result<()> {
         self.frame.clear();
         message
             .encode(&mut self.frame)
