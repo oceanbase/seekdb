@@ -38,19 +38,25 @@ pub struct IndexExpression {
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, value: Expr) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
-        let (record, name) = if ty.is_composite() {
-            let key = reader.resolver().record_key(ty.oid())?;
-            let name = match &value {
+        let key = if let Some(element) = ty.record_element() {
+            Some(reader.resolver().record_key(element)?.into_array())
+        } else if ty.is_composite() {
+            Some(reader.resolver().record_key(ty.oid())?)
+        } else {
+            None
+        };
+        let name = if key.is_some() {
+            match &value {
                 Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
                     reader.require::<Proc>(*oid)?.proname.into(),
                 Expr::Call { function: query::Function::Record, .. } => "row".into(),
+                Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
                 _ => "expr".into(),
-            };
-            (Some(key), name)
+            }
         } else {
-            (None, "expr".into())
+            "expr".into()
         };
-        Ok(Self::Expression(Box::new(IndexExpression { value, record, name })))
+        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name })))
     }
 }
 
@@ -142,13 +148,16 @@ impl Reader<'_> {
         let types = attrs.iter().map(|a| {
             let oid = a.atttypid;
             // A computed attribute has no source column storage kind.
-            if a._kind == 0 && oid >= Oid(FIRST)
-                && self.require::<TypeDefinition>(oid)?.typtype == "c"
-            {
-                Ok(Oid::RECORD)
-            } else {
-                Ok(oid)
+            if a._kind == 0 && oid >= Oid(FIRST) {
+                let ty = a.type_ref(self)?;
+                if ty.is_composite() {
+                    return Ok(Oid::RECORD);
+                }
+                if ty.record_element().is_some() {
+                    return Ok(Oid::ANYARRAY);
+                }
             }
+            Ok(oid)
         }).collect::<Result<Vec<_>>>()?;
         Ok(IndexEntry::classes(method, types))
     }

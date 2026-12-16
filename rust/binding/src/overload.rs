@@ -525,6 +525,37 @@ pub(crate) fn negate(catalog: &dyn Builtins, value: Expr) -> error::Result<Expr>
     bind(catalog, None, CallName::Operator("-"), vec![value])
 }
 
+pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::Result<Expr> {
+    let record = values.iter().filter_map(Expr::try_return_type)
+        .find(|ty| ty.is_composite()).map(SqlType::oid);
+    let return_type = if let Some(element) = record {
+        // Named records have no static built-in array OID. Keep NULLs and
+        // unknown literals in the same element type as the typed operands.
+        let array = catalog.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?;
+        for item in &mut values {
+            if item.try_return_type().is_some_and(|ty| ty.oid() == element) {
+                continue;
+            }
+            if !matches!(item, Expr::Null) && !matches!(item, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, "ARRAY types cannot be matched").into());
+            }
+            let value = std::mem::replace(item, Expr::Null);
+            *item = record::cast(catalog, value, element, Coercion::Implicit)?;
+        }
+        SqlType::record_array(array, element).ok_or_else(sql_error::unsupported)?
+    } else {
+        let ty = common(catalog, &mut values, "ARRAY")?;
+        ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?.sql_type()
+    };
+    Ok(Expr::Call {
+        function: Function::ArrayConstructor,
+        operands: values.into(),
+        return_type,
+        nullable: false,
+        sql: None,
+    })
+}
+
 pub(crate) fn array_comparison(
     catalog: &dyn Builtins,
     symbol: &str,

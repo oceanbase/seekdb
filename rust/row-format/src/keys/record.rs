@@ -20,7 +20,10 @@ use std::{cmp::Ordering, sync::Arc};
 use values::Decimal;
 
 #[derive(Clone, PartialEq)]
-pub struct RecordKey(Arc<[Oid]>);
+pub struct RecordKey {
+    fields: Arc<[Oid]>,
+    array: bool,
+}
 
 impl RecordKey {
     pub fn new(fields: Vec<Oid>) -> Result<Self, Error> {
@@ -39,11 +42,19 @@ impl RecordKey {
         }) {
             return Err(Error::Unsupported);
         }
-        Ok(Self(fields.into()))
+        Ok(Self {
+            fields: fields.into(),
+            array: false,
+        })
+    }
+
+    pub fn into_array(mut self) -> Self {
+        self.array = true;
+        self
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        size_of_val(&*self.0)
+        size_of_val(&*self.fields)
     }
 
     pub fn compare(&self, left: &[u8], right: &[u8]) -> Result<Ordering, Error> {
@@ -55,11 +66,33 @@ impl RecordKey {
     }
 
     pub(super) fn append(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {
+        if !self.array {
+            return self.append_record(key, record);
+        }
+        let text = std::str::from_utf8(record).map_err(|_| Error::InvalidRow)?;
+        let array =
+            sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+        // The end marker precedes any next element. NULL elements sort last.
+        // Equal-length arrays with equal elements compare by lower bound.
+        for item in array.elements {
+            if let Some(value) = item {
+                key.push(1);
+                self.append_record(key, value.as_bytes())?;
+            } else {
+                key.push(2);
+            }
+        }
+        key.push(0);
+        key.extend_from_slice(&crate::key(i64::from(array.lower)));
+        Ok(())
+    }
+
+    fn append_record(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {
         let values = values::record::parse(record).map_err(|_| Error::InvalidRow)?;
-        if values.len() != self.0.len() {
+        if values.len() != self.fields.len() {
             return Err(Error::InvalidRow);
         }
-        for (field, ty) in values.into_iter().zip(self.0.iter()) {
+        for (field, ty) in values.into_iter().zip(self.fields.iter()) {
             let Some(bytes) = field else {
                 key.push(1);
                 continue;

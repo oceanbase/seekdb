@@ -1063,15 +1063,7 @@ impl<'sql> OperandInput<'sql> {
                             return crate::overload::operator(catalog, symbol, left, right).map(Some);
                         }
                         Self::Array(query::Function::ArrayConstructor, _) => {
-                            let ty = crate::overload::common(catalog, &mut values, "ARRAY")?;
-                            let array = ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?;
-                            return Ok(Some(Expr::Call {
-                                function: query::Function::ArrayConstructor,
-                                operands: values.into(),
-                                return_type: array.sql_type(),
-                                nullable: false,
-                                sql: None,
-                            }));
+                            return crate::overload::array_constructor(catalog, values).map(Some);
                         }
                         Self::ArrayComparison(op, all, _) => {
                             return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
