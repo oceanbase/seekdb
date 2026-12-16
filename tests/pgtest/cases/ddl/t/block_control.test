@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE block_items (id int PRIMARY KEY, label text);
+INSERT INTO block_items VALUES (1,'z'),(2,'a');
+--delimiter //
+DO $$
+DECLARE
+  n int;
+  labels text;
+BEGIN
+  SELECT count(*), string_agg(label, ', ' ORDER BY label) INTO n, labels FROM block_items;
+  IF n > 0 THEN
+    IF n = 2 THEN
+      RAISE NOTICE 'found % names: %', n, labels;
+    ELSE
+      RAISE EXCEPTION 'unexpected count %', n;
+    END IF;
+  END IF;
+  SELECT id INTO n FROM block_items WHERE id = 99;
+  IF n > 0 THEN
+    RAISE EXCEPTION 'unexpected row %', n;
+  ELSE
+    RAISE NOTICE 'no row %', n;
+  END IF;
+END;
+$$//
+--error P0001
+DO $$
+DECLARE
+  n int;
+  labels text;
+BEGIN
+  ALTER TABLE block_items ADD COLUMN discarded int;
+  SELECT count(*), string_agg(label, ', ' ORDER BY label) INTO n, labels FROM block_items WHERE label IN ('z','a');
+  IF n > 0 THEN
+    RAISE EXCEPTION 'conflict %: %', n, labels;
+  END IF;
+END;
+$$//
+--delimiter ;
+SELECT * FROM block_items ORDER BY id;
+DROP TABLE block_items;

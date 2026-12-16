@@ -402,7 +402,8 @@ impl Session {
             )
         })?;
         let tx = ddl.storage().transaction();
-        for statement in program {
+        let mut stack = program.into_iter().rev().collect::<Vec<_>>();
+        while let Some(statement) = stack.pop() {
             let access = Access {
                 path: self.search_path(),
                 settings: Some((self.config.as_ref(), &self.settings)),
@@ -450,8 +451,38 @@ impl Session {
                     let value = self.block_query(&access, sql.as_bytes(), false, &BTreeMap::new())?;
                     variables.get_mut(&name).ok_or_else(sql_error::syntax)?.assign(value)?;
                 }
-                BlockStatement::Read { name, query, into } => {
-                    let value = self.block_query(&access, &query, into, &variables)?;
+                BlockStatement::If { condition, yes, no } => {
+                    let truth = match self.block_query(&access, &condition, false, &variables)? {
+                        Datum::Null => false,
+                        Datum::Text(s) if s == "t" || s == "true" => true,
+                        Datum::Text(s) if s == "f" || s == "false" => false,
+                        _ => return Err(sql_error::invalid_row()),
+                    };
+                    let branch = if truth { yes } else { no };
+                    stack.extend(branch.into_iter().rev());
+                }
+                BlockStatement::SelectInto { names, query } => {
+                    let value = self.block_query(&access, &query, true, &variables)?;
+                    if let [name] = names.as_slice() {
+                        let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+                        if target.ty == Oid::RECORD {
+                            target.assign(value)?;
+                            continue;
+                        }
+                    }
+                    let mut fields = match value {
+                        Datum::Row(fields) => fields.into_iter(),
+                        Datum::Null => Vec::new().into_iter(),
+                        _ => return Err(sql_error::invalid_row()),
+                    };
+                    // Non-STRICT SELECT INTO pads missing columns with NULL.
+                    for name in names {
+                        let value = fields.next().map_or(Datum::Null, |(_, value)| value);
+                        variables.get_mut(&name).ok_or_else(sql_error::syntax)?.assign(value)?;
+                    }
+                }
+                BlockStatement::Read { name, query } => {
+                    let value = self.block_query(&access, &query, false, &variables)?;
                     variables
                         .get_mut(&name)
                         .ok_or_else(sql_error::syntax)?
@@ -477,7 +508,7 @@ impl Session {
                         .ok_or_else(sql_error::syntax)?
                         .assign(value)?;
                 }
-                BlockStatement::Notice { format, arguments } => {
+                BlockStatement::Raise { exception, format, arguments } => {
                     let mut chars = std::str::from_utf8(&format)?.chars().peekable();
                     let mut args = arguments.into_iter();
                     let mut text = String::new();
@@ -499,6 +530,9 @@ impl Session {
                     }
                     if args.next().is_some() {
                         return Err(sql_error::syntax());
+                    }
+                    if exception {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::RAISE_EXCEPTION, text).into());
                     }
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
                 }

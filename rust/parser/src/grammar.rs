@@ -27,9 +27,11 @@ fn identifier(text: &str, mode: SqlMode) -> String {
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
     Declare { name: String, schema: Option<String>, ty: String },
-    Read { name: String, query: Vec<u8>, into: bool },
+    Read { name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
-    Notice { format: Vec<u8>, arguments: Vec<String> },
+    SelectInto { names: Vec<String>, query: Vec<u8> },
+    If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
+    Raise { exception: bool, format: Vec<u8>, arguments: Vec<String> },
     Utility(Vec<u8>),
     Execute(String),
     ExecuteInto { query: Vec<u8>, name: String },
@@ -2813,30 +2815,44 @@ peg::parser! {
                 BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1 }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
-        rule block_statement() -> BlockStatement
-            = kw("execute") name:ident() &";" { BlockStatement::Execute(name.text) }
+        rule block_body(level: usize) -> Vec<BlockStatement>
+            = body:(value:block_statement(level) ";" _ { value })* { body }
+        rule block_statement(level: usize) -> BlockStatement
+            = depth(level) kw("if") condition:$(expr(level+1)) kw("then")
+              yes:block_body(level+1) no:(kw("else") body:block_body(level+1) { body })?
+              kw("end") kw("if") {
+                BlockStatement::If {
+                    condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(),
+                    yes, no:no.unwrap_or_default(),
+                }
+            }
+            / kw("execute") name:ident() &";" { BlockStatement::Execute(name.text) }
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }
             / value:$(merge_insert() / insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
-            / kw("raise") kw("notice") message:string() arguments:("," _ name:ident() { name.text })* {
-                BlockStatement::Notice { format:message.as_text().to_vec(), arguments }
+            / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })
+              message:string() arguments:("," _ name:ident() { name.text })* {
+                BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
             }
-            / kw("select") values:$((item(0) ++ ("," _))) kw("into") name:ident() tail:$(block_from()?) {
-                BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),values,b" ",tail].concat(), into:true }
+            / kw("select") values:$((item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()?) {
+                BlockStatement::SelectInto {
+                    names:names.into_iter().map(|n| n.text).collect(),
+                    query:[b"SELECT ".as_slice(),values,b" ",tail].concat(),
+                }
             }
             / name:ident() (":=" / "=") _ source:ident() "." _ field:ident() &";" {
                 BlockStatement::Field { name:name.text, source:source.text, field:field.text }
             }
             / name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) {
-                BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),value].concat(), into:false }
+                BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
             / value:$(ddl()) { BlockStatement::Utility(value.to_vec()) }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
-              body:(value:block_statement() ";" _ { value })* kw("end") (";" _)? {
+              body:block_body(0) kw("end") (";" _)? {
                 let mut result = declarations.unwrap_or_default();
                 result.extend(body);
                 result
