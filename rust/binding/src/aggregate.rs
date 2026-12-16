@@ -36,7 +36,8 @@ impl BindAggregate for AggregateFunction {
     }
 
     fn check_supported(self, distinct: bool) -> error::Result<()> {
-        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max
+            | Self::BoolAnd | Self::BoolOr | Self::Every) {
             Err(sql_error::syntax())
         } else if matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor) {
             Err(sql_error::unsupported())
@@ -60,6 +61,9 @@ impl<'sql> AggregateInput<'sql> {
     pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
+            NodeKind::BoolAnd if context.catalog_types => AggregateFunction::BoolAnd,
+            NodeKind::BoolOr if context.catalog_types => AggregateFunction::BoolOr,
+            NodeKind::Every if context.catalog_types => AggregateFunction::Every,
             NodeKind::Count => AggregateFunction::Count,
             NodeKind::JsonbAgg if context.catalog_types => AggregateFunction::JsonbAgg,
             NodeKind::ArrayAgg if context.catalog_types => AggregateFunction::ArrayAgg,
@@ -193,7 +197,8 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg) {
+        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg
+            | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every) {
             if let Some(catalog) = parameters.builtins() {
                 let name = self.function.name();
                 let mut value = crate::overload::function(catalog, name, arguments)?;

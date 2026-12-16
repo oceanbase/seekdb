@@ -1191,7 +1191,7 @@ fn apply_signature(
             }
         })
         .collect::<error::Result<_>>()?;
-    if matches!(proc.implementation, Implementation::StringAgg | Implementation::ArrayAgg | Implementation::JsonbAgg) {
+    if proc.implementation.is_aggregate() {
         let operands = if proc.implementation == Implementation::JsonbAgg {
             vec![function(catalog, "to_json", operands)?]
         } else { operands };
@@ -1199,7 +1199,11 @@ fn apply_signature(
             function: match proc.implementation {
                 Implementation::StringAgg => query::AggregateFunction::StringAgg,
                 Implementation::JsonbAgg => query::AggregateFunction::JsonbAgg,
-                _ => query::AggregateFunction::ArrayAgg,
+                Implementation::BoolAnd => query::AggregateFunction::BoolAnd,
+                Implementation::BoolOr => query::AggregateFunction::BoolOr,
+                Implementation::Every => query::AggregateFunction::Every,
+                Implementation::ArrayAgg => query::AggregateFunction::ArrayAgg,
+                _ => unreachable!("classified aggregate"),
             },
             distinct: false,
             arguments: operands,

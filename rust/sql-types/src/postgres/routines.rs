@@ -334,9 +334,15 @@ pub enum SessionFunction {
 }
 
 impl Implementation {
+    pub fn is_aggregate(self) -> bool {
+        matches!(self, Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg
+            | Self::BoolAnd | Self::BoolOr | Self::Every)
+    }
+
     pub fn strict(self) -> bool {
+        if self.is_aggregate() { return false; }
         match self {
-            Self::ArrayConcat | Self::ArrayPush { .. } | Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::ArrayConcat | Self::ArrayPush { .. } | Self::TypeOf | Self::TypeOfValue(_) => false,
             Self::Session(function) => function.strict(),
             _ => true,
         }
@@ -476,6 +482,9 @@ pub enum Implementation {
     Lower,
     Upper,
     Convert,
+    BoolAnd,
+    BoolOr,
+    Every,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -601,6 +610,9 @@ routines! {
     3931: jsonb_object_keys(JSONB) -> TEXT, Session(JsonbObjectKeys);
     3932: jsonb_each_text(JSONB) -> RECORD, Session(JsonbEachText);
     3219: jsonb_array_elements(JSONB) -> JSONB, Session(JsonbArrayElements);
+    2517: bool_and(BOOL) -> BOOL, BoolAnd;
+    2518: bool_or(BOOL) -> BOOL, BoolOr;
+    2519: every(BOOL) -> BOOL, Every;
     3267: jsonb_agg(ANYELEMENT) -> JSONB, JsonbAgg;
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;
     3538: string_agg(TEXT,TEXT) -> TEXT, StringAgg;

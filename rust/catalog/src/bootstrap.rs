@@ -597,7 +597,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
             matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
                 .into(),
         provolatile: p.implementation.volatility().code().into(),
-        prokind: if matches!(p.implementation, sql_types::postgres::routines::Implementation::StringAgg | sql_types::postgres::routines::Implementation::ArrayAgg | sql_types::postgres::routines::Implementation::JsonbAgg) { "a" } else { "f" }.into(),
+        prokind: if p.implementation.is_aggregate() { "a" } else { "f" }.into(),
     }
 }
 

@@ -203,7 +203,9 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                if aggregate.distinct && (aggregate.function != AggregateFunction::Count || aggregate.arguments.len() != 1) {
+                if aggregate.distinct && (!matches!(aggregate.function, AggregateFunction::Count
+                    | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
+                    || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
                 }
                 if !aggregate.order.is_empty() {
@@ -231,9 +233,12 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                         }
                         argument
                     }
-                    (AggregateFunction::Min | AggregateFunction::Max, [argument]) => {
+                    // With false < true, the null-skipping extrema implement
+                    // conjunction and disjunction, including empty groups.
+                    (AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::BoolAnd
+                        | AggregateFunction::Every | AggregateFunction::BoolOr, [argument]) => {
                         aggregates.push(AggregateExpr::Extremum {
-                            slot, maximum: extremum.ok_or(LoweringError::Unsupported)?,
+                            slot, maximum: matches!(aggregate.function, AggregateFunction::Max | AggregateFunction::BoolOr),
                         });
                         argument
                     }

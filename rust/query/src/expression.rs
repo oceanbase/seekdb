@@ -186,12 +186,18 @@ pub enum AggregateFunction {
     BitOr,
     BitXor,
     StringAgg,
+    BoolAnd,
+    BoolOr,
+    Every,
 }
 
 impl AggregateFunction {
     pub fn name(self) -> &'static str {
         use AggregateFunction::*;
         match self {
+            BoolAnd => "bool_and",
+            BoolOr => "bool_or",
+            Every => "every",
             Count => "count",
             ArrayAgg => "array_agg",
             JsonbAgg => "jsonb_agg",
