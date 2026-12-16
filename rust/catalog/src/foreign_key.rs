@@ -292,8 +292,57 @@ impl DatabaseCatalog<'_> {
         let r = self.local(snapshot);
         let class = r.require::<Class>(id)?;
         let ns = r.require::<Namespace>(class.relnamespace)?;
-        Ok(r.cached_relation(&class, || r.open(&class))?
-            .in_schema(&ns.nspname))
+        let relation = if class.relkind == "p" {
+            r.open_parent(&class)?
+        } else {
+            r.cached_relation(&class, || r.open(&class))?
+        };
+        Ok(relation.in_schema(&ns.nspname))
+    }
+
+    /// Bind a logical referenced index once per statement. Attached leaves
+    /// can use different column IDs and different physical primary keys.
+    pub fn reference_lookup<R: storage_row::RowRead>(
+        &self,
+        snapshot: &dyn catalog_storage::View,
+        key: &ForeignKey,
+        parent: &Relation,
+        read: impl Fn(TabletId) -> error::Result<R>,
+    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
+        let reader = self.local(snapshot);
+        let mut probes = Vec::new();
+        for leaf in parent.leaves() {
+            let probe = if parent.is_partitioned() {
+                let root = key.index.ok_or(Error::InvalidCatalog)?;
+                let mut attached = None;
+                for entry in reader.children::<IndexEntry>(Oid(2678), leaf.oid())? {
+                    let class = reader.require::<Class>(entry.indexrelid)?;
+                    if reader.partition_parents(&class)?.iter().any(|c| c.oid == root) {
+                        attached = Some((entry, class));
+                        break;
+                    }
+                }
+                let (entry, class) = attached.ok_or(Error::InvalidCatalog)?;
+                let index = if entry.is_clustered_key(&class) {
+                    None
+                } else {
+                    Some(leaf.index_target(class.oid)?)
+                };
+                leaf.leaf()?.unique_probe(index, &leaf.leaf_ids(&key.referenced)?)?
+            } else {
+                key.probe(leaf)?
+            };
+            let target = read(probe.tablet)?;
+            probes.push((probe, target));
+        }
+        Ok(move |values: &[ScalarValue]| {
+            for (probe, target) in &probes {
+                if probe.contains(target, values)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
     }
 }
 

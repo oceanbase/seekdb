@@ -120,26 +120,40 @@ impl Writer<'_> {
         let tx = self.tx;
         let snapshot = self.engine.catalog_snapshot(tx)?;
         let mut refs = References::default();
-        let id = relation.oid();
-        for key in catalog.foreign_keys(&snapshot, id)? {
-            if key.child == id {
-                // The parent writer holds RowExclusive. Hold Share until commit
-                // so the probed row cannot disappear after validation.
-                catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
-                refs.checks.push(Check {
-                    table: relation.name.clone(),
-                    slots: key.slots(relation, false)?,
-                    key: key.clone(),
-                    values: Vec::new(),
-                });
-            }
-            if key.parent == id {
-                catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
-                refs.actions.push_back(Action {
-                    slots: key.slots(relation, true)?,
-                    key,
-                    changes: Default::default(),
-                });
+        let oid = relation.oid();
+        let path = catalog.resolver(&snapshot).ancestors(oid)?;
+        for id in std::iter::once(oid).chain(path.into_iter().skip(1)) {
+            let slots = |key: &ForeignKey, referenced| -> error::Result<Vec<usize>> {
+                if id == oid {
+                    return Ok(key.slots(relation, referenced)?);
+                }
+                let root = catalog.key_relation(&snapshot, id)?;
+                key.slots(&root, referenced)?.into_iter().map(|slot| {
+                    let name = &root.codec().columns()[slot].name;
+                    relation.codec().columns().iter().position(|c| c.name == *name)
+                        .ok_or_else(|| catalog::Error::InvalidCatalog.into())
+                }).collect()
+            };
+            for key in catalog.foreign_keys(&snapshot, id)? {
+                if key.child == id {
+                    // The parent writer holds RowExclusive. Hold Share until commit
+                    // so the probed row cannot disappear after validation.
+                    catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
+                    refs.checks.push(Check {
+                        table: relation.name.clone(),
+                        slots: slots(&key, false)?,
+                        key: key.clone(),
+                        values: Vec::new(),
+                    });
+                }
+                if key.parent == id {
+                    catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
+                    refs.actions.push_back(Action {
+                        slots: slots(&key, true)?,
+                        key,
+                        changes: Default::default(),
+                    });
+                }
             }
         }
         self.references = refs;
@@ -184,12 +198,13 @@ impl References {
             }
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;
-            let probe = check.key.probe(&parent)?;
-            let target = writer.engine.read(probe.tablet, &snapshot, None)?;
+            let contains = catalog.reference_lookup(&snapshot, &check.key, &parent,
+                |tablet| Ok(writer.engine.read(tablet, &snapshot, None)?))?;
             for values in check.values {
-                if !probe.contains(&target, &values)? {
+                if !contains(&values)? {
                     let child = catalog.key_relation(&snapshot, check.key.child)?;
-                    return Err(check.key.missing_reference(&child, &parent, &check.slots, values).into());
+                    let slots = check.key.slots(&child, false)?;
+                    return Err(check.key.missing_reference(&child, &parent, &slots, values).into());
                 }
             }
         }
@@ -223,55 +238,58 @@ impl Action {
     ) -> error::Result<()> {
         let fk = self.key;
         let slots = fk.slots(child, false)?;
-        let base = writer
-            .engine
-            .read(child.leaf()?.base.tablet, snapshot, None)?;
-        let mut rows = row_store::scan(child.codec(), &base, None, None)?;
-        while let Some(row) = rows.advance()? {
-            let old = row.values();
-            let Some(key) = row_store::equality_key(&project(old, &slots))? else {
-                continue;
-            };
-            let Some(next) = self.changes.get(&key) else {
-                continue;
-            };
-            let rule = if next.is_some() { fk.update } else { fk.delete };
-            if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
-                let values = project(old, &slots);
-                let parent = catalog.key_relation(snapshot, fk.parent)?;
-                return Err(still_referenced(&fk, &parent, child, &values)?);
-            }
-            if rule == ReferenceAction::Cascade && next.is_none() {
-                writer.delete(child, old)?;
-                continue;
-            }
-            let mut after = old.to_vec();
-            for (i, &slot) in slots.iter().enumerate() {
-                after[slot] = match rule {
-                    ReferenceAction::Cascade => {
-                        let value = &next.as_ref().ok_or(catalog::Error::InvalidCatalog)?[i];
-                        let column = &child.codec().columns()[slot];
-                        let ty = column.column_type.sql_type.builtin();
-                        match (value.as_decimal(), ty) {
-                            (Ok(Some(n)), Some(ty @ (sql_types::postgres::Oid::INT2 |
-                                sql_types::postgres::Oid::INT4 | sql_types::postgres::Oid::INT8))) =>
-                                scalar::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
-                            _ => value.clone(),
-                        }
-                    }
-                    ReferenceAction::SetNull => ScalarValue::NULL,
-                    ReferenceAction::SetDefault => match child.default_expression(slot) {
-                        Some(expr) => crate::compile_row_expression(&expr, &[])?.evaluate(&[])?,
-                        None => child
-                            .codec()
-                            .default_value(slot)
-                            .cloned()
-                            .unwrap_or(ScalarValue::NULL),
-                    },
-                    _ => return Err(catalog::Error::InvalidCatalog.into()),
+        for leaf in child.leaves() {
+            let base = writer
+                .engine
+                .read(leaf.leaf()?.base.tablet, snapshot, None)?;
+            let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
+            while let Some(row) = rows.advance()? {
+                let projected = leaf.parent_values(row.values())?;
+                let old = projected.as_ref();
+                let Some(key) = row_store::equality_key(&project(old, &slots))? else {
+                    continue;
                 };
+                let Some(next) = self.changes.get(&key) else {
+                    continue;
+                };
+                let rule = if next.is_some() { fk.update } else { fk.delete };
+                if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
+                    let values = project(old, &slots);
+                    let parent = catalog.key_relation(snapshot, fk.parent)?;
+                    return Err(still_referenced(&fk, &parent, child, &values)?);
+                }
+                if rule == ReferenceAction::Cascade && next.is_none() {
+                    writer.delete(child, old)?;
+                    continue;
+                }
+                let mut after = old.to_vec();
+                for (i, &slot) in slots.iter().enumerate() {
+                    after[slot] = match rule {
+                        ReferenceAction::Cascade => {
+                            let value = &next.as_ref().ok_or(catalog::Error::InvalidCatalog)?[i];
+                            let column = &child.codec().columns()[slot];
+                            let ty = column.column_type.sql_type.builtin();
+                            match (value.as_decimal(), ty) {
+                                (Ok(Some(n)), Some(ty @ (sql_types::postgres::Oid::INT2 |
+                                    sql_types::postgres::Oid::INT4 | sql_types::postgres::Oid::INT8))) =>
+                                    scalar::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
+                                _ => value.clone(),
+                            }
+                        }
+                        ReferenceAction::SetNull => ScalarValue::NULL,
+                        ReferenceAction::SetDefault => match child.default_expression(slot) {
+                            Some(expr) => crate::compile_row_expression(&expr, &[])?.evaluate(&[])?,
+                            None => child
+                                .codec()
+                                .default_value(slot)
+                                .cloned()
+                                .unwrap_or(ScalarValue::NULL),
+                        },
+                        _ => return Err(catalog::Error::InvalidCatalog.into()),
+                    };
+                }
+                writer.update(child, old, &after, &fk.columns)?;
             }
-            writer.update(child, old, &after, &fk.columns)?;
         }
         Ok(())
     }

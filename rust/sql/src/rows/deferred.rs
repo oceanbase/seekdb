@@ -116,22 +116,25 @@ impl DeferredChecks {
             let child = catalog.key_relation(&snapshot, fk.child)?;
             let parent = catalog.key_relation(&snapshot, fk.parent)?;
             let slots = fk.slots(&child, false)?;
-            let base = engine.read(child.leaf()?.base.tablet, &snapshot, None)?;
-            let mut rows = row_store::scan(child.codec(), &base, None, None)?;
-            let probe = fk.probe(&parent)?;
-            let target = engine.read(probe.tablet, &snapshot, None)?;
-            while let Some(row) = rows.advance()? {
-                let values = super::references::project(row.values(), &slots);
-                let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
-                    continue;
-                };
-                if fk.needs_probe(&values, &child.name)? && !probe.contains(&target, &values)? {
-                    if parent_change {
-                        return Err(super::references::still_referenced(
-                            &fk, &parent, &child, &values,
-                        )?);
+            let contains = catalog.reference_lookup(&snapshot, &fk, &parent,
+                |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;
+            for leaf in child.leaves() {
+                let base = engine.read(leaf.leaf()?.base.tablet, &snapshot, None)?;
+                let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
+                let physical = leaf.leaf_slots(&slots)?;
+                while let Some(row) = rows.advance()? {
+                    let values = super::references::project(row.values(), &physical);
+                    let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
+                        continue;
+                    };
+                    if fk.needs_probe(&values, &child.name)? && !contains(&values)? {
+                        if parent_change {
+                            return Err(super::references::still_referenced(
+                                &fk, &parent, &child, &values,
+                            )?);
+                        }
+                        return Err(fk.missing_reference(&child, &parent, &slots, values).into());
                     }
-                    return Err(fk.missing_reference(&child, &parent, &slots, values).into());
                 }
             }
         }

@@ -676,6 +676,17 @@ impl DependencyClosure<'_> {
             }
         }
         for (id, removed) in parents {
+            // DROP does not have DETACH's row-validation phase. Do not
+            // discard keys still protected by a surviving logical FK.
+            let read = self.writer.read;
+            let parent = read.require::<Class>(id)?;
+            for ancestor in std::iter::once(parent.clone()).chain(read.partition_parents(&parent)?) {
+                for fk in read.children::<Constraint>(Oid(5003), ancestor.oid)? {
+                    if !self.selected.contains(&ObjectAddress::constraint(fk.oid)) {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                }
+            }
             self.writer.remove_members(id, &removed)?;
         }
         for object in self.order {

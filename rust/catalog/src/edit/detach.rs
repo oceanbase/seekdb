@@ -60,6 +60,11 @@ impl CatalogEdit<'_> {
         self.check_no_detach(&parent)?;
         let child = self.lock_definition(child, &["r", "p"], ShareUpdateExclusive)?;
         let link = self.detach_link(&parent, &child)?;
+        // The concurrent path publishes a pending detach in a separate
+        // transaction, before the final parent layout can be rechecked.
+        if !self.membership_foreign_keys(parent.oid, false)?.is_empty() {
+            return Err(Error::UnsupportedConstraint);
+        }
         let pending = Inheritance {
             inhdetachpending: 1,
             ..link.clone()

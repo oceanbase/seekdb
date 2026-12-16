@@ -1,0 +1,13 @@
+v	k
+5	5
+102	101
+Warnings:
+NOTICE	00000	truncate cascades to table "fk"
+NOTICE	00000	truncate cascades to table "fk1"
+NOTICE	00000	truncate cascades to table "fk2"
+count
+0
+count
+2
+count
+0

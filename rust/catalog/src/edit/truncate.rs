@@ -77,6 +77,13 @@ impl CatalogEdit<'_> {
                     triggers.push(oid);
                 }
                 let mut references = read.children::<Constraint>(Oid(5003), oid)?;
+                // A direct leaf truncate can remove keys referenced through
+                // any ancestor, even though the other leaves stay intact.
+                for parent in read.partition_parents(&targets[&oid])? {
+                    if !targets.contains_key(&parent.oid) {
+                        references.extend(read.children::<Constraint>(Oid(5003), parent.oid)?);
+                    }
+                }
                 references.sort_unstable_by_key(|fk| fk.conrelid);
                 for fk in references {
                     if targets.contains_key(&fk.conrelid) {

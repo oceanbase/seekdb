@@ -34,19 +34,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let parent = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.parent)?;
         let child = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.child)?;
         let slots = fk.slots(&child, false)?;
-        let probe = fk.probe(&parent)?;
-        let target = self.storage.read(probe.tablet)?;
-        let base = self
-            .storage
-            .read(child.leaf()?.base.tablet)?;
-        let mut rows = row_store::scan(child.codec(), &base, None, None)?;
-        while let Some(row) = rows.advance()? {
-            let values = slots
-                .iter()
-                .map(|&i| row.values()[i].clone())
-                .collect::<Vec<_>>();
-            if fk.needs_probe(&values, &child.name)? && !probe.contains(&target, &values)? {
-                return Err(fk.missing_reference(&child, &parent, &slots, values).into());
+        let contains = self.catalog.reference_lookup(snapshot.as_ref(), &fk, &parent,
+            |tablet| self.storage.read(tablet))?;
+        for leaf in child.leaves() {
+            let base = self.storage.read(leaf.leaf()?.base.tablet)?;
+            let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
+            let physical = leaf.leaf_slots(&slots)?;
+            while let Some(row) = rows.advance()? {
+                let values = physical.iter().map(|&i| row.values()[i].clone()).collect::<Vec<_>>();
+                if fk.needs_probe(&values, &child.name)? && !contains(&values)? {
+                    return Err(fk.missing_reference(&child, &parent, &slots, values).into());
+                }
             }
         }
         Ok(())

@@ -83,6 +83,24 @@ impl CatalogEdit<'_> {
         Ok(self.lock_resolved(parent, catalog_storage::ObjectLockMode::AccessExclusive, None)?.relname)
     }
 
+    /// ATTACH can introduce unchecked rows, DETACH can remove a referenced key.
+    pub fn membership_foreign_keys(
+        &self, table: Oid, attaching: bool,
+    ) -> Result<Vec<ForeignKey>, Error> {
+        let read = self.writer().read;
+        let root = read.require::<Class>(table)?;
+        let mut keys = Vec::new();
+        for class in std::iter::once(root.clone()).chain(read.partition_parents(&root)?) {
+            for fk in self.catalog.foreign_keys(self.snapshot, class.oid)? {
+                if (attaching && fk.child == class.oid) || (!attaching && fk.parent == class.oid) {
+                    keys.push(fk);
+                }
+            }
+        }
+        self.lock_foreign_relations(&keys.iter().map(|key| key.oid).collect())?;
+        Ok(keys)
+    }
+
     /// Both ends can be part of the same ALTER. Freeze the other writers
     /// before publication and resolve column identities only afterwards.
     pub fn lock_foreign_relations(&self, ids: &BTreeSet<Oid>) -> Result<(), Error> {
@@ -123,8 +141,13 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         key: &ForeignKeySpec<'_>,
     ) -> Result<ForeignKey, Error> {
-        let child = self.lock_class(name, "r", ShareRowExclusive)?;
-        let parent = self.lock_class(key.referenced, "r", ShareRowExclusive)?;
+        let child = self.lock_definition(name, &["r", "p"], ShareRowExclusive)?;
+        let parent = self.lock_definition(key.referenced, &["r", "p"], ShareRowExclusive)?;
+        for root in [&child, &parent] {
+            if root.relkind == "p" {
+                self.lock_hierarchy(root.clone(), ShareRowExclusive)?;
+            }
+        }
         if child.relispartition != 0 || parent.relispartition != 0 {
             return Err(Error::UnsupportedConstraint);
         }

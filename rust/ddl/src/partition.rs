@@ -154,6 +154,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let edit = catalog.lock_parent(parent)?;
             let bound = bind(&edit.map)?;
             self.check_inactive(edit.columns().oid(), parent.table, "ALTER TABLE")?;
+            let keys = catalog.membership_foreign_keys(edit.columns().oid(), bound.is_some())?;
             let mut tree = catalog.lock_membership_target(child)?;
             catalog.stage_membership(&edit, &mut tree, bound.as_ref(), false)?;
             if let Some(bound) = &bound {
@@ -169,6 +170,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             if bound.is_some() {
                 self.inherit_indexes(child)?;
+            }
+            for key in keys {
+                self.validate_foreign_key(key)?;
             }
             Ok(())
         })

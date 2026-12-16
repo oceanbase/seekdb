@@ -205,7 +205,7 @@ impl StatementWriter for Writer<'_> {
         let row = normalized.as_ref();
         storage.check_row(row, self.notice)
             .map_err(|e| crate::diagnostic::check_failure(e, storage, row))?;
-        self.references.record(None,Some(row))?;
+        self.references.record(None, Some(&storage.parent_values(row)?))?;
         self.rows
             .insert(storage.leaf()?, row)
             .map_err(|error| crate::diagnostic::write_failure(error, storage, row))
@@ -220,7 +220,7 @@ impl StatementWriter for Writer<'_> {
         self.capture_old(row)?;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
-        self.references.record(Some(&values),None)?;
+        self.references.record(Some(row), None)?;
         self.rows
             .delete(storage.leaf()?, &values)
             .map(|_| true)
@@ -254,7 +254,7 @@ impl StatementWriter for Writer<'_> {
         let after = normalized.as_ref();
         dest.check_row(after, self.notice)
             .map_err(|e| crate::diagnostic::check_failure(e, dest, after))?;
-        self.references.record(Some(before),Some(after))?;
+        self.references.record(Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         // Temporary heaps have no concurrent readers in other sessions.
