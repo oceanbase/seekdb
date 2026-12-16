@@ -1863,7 +1863,7 @@ peg::parser! {
             = kw("not") kw("null") local:(enabled(mode.postgres) kw("no") kw("inherit"))? {
                 Node::new(Kind::NotNull, vec![]).value(local.is_some().into())
             }
-            / kw("null") { Node::new(Kind::Nullable, vec![]) }
+            / start:position!() kw("null") end:position!() { Node::new(Kind::Nullable, vec![]).at(start,end) }
             / kw("visible") { Node::new(Kind::ColumnVisible, vec![]) }
             / kw("invisible") { Node::new(Kind::ColumnInvisible, vec![]) }
             / kw("constraint") name:ident() kw("unique") nnd:nulls_not_distinct() {
@@ -1920,9 +1920,9 @@ peg::parser! {
         rule identity_mode() -> bool
             = kw("always") { true } / kw("by") kw("default") { false }
         rule identity_definition() -> Node
-            = kw("generated") always:identity_mode() kw("as") kw("identity")
-                options:("(" _ entries:sequence_option()+ ")" _ { entries })? {
-                Node::new(Kind::IdentityColumn,options.unwrap_or_default()).value(always as u64)
+            = begin:position!() kw("generated") always:identity_mode() kw("as") kw("identity")
+                options:("(" _ entries:sequence_option()+ ")" _ { entries })? end:position!() {
+                Node::new(Kind::IdentityColumn,options.unwrap_or_default()).value(always as u64).at(begin,end)
             }
         rule pg_storage() -> Node
             = kw("storage") value:(kw("default") { String::from("default") } / name:ident() { name.text }) {
@@ -1937,7 +1937,7 @@ peg::parser! {
             / enabled(mode.postgres) storage:pg_storage() { storage }
             / storage_chunk()
             / kw("auto_increment") { Node::new(Kind::AutoIncrement, vec![]) }
-            / kw("default") value:expr(0) { Node::new(Kind::ColumnDefault, vec![value]) }
+            / begin:position!() kw("default") value:expr(0) end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
             / kw("on") kw("update") value:current_timestamp() { Node::new(Kind::OnUpdate,vec![value]) }
             / kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) }
             / kw("column_format") (kw("default") / kw("fixed") / kw("dynamic")) { Node::missing() }
@@ -2032,6 +2032,14 @@ peg::parser! {
                 let enforcement = Node::new(state,duplicate.into_iter().collect()).value(local.is_some().into());
                 Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),enforcement]).value(1)
             }
+        rule pg_column_attribute() -> Node
+            = begin:position!() kw("generated") kw("always") kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _
+              storage:(kw("virtual") { Kind::VirtualColumn } / kw("stored") { Kind::StoredColumn })? finish:position!() {
+                let mut nodes = vec![value.at(start,end)];
+                nodes.extend(storage.map(|kind| Node::new(kind,vec![])));
+                Node::new(Kind::GeneratedColumn, nodes).at(begin,finish)
+            }
+            / column_attribute()
         rule column_definition() -> Node
             = name:column() data_type:serial_type() attributes:column_attribute()* position:column_position()? {
                 let mut attributes=attributes;
@@ -2043,14 +2051,19 @@ peg::parser! {
                 ddl::Column { name, data_type, tail:ddl::ColumnTail { attributes, position, ..Default::default() } }.into_node()
             }
             / name:column() data_type:data_type() tail:(
+                enabled(mode.postgres)
                 collation:(kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
+                attributes:pg_column_attribute()* position:column_position()? {
+                    ddl::ColumnTail::postgres(attributes, position, collation)
+                }
+                / collation:(kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
                 generated:(kw("generated") kw("always"))?
                 kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _
                 storage:(kind:(kw("virtual") { Kind::VirtualColumn } / kw("stored") { Kind::StoredColumn }) { Node::new(kind,vec![]) })?
                 attributes:generated_column_attribute()* position:column_position()? {
                     ddl::ColumnTail {
                         attributes, position, collation,
-                        generation:Some(ddl::GeneratedColumn { expression:value.at(start,end), storage, always:generated.is_some() }),
+                        generation:Some(ddl::GeneratedColumn { expression:value.at(start,end), storage, always:generated.is_some(), offset:start }),
                     }
                 }
                 / attributes:column_attribute()* position:column_position()? {

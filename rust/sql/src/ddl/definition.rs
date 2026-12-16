@@ -98,6 +98,7 @@ impl<'a> TableElements<'a> {
             } else if let Some(TableIndexSource::Explicit(index)) = node.table_index_source() {
                 table_keys.push(index);
             } else {
+                check_column_clauses(table, node)?;
                 declarations.push(node);
             }
         }
@@ -179,6 +180,51 @@ impl<'a> TableElements<'a> {
             not_null: constraints.not_null,
         })
     }
+}
+
+fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
+    use parser::NodeKind::{GeneratedColumn, IdentityColumn, ColumnDefault, SerialColumn, Nullable};
+    let Some(column) = node.as_column_definition() else { return Ok(()) };
+    let [name] = parser::name_parts(column.name) else { return Ok(()) };
+    let mut default = None;
+    let mut identity = None;
+    let mut nullable = None;
+    let generated = node.generation_offset();
+    let conflict = |message: &str, offset: Option<usize>| -> error::Error {
+        let report = sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+            format!(r#"{message} for column "{}" of table "{}""#,
+                String::from_utf8_lossy(name.as_text()), String::from_utf8_lossy(table)));
+        if let Some(offset) = offset {
+            return report.at_offset(offset).into();
+        }
+        report.into()
+    };
+    for attr in column.attributes {
+        let offset = attr.span().start;
+        match attr.kind() {
+            GeneratedColumn => return Err(conflict("multiple generation clauses specified", Some(offset))),
+            IdentityColumn if identity.replace(offset).is_some() =>
+                return Err(conflict("multiple identity specifications", Some(offset))),
+            ColumnDefault if default.replace(offset).is_some() =>
+                return Err(conflict("multiple default values specified", Some(offset))),
+            SerialColumn if identity.is_some() => return Err(conflict("both default and identity specified", None)),
+            Nullable => nullable = Some(offset),
+            _ => {}
+        }
+    }
+    if let (Some(a), Some(b)) = (identity, nullable) {
+        return Err(conflict("conflicting NULL/NOT NULL declarations", Some(a.max(b))));
+    }
+    for (first, second, message) in [
+        (default, identity, "both default and identity specified"),
+        (default, generated, "both default and generation expression specified"),
+        (identity, generated, "both identity and generation expression specified"),
+    ] {
+        if let (Some(a), Some(b)) = (first, second) {
+            return Err(conflict(message, Some(a.max(b))));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {

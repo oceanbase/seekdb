@@ -478,6 +478,26 @@ pub(crate) struct GeneratedColumn {
     pub expression: Node,
     pub storage: Option<Node>,
     pub always: bool,
+    pub offset: usize,
+}
+
+impl ColumnTail {
+    // PostgreSQL accepts generation clauses in the attribute list. Keep
+    // any second clause for a diagnostic at its own source location.
+    pub fn postgres(mut attributes: Vec<Node>, position: Option<Node>, collation: Option<Node>) -> Self {
+        let generation = attributes.iter().position(|a| a.kind == Kind::GeneratedColumn).map(|i| {
+            let mut clause = attributes.remove(i);
+            let offset = clause.span().start;
+            let mut children = std::mem::take(&mut clause.children).into_iter();
+            GeneratedColumn {
+                expression: children.next().expect("generation expression"),
+                storage: children.next(),
+                always: true,
+                offset,
+            }
+        });
+        Self { attributes, generation, position, collation }
+    }
 }
 
 impl Column {
@@ -492,10 +512,8 @@ impl Column {
             children.push(Node::new(Kind::ColumnAttributes, attributes));
         }
         if let Some(generation) = self.tail.generation {
-            children.push(Node::new(
-                Kind::GeneratedColumn,
-                vec![generation.expression],
-            ));
+            let end = generation.expression.span().end;
+            children.push(Node::new(Kind::GeneratedColumn, vec![generation.expression]).at(generation.offset, end));
             children.extend(generation.storage);
             if generation.always {
                 children.push(Node::new(Kind::Always, vec![]));
@@ -555,6 +573,10 @@ impl Node {
         (self.kind == Kind::IdentityColumn).then(|| {
             (self.value != 0, self.children.iter().map(|option| (option.kind, option.value as i64)))
         })
+    }
+
+    pub fn generation_offset(&self) -> Option<usize> {
+        child(self, Kind::GeneratedColumn).map(|node| node.span().start)
     }
 
     pub fn generated_always(&self) -> bool {
