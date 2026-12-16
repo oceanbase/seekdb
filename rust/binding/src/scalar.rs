@@ -146,7 +146,7 @@ pub(crate) enum OperandInput<'sql> {
     QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
     Array(query::Function, Box<[Self]>),
     ArraySubquery(Box<Self>),
-    Call(Option<&'sql str>, &'sql str, Box<[Self]>),
+    Call(Option<&'sql str>, &'sql str, Box<[Self]>, &'sql [Node]),
     Cast {
         value: Box<Self>,
         target: CastSyntax,
@@ -309,7 +309,7 @@ impl<'sql> OperandInput<'sql> {
             .map(Self::Constant);
         }
         if context.catalog_types && node.kind() == NodeKind::CurrentUser {
-            return Some(Self::Call(None, "current_user", Box::new([])));
+            return Some(Self::Call(None, "current_user", Box::new([]), &[]));
         }
         if let Some(path) = (if context.catalog_types {
             node.column_path().filter(|path| (1..=3).contains(&path.len()))
@@ -326,7 +326,7 @@ impl<'sql> OperandInput<'sql> {
                         _ => None,
                     };
                     if let Some(function) = function {
-                        return Some(Self::Call(None, function, Box::new([])));
+                        return Some(Self::Call(None, function, Box::new([]), &[]));
                     }
                 }
             }
@@ -551,7 +551,7 @@ impl<'sql> OperandInput<'sql> {
             };
             let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
                 .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Call(schema, name, operands));
+            return Some(Self::Call(schema, name, operands, args));
         }
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
             return Some(Self::Predicate(Box::new(predicate)));
@@ -587,7 +587,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::DefaultColumn(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands) | Self::Numeric(_, _, operands)
+            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _)
@@ -968,7 +968,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return Ok(options.bind(value, Some(context)));
             }
-            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands)
+            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _)
             | Self::Numeric(_, _, operands)
             | Self::Round(_, operands)
             | Self::Truncate(operands)
@@ -1049,9 +1049,9 @@ impl<'sql> OperandInput<'sql> {
                             };
                             return crate::overload::call(*function, values, result.sql_type()).map(Some);
                         }
-                        Self::Call(schema, name, _) => {
-                            return crate::overload::bind(catalog, *schema,
-                                sql_types::postgres::routines::CallName::Function(name), values).map(Some);
+                        Self::Call(schema, name, _, args) => {
+                            return crate::overload::bind_at(catalog, *schema,
+                                sql_types::postgres::routines::CallName::Function(name), values, args).map(Some);
                         }
                         Self::Trim(TrimFunction::Trim, _, _) => {
                             // SQL TRIM stores direction first and the input last.

@@ -516,6 +516,16 @@ pub(crate) fn bind(
     name: CallName<'_>,
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
+    bind_at(catalog, schema, name, values, &[])
+}
+
+pub(crate) fn bind_at(
+    catalog: &dyn Builtins,
+    schema: Option<&str>,
+    name: CallName<'_>,
+    values: Vec<Expr>,
+    source: &[parser::Node],
+) -> error::Result<Expr> {
     let inputs: Vec<_> = values.iter().map(input).collect();
     let candidates = match name {
         CallName::Function(name) => {
@@ -641,7 +651,8 @@ pub(crate) fn bind(
     let operands = values
         .into_iter()
         .zip(proc.args)
-        .map(|(value, target)| {
+        .enumerate()
+        .map(|(i, (value, target))| {
             if *target == Oid::ANYCOMPATIBLEARRAY {
                 coerce(catalog, value, result.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
@@ -670,7 +681,15 @@ pub(crate) fn bind(
                 })?;
                 coerce(catalog, value, ty.sql_type(), Coercion::Implicit)
             } else {
-                coerce(catalog, value, target.sql_type(), Coercion::Implicit)
+                coerce(catalog, value, target.sql_type(), Coercion::Implicit).map_err(|error| {
+                    let Some(argument) = source.get(i).filter(|_| *target == Oid::REGCLASS) else {
+                        return error;
+                    };
+                    match error.downcast::<Diagnostic>() {
+                        Ok(report) => report.at_offset(argument.span().start).into(),
+                        Err(other) => other,
+                    }
+                })
             }
         })
         .collect::<error::Result<_>>()?;
