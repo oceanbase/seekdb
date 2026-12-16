@@ -40,7 +40,7 @@ pub enum BlockStatement {
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>> },
     Utility(Vec<u8>),
-    Execute(String),
+    Execute(Vec<u8>),
     ExecuteInto { query: Vec<u8>, name: String },
     Write { query: Vec<u8>, into: Vec<String> },
     ReturnRow { old: bool },
@@ -459,8 +459,16 @@ peg::parser! {
                 for part in &parts[1..] { text.extend_from_slice(&decode(part,mode.no_backslash_escapes)); }
                 Node::new(Kind::String,children).bytes(text).expression(start,end)
             }
+        rule dollar_text() -> &'input [u8]
+            = delimiter:$("$" ([b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'\x80'..=b'\xff'] (!"$" cont())*)? "$")
+              content:#{|input: &'input [u8], pos| {
+                match input[pos..].windows(delimiter.len()).position(|part| part == delimiter) {
+                    Some(n) => peg::RuleResult::Matched(pos + n + delimiter.len(), &input[pos..pos+n]),
+                    None => peg::RuleResult::Failed,
+                }
+            }} { content }
         rule string() -> Node = quiet!{
-            enabled(mode.postgres) start:position!() "$$" text:$((!"$$" [_])*) "$$" end:position!() _ {?
+            enabled(mode.postgres) start:position!() text:dollar_text() end:position!() _ {?
                 Node::new(Kind::String, vec![]).bytes(text.to_vec()).expression(start, end)
             }
             / enabled(mode.postgres) start:position!() [b'e'|b'E']
@@ -2944,7 +2952,9 @@ peg::parser! {
               body:block_body(level+1) kw("end") kw("loop") {
                 BlockStatement::While { condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), body }
             }
-            / kw("execute") name:ident() &";" { BlockStatement::Execute(name.text) }
+            / kw("execute") value:$(expr(0)) &";" {
+                BlockStatement::Execute([b"SELECT ".as_slice(),value].concat())
+            }
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }

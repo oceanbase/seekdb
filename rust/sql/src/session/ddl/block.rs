@@ -1007,24 +1007,41 @@ impl Session {
                     return self.block_query(&access, sql, frame, control).map(Some);
                 }
                 command @ (BlockStatement::Utility(_) | BlockStatement::Execute(_)) => {
+                    let dynamic;
                     let sql = match command {
                         BlockStatement::Utility(sql) => sql.as_slice(),
-                        BlockStatement::Execute(name) => {
-                            match &frame.variables.get(name).ok_or_else(sql_error::syntax)?.value {
+                        BlockStatement::Execute(expr) => {
+                            dynamic = self.block_query(&access, expr, frame, control)?;
+                            match &dynamic {
                                 Datum::Text(sql) => sql.as_bytes(),
+                                Datum::Null => return Err(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                    "query string argument of EXECUTE is null",
+                                ).into()),
                                 _ => return Err(sql_error::unsupported()),
                             }
                         }
                         _ => unreachable!(),
                     };
+                    // Only the command expression sees PL variables. Compile
+                    // its result independently, against the same transaction.
                     let parsed = parse(sql, self.compile_settings())?;
-                    let crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) =
-                        parsed.classify()?
-                    else {
-                        return Err(sql_error::unsupported());
+                    frame.row_count = match parsed.classify()? {
+                        crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) => {
+                            self.alter_table(ddl, table, actions, notices, settings)?;
+                            0
+                        }
+                        crate::Statement::Ddl(super::DdlStatement::Trigger(syntax)) => {
+                            super::trigger::execute(self, tx, ddl, resolver, syntax, notices)?;
+                            0
+                        }
+                        crate::Statement::Write(write) => {
+                            let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                            let (count, _) = self.block_write(&access, control, pending, write, (Parameters::Simple, &[]))?;
+                            count
+                        }
+                        _ => return Err(sql_error::unsupported()),
                     };
-                    self.alter_table(ddl, table, actions, notices, settings)?;
-                    frame.row_count = 0;
                 }
             }
         }

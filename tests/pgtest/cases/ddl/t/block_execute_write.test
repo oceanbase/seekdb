@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE dynrows(id int PRIMARY KEY,n int);
+--delimiter //
+CREATE FUNCTION bump_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.n := NEW.n + 1;
+    RETURN NEW;
+END;
+$$//
+DO $$
+DECLARE
+    command text := 'UPDATE dynrows SET n=n+10';
+    changed integer;
+BEGIN
+    EXECUTE 'CREATE TRIGGER bump BEFORE INSERT ON dynrows FOR EACH ROW EXECUTE FUNCTION bump_value()';
+    EXECUTE $body$INSERT INTO dynrows VALUES (1,10),(2,20)$body$;
+    EXECUTE command;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    IF changed <> 2 THEN
+        RAISE EXCEPTION 'wrong count';
+    END IF;
+END;
+$$//
+--error 23505
+DO $$
+BEGIN
+    EXECUTE 'DELETE FROM dynrows WHERE id=2';
+    EXECUTE 'INSERT INTO dynrows VALUES (1, 99)';
+END;
+$$//
+--error 22004
+DO $$ BEGIN EXECUTE NULL; END; $$//
+--delimiter ;
+SELECT * FROM dynrows ORDER BY id;
+DROP TABLE dynrows;
+DROP FUNCTION bump_value();
