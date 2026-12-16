@@ -1479,7 +1479,7 @@ impl PhysicalExpr {
                 else {
                     return Err(Error::TypeMismatch);
                 };
-                use sql_types::substring::Unit;
+                use charset::substring::Unit;
                 let (bytes, unit) = match (input.view(), text_type) {
                     (ScalarValueView::Binary { bytes, .. }, None) => (bytes, Unit::Bytes),
                     (ScalarValueView::Text { bytes, collation, .. }, Some(rule))

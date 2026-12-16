@@ -15,6 +15,7 @@
 //! Character encodings, SQL text comparison and trailing-space policy.
 mod character_set;
 mod collation;
+pub mod substring;
 mod utf8;
 
 pub use character_set::{CharacterSet, EncodingError};

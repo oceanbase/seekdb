@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SQL positions are one-based. Both the binder and evaluator need byte ranges.
-use charset::{CharacterSet, EncodingError};
+//! Byte ranges for slicing encoded text and byte strings.
+use crate::{CharacterSet, EncodingError};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +23,7 @@ pub enum Unit {
 }
 
 impl Unit {
+    /// Positions are one-based. Negative positions count from the end.
     pub fn range(
         self,
         bytes: &[u8],

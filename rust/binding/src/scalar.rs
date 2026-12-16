@@ -3108,7 +3108,7 @@ fn substring_type(operands: &[Expr], output: StringBounds) -> Option<StringBound
     if let Expr::Literal(literal) = &operands[0] {
         if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
             let bytes = &literal.bytes;
-            use ::sql_types::substring::Unit;
+            use charset::substring::Unit;
             let unit = match output.collation {
                 Some(rule) => Unit::Characters(rule.charset()),
                 None => Unit::Bytes,

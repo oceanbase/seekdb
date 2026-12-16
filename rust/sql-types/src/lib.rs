@@ -21,7 +21,6 @@ mod sql_type;
 pub mod postgres;
 pub mod query;
 mod schema;
-pub mod substring;
 mod width;
 
 pub use ddl_history::is_table_ddl_operation;
