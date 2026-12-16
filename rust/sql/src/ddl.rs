@@ -97,6 +97,7 @@ pub(crate) enum DdlStatement<'sql> {
     },
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
     CommentDomainConstraint(TableReference<'sql>, &'sql str, Option<&'sql str>),
+    Cast(parser::CastSyntax<'sql>, DropBehavior),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
     Block(&'sql [u8]),
@@ -345,6 +346,9 @@ pub(crate) fn prepare_ddl<'a>(
                 parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
             };
             DdlStatement::Comment(owner, object, text)
+        }
+        NodeKind::CreateCast | NodeKind::DropCast => {
+            DdlStatement::Cast(node.cast_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateOperator | NodeKind::TransferOperator | NodeKind::DropOperator => {
             DdlStatement::BinaryOperator(node.binary_operator_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))

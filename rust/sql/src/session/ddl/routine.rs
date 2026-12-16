@@ -31,6 +31,56 @@ pub(super) fn signature_type(resolver: Resolver<'_, '_>, node: &parser::Node) ->
     Ok(ty)
 }
 
+pub(super) fn resolve_function(
+    resolver: Resolver<'_, '_>,
+    name: catalog::TableName<'_>,
+    args: &[SqlType],
+    omitted_signature: bool,
+    if_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<Option<catalog::Oid>> {
+    let schema = (!name.schema.is_empty()).then_some(name.schema);
+    let types = args
+        .iter()
+        .map(|t| resolver.format_type(t.oid(), None))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(",");
+    let label = format!("function {}({types})", name.table);
+    let target = if omitted_signature {
+        match resolver.procedure_oids(schema, name.table)?.as_slice() {
+            [] => None,
+            [oid] => Some(*oid),
+            _ => {
+                let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
+                    format!(r#"function name "{}" is not unique"#, name.table));
+                report.hint = Some("Specify the argument list to select the function unambiguously.".into());
+                return Err(report.into());
+            }
+        }
+    } else {
+        resolver.typed_function_oid(schema, name.table, args)?
+    };
+    let Some(oid) = target else {
+        if if_exists {
+            notices.push((
+                SqlState::SUCCESSFUL_COMPLETION,
+                format!("{label} does not exist, skipping"),
+            ));
+            return Ok(None);
+        }
+        return Err(Diagnostic::error(
+            SqlState::UNDEFINED_FUNCTION,
+            if omitted_signature {
+                format!(r#"could not find a function named "{}""#, name.table)
+            } else {
+                format!("{label} does not exist")
+            },
+        )
+        .into());
+    };
+    Ok(Some(oid))
+}
+
 impl Session {
     pub(super) fn function_ddl(
         &self,
@@ -50,45 +100,9 @@ impl Session {
             .map(|(_, node)| signature_type(resolver, node))
             .collect::<error::Result<Vec<_>>>()?;
         let Some(body) = syntax.body else {
-            let schema = (!name.schema.is_empty()).then_some(name.schema);
-            let types = args
-                .iter()
-                .map(|t| resolver.format_type(t.oid(), None))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(",");
-            let label = format!("function {}({types})", name.table);
-            let target = if syntax.omitted_signature {
-                match resolver.procedure_oids(schema, name.table)?.as_slice() {
-                    [] => None,
-                    [oid] => Some(*oid),
-                    _ => {
-                        let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                            format!(r#"function name "{}" is not unique"#, name.table));
-                        report.hint = Some("Specify the argument list to select the function unambiguously.".into());
-                        return Err(report.into());
-                    }
-                }
-            } else {
-                resolver.typed_function_oid(schema, name.table, &args)?
-            };
-            let Some(oid) = target else {
-                if syntax.if_exists {
-                    notices.push((
-                        SqlState::SUCCESSFUL_COMPLETION,
-                        format!("{label} does not exist, skipping"),
-                    ));
-                    return Ok("DROP FUNCTION");
-                }
-                return Err(Diagnostic::error(
-                    SqlState::UNDEFINED_FUNCTION,
-                    if syntax.omitted_signature {
-                        format!(r#"could not find a function named "{}""#, name.table)
-                    } else {
-                        format!("{label} does not exist")
-                    },
-                )
-                .into());
-            };
+            let Some(oid) = resolve_function(
+                resolver, name, &args, syntax.omitted_signature, syntax.if_exists, notices,
+            )? else { return Ok("DROP FUNCTION") };
             if let Some(schema) = syntax.set_schema {
                 ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?;
                 return Ok("ALTER FUNCTION");
@@ -97,7 +111,7 @@ impl Session {
                 ddl.set_function_strict(oid, strict)?;
                 return Ok("ALTER FUNCTION");
             }
-            let label = format!("function {}({types})", resolver.function_label(oid)?);
+            let label = format!("function {}", resolver.object_name(catalog::Oid::REGPROCEDURE, oid)?);
             let objects = resolver.function_dependents(oid)?;
             super::report_drop(
                 ddl.drop_function(oid, behavior),

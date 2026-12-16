@@ -18,10 +18,9 @@ use super::{missing_object, Notices};
 use catalog::{Oid, Resolver, TableName};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn resolve<'a>(
-    resolver: Resolver<'_, 'a>,
-    name: TableName<'a>,
-    domain: bool,
+pub(super) fn lookup(
+    resolver: Resolver<'_, '_>,
+    name: TableName<'_>,
     if_exists: bool,
     notices: &mut Notices,
 ) -> error::Result<Option<Oid>> {
@@ -54,6 +53,17 @@ pub(super) fn resolve<'a>(
         Ok(Some(oid)) => oid,
         Err(error) => return Err(error.into()),
     };
+    Ok(Some(oid))
+}
+
+pub(super) fn resolve<'a>(
+    resolver: Resolver<'_, 'a>,
+    name: TableName<'a>,
+    domain: bool,
+    if_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<Option<Oid>> {
+    let Some(oid) = lookup(resolver, name, if_exists, notices)? else { return Ok(None) };
     let row = resolver
         .type_definition(oid)?
         .ok_or(catalog::Error::InvalidCatalog)?;

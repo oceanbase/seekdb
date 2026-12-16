@@ -131,6 +131,7 @@ mod routine;
 mod support;
 mod trigger;
 mod block;
+mod cast;
 mod opclass;
 mod range;
 mod domain;
@@ -619,6 +620,11 @@ impl Session {
                 let (_, ty) = resolver.resolve_domain(table_name(target)?)?;
                 ddl.comment_domain_constraint(ty.oid(), constraint, text)?;
                 "COMMENT"
+            }
+            Cast(syntax, behavior) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                cast::execute(&ddl, resolver, syntax, behavior, notices)?
             }
             BinaryOperator(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
