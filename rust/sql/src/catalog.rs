@@ -28,20 +28,6 @@ pub(crate) enum Parameters<'a> {
     Prepared(&'a [Option<SqlType>]),
 }
 
-pub(crate) fn btree_strategy(
-    resolver: Option<::catalog::Resolver<'_, '_>>,
-    operator: query::ComparisonOperator,
-) -> error::Result<Option<query::Comparison>> {
-    match (resolver, operator) {
-        (Some(resolver), query::ComparisonOperator::Catalog(procedure)) => {
-            let operator = procedure.operator.ok_or(::catalog::Error::InvalidCatalog)?;
-            Ok(resolver.btree_strategy(operator, procedure.oid)?)
-        }
-        (None, query::ComparisonOperator::Native(operation)) => Ok(Some(operation)),
-        _ => Ok(None),
-    }
-}
-
 pub(crate) struct Snapshot<'a, F> {
     resolver: Option<::catalog::Resolver<'a, 'a>>,
     lookup: RefCell<F>,

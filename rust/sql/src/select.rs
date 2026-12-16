@@ -342,12 +342,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         }
     }
 
-    fn btree_strategy(
-        &self, operator: query::ComparisonOperator,
-    ) -> error::Result<Option<query::Comparison>> {
-        crate::catalog::btree_strategy(self.resolver, operator)
-    }
-
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or_else(sql_error::unsupported)?;

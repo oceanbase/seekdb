@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::resolve::btree;
 use crate::storage::Records;
 #[cfg(test)]
 use ::sql_types::postgres::routines::Coercion;
@@ -25,6 +24,7 @@ use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
 mod aggregate;
+mod index;
 
 const FORMAT: &[u8] = b"pg-catalog-v12";
 const MARKER: &[u8] = &[0];
@@ -276,7 +276,7 @@ impl Seed for Reader<'_> {
 }
 
 const NAMESPACES: &[(Oid, &str)] = &[
-    (Oid(11), "pg_catalog"),
+    (PG_CATALOG, "pg_catalog"),
     (Oid(2200), "public"),
     (Oid(13207), "information_schema"),
 ];
@@ -300,9 +300,9 @@ impl Reader<'_> {
             || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<Operator>()?.len() != builtin_operators().count()
             || self.all::<AccessMethod>()?.len() != 1
-            || self.all::<OperatorFamily>()?.len() != btree::families().count()
-            || self.all::<OperatorClass>()?.len() != btree::classes().count()
-            || self.all::<AccessMethodOperator>()?.len() != btree::members().count()
+            || self.all::<OperatorFamily>()?.len() != index::families().count()
+            || self.all::<OperatorClass>()?.len() != index::classes().count()
+            || self.all::<AccessMethodOperator>()?.len() != index::members().count()
             || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
                 != builtin_types().count() + TABLES.len()
         {
@@ -330,7 +330,7 @@ trait Seed: Copy {
             self.accept(&Collation {
                 oid,
                 collname: name.into(),
-                collnamespace: Oid(11),
+                collnamespace: PG_CATALOG,
                 collprovider: provider.into(),
                 collisdeterministic: 1,
                 collencoding: -1,
@@ -360,14 +360,14 @@ trait Seed: Copy {
         for aggregate in aggregate::entries() {
             self.accept(&aggregate)?;
         }
-        self.accept(&btree::method())?;
-        for family in btree::families() {
+        self.accept(&index::method())?;
+        for family in index::families() {
             self.accept(&family)?;
         }
-        for class in btree::classes() {
+        for class in index::classes() {
             self.accept(&class)?;
         }
-        for member in btree::members() {
+        for member in index::members() {
             self.accept(&member)?;
         }
         for d in TABLES {
@@ -380,7 +380,7 @@ trait Seed: Copy {
             let mut class = Class::relation(
                 d.oid,
                 d.name,
-                Oid(11),
+                PG_CATALOG,
                 LocalTabletId(d.oid.0),
                 "r",
                 Oid(10000 + d.oid.0),
@@ -397,7 +397,7 @@ trait Seed: Copy {
                 let mut idx = Class::relation(
                     index.oid,
                     index.name,
-                    Oid(11),
+                    PG_CATALOG,
                     LocalTabletId(if index.primary { 0 } else { index.oid.0 }),
                     "i",
                     Oid::INVALID,
@@ -439,7 +439,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         .map(|&oid| TypeDefinition {
             oid,
             typname: oid.name().into(),
-            typnamespace: Oid(11),
+            typnamespace: PG_CATALOG,
             typtype: if oid.pseudo() { "p" } else { "b" }.into(),
             typrelid: Oid::INVALID,
             typlen: oid.len_bytes().into(),
@@ -461,7 +461,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
             prokind,
             oid,
             proname: name.into(),
-            pronamespace: Oid(11),
+            pronamespace: PG_CATALOG,
             prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
@@ -496,7 +496,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             provariadic: Oid::INVALID,
             oid: proc_oid,
             proname: name.into(),
-            pronamespace: Oid(11),
+            pronamespace: PG_CATALOG,
             prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
@@ -504,7 +504,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
         let operator = Operator {
             oid,
             oprname: symbol.into(),
-            oprnamespace: Oid(11),
+            oprnamespace: PG_CATALOG,
             oprleft: left,
             oprright: right,
             oprresult: result,

@@ -372,12 +372,6 @@ pub(crate) fn operator_key(name: &str, left: Oid, right: Oid, namespace: Oid) ->
     bytes
 }
 
-pub(crate) fn search_operator_key(operator: Oid, family: Oid) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    key_parts!(bytes, operator, OperatorPurpose::Search, family);
-    bytes
-}
-
 pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(16);
     key_parts!(bytes, left, right);

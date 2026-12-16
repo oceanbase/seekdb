@@ -129,5 +129,7 @@ fn search_operator_index_retains_the_text_key_encoding() {
     use super::Oid;
     let mut expected = vec![];
     key_parts!(expected, Oid(96), "s", Oid(1976));
-    assert_eq!(super::search_operator_key(Oid(96), Oid(1976)), expected);
+    let mut actual = vec![];
+    key_parts!(actual, Oid(96), OperatorPurpose::Search, Oid(1976));
+    assert_eq!(actual, expected);
 }

@@ -24,17 +24,13 @@ pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;
 
-pub fn plan_write<E: From<LoweringError>>(
-    write: BoundWrite,
-    columns: &[WriteColumn],
-    strategy: impl Fn(::query::ComparisonOperator) -> Result<Option<::query::Comparison>, E>,
-) -> Result<LoweredWrite, E> {
+pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            let keys = access::search_keys(filter, strategy)?;
+            let keys = access::search_keys(filter);
             access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))
         }
     };
-    lower::generate_write(write, columns, selection).map_err(Into::into)
+    lower::generate_write(write, columns, selection)
 }

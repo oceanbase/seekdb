@@ -200,11 +200,6 @@ impl CatalogEdit<'_> {
         writer.change(Some(&old), Some(&changed))
     }
 
-    pub fn remove_index_strategy_for_test(&self, oid: Oid) -> Result<(), Error> {
-        let writer = self.writer();
-        writer.remove(&writer.read.require::<AccessMethodOperator>(oid)?)
-    }
-
     pub fn insert_cast_for_test(&self, source: Oid, target: Oid, function: Oid) -> Result<(), Error> {
         let writer = self.writer();
         writer.insert(&Cast {

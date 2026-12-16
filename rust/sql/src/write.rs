@@ -76,9 +76,7 @@ pub fn prepare_write<T>(
             }
         }
     }
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(
-        bound, &table.columns, |op| crate::catalog::btree_strategy(Some(resolver), op),
-    )?;
+    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,

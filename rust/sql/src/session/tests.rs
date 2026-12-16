@@ -350,7 +350,7 @@ fn only_the_selected_index_must_be_readable() {
 }
 
 #[test]
-fn point_access_requires_the_operator_family_even_if_the_function_is_unchanged() {
+fn point_access_requires_the_original_operator_and_procedure_pair() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
@@ -358,7 +358,7 @@ fn point_access_requires_the_operator_family_even_if_the_function_is_unchanged()
     query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
     query(&mut session, "INSERT INTO t VALUES (1),(2)").unwrap();
     let sql = "SELECT id FROM t WHERE id=2";
-    let check = |session: &mut Session, point: bool| {
+    let check = |session: &mut Session, point: bool, expected: i64| {
         let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
         let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
             else { panic!("expected SELECT") };
@@ -366,20 +366,20 @@ fn point_access_requires_the_operator_family_even_if_the_function_is_unchanged()
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.primary_point_table().is_some(), point);
         drop(access);
-        assert_eq!(query(session, sql).unwrap(), [vec![ScalarValue::bigint(2)]]);
+        assert_eq!(query(session, sql).unwrap(), [vec![ScalarValue::bigint(expected)]]);
     };
-    check(&mut session, true);
+    check(&mut session, true, 2);
     query(&mut session, "BEGIN").unwrap();
     let engine = instance.main.engine();
     let tx = session.active.as_ref().unwrap();
     let snapshot = engine.catalog_snapshot(tx).unwrap();
     let transaction = engine.catalog_transaction(tx);
-    // Only remove int84eq's B-tree membership, leaving pg_operator and pg_proc intact.
+    // int8 = int4 now invokes int84lt. A point probe for 2 would miss 1.
     database(engine).edit(&transaction, &snapshot)
-        .remove_index_strategy_for_test(Oid(10042)).unwrap();
-    check(&mut session, false);
+        .replace_operator_procedure_for_test(Oid(416), Oid(476)).unwrap();
+    check(&mut session, false, 1);
     query(&mut session, "ROLLBACK").unwrap();
-    check(&mut session, true);
+    check(&mut session, true, 2);
 }
 
 #[test]

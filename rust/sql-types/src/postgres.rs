@@ -192,11 +192,6 @@ comparisons! {
     Ge, ">=", is_ge;
 }
 
-/// PostgreSQL B-tree search strategies, indexed by strategy number minus one.
-pub const BTREE_STRATEGIES: [Comparison; 5] = [
-    Comparison::Lt, Comparison::Le, Comparison::Eq, Comparison::Ge, Comparison::Gt,
-];
-
 pub struct Operator {
     pub operands: [Oid; 2],
     pub operation: Comparison,

@@ -25,13 +25,10 @@ pub struct Resolver<'s, 'p> {
 }
 
 mod aggregate;
-pub(crate) mod btree;
 mod declaration;
 mod definition;
 mod namespace;
 pub use namespace::{ResolvedRelation, SearchPath};
-
-const PG_CATALOG: Oid = Oid(11);
 
 /// Session commands and internal aggregate support entries are visible to
 /// regproc, but cannot be bound as ordinary scalar expressions.

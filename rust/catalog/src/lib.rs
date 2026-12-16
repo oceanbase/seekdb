@@ -120,6 +120,7 @@ pub struct DatabaseCatalog<'a> {
 }
 
 pub const DEFAULT_DATABASE: &str = "test";
+const PG_CATALOG: Oid = Oid(11);
 
 pub use catalog_types::change::TableName;
 
