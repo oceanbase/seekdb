@@ -139,6 +139,10 @@ def check_seed(native, reference):
                                  "proname,proargtypes,prorettype,pronargs,oid::regproc,prokind")
     check_aggregate_catalog(native, reference, procedures, names)
     check_aggregate_results(native, reference)
+    compare_expression(native, reference,
+                       "typtype='base', NULLIF(typtype,'base') IS NULL FROM pg_type WHERE oid=23")
+    compare_expression(native, reference,
+                       "aggfnoid::oid FROM pg_aggregate WHERE aggfnoid::oid=2107 AND aggkind='normal'")
     compare_catalog(native, reference, "pg_am", "amname,amtype")
     compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
     compare_catalog(native, reference, "pg_opclass",

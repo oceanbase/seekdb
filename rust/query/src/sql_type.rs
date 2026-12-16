@@ -25,7 +25,11 @@ impl Expr {
         match (source, target) {
             (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
             (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => true,
-            (None, Oid::NAME | Oid::CHAR) => matches!(self, Expr::Literal(_)),
+            // Only skip input conversion when it cannot truncate the literal.
+            // NAME reserves its last byte for a terminating zero.
+            (None, Oid::NAME | Oid::CHAR) => matches!(self, Expr::Literal(literal)
+                if literal.form == LiteralForm::Text
+                    && literal.bytes.len() <= target.len_bytes() as usize - usize::from(target == Oid::NAME)),
             (Some(Oid::INT4 | Oid::INT8), Oid::OID) =>
                 matches!(self, Expr::SignedInteger { value, .. } if u32::try_from(*value).is_ok()),
             _ => false,
