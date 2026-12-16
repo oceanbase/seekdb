@@ -55,13 +55,15 @@ jobs:
             core.setOutput('ci', String(runCi));
 
       # Only the hosted runner has reliable access to Go module proxies.
-      - name: Check out pgtest sources
+      - name: Check out test dependency definitions
         id: pgtest-source
         if: steps.decide.outputs.ci == 'true' && (github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust') && !github.event.pull_request.draft
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: tools/sqltest
+          sparse-checkout: |
+            tools/sqltest
+            .github/script/seekdb
       - name: Prepare pgtest dependencies
         if: steps.pgtest-source.outcome == 'success'
         run: |
@@ -74,6 +76,28 @@ jobs:
           name: pgtest-vendor
           path: ${{ runner.temp }}/pgtest-vendor
           if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - name: Cache PostgreSQL client packages
+        if: steps.pgtest-source.outcome == 'success'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/pg19-packages
+          key: pg19-linux-64-${{ hashFiles('.github/script/seekdb/pg19-client.sha256') }}
+
+      - name: Prepare PostgreSQL regression clients
+        if: steps.pgtest-source.outcome == 'success'
+        run: .github/script/seekdb/pg19-client.sh "$RUNNER_TEMP/pg19-packages" "$RUNNER_TEMP/pg19-client.tar.gz"
+
+      - name: Upload PostgreSQL regression clients
+        if: steps.pgtest-source.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pg19-client
+          path: ${{ runner.temp }}/pg19-client.tar.gz
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 1
           overwrite: true
 
@@ -254,25 +278,12 @@ jobs:
           fi
           exit "$RESULT"
 
-      - name: Cache PostgreSQL regression clients
-        id: pg-client
+      - name: Download PostgreSQL regression clients
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: build/pg19-client
-          key: pg19-client-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/pg_regress/UPSTREAM_VERSION', 'tests/pg_regress/build_pg19_client.sh') }}
-
-      - name: Build pinned PostgreSQL regression clients
-        if: steps.pg-client.outcome == 'success' && steps.pg-client.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          commit=$(sed -n 's/^upstream_commit=//p' tests/pg_regress/UPSTREAM_VERSION)
-          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-          source_dir=$(mktemp -d "${RUNNER_TEMP:?}/postgres.XXXXXX")
-          git init -q "$source_dir"
-          git -C "$source_dir" fetch --depth=1 --no-tags https://github.com/postgres/postgres.git "$commit"
-          tests/pg_regress/build_pg19_client.sh --pg-repo "$source_dir" --ref "$commit" -j 8
+          name: pg19-client
+          path: ${{ runner.temp }}
 
       - name: Run PostgreSQL regression CI schedule
         id: pg-regress
@@ -281,14 +292,23 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          diff <(grep '^upstream_commit=' tests/pg_regress/UPSTREAM_VERSION) \
-               <(grep '^upstream_commit=' build/pg19-client/UPSTREAM_VERSION)
+          client=$(mktemp -d "${RUNNER_TEMP:?}/pg19-client.XXXXXX")
+          tar -xzf "$RUNNER_TEMP/pg19-client.tar.gz" -C "$client"
+          version=$(sed -n 's/^pg_version=//p' tests/pg_regress/UPSTREAM_VERSION)
+          for tool in psql pg_regress; do
+            actual=$(LD_LIBRARY_PATH="$client/lib" "$client/bin/$tool" --version)
+            echo "$actual"
+            if [[ "$actual" != "$tool (PostgreSQL) $version" ]]; then
+              echo "::error::Expected PostgreSQL $version for $tool"
+              exit 1
+            fi
+          done
           run_dir=$(mktemp -d "${RUNNER_TEMP:?}/pg-regress.XXXXXX")
           echo "dir=$run_dir" >> "$GITHUB_OUTPUT"
           status=0
           tests/pg_regress/run.sh --schedule ci --max-connections 8 \
             --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" --run-dir "$run_dir" \
-            --pg-bin-dir "$GITHUB_WORKSPACE/build/pg19-client/bin" || status=$?
+            --pg-bin-dir "$client/bin" || status=$?
           if [[ -s "$run_dir/pg_regress_output/ci.md" ]]; then
             cat "$run_dir/pg_regress_output/ci.md" >> "$GITHUB_STEP_SUMMARY"
           else
