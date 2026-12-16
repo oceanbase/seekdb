@@ -825,28 +825,31 @@ impl Session {
                 behavior,
             } => {
                 use crate::ddl::DropKind;
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let mut names = Vec::with_capacity(relations.len());
                 for relation in relations {
-                    match self.existing_name(relation) {
-                        Err(e)
-                            if matches!(e.downcast_ref(), Some(catalog::Error::TableNotFound)) =>
-                        {
-                            if if_exists {
-                                continue;
-                            }
-                            if matches!(kind, DropKind::View | DropKind::Sequence) {
-                                let kind = if matches!(kind, DropKind::Sequence) { "sequence" } else { "view" };
-                                let name = table_name(relation)?;
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
-                                    format!(r#"{kind} "{}" does not exist"#, name.table)).into());
-                            }
-                            if matches!(kind, DropKind::Index) {
-                                return Err(catalog::Error::IndexNotFound.into());
-                            }
-                            return Err(e);
-                        }
-                        name => names.push(name?),
+                    let name = table_name(relation)?;
+                    if let Some(resolved) = resolver.relation(name)? {
+                        names.push(resolved.name());
+                        continue;
                     }
+                    use sql_error::SqlState;
+                    let (object, label, state) = if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+                        ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
+                    } else {
+                        match kind {
+                            DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
+                            DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
+                            DropKind::Index => ("index", name.table, SqlState::UNDEFINED_OBJECT),
+                            DropKind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
+                        }
+                    };
+                    let message = format!(r#"{object} "{label}" does not exist"#);
+                    if !if_exists {
+                        return Err(sql_error::Diagnostic::error(state, message).into());
+                    }
+                    notices.push((SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
                 }
                 match kind {
                     DropKind::Sequence => {

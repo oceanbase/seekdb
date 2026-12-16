@@ -20,6 +20,8 @@ literals
 metadata
 pair
 totals
+Warnings:
+NOTICE	00000	view "missing" does not exist, skipping
 relname
 labels
 metadata
