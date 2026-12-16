@@ -2405,26 +2405,54 @@ impl Node {
     }
 }
 
+pub enum GrantTarget<'a> {
+    Relations { sequence: bool, names: Vec<TableNameSyntax<'a>> },
+    Scope { kind: &'a str, names: Vec<&'a str> },
+    Defaults { kind: &'a str, owners: Vec<RoleSpec<'a>>, schemas: Vec<&'a str> },
+}
+
 pub struct RelationPrivileges<'a> {
     pub grant: bool,
     pub grant_option: bool,
     pub cascade: bool,
-    pub sequence: bool,
-    pub targets: Vec<TableNameSyntax<'a>>,
+    pub target: GrantTarget<'a>,
     pub privileges: Vec<&'a str>,
     pub grantees: Vec<&'a str>,
 }
 
 impl Node {
     pub fn relation_privileges(&self) -> Option<RelationPrivileges<'_>> {
-        matches!(self.kind, Kind::PgGrant | Kind::PgRevoke).then(|| RelationPrivileges {
+        if !matches!(self.kind, Kind::PgGrant | Kind::PgRevoke) { return None; }
+        let [rights, objects, users] = self.children.as_slice() else { return None };
+        let kind = objects.text.as_str();
+        let target = if objects.kind == Kind::PgDefaultPrivileges {
+            let mut owners = Vec::new();
+            let mut schemas = Vec::new();
+            for option in &objects.children {
+                match option.kind {
+                    Kind::TableList if schemas.is_empty() => schemas = option.role_names(),
+                    Kind::Roles if owners.is_empty() => {
+                        owners = option.children.iter().map(Node::role_spec).collect::<Option<_>>()?;
+                    }
+                    _ => return None,
+                }
+            }
+            GrantTarget::Defaults { kind, owners, schemas }
+        } else if matches!(kind, "schema" | "database") {
+            GrantTarget::Scope { kind, names: objects.role_names() }
+        } else {
+            GrantTarget::Relations {
+                sequence: kind == "sequence",
+                names: objects.children.iter().map(TableNameSyntax::from_relation).collect(),
+            }
+        };
+        Some(RelationPrivileges {
             grant: self.kind == Kind::PgGrant,
-            grant_option: self.value & 1 != 0,
-            cascade: self.value & 2 != 0,
-            sequence: self.value & 4 != 0,
-            privileges: self.children[0].children.iter().map(|n| n.text.as_str()).collect(),
-            targets: self.children[1].children.iter().map(TableNameSyntax::from_relation).collect(),
-            grantees: self.children[2].children.iter().map(|n| {
+            grant_option: users.value & 1 != 0,
+            cascade: users.value & 2 != 0,
+            target,
+            privileges: rights.children.iter().map(|n| n.text.as_str()).collect(),
+            grantees: users.children.iter().map(|n| {
                 if n.value == 0 && n.text.as_str() == "public" { "" } else { n.text.as_str() }
             }).collect(),
         })

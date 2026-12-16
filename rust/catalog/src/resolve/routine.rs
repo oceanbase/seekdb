@@ -45,6 +45,7 @@ impl Proc {
 
 impl Resolver<'_, '_> {
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
+        self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
@@ -236,6 +237,7 @@ impl Resolver<'_, '_> {
                 }
                 continue;
             };
+            if !self.searchable(ns, namespace, schema.is_some())? { continue; }
             if let Some(signature) = known {
                 let key = procedure_key(name, signature, ns);
                 if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {

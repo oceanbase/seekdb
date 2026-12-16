@@ -73,7 +73,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
         let row = self.bound_type(base.oid())?;
         if base.oid() >= Oid(FIRST) {
             self.lock_column_types(None, [base.oid()].into_iter().collect())?;

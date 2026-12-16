@@ -66,6 +66,7 @@ impl ClusterEdit<'_> {
         for dep in w.read.all::<SharedDependency>()? {
             if dep.dbid == drop.db.oid { w.remove(&dep)?; }
         }
+        w.remove_acl(&drop.db)?;
         w.remove(&w.read.require::<SharedDependency>(i64::from(drop.db.oid))?)?;
         w.remove(&drop.db)
     }

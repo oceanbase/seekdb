@@ -589,7 +589,7 @@ impl Writer<'_> {
             seqcache: options.cache,
             seqcycle: options.cycle.into(),
         };
-        self.change_owned(None, Some(&class))?;
+        self.insert_with_defaults(&class, class.relnamespace)?;
         self.insert(&sequence)?;
         for attr in class.system_attributes().chain(sequence.attributes()?) {
             self.insert(&attr)?;

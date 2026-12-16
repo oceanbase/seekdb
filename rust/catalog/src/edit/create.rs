@@ -26,6 +26,7 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let r = self.writer().read;
         let ns = self.relation_namespace(r, name.schema)?;
+        self.require_schema_create(ns, name.schema)?;
         if r.class(name.table, ns)?.is_some() {
             return Err(Error::TableExists);
         }
@@ -141,7 +142,7 @@ impl CatalogEdit<'_> {
 
 impl Writer<'_> {
     pub(super) fn insert_relation(self, class: &Class) -> Result<(), Error> {
-        self.change_owned(None, Some(class))?;
+        self.insert_with_defaults(class, class.relnamespace)?;
         self.insert_type_pair(class.row_type())?;
         let relation = ObjectAddress::relation(class.oid);
         self.record_dependency(

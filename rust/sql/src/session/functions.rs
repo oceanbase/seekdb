@@ -305,12 +305,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 .tablespace_size(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
             (DatabaseSize, [name]) =>
                 Ok(ScalarValue::bigint(self.access.resolver()?.database_size(text_arg(name)?)? as i64)),
-            (DatabasePrivilege, [name, privilege]) => {
-                let granted = self.access.resolver()?.database_privilege(
-                    self.session.settings.current_user(), text_arg(name)?, text_arg(privilege)?,
-                )?;
-                Ok(ScalarValue::bigint(granted.into()))
-            }
             (HasRole, [actors @ .., role, privilege]) => {
                 let resolver = self.access.resolver()?;
                 let resolve = |value: &ScalarValue| -> error::Result<Oid> {
@@ -462,7 +456,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
             }
-            (TablePrivilege | SequencePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+            (TablePrivilege | SequencePrivilege | FunctionPrivilege | TypePrivilege | SchemaPrivilege | DatabasePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;

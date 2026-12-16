@@ -21,12 +21,28 @@ fn text(input: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 impl Resolver<'_, '_> {
-    pub fn has_relation_privilege(
+    pub fn has_object_privilege(
         self, oid: Oid, role: Oid, modes: sql_types::postgres::acl::Privileges,
-        options: sql_types::postgres::acl::Privileges, sequence: bool,
+        options: sql_types::postgres::acl::Privileges, kind: AclKind,
     ) -> Result<Option<bool>> {
+        if kind == AclKind::Function {
+            return self.reader.get::<Proc>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::Type {
+            return self.reader.get::<TypeDefinition>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::Database {
+            return self.reader.get::<Database>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::Schema {
+            return self.reader.get::<Namespace>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        if sequence && class.relkind != "S" {
+        if kind == AclKind::Sequence && class.relkind != "S" {
             return Err(Error::NotSequence(class.relname));
         }
         let role = if role != Oid::INVALID && self.reader.get::<Role>(role)?.is_none() {

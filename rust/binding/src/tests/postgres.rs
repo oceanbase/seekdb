@@ -52,6 +52,7 @@ impl CatalogSnapshot for Catalog {
 }
 
 impl Builtins for Catalog {
+    fn require_execute(&self, _: Oid) -> error::Result<()> { Ok(()) }
     fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
         assert_eq!(slot, 0);
         if self.parameter.get_or_init(|| ty.clone()) != ty {

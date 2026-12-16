@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess};
+pub use edit::{RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -340,6 +340,8 @@ pub enum Error {
     RelationPermission(&'static str, String),
     #[error("invalid privilege type {0} for {1}")]
     InvalidRelationPrivilege(&'static str, &'static str),
+    #[error("cannot use IN SCHEMA clause when using GRANT/REVOKE ON SCHEMAS")]
+    SchemaDefaultScope,
     #[error("grant options can only be granted to roles")]
     PublicGrantOption,
     #[error("grant options cannot be granted back to your own grantor")]

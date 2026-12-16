@@ -73,6 +73,9 @@ impl CatalogEdit<'_> {
                 return Err(Error::RecursiveType(class.relname.clone()));
             }
             let ty = self.bound_type(oid)?;
+            if ty.typacl.is_some() && !reader.has_acl(&ty, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())? {
+                return Err(Error::RelationPermission("type", ty.typname));
+            }
             if matches!(ty.typtype.as_str(), "d" | "e") {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
                 if ty.typbasetype != Oid::INVALID { pending.insert(ty.typbasetype); }

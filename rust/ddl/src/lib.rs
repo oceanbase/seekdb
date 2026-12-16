@@ -138,9 +138,9 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        if self.actor != catalog::Oid(10) {
-            self.catalog.pin_roles(&self.storage)?;
-        }
+        // Even a superuser can create objects with default grants to
+        // removable roles. Pin the grant sources before taking the snapshot.
+        self.catalog.pin_roles(&self.storage)?;
         let snapshot = self.storage.view()?;
         stage(self.catalog.edit(&self.storage, snapshot.as_ref()).as_role(self.actor)?)
     }

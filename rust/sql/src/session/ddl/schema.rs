@@ -22,11 +22,14 @@ impl Session {
     // Schema elements resolve unqualified references in the new namespace
     // first. Scope both the role and the path to this command, even on error.
     pub(super) fn enter_schema(&mut self, name: &str, owner: Option<&str>) -> error::Result<SessionSettings> {
+        // CREATE is checked as the invoker before AUTHORIZATION switches
+        // the identity for the schema and its contained statements.
+        let actor = catalog::Oid(self.settings.current_role());
+        self.read_access()?.resolver()?.require_database(actor, sql_types::postgres::acl::Privileges::CREATE)?;
         let mut scoped = self.settings.clone();
         if let Some(owner) = owner {
             let (role, superuser) = self.read_access()?.resolver()?.role_identity(owner)?;
-            let actor = scoped.current_role();
-            if !scoped.superuser() && actor != role.0 {
+            if !self.read_access()?.resolver()?.has_role_id(actor, role, "SET")? {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     format!(r#"must be able to SET ROLE "{owner}""#)).into());
             }

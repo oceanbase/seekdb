@@ -158,6 +158,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::NotParent(..) => Some(SqlState::UNDEFINED_TABLE),
             Catalog::InheritanceMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RepeatedParent(_) | Catalog::DuplicateRelation(_) | Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
+            Catalog::MissingMember("database", _) => Some(SqlState::INVALID_CATALOG_NAME),
+            Catalog::MissingMember("schema", _) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::PublicationColumnList(..) => {
                 let mut report = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, catalog.to_string());
@@ -165,7 +167,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
+            Catalog::SchemaDefaultScope | Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::MembershipCycle(..) | Catalog::CircularAdminGrant => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::InvalidRolePrivilege(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {

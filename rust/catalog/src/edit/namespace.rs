@@ -34,6 +34,19 @@ impl CatalogEdit<'_> {
         Ok(class)
     }
 
+    pub(super) fn creation_namespace(&self, r: Reader<'_>, schema: &str) -> Result<Namespace, Error> {
+        let ns = self.lock_namespace(r, schema, false)?;
+        self.require_schema_create(ns.oid, schema)?;
+        Ok(ns)
+    }
+
+    pub(super) fn require_schema_create(&self, ns: Oid, name: &str) -> Result<(), Error> {
+        if !self.writer().read.schema_access(self.actor, ns, sql_types::postgres::acl::Privileges::CREATE)? {
+            return Err(Error::RelationPermission("schema", name.into()));
+        }
+        Ok(())
+    }
+
     pub(super) fn lock_namespace(
         &self,
         r: Reader<'_>,
@@ -107,13 +120,19 @@ impl CatalogEdit<'_> {
             nspacl: None,
             nspowner: if temporary_schema(name) { role::SUPERUSER } else { self.actor },
         };
-        w.change_owned(None, Some(&namespace))
+        if temporary_schema(name) {
+            w.read.require_database(self.actor, sql_types::postgres::acl::Privileges::TEMPORARY)?;
+            w.insert(&namespace)
+        } else {
+            w.insert_with_defaults(&namespace, Oid::INVALID)
+        }
     }
 
     pub fn rename_schema(&self, name: &str, dest: &str) -> Result<(), Error> {
         check_name(dest)?;
         let w = self.writer();
         let old = self.lock_namespace(w.read, name, true)?;
+        w.read.require_database(self.actor, sql_types::postgres::acl::Privileges::CREATE)?;
         if temporary_schema(name) || dest.starts_with("pg_") {
             return Err(Error::ProtectedSchema);
         }

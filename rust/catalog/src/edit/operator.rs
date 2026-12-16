@@ -65,7 +65,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
         self.lock_procedure(function, ObjectLockMode::AccessShare)?;
         let p = w.read.require::<Proc>(function)?;
         let op = Operator {

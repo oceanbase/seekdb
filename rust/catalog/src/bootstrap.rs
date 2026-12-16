@@ -307,6 +307,13 @@ impl Seed for Writer<'_> {
 }
 
 impl Seed for Reader<'_> {
+    // The identity of a seeded schema is fixed. Its ACL is ordinary
+    // editable metadata verified against shared role dependencies.
+    fn accept_namespace(self, mut row: Namespace) -> Result<()> {
+        row.nspacl = self.require::<Namespace>(row.oid)?.nspacl;
+        self.accept(&row)
+    }
+
     fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
         if self.require::<T>(row.key())? != *row {
             return Err(Error::InvalidCatalog);
@@ -352,9 +359,13 @@ impl Reader<'_> {
 trait Seed: Copy {
     fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
 
+    fn accept_namespace(self, row: Namespace) -> Result<()> {
+        self.accept(&row)
+    }
+
     fn seed(self) -> Result<()> {
         for &(oid, name) in NAMESPACES {
-            self.accept(&Namespace {
+            self.accept_namespace(Namespace {
                 oid,
                 nspname: name.into(),
                 nspacl: None,

@@ -1,8 +1,10 @@
 --disable_query_log
 CREATE ROLE maker;
+GRANT CREATE ON DATABASE test TO maker;
 SET ROLE maker;
 CREATE SCHEMA kept;
 RESET ROLE;
+REVOKE CREATE ON DATABASE test FROM maker;
 --error 2BP01
 DROP ROLE maker;
 --kill
@@ -16,8 +18,10 @@ ALTER SCHEMA kept RENAME TO stolen;
 DROP SCHEMA kept;
 RESET ROLE;
 DROP ROLE visitor;
+GRANT CREATE ON DATABASE test TO maker;
 SET ROLE maker;
 ALTER SCHEMA kept RENAME TO renamed;
 DROP SCHEMA renamed;
 RESET ROLE;
+REVOKE CREATE ON DATABASE test FROM maker;
 DROP ROLE maker;

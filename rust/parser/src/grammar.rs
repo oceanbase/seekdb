@@ -3981,22 +3981,51 @@ peg::parser! {
             }
         ) { command }
 
-        rule pg_relation_privileges() -> Node = enabled(mode.postgres)
-            op:(kw("grant") { (Kind::PgGrant, false) }
-                / kw("revoke") opt:(kw("grant") kw("option") kw("for"))? { (Kind::PgRevoke, opt.is_some()) })
-            rights:(kw("all") kw("privileges")? { vec![Node::new(Kind::Privilege, vec![]).text("all".into())] }
-                / modes:((mode:(kw("truncate") { "truncate" } / kw("maintain") { "maintain" } / privilege_name())
+        rule pg_privilege_action() -> (Kind, bool)
+            = kw("grant") { (Kind::PgGrant, false) }
+            / kw("revoke") opt:(kw("grant") kw("option") kw("for"))? { (Kind::PgRevoke, opt.is_some()) }
+
+        rule pg_privilege_modes() -> Node
+            = rights:(kw("all") kw("privileges")? { vec![Node::new(Kind::Privilege, vec![]).text("all".into())] }
+                / modes:((mode:(kw("truncate") { "truncate" } / kw("maintain") { "maintain" }
+                    / kw("temporary") { "temporary" } / kw("temp") { "temporary" }
+                    / kw("connect") { "connect" } / privilege_name())
                     { Node::new(Kind::Privilege, vec![]).text(mode.into()) }) ++ ("," _)) { modes })
-            kw("on") sequence:(kw("sequence") { true } / kw("table") { false })?
-            targets:((name:relation_name() {? Node::relation(name) }) ++ ("," _))
-            (enabled(op.0 == Kind::PgGrant) kw("to") / enabled(op.0 == Kind::PgRevoke) kw("from"))
+              { Node::new(Kind::Privileges, rights) }
+
+        rule pg_grantees(op: (Kind, bool)) -> Node
+            = (enabled(op.0 == Kind::PgGrant) kw("to") / enabled(op.0 == Kind::PgRevoke) kw("from"))
             roles:((kw("group")? name:ident() { Node::name(name) }) ++ ("," _))
             option:(enabled(op.0 == Kind::PgGrant) kw("with") kw("grant") kw("option"))?
             behavior:(enabled(op.0 == Kind::PgRevoke) value:drop_behavior() { value })? {
-                let flags = u64::from(op.1 || option.is_some()) | behavior.unwrap_or(0)
-                    | (u64::from(sequence.unwrap_or(false)) << 2);
-                Node::new(op.0, vec![Node::new(Kind::Privileges, rights), Node::new(Kind::TableList, targets),
-                    Node::new(Kind::Users, roles)]).value(flags)
+                Node::new(Kind::Users, roles).value(u64::from(op.1 || option.is_some()) | behavior.unwrap_or(0))
+            }
+
+        rule pg_relation_privileges() -> Node = enabled(mode.postgres)
+            op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
+            targets:(kind:(kw("schema") { "schema" } / kw("database") { "database" }) names:pg_role_names() {
+                Node::new(Kind::TableList, names).text(kind.into())
+            } / kind:(kw("sequence") { "sequence" } / kw("table") { "table" })?
+                names:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) {
+                Node::new(Kind::TableList, names).text(kind.unwrap_or("table").into())
+            })
+            users:pg_grantees(op) {
+                Node::new(op.0, vec![rights, targets, users])
+            }
+
+        rule pg_default_options() -> Node
+            = kw("for") (kw("role") / kw("user")) roles:(pg_role_spec() ++ ("," _)) { Node::new(Kind::Roles, roles) }
+            / kw("in") kw("schema") names:pg_role_names() { Node::new(Kind::TableList, names) }
+
+        rule pg_default_privileges() -> Node = enabled(mode.postgres)
+            kw("alter") kw("default") kw("privileges") options:pg_default_options()*
+            op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
+            kind:(kw("tables") { "table" } / kw("sequences") { "sequence" }
+                / (kw("functions") / kw("routines")) { "function" }
+                / kw("types") { "type" } / kw("schemas") { "schema" })
+            users:pg_grantees(op) {
+                let targets = Node::new(Kind::PgDefaultPrivileges, options).text(kind.into());
+                Node::new(op.0, vec![rights, targets, users])
             }
 
         rule pg_role_names() -> Vec<Node>
@@ -4075,7 +4104,7 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_relation_privileges() / pg_role_membership() / merge_insert() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_insert() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

@@ -96,7 +96,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
         let method = def.method.oid();
         let key = method_key(method, name.table, ns.oid);
         if w.read.lookup::<OperatorClass>(Oid(2686), &key)?.is_some() {

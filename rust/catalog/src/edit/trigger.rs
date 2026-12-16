@@ -28,7 +28,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
         let key = procedure_key(name.table, "", ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
         let oid = if let Some(old) = &previous {
@@ -68,7 +68,7 @@ impl CatalogEdit<'_> {
             row.proacl = old.proacl.clone();
             return w.change(Some(&old), Some(&row));
         }
-        w.change_owned(None, Some(&row))?;
+        w.insert_with_defaults(&row, ns.oid)?;
         w.record_dependency(
             ObjectAddress::procedure(oid),
             ObjectAddress::namespace(ns.oid),

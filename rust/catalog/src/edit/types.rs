@@ -35,7 +35,7 @@ impl CatalogEdit<'_> {
             }
         }
         let writer = self.writer();
-        let ns = self.lock_namespace(writer.read, schema, false)?;
+        let ns = self.creation_namespace(writer.read, schema)?;
         let oid = writer.oid()?;
         let mut ty = TypeDefinition::enumeration(oid, name, ns.oid);
         ty.typowner = self.actor;

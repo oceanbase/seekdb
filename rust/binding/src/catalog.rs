@@ -42,6 +42,7 @@ pub trait Builtins {
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
     ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
+    fn require_execute(&self, oid: Oid) -> error::Result<()>;
     fn function_candidates(
         &self,
         schema: Option<&str>,

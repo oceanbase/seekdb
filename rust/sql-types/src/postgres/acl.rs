@@ -71,14 +71,20 @@ impl Privileges {
     pub const TRUNCATE: Self = Self(1 << 4);
     pub const REFERENCES: Self = Self(1 << 5);
     pub const TRIGGER: Self = Self(1 << 6);
+    pub const EXECUTE: Self = Self(1 << 7);
     pub const USAGE: Self = Self(1 << 8);
+    pub const CREATE: Self = Self(1 << 9);
+    pub const TEMPORARY: Self = Self(1 << 10);
+    pub const CONNECT: Self = Self(1 << 11);
+    pub const SCHEMA: Self = Self::USAGE.union(Self::CREATE);
+    pub const DATABASE: Self = Self::CREATE.union(Self::TEMPORARY).union(Self::CONNECT);
     pub const MAINTAIN: Self = Self(1 << 14);
     pub const TABLE: Self = Self::INSERT.union(Self::SELECT).union(Self::UPDATE)
         .union(Self::DELETE).union(Self::TRUNCATE).union(Self::REFERENCES)
         .union(Self::TRIGGER).union(Self::MAINTAIN);
     pub const SEQUENCE: Self = Self::SELECT.union(Self::UPDATE).union(Self::USAGE);
 
-    pub fn relation_mode(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
             "insert" => Self::INSERT,
             "select" => Self::SELECT,
@@ -88,6 +94,10 @@ impl Privileges {
             "references" => Self::REFERENCES,
             "trigger" => Self::TRIGGER,
             "usage" => Self::USAGE,
+            "create" => Self::CREATE,
+            "execute" => Self::EXECUTE,
+            "temp" | "temporary" => Self::TEMPORARY,
+            "connect" => Self::CONNECT,
             "maintain" => Self::MAINTAIN,
             _ => return None,
         })

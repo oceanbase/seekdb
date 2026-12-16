@@ -309,14 +309,12 @@ impl Resolver<'_, '_> {
         self.reader.role_privilege(actor, target, privilege)
     }
 
-    pub fn database_privilege(self, user: &str, database: &str, privilege: &str) -> Result<bool> {
-        let db = self.reader.lookup::<Database>(Oid(2671), database.as_bytes())?.ok_or(Error::DatabaseNotFound)?;
-        let role = self.reader.require::<Role>(self.role_id(user)?)?;
-        Ok(match privilege.to_ascii_uppercase().as_str() {
-            "CONNECT" | "TEMPORARY" | "TEMP" => true,
-            "CREATE" => role.rolsuper != 0 || db.datdba == role.oid,
-            _ => return Err(Error::UnsupportedConstraint),
-        })
+    pub fn acl_object(self, kind: AclKind, name: &str) -> Result<Oid> {
+        self.reader.acl_object(kind, name)
+    }
+
+    pub fn require_database(self, actor: Oid, mode: sql_types::postgres::acl::Privileges) -> Result<()> {
+        self.reader.require_database(actor, mode)
     }
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {

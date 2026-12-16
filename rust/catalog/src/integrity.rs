@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::edit::OwnedRecord;
+use crate::edit::{AclRecord, OwnedRecord};
 mod opclass;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +38,7 @@ impl Reader<'_> {
         }
         self.verify_memberships(&mut owners)?;
         for db in self.all::<Database>()? {
+            self.verify_acl(&db)?;
             ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
             let slot = owners
                 .iter()
@@ -63,15 +64,29 @@ impl Reader<'_> {
             row.settings()?;
         }
         for edge in owners {
+            if edge.dbid == Oid::INVALID {
+                ensure(edge.classid == Database::DEF.oid && edge.deptype == "a"
+                    && edge.refclassid == Role::DEF.oid
+                    && self.acl_roles(&self.require::<Database>(edge.objid)?)?.contains(&edge.refobjid))?;
+                continue;
+            }
             let database = self.require::<Database>(edge.dbid)?;
             let local = self.database(&database.datname)?;
             if edge.deptype == "a" {
-                ensure(edge.classid == Class::DEF.oid && edge.refclassid == Role::DEF.oid)?;
-                let class = local.require::<Class>(edge.objid)?;
-                ensure(local.acl_roles(&class)?.contains(&edge.refobjid))?;
+                ensure(edge.refclassid == Role::DEF.oid)?;
+                let roles = match edge.classid {
+                    id if id == Class::DEF.oid => local.acl_roles(&local.require::<Class>(edge.objid)?)?,
+                    id if id == Namespace::DEF.oid => local.acl_roles(&local.require::<Namespace>(edge.objid)?)?,
+                    id if id == DefaultAcl::DEF.oid => local.acl_roles(&local.require::<DefaultAcl>(edge.objid)?)?,
+                    id if id == Proc::DEF.oid => local.acl_roles(&local.require::<Proc>(edge.objid)?)?,
+                    id if id == TypeDefinition::DEF.oid => local.acl_roles(&local.require::<TypeDefinition>(edge.objid)?)?,
+                    _ => return Err(Error::InvalidCatalog),
+                };
+                ensure(roles.contains(&edge.refobjid))?;
                 continue;
             }
             let expected = match edge.classid {
+                id if id == DefaultAcl::DEF.oid => local.require::<DefaultAcl>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Namespace::DEF.oid => local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
@@ -82,6 +97,15 @@ impl Reader<'_> {
             ensure(expected == Some(edge))?;
         }
         Ok(())
+    }
+
+    fn verify_acl(self, row: &impl AclRecord) -> Result<()> {
+        if row.acl().is_none() { return Ok(()); }
+        let mut expected = self.acl_roles(row)?;
+        for edge in self.acl_dependencies(row)? {
+            ensure(expected.remove(&edge.refobjid))?;
+        }
+        ensure(expected.is_empty())
     }
 
     fn verify_owner(self, row: &impl OwnedRecord) -> Result<()> {
@@ -97,6 +121,7 @@ impl Reader<'_> {
     pub(super) fn verify_dependencies(self) -> Result<()> {
         for namespace in self.all::<Namespace>()? {
             self.verify_owner(&namespace)?;
+            self.verify_acl(&namespace)?;
         }
         for publication in self.all::<Publication>()? {
             self.verify_owner(&publication)?;
@@ -131,6 +156,18 @@ impl Reader<'_> {
             referenced,
             kind,
         };
+        for row in self.all::<DefaultAcl>()? {
+            self.verify_owner(&row)?;
+            self.verify_acl(&row)?;
+            ensure(row.defaclacl.is_some())?;
+            let kind = row.kind()?;
+            if row.defaclnamespace != Oid::INVALID {
+                ensure(kind != AclKind::Schema)?;
+                self.require::<Namespace>(row.defaclnamespace)?;
+                ensure(edges.remove(&edge(Address::whole(DefaultAcl::DEF.oid, row.oid),
+                    Address::namespace(row.defaclnamespace), Auto)))?;
+            }
+        }
         let classes: BTreeMap<_, _> = self
             .all::<Class>()?
             .into_iter()
@@ -217,13 +254,7 @@ impl Reader<'_> {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
                 continue;
             }
-            if c.relacl.is_some() {
-                let mut expected = self.acl_roles(&c)?;
-                for edge in self.acl_dependencies(c.oid)? {
-                    ensure(expected.remove(&edge.refobjid))?;
-                }
-                ensure(expected.is_empty())?;
-            }
+            self.verify_acl(c)?;
             if let Some(edge) = c.owner_dependency(Oid(self.db.0)) {
                 ensure(self.require::<SharedDependency>(edge._key)? == edge)?;
             }
@@ -525,6 +556,7 @@ impl Reader<'_> {
         }
         for p in self.all::<Proc>()?.into_iter().filter(Proc::user_defined) {
             self.verify_owner(&p)?;
+            self.verify_acl(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
             if p.prorettype == sql_types::postgres::Oid::TRIGGER {
@@ -558,6 +590,8 @@ impl Reader<'_> {
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = TypeDefinition::enumeration(ty.oid, &ty.typname, ty.typnamespace);
                 self.verify_owner(&ty)?;
+                self.verify_acl(&ty)?;
+                expected.typacl.clone_from(&ty.typacl);
                 expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
                 ensure(ty == expected && edges.remove(&edge(
@@ -570,6 +604,8 @@ impl Reader<'_> {
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = base.domain(ty.oid, &ty.typname, ty.typnamespace, ty.typtypmod);
                 self.verify_owner(&ty)?;
+                self.verify_acl(&ty)?;
+                expected.typacl.clone_from(&ty.typacl);
                 expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
                 ensure(base.typtype == "b" && ty == expected)?;

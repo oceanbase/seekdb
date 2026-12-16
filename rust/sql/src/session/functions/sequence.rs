@@ -31,8 +31,16 @@ impl Calls<'_> {
     ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
         match (function, arguments) {
-            (TablePrivilege | SequencePrivilege, [roles @ .., relation, modes]) => {
-                self.has_relation_privilege(roles, relation, text_arg(modes)?, matches!(function, SequencePrivilege))
+            (TablePrivilege | SequencePrivilege | DatabasePrivilege | SchemaPrivilege | FunctionPrivilege | TypePrivilege, [roles @ .., object, modes]) => {
+                let kind = match function {
+                    FunctionPrivilege => catalog::AclKind::Function,
+                    TypePrivilege => catalog::AclKind::Type,
+                    DatabasePrivilege => catalog::AclKind::Database,
+                    SchemaPrivilege => catalog::AclKind::Schema,
+                    SequencePrivilege => catalog::AclKind::Sequence,
+                    _ => catalog::AclKind::Table,
+                };
+                self.has_object_privilege(roles, object, text_arg(modes)?, kind)
             }
             (SequenceParameters, [id]) => {
                 let types = function
@@ -138,12 +146,12 @@ impl Calls<'_> {
         }
     }
 
-    fn has_relation_privilege(
+    fn has_object_privilege(
         &self,
         roles: &[ScalarValue],
         relation: &ScalarValue,
         privileges: &str,
-        sequence: bool,
+        kind: catalog::AclKind,
     ) -> error::Result<ScalarValue> {
         let resolver = self.access.resolver()?;
         let role = match roles {
@@ -155,6 +163,16 @@ impl Calls<'_> {
         };
         let id = if relation.as_i64().is_ok() {
             oid_arg(relation)?
+        } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
+            let snapshot = crate::catalog::Snapshot::new((), crate::catalog::Parameters::Simple, Some(resolver));
+            let raw = text_arg(relation)?;
+            if kind == catalog::AclKind::Function {
+                binding::procedure_input(&snapshot, raw)?
+            } else {
+                binding::type_input(&snapshot, raw)?
+            }
+        } else if matches!(kind, catalog::AclKind::Database | catalog::AclKind::Schema) {
+            resolver.acl_object(kind, text_arg(relation)?)?
         } else {
             let raw = text_arg(relation)?;
             let (schema, name) = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
@@ -174,15 +192,15 @@ impl Calls<'_> {
                 Some(name) => (name, &mut options),
                 None => (name.as_str(), &mut rights),
             };
-            let allowed = if sequence { Privileges::SEQUENCE } else { Privileges::TABLE };
-            let mode = Privileges::relation_mode(name).filter(|right| allowed.contains(*right))
+            let allowed = kind.modes();
+            let mode = Privileges::from_name(name).filter(|right| allowed.contains(*right))
                 .ok_or_else(|| Diagnostic::error(
                     SqlState::INVALID_PARAMETER_VALUE,
                     format!(r#"unrecognized privilege type: "{}""#, mode.trim()),
                 ))?;
             *target = target.union(mode);
         }
-        let answer = resolver.has_relation_privilege(id, role, rights, options, sequence)?;
+        let answer = resolver.has_object_privilege(id, role, rights, options, kind)?;
         Ok(answer.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
     }
 }

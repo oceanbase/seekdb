@@ -3,8 +3,8 @@
 --let $initial = $all_catalog_state
 CREATE ROLE original_owner;
 CREATE ROLE new_owner;
+CREATE SCHEMA owned_schema AUTHORIZATION original_owner;
 SET ROLE original_owner;
-CREATE SCHEMA owned_schema;
 CREATE TYPE owned_pair AS (a int, b int);
 CREATE TYPE owned_color AS ENUM ('red', 'blue');
 CREATE DOMAIN owned_count AS int;

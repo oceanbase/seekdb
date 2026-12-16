@@ -631,6 +631,7 @@ pub(crate) fn bind_at(
     let proc = match select(catalog, name, &inputs, candidates)? {
         Candidate::Builtin(p) => p,
         Candidate::Sql(def) => {
+            catalog.require_execute(def.oid)?;
             let operands = values
                 .into_iter()
                 .zip(&def.args)

@@ -60,6 +60,19 @@ fn report_drop(
     Ok(())
 }
 
+fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
+    use catalog::AclKind;
+    Ok(match name {
+        "schema" => AclKind::Schema,
+        "database" => AclKind::Database,
+        "sequence" => AclKind::Sequence,
+        "function" => AclKind::Function,
+        "type" => AclKind::Type,
+        "table" => AclKind::Table,
+        _ => return Err(sql_error::syntax()),
+    })
+}
+
 fn report_dropped(objects: Vec<String>, notices: &mut Notices) {
     let dependents: Vec<_> = objects.into_iter().map(catalog::Dependent::from).collect();
     report_cascade(&dependents, notices);
@@ -318,29 +331,44 @@ impl Session {
                 } else {
                     let mut rights = Modes::default();
                     for mode in syntax.privileges {
-                        rights = rights.union(Modes::relation_mode(mode).ok_or_else(sql_error::unsupported)?);
+                        rights = rights.union(Modes::from_name(mode).ok_or_else(sql_error::unsupported)?);
                     }
                     Some(rights)
                 };
-                let mut names = Vec::new();
-                for target in syntax.targets {
-                    let table = crate::TableReference {
-                        schema: target.schema.map(parser::Node::as_text), name: target.table.as_text(),
-                    };
-                    names.push(self.lookup_name(tx, table)?);
-                }
                 let change = if syntax.grant {
                     catalog::PrivilegeChange::Grant { with_option: syntax.grant_option }
                 } else {
                     catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade }
                 };
-                let warnings = ddl.change_relation_privileges(names, &syntax.grantees, rights, change, syntax.sequence)?;
-                for sequence in warnings {
-                    notices.warning(sql_error::SqlState::INVALID_GRANT_OPERATION, format!(
-                        r#"sequence "{sequence}" only supports USAGE, SELECT, and UPDATE privileges"#
-                    ));
+                let tag = if syntax.grant { "GRANT" } else { "REVOKE" };
+                let grantees = &syntax.grantees;
+                match syntax.target {
+                    parser::GrantTarget::Relations { sequence, names: targets } => {
+                        let mut names = Vec::new();
+                        for target in targets {
+                            let table = crate::TableReference {
+                                schema: target.schema.map(parser::Node::as_text), name: target.table.as_text(),
+                            };
+                            names.push(self.lookup_name(tx, table)?);
+                        }
+                        let warnings = ddl.change_relation_privileges(names, grantees, rights, change, sequence)?;
+                        for sequence in warnings {
+                            notices.warning(sql_error::SqlState::INVALID_GRANT_OPERATION, format!(
+                                r#"sequence "{sequence}" only supports USAGE, SELECT, and UPDATE privileges"#
+                            ));
+                        }
+                        tag
+                    }
+                    parser::GrantTarget::Scope { kind, names } => {
+                        ddl.change_scope_privileges(acl_kind(kind)?, &names, grantees, rights, change)?;
+                        tag
+                    }
+                    parser::GrantTarget::Defaults { kind, owners, schemas } => {
+                        let owners = owners.into_iter().map(|r| self.role_name(r)).collect::<Vec<_>>();
+                        ddl.alter_default_privileges(&owners, &schemas, acl_kind(kind)?, grantees, rights, change)?;
+                        "ALTER DEFAULT PRIVILEGES"
+                    }
                 }
-                if syntax.grant { "GRANT" } else { "REVOKE" }
             }
             RoleMembership(syntax) => {
                 let options = catalog::MemberOptions {

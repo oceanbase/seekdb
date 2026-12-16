@@ -85,7 +85,11 @@ impl Writer<'_> {
         self.reserve_type_name(&element.typname, element.typnamespace)?;
         element.typarray = self.oid()?;
         let array = element.array_row(self.array_name(&element.typname, element.typnamespace)?);
-        self.change_owned(None, Some(&element))?;
+        if matches!(element.typtype.as_str(), "d" | "e") {
+            self.insert_with_defaults(&element, element.typnamespace)?;
+        } else {
+            self.insert(&element)?;
+        }
         self.insert(&array)?;
         self.record_dependency(
             ObjectAddress::row_type(array.oid),

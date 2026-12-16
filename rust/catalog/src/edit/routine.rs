@@ -35,7 +35,7 @@ impl CatalogEdit<'_> {
     pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
         let signature = signature_vector(&def.args);
         let key = procedure_key(name.table, &signature, ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
@@ -107,7 +107,7 @@ impl CatalogEdit<'_> {
             }
             self.invalidate_function_users(oid)?;
         } else {
-            w.change_owned(None, Some(&row))?;
+            w.insert_with_defaults(&row, ns.oid)?;
         }
         for dep in DependencyEdge::references(ObjectAddress::procedure(oid), &refs, None)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;

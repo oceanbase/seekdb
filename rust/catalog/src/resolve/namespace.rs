@@ -133,6 +133,15 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }).collect()
     }
 
+    pub fn require_execute(self, oid: Oid) -> Result<()> {
+        if self.path.user.is_empty() || self.path.user == "root" { return Ok(()); }
+        let row = self.reader.require::<Proc>(oid)?;
+        if !self.reader.has_acl(&row, self.current_role()?, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
+            return Err(Error::RelationPermission("function", row.proname));
+        }
+        Ok(())
+    }
+
     pub fn current_role(self) -> Result<Oid> {
         self.reader.role_id(self.path.user)
     }
@@ -260,6 +269,19 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.find_in_namespaces(self.path.lookup(schema.unwrap_or_default()), schema.is_some(), lookup)
     }
 
+    // Explicit qualification reports a denied lookup. The same namespace
+    // is simply absent from an unqualified search path.
+    pub(super) fn searchable(self, ns: Oid, name: &str, qualified: bool) -> Result<bool> {
+        if self.path.user.is_empty() || self.path.user == "root" { return Ok(true); }
+        if self.reader.schema_access(self.current_role()?, ns, sql_types::postgres::acl::Privileges::USAGE)? {
+            Ok(true)
+        } else if qualified {
+            Err(Error::RelationPermission("schema", name.into()))
+        } else {
+            Ok(false)
+        }
+    }
+
     fn find_in_namespaces<'n>(
         self,
         namespaces: impl Iterator<Item = &'n str>,
@@ -273,6 +295,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
                 }
                 continue;
             };
+            if !self.searchable(ns, namespace, qualified)? { continue; }
             if let Some(oid) = lookup(ns)? {
                 return Ok(Some(oid));
             }
@@ -284,7 +307,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
         let mut names = Vec::new();
         for name in self.path.relations("") {
             if !implicit && !self.path.explicit().any(|s| s == name) { continue; }
-            if !names.iter().any(|s| s == name) && self.reader.namespace(name)?.is_some() {
+            let Some(ns) = self.reader.namespace(name)? else { continue; };
+            if !names.iter().any(|s| s == name) && self.searchable(ns, name, false)? {
                 names.push(name.to_owned());
             }
         }
@@ -294,7 +318,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Creation and current_schema omit the implicit pg_catalog entry.
     pub fn current_schema(self) -> Result<Option<&'p str>> {
         for schema in self.path.explicit() {
-            if self.reader.namespace(schema)?.is_some() {
+            let Some(ns) = self.reader.namespace(schema)? else { continue; };
+            if self.searchable(ns, schema, false)? {
                 return Ok(Some(schema));
             }
         }
@@ -357,6 +382,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             let Some(ns) = self.reader.namespace(schema)? else {
                 continue;
             };
+            if !self.searchable(ns, schema, !name.schema.is_empty())? { continue; }
             if let Some(class) = self.reader.class(name.table, ns)? {
                 return Ok(Some(ResolvedRelation {
                     reader: self.reader,

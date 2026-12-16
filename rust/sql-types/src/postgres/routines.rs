@@ -247,6 +247,9 @@ pub enum SessionFunction {
     TablespaceSize,
     DatabaseSize,
     DatabasePrivilege,
+    SchemaPrivilege,
+    FunctionPrivilege,
+    TypePrivilege,
     TablePrivilege,
     SequencePrivilege,
     SequenceParameters,
@@ -508,7 +511,30 @@ routines! {
     2186: has_sequence_privilege(OID,TEXT) -> BOOL, Session(SequencePrivilege);
     3078: pg_sequence_parameters(OID) -> RECORD, Session(SequenceParameters);
     4032: pg_sequence_last_value(REGCLASS) -> INT8, Session(SequenceLastValue);
+    2250: has_database_privilege(NAME,TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2251: has_database_privilege(NAME,OID,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2252: has_database_privilege(OID,TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2253: has_database_privilege(OID,OID,TEXT) -> BOOL, Session(DatabasePrivilege);
     2254: has_database_privilege(TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2255: has_database_privilege(OID,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2268: has_schema_privilege(NAME,TEXT,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2269: has_schema_privilege(NAME,OID,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2270: has_schema_privilege(OID,TEXT,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2271: has_schema_privilege(OID,OID,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2272: has_schema_privilege(TEXT,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2273: has_schema_privilege(OID,TEXT) -> BOOL, Session(SchemaPrivilege);
+    2256: has_function_privilege(NAME,TEXT,TEXT) -> BOOL, Session(FunctionPrivilege);
+    2257: has_function_privilege(NAME,OID,TEXT) -> BOOL, Session(FunctionPrivilege);
+    2258: has_function_privilege(OID,TEXT,TEXT) -> BOOL, Session(FunctionPrivilege);
+    2259: has_function_privilege(OID,OID,TEXT) -> BOOL, Session(FunctionPrivilege);
+    2260: has_function_privilege(TEXT,TEXT) -> BOOL, Session(FunctionPrivilege);
+    2261: has_function_privilege(OID,TEXT) -> BOOL, Session(FunctionPrivilege);
+    3138: has_type_privilege(NAME,TEXT,TEXT) -> BOOL, Session(TypePrivilege);
+    3139: has_type_privilege(NAME,OID,TEXT) -> BOOL, Session(TypePrivilege);
+    3140: has_type_privilege(OID,TEXT,TEXT) -> BOOL, Session(TypePrivilege);
+    3141: has_type_privilege(OID,OID,TEXT) -> BOOL, Session(TypePrivilege);
+    3142: has_type_privilege(TEXT,TEXT) -> BOOL, Session(TypePrivilege);
+    3143: has_type_privilege(OID,TEXT) -> BOOL, Session(TypePrivilege);
     2705: pg_has_role(NAME,NAME,TEXT) -> BOOL, Session(HasRole);
     2706: pg_has_role(NAME,OID,TEXT) -> BOOL, Session(HasRole);
     2707: pg_has_role(OID,NAME,TEXT) -> BOOL, Session(HasRole);

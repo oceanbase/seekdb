@@ -217,9 +217,28 @@ impl Reader<'_> {
                 member.rolname, role.rolname
             ));
         }
+        if edge.classid == Database::DEF.oid {
+            return Ok(format!(
+                "privileges for database {}",
+                self.require::<Database>(edge.objid)?.datname
+            ));
+        }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
-        let object = if edge.classid == Namespace::DEF.oid {
+        let object = if edge.classid == DefaultAcl::DEF.oid {
+            let acl = local.require::<DefaultAcl>(edge.objid)?;
+            let kind = acl.kind()?.plural();
+            let owner = local.require::<Role>(acl.defaclrole)?;
+            let mut label = format!(
+                "default privileges on new {kind} belonging to role {}",
+                owner.rolname
+            );
+            if acl.defaclnamespace != Oid::INVALID {
+                let ns = local.require::<Namespace>(acl.defaclnamespace)?;
+                label.push_str(&format!(" in schema {}", ns.nspname));
+            }
+            label
+        } else if edge.classid == Namespace::DEF.oid {
             format!("schema {}", local.require::<Namespace>(edge.objid)?.nspname)
         } else if edge.classid == Proc::DEF.oid {
             let name = local
@@ -326,10 +345,11 @@ impl Writer<'_> {
         let row = self.read.require::<TypeDefinition>(id)?;
         let array = self.read.require::<TypeDefinition>(row.typarray)?;
         for old in [row, array] {
-            let next = TypeDefinition {
+            let mut next = TypeDefinition {
                 typowner: owner,
                 ..old.clone()
             };
+            self.transfer_acl(&old, &mut next)?;
             self.change_owned(Some(&old), Some(&next))?;
         }
         Ok(())

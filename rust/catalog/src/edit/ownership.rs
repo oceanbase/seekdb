@@ -136,7 +136,10 @@ impl CatalogEdit<'_> {
         let mut roots = BTreeSet::new();
         let mut grants = BTreeSet::new();
         for edge in read.all::<SharedDependency>()? {
-            if edge.dbid != Oid(read.db.0)
+            let shared_acl = edge.dbid == Oid::INVALID
+                && edge.classid == Database::DEF.oid
+                && edge.deptype == "a";
+            if (edge.dbid != Oid(read.db.0) && !shared_acl)
                 || edge.refclassid != Role::DEF.oid
                 || !sources.contains(&edge.refobjid)
                 || target == Some(edge.refobjid)
@@ -147,8 +150,8 @@ impl CatalogEdit<'_> {
                 "o" => {
                     roots.insert(ObjectAddress::whole(edge.classid, edge.objid));
                 }
-                "a" if edge.classid == Class::DEF.oid => {
-                    grants.insert(edge.objid);
+                "a" => {
+                    grants.insert(ObjectAddress::whole(edge.classid, edge.objid));
                 }
                 _ => return Err(Error::InvalidCatalog),
             }
@@ -157,12 +160,8 @@ impl CatalogEdit<'_> {
             self.edit_owner(object, target)?;
         }
         if target.is_none() {
-            for id in grants {
-                if !roots.contains(&ObjectAddress::relation(id)) {
-                    let class =
-                        self.lock_resolved(read.require::<Class>(id)?, AccessExclusive, None)?;
-                    self.remove_role_grants(&class, names)?;
-                }
+            for object in grants.difference(&roots) {
+                self.revoke_object_grants(*object, names)?;
             }
             // Grantor dependencies in pg_auth_members are cluster-wide.
             // Receiving membership alone does not make a role its owner.
@@ -205,20 +204,24 @@ impl CatalogEdit<'_> {
                     |ns, owner| ns.nspowner = owner,
                 )?;
             }
+            // Defaults describe a creator's future objects. They remain
+            // with that creator even if existing objects change owners.
+            kind if kind == DefaultAcl::DEF.oid => {}
             kind if kind == Publication::DEF.oid => {
-                self.edit_record_owner::<Publication>(
-                    id,
-                    ObjectLockKind::Publication,
-                    target,
-                    |p, owner| p.pubowner = owner,
-                )?;
+                let row = read.require::<Publication>(id)?;
+                self.lock_record(&row, ObjectLockKind::Publication, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.pubowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
             }
             _ => return Err(Error::InvalidCatalog),
         }
         Ok(())
     }
 
-    fn edit_record_owner<T: OwnedRecord + PartialEq>(
+    fn edit_record_owner<T: OwnedRecord + AclRecord>(
         &self,
         id: Oid,
         kind: ObjectLockKind,
@@ -231,6 +234,7 @@ impl CatalogEdit<'_> {
         if let Some(owner) = target {
             let mut next = old.clone();
             assign(&mut next, owner);
+            writer.transfer_acl(&old, &mut next)?;
             writer.change_owned(Some(&old), Some(&next))?;
         }
         Ok(())

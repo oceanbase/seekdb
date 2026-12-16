@@ -836,11 +836,7 @@ impl Writer<'_> {
                 for attr in self.read.all_attributes(oid)? {
                     self.remove(&attr)?;
                 }
-                if class.relacl.is_some() {
-                    for edge in self.read.acl_dependencies(class.oid)? {
-                        self.remove(&edge)?;
-                    }
-                }
+                self.remove_acl(&class)?;
                 self.change_owned(Some(&class), None)?;
             }
             id if id == Rewrite::DEF.oid => {
@@ -852,6 +848,7 @@ impl Writer<'_> {
             }
             id if id == Namespace::DEF.oid => {
                 let ns = self.read.require::<Namespace>(oid)?;
+                self.remove_acl(&ns)?;
                 self.change_owned(Some(&ns), None)?;
             }
             id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
@@ -863,7 +860,16 @@ impl Writer<'_> {
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
-            id if id == Proc::DEF.oid => self.change_owned(Some(&self.read.require::<Proc>(oid)?), None)?,
+            id if id == Proc::DEF.oid => {
+                let row = self.read.require::<Proc>(oid)?;
+                self.remove_acl(&row)?;
+                self.change_owned(Some(&row), None)?;
+            }
+            id if id == DefaultAcl::DEF.oid => {
+                let row = self.read.require::<DefaultAcl>(oid)?;
+                self.remove_acl(&row)?;
+                self.change_owned(Some(&row), None)?;
+            }
             id if id == TypeDefinition::DEF.oid => {
                 let ty = self.read.require::<TypeDefinition>(oid)?;
                 if ty.typtype == "e" {
@@ -871,6 +877,7 @@ impl Writer<'_> {
                         self.remove(&label)?;
                     }
                 }
+                self.remove_acl(&ty)?;
                 self.change_owned(Some(&ty), None)?;
             }
             id if id == DefaultExpr::DEF.oid => {

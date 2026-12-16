@@ -141,6 +141,9 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.operator_function(schema, symbol, left, right)?)
     }
 
+    fn require_execute(&self, oid: Oid) -> error::Result<()> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.require_execute(oid)?)
+    }
     fn function_candidates(
         &self,
         schema: Option<&str>,

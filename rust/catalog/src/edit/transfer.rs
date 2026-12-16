@@ -33,7 +33,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let ns = match object {
             SchemaObject::Table(..) => self.relation_namespace(w.read, schema)?,
-            _ => self.lock_namespace(w.read, schema, false)?.oid,
+            _ => self.creation_namespace(w.read, schema)?.oid,
         };
         let class = match object {
             SchemaObject::Support(kind, oid) => return kind.transfer(self, oid, ns),

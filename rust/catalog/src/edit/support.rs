@@ -183,7 +183,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.lock_namespace(w.read, name.schema, false)?.oid;
+        let ns = self.creation_namespace(w.read, name.schema)?.oid;
         let oid = w.oid()?;
         let name = name.table.to_owned();
         match definition {
