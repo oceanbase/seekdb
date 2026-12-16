@@ -93,6 +93,10 @@ types! {
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;
     NUMERIC = 1700, "numeric", -1;
+    ACL_ITEM = 1033, "aclitem", 16;
+    ACL_ITEM_ARRAY = 1034, "_aclitem", -1;
+    TEXT_ARRAY = 1009, "_text", -1;
+    REGROLE = 4096, "regrole", 4;
 }
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
@@ -122,6 +126,10 @@ impl Oid {
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
             Self::INT4_ARRAY => "integer[]",
+            Self::ACL_ITEM => "aclitem",
+            Self::ACL_ITEM_ARRAY => "aclitem[]",
+            Self::TEXT_ARRAY => "text[]",
+            Self::REGROLE => "regrole",
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
@@ -139,6 +147,8 @@ impl Oid {
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR | Self::OID_VECTOR | Self::INT4_ARRAY => "A",
+            Self::ACL_ITEM_ARRAY | Self::TEXT_ARRAY => "A",
+            Self::ACL_ITEM => "U",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
@@ -152,7 +162,9 @@ impl Oid {
     pub const fn default_collation(self) -> Oid {
         match self {
             Self::NAME => Oid::C_COLLATION,
-            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE => Oid::DEFAULT_COLLATION,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::TEXT_ARRAY => {
+                Oid::DEFAULT_COLLATION
+            }
             _ => Oid::INVALID,
         }
     }
@@ -280,3 +292,36 @@ pub const SESSION_PROCEDURES: &[Procedure] = &[
         args: &[Oid::INT4, Oid::INT4_ARRAY], result: Oid::BOOL,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acl_types_have_postgres_oidentities() {
+        assert_eq!(Oid::ACL_ITEM.name(), "aclitem");
+        assert_eq!(Oid::ACL_ITEM.display_name(), "aclitem");
+        assert_eq!(Oid::ACL_ITEM.len_bytes(), 16);
+        assert_eq!(Oid::ACL_ITEM.category(), "U");
+        assert!(Oid(1033).is_builtin());
+
+        assert_eq!(Oid::ACL_ITEM_ARRAY.name(), "_aclitem");
+        assert_eq!(Oid::ACL_ITEM_ARRAY.display_name(), "aclitem[]");
+        assert_eq!(Oid::ACL_ITEM_ARRAY.category(), "A");
+
+        assert_eq!(Oid::TEXT_ARRAY.display_name(), "text[]");
+        assert_eq!(Oid::TEXT_ARRAY.category(), "A");
+        assert_eq!(Oid::TEXT_ARRAY.default_collation(), Oid::DEFAULT_COLLATION);
+
+        assert_eq!(Oid::REGROLE.display_name(), "regrole");
+        assert_eq!(Oid::REGROLE.category(), "N");
+    }
+
+    #[test]
+    fn acl_types_are_registered_and_map_to_text_values() {
+        for ty in [Oid::ACL_ITEM, Oid::ACL_ITEM_ARRAY, Oid::TEXT_ARRAY, Oid::REGROLE] {
+            assert!(Oid::BUILTINS.contains(&ty));
+            assert!(ty.sql_type().is_varchar(), "{ty}");
+        }
+    }
+}
