@@ -333,7 +333,17 @@ fn sql_call(
         .zip(&def.args)
         .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
         .collect::<error::Result<Vec<_>>>()?;
-    operands.extend_from_slice(def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?);
+    let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
+    let body = match &def.body {
+        query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
+        query::FunctionBody::Block { .. } => None,
+    };
+    for expr in defaults.iter().chain(body) {
+        for oid in expr.called_functions() {
+            catalog.require_execute(oid)?;
+        }
+    }
+    operands.extend_from_slice(defaults);
     let result = def.result.clone();
     Ok(Expr::Call {
         function: Function::Sql { oid: def.oid, supplied },
@@ -432,7 +442,11 @@ pub(crate) fn coerce(
     } else {
         Function::Cast
     };
-    call(conversion, vec![value], target)
+    let expr = call(conversion, vec![value], target)?;
+    if let Some(oid) = expr.called_function() {
+        catalog.require_execute(oid)?;
+    }
+    Ok(expr)
 }
 
 pub(crate) fn explicit(
@@ -548,6 +562,7 @@ fn bind_comparison(
     else {
         return Err(sql_error::unsupported());
     };
+    catalog.require_execute(proc.oid)?;
     let Implementation::Compare(operation) = proc.implementation else {
         return Err(sql_error::unsupported());
     };
@@ -776,6 +791,7 @@ pub(crate) fn bind_at(
         Candidate::Builtin(p) => p,
         Candidate::Sql(def) => return sql_call(catalog, def, values),
     };
+    catalog.require_execute(proc.oid)?;
     if proc.implementation == Implementation::ReferentialTrigger {
         return Err(Diagnostic::error(
             SqlState::TRIGGER_PROTOCOL_VIOLATED,

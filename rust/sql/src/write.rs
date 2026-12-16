@@ -98,6 +98,17 @@ pub fn prepare_write<T>(
         }
     }
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    // Lowering instantiates only defaults that a VALUES row or an explicit
+    // DEFAULT assignment actually uses. An overridden default needs no grant.
+    for column in &table.columns {
+        if let ColumnDefault::Expression { value, program } = &column.default {
+            if program.get().is_some() {
+                for oid in value.called_functions() {
+                    resolver.require_execute(oid)?;
+                }
+            }
+        }
+    }
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,

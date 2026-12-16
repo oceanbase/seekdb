@@ -87,6 +87,7 @@ pub(super) fn execute(
                         format!("function {}() does not exist", signature.table),
                     )
                 })?;
+            resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
             ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?)?;
             Ok("CREATE TRIGGER")

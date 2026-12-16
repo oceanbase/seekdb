@@ -1046,6 +1046,7 @@ impl<'sql> OperandInput<'sql> {
                             if let [left, right] = values.as_slice() {
                                 if let (Some(l),Some(r)) = (left.sql_type(),right.sql_type()) {
                                     if let Some(def) = catalog.operator_function((!schema.is_empty()).then_some(*schema),symbol,l.oid(),r.oid())? {
+                                        catalog.require_execute(def.oid)?;
                                         let result = def.result.clone();
                                         return Ok(Some(query::Expr::Call {
                                             function: query::Function::Sql { oid: def.oid, supplied: values.len() },return_type:result,

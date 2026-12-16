@@ -27,6 +27,8 @@ pub(crate) struct Writer<'a> {
     pub tx: &'a engine::Transaction,
     pub(crate) references: super::references::References,
     pub snapshot: &'a engine::Snapshot,
+    pub(crate) resolver: catalog::Resolver<'a, 'a>,
+    pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
 }
@@ -65,6 +67,8 @@ impl Writer<'_> {
             row_actions: Vec::new(),
             transitions: Vec::new(),
             snapshot: self.snapshot,
+            resolver: self.resolver,
+            authorized_functions: Default::default(),
         }
     }
 
@@ -139,11 +143,18 @@ impl Writer<'_> {
     }
 
     fn normalize<'a>(
-        &self,
+        &mut self,
         values: &'a [ScalarValue],
         storage: &Relation,
         assigned: Option<&[u64]>,
     ) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
+        // Check only the leaf receiving this row. A read or DELETE does not
+        // evaluate a stored generation expression or a CHECK constraint.
+        for oid in storage.write_functions() {
+            if self.authorized_functions.insert(oid) {
+                self.resolver.require_execute(oid)?;
+            }
+        }
         let mut row = std::borrow::Cow::Borrowed(values);
         for (slot, types) in storage.record_fields() {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {

@@ -94,6 +94,7 @@ pub struct Check {
     target: CheckTarget,
     pub(crate) name: String,
     program: RowExpression,
+    pub(crate) calls: Box<[Oid]>,
 }
 
 impl Check {
@@ -121,6 +122,7 @@ impl Check {
             target: CheckTarget::Row,
             name,
             program: compiler(expression, &slots)?,
+            calls: expression.called_functions().into_iter().collect(),
         })
     }
 
@@ -190,7 +192,7 @@ impl Check {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.name.capacity() + self.program.heap_bytes() + match &self.target {
+        std::mem::size_of_val(&*self.calls) + self.name.capacity() + self.program.heap_bytes() + match &self.target {
             CheckTarget::Row => 0,
             CheckTarget::Domain { name, .. } => name.capacity(),
         }
@@ -227,6 +229,7 @@ impl crate::storage::Reader<'_> {
             target: CheckTarget::Domain { slot, name: name.into() },
             name: c.conname.clone(),
             program: compile(&expr, &[1])?,
+            calls: expr.called_functions().into_iter().collect(),
         })
     }
 

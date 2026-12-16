@@ -69,6 +69,7 @@ pub struct RelationDescriptor {
 pub(crate) struct Defaults {
     values: Vec<Option<Arc<query::Expr>>>,
     generated: Vec<(usize, row_store::RowExpression)>,
+    generated_calls: Vec<Oid>,
     identities: Vec<(usize, bool, crate::SequenceCounter)>,
     bytes: usize,
 }
@@ -127,6 +128,7 @@ impl Defaults {
                 let slots = ids.get_or_insert_with(|| live.clone().map(|c| c.definition.storage.id).collect::<Vec<_>>());
                 let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, slots)?;
                 result.bytes += program.heap_bytes();
+                result.generated_calls.extend(expr.called_functions());
                 result.generated.push((slot, program));
                 continue;
             }
@@ -373,6 +375,13 @@ impl Relation {
         &self.virtuals
     }
 
+    // Cache procedure identities with the descriptor, never a role's
+    // permission to invoke them. ACL changes need no table revision.
+    pub fn write_functions(&self) -> impl Iterator<Item = Oid> + '_ {
+        self.defaults.generated_calls.iter()
+            .chain(self.checks.iter().flat_map(|check| check.calls.iter())).copied()
+    }
+
     pub fn generated_columns(&self) -> &[(usize, row_store::RowExpression)] {
         &self.defaults.generated
     }
@@ -538,6 +547,7 @@ impl Relation {
             + self.defaults.values.capacity() * size_of::<Option<Arc<query::Expr>>>()
             + self.defaults.identities.capacity() * size_of::<(usize, bool, crate::SequenceCounter)>()
             + self.defaults.generated.capacity() * size_of::<(usize, row_store::RowExpression)>()
+            + self.defaults.generated_calls.capacity() * size_of::<Oid>()
             + self.defaults.bytes
             + self.checks.capacity() * size_of::<Check>()
             + self.checks.iter().map(Check::heap_bytes).sum::<usize>()

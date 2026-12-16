@@ -180,7 +180,9 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn require_execute(self, oid: Oid) -> Result<()> {
         if self.path.user.is_empty() || self.path.user == "root" { return Ok(()); }
         let row = self.reader.require::<Proc>(oid)?;
-        if !self.reader.has_acl(&row, self.current_role()?, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
+        // The initial function ACL grants EXECUTE to PUBLIC. Only an
+        // explicit ACL needs to resolve the actor and inherited roles.
+        if row.proacl.is_some() && !self.reader.has_acl(&row, self.current_role()?, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
             return Err(Error::RelationPermission("function", row.proname));
         }
         Ok(())

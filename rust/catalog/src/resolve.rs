@@ -205,13 +205,12 @@ impl Resolver<'_, '_> {
 
 fn function_row(row: Proc) -> Result<Routine> {
     let p = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-    if row.provolatile != p.implementation.volatility().code()
+    if row.provolatile != p.volatility().code()
         || row.prorettype != p.result
         || row.proargtypes != argument_vector(p.args)
         || row.pronargs != p.args.len() as i64
         || row.pronargdefaults != 0 || row.proargdefaults.is_some() || row.prosqlbody.is_some()
         || row.proisstrict != i64::from(p.implementation.strict())
-        || row.provolatile != p.implementation.volatility().code()
         || row.pronamespace != PG_CATALOG
     {
         return Err(Error::InvalidCatalog);

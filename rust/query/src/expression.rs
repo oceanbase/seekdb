@@ -690,6 +690,7 @@ impl Expr {
         let local = match self {
             Self::Call { function: crate::Function::Cast | crate::Function::AssignmentCast, operands, return_type, .. }
                 if matches!((operands.first().and_then(Self::try_return_type).and_then(|ty| ty.builtin()), return_type.builtin()),
+                    (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |
                     (Some(Oid::REGCLASS), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) | (Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR), Some(Oid::REGCLASS))) =>
                 Volatility::Stable,
             Self::Call { sql: Some(f), operands, .. } => {
@@ -698,6 +699,8 @@ impl Expr {
                 }
                 f.volatility
             }
+            Self::Call { function: crate::Function::Procedure(p), .. } =>
+                sql_types::postgres::routines::routine(p.oid).map_or(Volatility::Volatile, |p| p.volatility()),
             Self::Call { function, .. } => function.implementation()
                 .map_or(Volatility::Immutable, |implementation| implementation.volatility()),
             Self::StatementTimestamp { .. } => Volatility::Stable,

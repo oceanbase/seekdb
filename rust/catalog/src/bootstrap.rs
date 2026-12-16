@@ -314,6 +314,13 @@ impl Seed for Reader<'_> {
         self.accept(&row)
     }
 
+    // GRANT can change proacl, but cannot change any part of the
+    // builtin signature or the implementation selected by its OID.
+    fn accept_procedure(self, mut row: Proc) -> Result<()> {
+        row.proacl = self.require::<Proc>(row.oid)?.proacl;
+        self.accept(&row)
+    }
+
     fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
         if self.require::<T>(row.key())? != *row {
             return Err(Error::InvalidCatalog);
@@ -358,6 +365,10 @@ impl Reader<'_> {
 
 trait Seed: Copy {
     fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
+
+    fn accept_procedure(self, row: Proc) -> Result<()> {
+        self.accept(&row)
+    }
 
     fn accept_namespace(self, row: Namespace) -> Result<()> {
         self.accept(&row)
@@ -418,10 +429,10 @@ trait Seed: Copy {
             })?;
         }
         for function in builtin_procedures() {
-            self.accept(&function)?;
+            self.accept_procedure(function)?;
         }
         for (function, operator) in builtin_operators() {
-            self.accept(&function)?;
+            self.accept_procedure(function)?;
             self.accept(&operator)?;
         }
         for &view in SystemView::ALL {
@@ -551,7 +562,7 @@ fn procedure(p: Routine) -> Proc {
         proretset:
             matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
                 .into(),
-        provolatile: p.implementation.volatility().code().into(),
+        provolatile: p.volatility().code().into(),
         prokind: if matches!(p.implementation, sql_types::postgres::routines::Implementation::StringAgg | sql_types::postgres::routines::Implementation::ArrayAgg) { "a" } else { "f" }.into(),
     }
 }

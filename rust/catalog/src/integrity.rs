@@ -583,9 +583,12 @@ impl Reader<'_> {
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
         }
-        for p in self.all::<Proc>()?.into_iter().filter(Proc::user_defined) {
-            self.verify_owner(&p)?;
+        for p in self.all::<Proc>()? {
             self.verify_acl(&p)?;
+            if !p.user_defined() {
+                continue;
+            }
+            self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
             if p.prorettype == sql_types::postgres::Oid::TRIGGER {

@@ -453,7 +453,12 @@ impl ReadCatalog for &Access<'_> {
             if let Some(view) = VirtualSource::resolve(&r) {
                 Ok(ReadSource::Base(virtual_table(&r, view)?))
             } else if r.is_view() {
-                Ok(ReadSource::View(Box::new(r.view_query()?)))
+                let query = r.view_query()?;
+                let resolver = self.resolver()?;
+                for oid in query.called_functions() {
+                    resolver.require_execute(oid)?;
+                }
+                Ok(ReadSource::View(Box::new(query)))
             } else {
                 Ok(ReadSource::Base(base_table(r.open_for_scan()?)?))
             }

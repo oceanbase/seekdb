@@ -193,6 +193,8 @@ impl Session {
             engine,
             tx: txn,
             snapshot: &access.snapshot,
+            resolver: access.resolver()?,
+            authorized_functions: Default::default(),
         };
         let result = self.execute_write(access, &mut writer, ExecContext::default(), pending, write, params);
         engine.end_statement(txn, &statement, result.is_err())?;
@@ -351,6 +353,8 @@ impl Session {
                     engine,
                     tx: &txn,
                     snapshot: &access.snapshot,
+                    resolver: access.resolver()?,
+                    authorized_functions: Default::default(),
                 };
                 operation(self, &access, &mut writer, control, &mut pending)
             })();

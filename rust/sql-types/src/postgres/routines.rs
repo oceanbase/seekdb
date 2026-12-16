@@ -50,6 +50,18 @@ pub struct Cast {
     pub function: Oid,
 }
 
+/// Builtin casts are stored in expressions as a pair of types. An array
+/// conversion invokes the same procedure on each element.
+pub fn builtin_cast_function(source: Oid, target: Oid) -> Option<Oid> {
+    if source == target { return None; }
+    let (source, target) = match (source.array_element(), target.array_element()) {
+        (Some(from), Some(to)) => (from, to),
+        _ => (source, target),
+    };
+    CASTS.iter().find(|c| c.source == source && c.target == target)
+        .map(|c| c.function).filter(|&oid| oid != Oid::INVALID)
+}
+
 macro_rules! casts {
     ($($oid:literal: $from:ident => $to:ident, $context:ident, $proc:literal;)+) => {
         pub const CASTS: &[Cast] = &[$(Cast {
@@ -431,6 +443,19 @@ pub struct Routine {
     pub implementation: Implementation,
 }
 
+impl Routine {
+    pub fn volatility(self) -> Volatility {
+        // Timestamp conversion depends on the session time zone.
+        if self.implementation == Implementation::Convert && self.args == [Oid::TIMESTAMPTZ]
+            && self.result == Oid::TIMESTAMP
+        {
+            Volatility::Stable
+        } else {
+            self.implementation.volatility()
+        }
+    }
+}
+
 impl From<&'static super::Operator> for Routine {
     fn from(op: &'static super::Operator) -> Self {
         Self {
@@ -617,6 +642,7 @@ routines! {
     2078: set_config(TEXT,TEXT,BOOL) -> TEXT, Session(SetConfig);
     3378: pg_isolation_test_session_is_blocked(INT4,INT4_ARRAY) -> BOOL, Session(IsBlocked);
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
+    2027: timestamp(TIMESTAMPTZ) -> TIMESTAMP, Convert;
     714: int2(INT8) -> INT2, Convert;
     480: int4(INT8) -> INT4, Convert;
     652: float4(INT8) -> FLOAT4, Convert;
