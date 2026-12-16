@@ -19,6 +19,8 @@ use std::cmp::Ordering;
 
 pub mod builtins;
 pub mod acl;
+mod hash;
+pub use hash::hash_bytes_extended;
 
 /// PostgreSQL date output style shared by stored definitions and diagnostics.
 #[derive(Clone, Copy)]

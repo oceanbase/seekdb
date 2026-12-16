@@ -426,6 +426,7 @@ pub enum Implementation {
     ColumnSize,
     StoredColumnSize,
     Encode,
+    HashTextExtended,
     JsonbConcat,
     JsonbExists,
     JsonbContains,
@@ -587,6 +588,7 @@ routines! {
     2505: pg_get_viewdef(TEXT,BOOL) -> TEXT, ViewDefinition;
     2506: pg_get_viewdef(OID,BOOL) -> TEXT, ViewDefinition;
     3159: pg_get_viewdef(OID,INT4) -> TEXT, ViewDefinition;
+    448: hashtextextended(TEXT,INT8) -> INT8, HashTextExtended;
     2649: clock_timestamp() -> TIMESTAMPTZ, ClockTimestamp;
     3432: gen_random_uuid() -> UUID, RandomUuid;
     1598: random() -> FLOAT8, Random;

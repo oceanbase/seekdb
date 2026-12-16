@@ -234,43 +234,10 @@ impl Bound {
     }
 }
 
-// PostgreSQL lookup3 with the partition seed. Equal integers of different
-// widths hash alike. Text uses its exact UTF-8 bytes under the C collation.
-fn mix(state: &mut [u32; 3]) {
-    for rot in [4, 6, 8, 16, 19, 4] {
-        state[0] = state[0].wrapping_sub(state[2]) ^ state[2].rotate_left(rot);
-        state[2] = state[2].wrapping_add(state[1]);
-        state.rotate_left(1);
-    }
-}
-
 const HASH_PARTITION_SEED: u64 = 0x7a5b22367996dcfd;
 
 fn hash_bytes(bytes: &[u8]) -> u64 {
-    let base = (0x9e3779b9u32 + 3923095).wrapping_add(bytes.len() as u32);
-    let mut state = [
-        base.wrapping_add((HASH_PARTITION_SEED >> 32) as u32),
-        base.wrapping_add(HASH_PARTITION_SEED as u32),
-        base,
-    ];
-    mix(&mut state);
-    let mut blocks = bytes.chunks_exact(12);
-    for chunk in &mut blocks {
-        for (word, bytes) in state.iter_mut().zip(chunk.chunks_exact(4)) {
-            *word = word.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()));
-        }
-        mix(&mut state);
-    }
-    // lookup3 reserves the low byte of the final word for the length.
-    for (i, &byte) in blocks.remainder().iter().enumerate() {
-        let shift = (i % 4 + usize::from(i >= 8)) * 8;
-        state[i / 4] = state[i / 4].wrapping_add(u32::from(byte) << shift);
-    }
-    for rot in [14, 11, 25, 16, 4, 14, 24] {
-        state[2] = (state[2] ^ state[1]).wrapping_sub(state[1].rotate_left(rot));
-        state.rotate_left(1);
-    }
-    (u64::from(state[0]) << 32) | u64::from(state[1])
+    sql_types::postgres::hash_bytes_extended(bytes, HASH_PARTITION_SEED)
 }
 
 // bpchar ignores only trailing ASCII spaces, including in hash support.
