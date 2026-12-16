@@ -268,7 +268,10 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),

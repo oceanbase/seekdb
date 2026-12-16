@@ -46,6 +46,9 @@ fn drop_dependents(
                     objects.push((dep.objid, format!("constraint {}", quote(check.conname))));
                 }
             }
+            if dep.classid == Cast::DEF.oid {
+                objects.push((dep.objid, resolver.cast_label(dep.objid)?));
+            }
             if dep.classid == Proc::DEF.oid {
                 let function = resolver.object_name(Oid::REGPROCEDURE, dep.objid)?;
                 objects.push((dep.objid, format!("function {function}")));
@@ -257,6 +260,9 @@ impl CatalogEdit<'_> {
             }
             if address.class_id == Statistics::DEF.oid && !roots.contains_key(address) {
                 self.lock_statistics(address.object_id)?;
+            }
+            if address.class_id == Cast::DEF.oid && !roots.contains_key(address) {
+                self.lock_cast(address.object_id)?;
             }
             if address.class_id == Operator::DEF.oid && !roots.contains_key(address) {
                 self.lock_operator(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -911,6 +917,7 @@ impl Writer<'_> {
                 self.remove_acl(&ns)?;
                 self.change_owned(Some(&ns), None)?;
             }
+            id if id == Cast::DEF.oid => self.remove(&self.read.require::<Cast>(oid)?)?,
             id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,

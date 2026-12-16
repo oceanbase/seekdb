@@ -14,7 +14,7 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::sql_types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
+use ::sql_types::postgres::{Oid, routines::{CallName, CastRule, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
@@ -41,7 +41,9 @@ pub trait Builtins {
         -> error::Result<Option<sql_types::postgres::Oid>>;
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>>;
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>>;
+    fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
+    fn type_label(&self, oid: Oid) -> error::Result<String>;
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,

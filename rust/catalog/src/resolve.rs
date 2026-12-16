@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use sql_types::postgres::routines::{routine, CallName, Coercion, Routine};
+use sql_types::postgres::routines::{routine, CallName, CastRule, Coercion, Routine};
 use sql_types::postgres::{comparison_function, Comparison, Oid};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
@@ -92,11 +92,31 @@ impl Resolver<'_, '_> {
         Ok(Some(ty))
     }
 
-    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<Coercion>> {
-        let key = pair(from, to.into());
-        let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
+    pub fn cast_oid(self, from: Oid, to: Oid) -> Result<Option<Oid>> {
+        Ok(self.reader.cast_row(from, to)?.map(|row| row.oid))
+    }
+
+    pub(crate) fn cast_label(self, oid: Oid) -> Result<String> {
+        let cast = self.reader.require::<Cast>(oid)?;
+        Ok(format!("cast from {} to {}", self.format_type(cast.castsource, None)?,
+            self.format_type(cast.casttarget, None)?))
+    }
+
+    pub fn cast_function(self, oid: Oid) -> Result<std::sync::Arc<query::SqlFunction>> {
+        self.load_function(self.reader.require::<Proc>(oid)?)
+    }
+
+    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<CastRule>> {
+        let Some(row) = self.reader.cast_row(from, to)? else {
             return Ok(None);
         };
+        let context = row.context()?;
+        if row.oid >= Oid(FIRST) {
+            if row.castmethod != "f" || row.castfunc < Oid(FIRST) || from == to {
+                return Err(Error::InvalidCatalog);
+            }
+            return Ok(Some(CastRule { context, sql_function: Some(row.castfunc) }));
+        }
         // Several casts share a conversion function through binary-compatible
         // arguments. Validate the complete edge before dispatch.
         let declaration = sql_types::postgres::routines::CASTS
@@ -115,12 +135,7 @@ impl Resolver<'_, '_> {
         {
             return Err(Error::InvalidCatalog);
         }
-        Ok(Some(match row.castcontext.as_str() {
-            "i" => Coercion::Implicit,
-            "a" => Coercion::Assignment,
-            "e" => Coercion::Explicit,
-            _ => return Err(Error::InvalidCatalog),
-        }))
+        Ok(Some(CastRule { context, sql_function: None }))
     }
 
     pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {

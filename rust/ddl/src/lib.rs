@@ -30,6 +30,7 @@ mod like;
 mod deletion;
 mod domain;
 mod routine;
+mod cast;
 mod opclass;
 mod index;
 mod namespace;

@@ -159,6 +159,16 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
             Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) => {
             super::call(Function::RecordInput(oid), vec![value], named(oid))
         }
+        value if input(&value).is_some() => {
+            let state = if context == Coercion::Assignment {
+                SqlState::DATATYPE_MISMATCH
+            } else {
+                SqlState::CANNOT_COERCE
+            };
+            let source = catalog.type_label(input(&value).unwrap())?;
+            let target = catalog.type_label(oid)?;
+            Err(Diagnostic::error(state, format!("cannot cast type {source} to {target}")).into())
+        }
         _ => Err(sql_error::unsupported()),
     }
 }

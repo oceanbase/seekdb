@@ -97,6 +97,14 @@ pub enum Error {
     TypeExists(String),
     #[error("function \"{0}\" already exists with same argument types")]
     FunctionExists(String),
+    #[error("cast from type {0} to type {1} already exists")]
+    CastExists(String, String),
+    #[error("must be owner of type {0} or type {1}")]
+    CastOwnership(String, String),
+    #[error("cannot drop {0} because it is required by the database system")]
+    SystemCast(String),
+    #[error("{0}")]
+    InvalidCast(&'static str),
     #[error("cannot change {0} of existing function")]
     InvalidFunctionReplacement(&'static str),
     #[error("cannot remove parameter defaults from existing function")]

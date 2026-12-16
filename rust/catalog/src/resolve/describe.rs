@@ -713,6 +713,10 @@ impl Resolver<'_, '_> {
                 }
                 continue;
             }
+            if column.class_id == Cast::DEF.oid {
+                objects.push(self.cast_label(column.object_id)?);
+                continue;
+            }
             if column.class_id == Proc::DEF.oid {
                 let function = self.object_name(Oid::REGPROCEDURE, column.object_id)?;
                 objects.push(format!("function {function}"));

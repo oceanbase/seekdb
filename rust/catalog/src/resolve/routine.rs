@@ -379,6 +379,7 @@ impl Resolver<'_, '_> {
                     let trigger = self.reader.require::<Trigger>(id)?;
                     format!("trigger {} on table {}", identifier::quote(trigger.tgname), relation(trigger.tgrelid)?)
                 }
+                class if class == Cast::DEF.oid => self.cast_label(id)?,
                 class if class == Operator::DEF.oid => {
                     dependents = self.operator_dependents(id)?;
                     self.operator_label(id)?

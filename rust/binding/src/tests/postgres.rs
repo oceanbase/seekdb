@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    routines::{CallName, CastRule, Routine, ARITHMETIC, CASTS, FUNCTIONS},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -136,11 +136,19 @@ impl Builtins for Catalog {
         Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>> {
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
-            .map(|c| c.context))
+            .map(|c| CastRule { context: c.context, sql_function: None }))
+    }
+
+    fn cast_function(&self, _: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Err(sql_error::unsupported())
+    }
+
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(oid.display_name().into())
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {

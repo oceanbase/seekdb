@@ -130,7 +130,7 @@ impl CatalogEdit<'_> {
         let mut pending = vec![direct];
         while let Some(deps) = pending.pop() {
             for dep in deps {
-                if dep.classid == Operator::DEF.oid {
+                if dep.classid == Operator::DEF.oid || dep.classid == Cast::DEF.oid {
                     continue;
                 }
                 if dep.classid == Proc::DEF.oid {

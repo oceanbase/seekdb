@@ -262,6 +262,10 @@ impl CatalogEdit<'_> {
                 {
                     continue;
                 }
+                // The cast names types and a procedure, but stores no record value.
+                if dep.classid == Cast::DEF.oid {
+                    continue;
+                }
                 if dep.classid == Proc::DEF.oid && r.require::<Proc>(dep.objid)?.prorettype == ty {
                     // Stored record constructors are remapped by attnum on load.
                     continue;

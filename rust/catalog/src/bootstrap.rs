@@ -345,7 +345,7 @@ impl Reader<'_> {
                 != builtin_operators().count() + builtin_procedures().count()
             || self.all::<OperatorClass>()?.iter().filter(|p| p.oid < first).count() != opclass::classes().count()
             || self.all::<OperatorFamily>()?.iter().filter(|p| p.oid < first).count() != opclass::families().count()
-            || self.all::<Cast>()?.len() != CASTS.len()
+            || self.all::<Cast>()?.iter().filter(|p| p.oid < first).count() != CASTS.len()
             || self.all::<Operator>()?.iter().filter(|p| p.oid < first).count() != builtin_operators().count()
             || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
                 != builtin_types().count() + TABLES.len() + SystemView::ALL.len()

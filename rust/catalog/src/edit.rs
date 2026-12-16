@@ -60,6 +60,7 @@ pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn}
 mod type_name;
 mod routine;
 mod trigger;
+mod cast;
 mod opclass;
 mod operator;
 pub use opclass::OperatorClassDefinition;

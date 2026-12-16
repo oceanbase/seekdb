@@ -31,7 +31,7 @@ impl codec::Catalog for Resolver<'_, '_> {
         let (Some(source), Some(target)) = (from.builtin(), to.builtin()) else {
             return Ok(false);
         };
-        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c <= Coercion::Assignment))
+        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c.sql_function.is_none() && c.context <= Coercion::Assignment))
     }
 
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>> {

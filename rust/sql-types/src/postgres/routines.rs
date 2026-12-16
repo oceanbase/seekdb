@@ -34,6 +34,14 @@ impl Coercion {
     }
 }
 
+/// A resolved pg_cast edge. Overload selection needs only its context.
+/// Load a SQL function body only after selecting the coercion.
+#[derive(Clone, Copy, Debug)]
+pub struct CastRule {
+    pub context: Coercion,
+    pub sql_function: Option<Oid>,
+}
+
 pub struct Cast {
     pub oid: Oid,
     pub source: Oid,

@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use sql_types::postgres::routines::{CallName, Coercion, Routine};
+use sql_types::postgres::routines::{CallName, CastRule, Routine};
 use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
@@ -130,11 +130,19 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
             .builtin_type(name)?)
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .cast(from, to)?)
+    }
+
+    fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.cast_function(oid)?)
+    }
+
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.format_type(oid, None)?)
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
