@@ -766,7 +766,8 @@ impl Session {
         // from before the first iteration even if the body changes its source.
         enum Step<'a> {
             Run(&'a BlockStatement),
-            Rows(&'a str, BlockRows, &'a [BlockStatement]),
+            Repeat(&'a BlockStatement),
+            Rows(&'a [String], BlockRows, &'a [BlockStatement]),
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
@@ -784,12 +785,12 @@ impl Session {
             };
             let resolver = access.resolver()?;
             let statement = match step {
-                Step::Run(statement) => statement,
-                Step::Rows(name, mut rows, body) => {
+                Step::Run(statement) | Step::Repeat(statement) => statement,
+                Step::Rows(names, mut rows, body) => {
                     if let Some(values) = rows.rows.next() {
                         let value = rows.record(resolver, Some(values))?;
-                        frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
-                        stack.push(Step::Rows(name, rows, body));
+                        assign_into(&mut frame.variables, names, value)?;
+                        stack.push(Step::Rows(names, rows, body));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
                         frame.set_found(true);
@@ -908,17 +909,26 @@ impl Session {
                     let value = self.block_query(&access, sql.as_bytes(), &BlockFrame::default(), control)?;
                     frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
                 }
-                BlockStatement::ForQuery { name, query, body } => {
-                    let target = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-                    if !target.accepts_row() {
-                        return Err(sql_error::unsupported());
+                BlockStatement::Continue => {
+                    // A pending WHILE statement may be a sibling, not the
+                    // enclosing loop. Stop only at an active loop boundary.
+                    while matches!(stack.last(), Some(Step::Run(_))) { stack.pop(); }
+                    if stack.is_empty() {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                            "CONTINUE cannot be used outside a loop").into());
+                    }
+                }
+                BlockStatement::ForQuery { names, query, body } => {
+                    for name in names {
+                        let target = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
+                        if names.len() > 1 && target.accepts_row() { return Err(sql_error::syntax()); }
                     }
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
                     if rows.rows.len() == 0 {
                         frame.set_found(false);
-                        frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(rows.record(resolver, None)?)?;
+                        assign_into(&mut frame.variables, names, rows.record(resolver, None)?)?;
                     } else {
-                        stack.push(Step::Rows(name, rows, body));
+                        stack.push(Step::Rows(names, rows, body));
                     }
                 }
                 BlockStatement::If { condition, .. } | BlockStatement::While { condition, .. } => {
@@ -931,7 +941,7 @@ impl Session {
                     let branch = match statement {
                         BlockStatement::If { yes, no, .. } => if truth { yes } else { no },
                         BlockStatement::While { body, .. } if truth => {
-                            stack.push(Step::Run(statement));
+                            stack.push(Step::Repeat(statement));
                             body
                         }
                         _ => continue,

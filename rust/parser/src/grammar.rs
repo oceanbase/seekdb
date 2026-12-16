@@ -36,7 +36,8 @@ pub enum BlockStatement {
     AssignField { name: String, field: String, query: Vec<u8> },
     SelectInto { names: Vec<String>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
-    ForQuery { name: String, query: Vec<u8>, body: Vec<BlockStatement> },
+    Continue,
+    ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>> },
     Utility(Vec<u8>),
@@ -2945,9 +2946,10 @@ peg::parser! {
                     condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), yes, no,
                 }
             }
-            / depth(level) kw("for") name:ident() kw("in") query:$(select(level+1)) kw("loop")
+            / kw("continue") &";" { BlockStatement::Continue }
+            / depth(level) kw("for") names:(ident() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
-                BlockStatement::ForQuery { name:name.text, query:query.to_vec(), body }
+                BlockStatement::ForQuery { names:names.into_iter().map(|n| n.text).collect(), query:query.to_vec(), body }
             }
             / depth(level) kw("while") condition:$(expr(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
@@ -2976,7 +2978,7 @@ peg::parser! {
               message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })* {
                 BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
             }
-            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? lock()?) {
+            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
                 BlockStatement::SelectInto {
                     names:names.into_iter().map(|n| n.text).collect(),
                     query:[values,b" ",tail].concat(),
