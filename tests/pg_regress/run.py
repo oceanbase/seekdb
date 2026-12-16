@@ -325,6 +325,8 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         return schedules_dir / "basic_track.schedule"
     if schedule_arg == "ci":
         return schedules_dir / "ci.schedule"
+    if schedule_arg == "psql":
+        return schedules_dir / "psql.schedule"
     if schedule_arg == "gate":
         return schedules_dir / "gate.schedule"
     if schedule_arg == "basic":
@@ -440,7 +442,7 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="ci | gate | basic | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="", help="ci | psql | gate | basic | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -453,6 +455,10 @@ def main() -> int:
     parser.add_argument("--unsupported-file", default=str(script_dir / "schedules" / "unsupported.yaml"))
     args = parser.parse_args()
 
+    schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
+    local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
+    if local_psql and args.suite != "regress":
+        parser.error("--schedule psql requires --suite regress")
     if args.schedule == "ci" and args.suite != "regress":
         parser.error("--schedule ci requires --suite regress")
     has_db = bool(args.database or os.environ.get("DATABASE") or (os.environ.get("DB_HOST") and os.environ.get("DB_PORT")))
@@ -470,17 +476,16 @@ def main() -> int:
     user = args.user or os.environ.get("PGUSER") or ("root" if has_seekdb else getpass.getuser())
     maintenance_db = args.maintenance_db or ("test" if has_seekdb else "postgres")
     default_db = "isolation_regression" if args.suite == "isolation" else "regression"
-    if has_seekdb and args.schedule == "ci":
+    if has_seekdb and (args.schedule == "ci" or local_psql):
         default_db = "test"
     dbname = args.dbname or default_db
-    schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     if not schedule_path.is_file():
         print(f"Schedule file not found: {schedule_path}", file=sys.stderr)
         return 2
 
-    input_dir = script_dir / "upstream" / args.suite
+    input_dir = script_dir / "local" if local_psql else script_dir / "upstream" / args.suite
     if not input_dir.is_dir():
-        print(f"Upstream test directory not found: {input_dir}", file=sys.stderr)
+        print(f"Test directory not found: {input_dir}", file=sys.stderr)
         return 2
 
     try:

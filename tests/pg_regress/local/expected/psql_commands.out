@@ -1,0 +1,696 @@
+-- Run with psql 19 in a fresh database. Reconnect only after rolling back the fixtures.
+\set ON_ERROR_STOP on
+\pset format unaligned
+\pset pager off
+\encoding UTF8
+\encoding
+UTF8
+BEGIN;
+CREATE SCHEMA meta;
+SET search_path = meta, public;
+CREATE TABLE t1 (id int PRIMARY KEY, k int DEFAULT 0, c varchar(32));
+CREATE TABLE public.t1 (other_column text);
+CREATE INDEX idx_t1 ON t1(k);
+CREATE VIEW v1 AS SELECT id, k FROM t1;
+CREATE VIEW vcheck AS SELECT * FROM t1 WHERE k > 0;
+CREATE SEQUENCE s1;
+CREATE DOMAIN my_domain AS int CHECK (VALUE > 0);
+CREATE FUNCTION my_func(integer) RETURNS integer LANGUAGE SQL AS $$SELECT $1 + 1$$;
+CREATE TABLE parent (k int) PARTITION BY RANGE (k);
+CREATE TABLE child PARTITION OF parent FOR VALUES FROM (0) TO (10);
+-- Compare object definitions and visibility, including defaults and indexes.
+\d t1
+Table "meta.t1"
+Column|Type|Collation|Nullable|Default
+id|integer||not null|
+k|integer|||0
+c|character varying(32)|||
+Indexes:
+    "t1_pkey" PRIMARY KEY, btree (id)
+    "idx_t1" btree (k)
+\d+ t1
+Table "meta.t1"
+Column|Type|Collation|Nullable|Default|Storage|Stats target|Description
+id|integer||not null||plain||
+k|integer|||0|plain||
+c|character varying(32)||||extended||
+Indexes:
+    "t1_pkey" PRIMARY KEY, btree (id)
+    "idx_t1" btree (k)
+Not-null constraints:
+    "t1_id_not_null" NOT NULL "id"
+\d meta.t1
+Table "meta.t1"
+Column|Type|Collation|Nullable|Default
+id|integer||not null|
+k|integer|||0
+c|character varying(32)|||
+Indexes:
+    "t1_pkey" PRIMARY KEY, btree (id)
+    "idx_t1" btree (k)
+\d public.t1
+Table "public.t1"
+Column|Type|Collation|Nullable|Default
+other_column|text|||
+\dt public.*
+List of tables
+Schema|Name|Type|Owner
+public|t1|table|root
+(1 row)
+\d+ t1_pkey
+Index "meta.t1_pkey"
+Column|Type|Key?|Definition|Storage|Stats target
+id|integer|yes|id|plain|
+primary key, btree, for table "meta.t1"
+\d+ idx_t1
+Index "meta.idx_t1"
+Column|Type|Key?|Definition|Storage|Stats target
+k|integer|yes|k|plain|
+btree, for table "meta.t1"
+\d+ v1
+View "meta.v1"
+Column|Type|Collation|Nullable|Default|Storage|Description
+id|integer||||plain|
+k|integer||||plain|
+View definition:
+ SELECT id,
+    k
+   FROM t1;
+\d+ vcheck
+View "meta.vcheck"
+Column|Type|Collation|Nullable|Default|Storage|Description
+id|integer||||plain|
+k|integer||||plain|
+c|character varying(32)||||extended|
+View definition:
+ SELECT id,
+    k,
+    c
+   FROM t1
+  WHERE (k > 0);
+\d+ s1
+Sequence "meta.s1"
+Type|Start|Minimum|Maximum|Increment|Cycles?|Cache
+bigint|1|1|9223372036854775807|1|no|1
+\d+ parent
+Partitioned table "meta.parent"
+Column|Type|Collation|Nullable|Default|Storage|Stats target|Description
+k|integer||||plain||
+Partition key: RANGE (k)
+Partitions:
+    child FOR VALUES FROM (0) TO (10)
+\d+ child
+Table "meta.child"
+Column|Type|Collation|Nullable|Default|Storage|Stats target|Description
+k|integer||||plain||
+Partition of: parent FOR VALUES FROM (0) TO (10)
+Partition constraint: ((k IS NOT NULL) AND (k >= 0) AND (k < 10))
+\d
+List of relations
+Schema|Name|Type|Owner
+meta|child|table|root
+meta|parent|partitioned table|root
+meta|s1|sequence|root
+meta|t1|table|root
+meta|v1|view|root
+meta|vcheck|view|root
+(6 rows)
+\dt
+List of tables
+Schema|Name|Type|Owner
+meta|child|table|root
+meta|parent|partitioned table|root
+meta|t1|table|root
+(3 rows)
+\dt meta.*
+List of tables
+Schema|Name|Type|Owner
+meta|child|table|root
+meta|parent|partitioned table|root
+meta|t1|table|root
+(3 rows)
+-- The x modifier expands this command only. The next listing is horizontal again.
+\dtx t1
+List of tables
+
+Schema|meta
+Name|t1
+Type|table
+Owner|root
+\dt t1
+List of tables
+Schema|Name|Type|Owner
+meta|t1|table|root
+(1 row)
+\dt+ t1
+List of tables
+Schema|Name|Type|Owner|Persistence|Size|Description
+meta|t1|table|root|permanent|0 bytes|
+(1 row)
+\di
+List of indexes
+Schema|Name|Type|Owner|Table
+meta|idx_t1|index|root|t1
+meta|t1_pkey|index|root|t1
+(2 rows)
+\di+ idx_t1
+List of indexes
+Schema|Name|Type|Owner|Table|Persistence|Size|Description
+meta|idx_t1|index|root|t1|permanent|0 bytes|
+(1 row)
+\dv
+List of views
+Schema|Name|Type|Owner
+meta|v1|view|root
+meta|vcheck|view|root
+(2 rows)
+\dv+ v1
+List of views
+Schema|Name|Type|Owner|Persistence|Size|Description
+meta|v1|view|root|permanent|0 bytes|
+(1 row)
+\ds
+List of sequences
+Schema|Name|Type|Owner
+meta|s1|sequence|root
+(1 row)
+\ds+ s1
+List of sequences
+Schema|Name|Type|Owner|Persistence|Size|Description
+meta|s1|sequence|root|permanent|0 bytes|
+(1 row)
+\dn meta
+List of schemas
+Name|Owner
+meta|root
+(1 row)
+\df my_func
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+meta|my_func|integer|integer|func
+(1 row)
+\df+ my_func
+List of functions
+Schema|Name|Result data type|Argument data types|Type|Volatility|Parallel|Owner|Security|Leakproof?|Access privileges|Language|Internal name|Description
+meta|my_func|integer|integer|func|volatile|unsafe|root|invoker|no||sql||
+(1 row)
+\dfn my_func
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+meta|my_func|integer|integer|func
+(1 row)
+\dD my_domain
+List of domains
+Schema|Name|Type|Collation|Nullable|Default|Check
+meta|my_domain|integer||||CHECK ((VALUE > 0))
+(1 row)
+\dD+ my_domain
+List of domains
+Schema|Name|Type|Collation|Nullable|Default|Check|Access privileges|Description
+meta|my_domain|integer||||CHECK ((VALUE > 0))||
+(1 row)
+\dT my_domain
+List of data types
+Schema|Name|Description
+meta|my_domain|
+(1 row)
+\dT+ my_domain
+List of data types
+Schema|Name|Internal name|Size|Elements|Owner|Access privileges|Description
+meta|my_domain|my_domain|4||root||
+(1 row)
+\dp t1
+Access privileges
+Schema|Name|Type|Access privileges|Column privileges|Policies
+meta|t1|table|||
+(1 row)
+\z t1
+Access privileges
+Schema|Name|Type|Access privileges|Column privileges|Policies
+meta|t1|table|||
+(1 row)
+\dP
+List of partitioned relations
+Schema|Name|Owner|Type|Table
+meta|parent|root|partitioned table|
+(1 row)
+\dPi
+List of partitioned indexes
+Schema|Name|Owner|Table
+(0 rows)
+\dPt
+List of partitioned tables
+Schema|Name|Owner
+meta|parent|root
+(1 row)
+\dPn
+List of partitioned relations
+Schema|Name|Owner|Type|Parent name|Table
+meta|parent|root|partitioned table||
+(1 row)
+\dP+ parent
+List of partitioned relations
+Schema|Name|Owner|Type|Parent name|Table|Access method|Total size|Description
+meta|parent|root|partitioned table||||0 bytes|
+(1 row)
+\sf my_func(integer)
+CREATE OR REPLACE FUNCTION meta.my_func(integer)
+ RETURNS integer
+ LANGUAGE sql
+AS $$SELECT $1 + 1$$
+\sf+ my_func(integer)
+        CREATE OR REPLACE FUNCTION meta.my_func(integer)
+         RETURNS integer
+         LANGUAGE sql
+1       AS $$SELECT $1 + 1$$
+\sv v1
+CREATE OR REPLACE VIEW meta.v1 AS
+ SELECT id,
+    k
+   FROM t1
+\sv+ v1
+1       CREATE OR REPLACE VIEW meta.v1 AS
+2        SELECT id,
+3           k
+4          FROM t1
+-- Select stable objects and settings so changes to unrelated catalog rows do not affect the result.
+\dtS pg_catalog.pg_class
+List of tables
+Schema|Name|Type|Owner
+pg_catalog|pg_class|table|root
+(1 row)
+\dvS pg_catalog.pg_roles
+List of views
+Schema|Name|Type|Owner
+pg_catalog|pg_roles|view|root
+(1 row)
+\d+ pg_catalog.pg_database
+Table "pg_catalog.pg_database"
+Column|Type|Collation|Nullable|Default|Storage|Stats target|Description
+oid|oid||not null||plain||
+datname|name||not null||plain||
+datdba|oid||not null||plain||
+datallowconn|boolean||not null||plain||
+dattablespace|oid||not null||plain||
+encoding|integer||not null||plain||
+datlocprovider|"char"||not null||plain||
+datcollate|text||not null||extended||
+datctype|text||not null||extended||
+datlocale|text||||extended||
+daticurules|text||||extended||
+datacl|aclitem[]||||extended||
+Indexes:
+    "pg_database_oid_index" PRIMARY KEY, btree (oid)
+    "pg_database_datname_index" UNIQUE, btree (datname)
+\d+ pg_catalog.pg_stat_activity
+View "pg_catalog.pg_stat_activity"
+Column|Type|Collation|Nullable|Default|Storage|Description
+datid|oid||||plain|
+datname|name||||plain|
+pid|integer||||plain|
+usesysid|oid||||plain|
+usename|name||||plain|
+state|text||||extended|
+backend_type|text||||extended|
+View definition:
+
+\dn+ meta
+List of schemas
+Name|Owner|Access privileges|Description
+meta|root||
+(1 row)
+\du root
+List of roles
+Role name|Attributes
+root|Superuser, Create role, Create DB, Bypass RLS
+\dg+ root
+List of roles
+Role name|Attributes|Description
+root|Superuser, Create role, Create DB, Bypass RLS|
+\drg
+List of role grants
+Role name|Member of|Options|Grantor
+(0 rows)
+\drds
+List of settings
+Role|Database|Settings
+(0 rows)
+\db
+List of tablespaces
+Name|Owner|Location
+pg_default|root|
+pg_global|root|
+(2 rows)
+\l test
+List of databases
+Name|Owner|Encoding|Locale Provider|Collate|Ctype|Locale|ICU Rules|Access privileges
+test|root|UTF8|builtin|C|C|C||
+(1 row)
+\dconfig+ search_path
+List of configuration parameters
+Parameter|Value|Type|Context|Access privileges
+search_path|meta, public|string|user|
+(1 row)
+\dA+
+List of access methods
+Name|Type|Handler|Description
+btree|Index|bthandler|
+hash|Index|hashhandler|
+heap|Table|heap_tableam_handler|
+(3 rows)
+\dAc+ btree int4
+List of operator classes
+AM|Input type|Storage type|Operator class|Default?|Operator family|Owner
+btree|integer||int4_ops|yes|integer_ops|root
+(1 row)
+\dAf+ btree int4
+List of operator families
+AM|Operator family|Applicable types|Owner
+btree|integer_ops|integer, smallint, bigint|root
+(1 row)
+\dAo+ btree bool_ops
+List of operators of operator families
+AM|Operator family|Operator|Strategy|Purpose|Sort opfamily|Leakproof?
+(0 rows)
+\dAp+ btree bool_ops
+List of support functions of operator families
+AM|Operator family|Registered left type|Registered right type|Number|Function
+(0 rows)
+\dC+ boolean
+List of casts
+Source type|Target type|Function|Implicit?|Leakproof?|Description
+boolean|character|text|in assignment|no|
+boolean|character varying|text|in assignment|no|
+boolean|integer|int4|no|no|
+boolean|text|text|in assignment|no|
+integer|boolean|bool|no|no|
+(5 rows)
+\dc+
+List of conversions
+Schema|Name|Source|Destination|Default?|Description
+(0 rows)
+\dL+
+List of languages
+Name|Owner|Trusted|Internal language|Call handler|Validator|Inline handler|Access privileges|Description
+plpgsql|root|t|f|plpgsql_call_handler()|-|-||
+(1 row)
+\dO+ "C"
+List of collations
+Schema|Name|Provider|Collate|Ctype|Locale|ICU Rules|Deterministic?|Description
+pg_catalog|C|libc|C|C|||yes|
+(1 row)
+\do+ = integer integer
+List of operators
+Schema|Name|Left arg type|Right arg type|Result type|Function|Leakproof?|Description
+pg_catalog|=|integer|integer|boolean|int4eq|no|
+(1 row)
+\da
+List of aggregate functions
+Schema|Name|Result data type|Argument data types|Description
+(0 rows)
+\df+ abs integer
+List of functions
+Schema|Name|Result data type|Argument data types|Type|Volatility|Parallel|Owner|Security|Leakproof?|Access privileges|Language|Internal name|Description
+pg_catalog|abs|integer|integer|func|immutable|unsafe|root|invoker|no||internal|abs|
+(1 row)
+\dfa
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+(0 rows)
+\dfp
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+(0 rows)
+\dfw
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+(0 rows)
+\dft
+List of functions
+Schema|Name|Result data type|Argument data types|Type
+(0 rows)
+\sf abs(integer)
+CREATE OR REPLACE FUNCTION pg_catalog.abs(integer)
+ RETURNS integer
+ LANGUAGE internal IMMUTABLE STRICT
+AS $$abs$$
+\dT+ pg_catalog.int4
+List of data types
+Schema|Name|Internal name|Size|Elements|Owner|Access privileges|Description
+pg_catalog|integer|int4|4||root||
+(1 row)
+\dd
+Object descriptions
+Schema|Name|Object|Description
+(0 rows)
+\ddp
+Default access privileges
+Owner|Schema|Type|Access privileges
+(0 rows)
+\dm+
+List of materialized views
+Schema|Name|Type|Owner|Persistence|Size|Description
+(0 rows)
+\dE+
+List of foreign tables
+Schema|Name|Type|Owner|Persistence|Size|Description
+(0 rows)
+\des+
+List of foreign servers
+Name|Owner|Foreign-data wrapper|Access privileges|Type|Version|FDW options|Description
+(0 rows)
+\det+
+List of foreign tables
+Schema|Table|Server|FDW options|Description
+(0 rows)
+\deu+
+List of user mappings
+Server|User name|FDW options
+(0 rows)
+\dew+
+List of foreign-data wrappers
+Name|Owner|Handler|Validator|Access privileges|FDW options|Description
+(0 rows)
+\dF
+List of text search configurations
+Schema|Name|Description
+(0 rows)
+\dFd+
+List of text search dictionaries
+Schema|Name|Template|Init options|Description
+(0 rows)
+\dFp
+List of text search parsers
+Schema|Name|Description
+(0 rows)
+\dFt+
+List of text search templates
+Schema|Name|Init|Lexize|Description
+(0 rows)
+\dRp
+List of publications
+Name|Owner|All tables|All sequences|Inserts|Updates|Deletes|Truncates|Generated columns|Via root
+(0 rows)
+\dRs+
+List of subscriptions
+Name|Owner|Enabled|Publication|Binary|Streaming|Two-phase commit|Disable on error|Origin|Password required|Run as owner?|Failover|Server|Retain dead tuples|Max retention duration|Retention active|Synchronous commit|Conninfo|Receiver timeout|Skip LSN|Description
+(0 rows)
+\dX+
+List of extended statistics
+Schema|Name|Definition|Ndistinct|Dependencies|MCV|Description
+(0 rows)
+\dx
+List of installed extensions
+Name|Version|Default version|Schema|Description
+(0 rows)
+\dy+
+List of event triggers
+Name|Event|Owner|Enabled|Function|Tags|Description
+(0 rows)
+\dl+
+Large objects
+ID|Owner|Access privileges|Description
+(0 rows)
+\lo_list
+Large objects
+ID|Owner|Description
+(0 rows)
+-- CSV must distinguish an empty string from NULL.
+\copy t1 FROM stdin WITH (FORMAT csv, HEADER true)
+\copy t1 TO stdout CSV HEADER
+id,k,c
+1,1,"a,b"
+2,2,""
+3,3,
+SELECT id, c IS NULL AS missing FROM t1 ORDER BY id;
+id|missing
+1|f
+2|f
+3|t
+(3 rows)
+-- Reapply the generated SQL without invoking an editor.
+SELECT pg_get_functiondef('my_func(integer)'::regprocedure::oid)
+\gexec
+CREATE OR REPLACE FUNCTION meta.my_func(integer)
+ RETURNS integer
+ LANGUAGE sql
+AS $$SELECT $1 + 1$$
+
+SELECT my_func(10) AS replayed;
+replayed
+11
+(1 row)
+ROLLBACK;
+-- Query buffers, variables, control flow and noninteractive file I/O.
+SELECT 1 AS do_not_run
+\p
+SELECT 1 AS do_not_run
+\r
+SELECT 20 AS number
+\gset saved_
+\if false
+\echo unexpected
+\elif :{?saved_number}
+SELECT :saved_number + 1 AS answer
+\g
+answer
+21
+(1 row)
+\else
+\echo missing
+\endif
+\unset saved_number
+\echo variable exists :{?saved_number}
+variable exists FALSE
+SELECT 'SELECT 22 AS generated'
+\gexec
+SELECT 22 AS generated
+generated
+22
+(1 row)
+SELECT 23 AS described
+\gdesc
+Column|Type
+described|integer
+(1 row)
+SELECT 24 AS expanded
+\gx
+expanded|24
+SELECT 1 AS r, 2 AS c, 3 AS n
+\crosstabview
+r|2
+1|3
+(1 row)
+SELECT 25 AS included
+\w results/query.sql
+\r
+\i results/query.sql
+SELECT 25 AS included
+included
+25
+(1 row)
+\ir results/query.sql
+SELECT 25 AS included
+included
+25
+(1 row)
+\o results/message.sql
+\qecho SELECT 26 AS redirected
+\o
+\i results/message.sql
+SELECT 26 AS redirected
+redirected
+26
+(1 row)
+-- Formatting options, including expanded output and automatic width selection.
+\x on
+SELECT 1 AS x, 2 AS y;
+x|1
+y|2
+\x off
+SELECT 3 AS x, 4 AS y;
+x|y
+3|4
+(1 row)
+\x
+SELECT 5 AS x, 6 AS y;
+x|5
+y|6
+\x auto
+SELECT 7 AS x, 8 AS y;
+x|y
+7|8
+(1 row)
+\pset columns 12
+\pset format aligned
+SELECT 123456789 AS x, 987654321 AS y;
+-[ RECORD 1 ]
+x | 123456789
+y | 987654321
+
+\pset columns 80
+\x off
+\a
+\C title
+\f ,
+SELECT 9 AS x, 10 AS y;
+title
+x,y
+9,10
+(1 row)
+\C
+\f |
+\H
+\T class=sample
+SELECT 9 AS x;
+<table border="1" class=sample>
+  <tr>
+    <th align="center">x</th>
+  </tr>
+  <tr valign="top">
+    <td align="right">9</td>
+  </tr>
+</table>
+<p>(1 row)<br />
+</p>
+\T
+\H
+\pset format unaligned
+\t on
+SELECT 10 AS value;
+10
+\t off
+-- Extended protocol and pipelining.
+SELECT $1::int + 1 AS bound
+\bind 10
+\g
+bound
+11
+(1 row)
+SELECT $1::int + 2 AS named
+\parse stmt
+\bind_named stmt 11
+\g
+named
+13
+(1 row)
+\close_prepared stmt
+\startpipeline
+SELECT $1::int AS piped
+\bind 14
+\sendpipeline
+\flushrequest
+\syncpipeline
+\getresults
+piped
+14
+(1 row)
+\endpipeline
+-- Reconnect to the same database. The transaction's objects must be gone.
+\c -
+SELECT current_database(), current_user, count(*) AS remaining
+FROM pg_namespace WHERE nspname = 'meta';
+current_database|current_user|remaining
+test|root|0
+(1 row)
+\q
