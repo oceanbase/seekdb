@@ -345,6 +345,48 @@ impl CatalogEdit<'_> {
         )
     }
 
+    pub fn alter_sequence_owner(
+        &self,
+        name: TableName<'_>,
+        owner: Option<(TableName<'_>, &str)>,
+    ) -> Result<(), Error> {
+        use catalog_storage::ObjectLockMode::AccessExclusive;
+        let w = self.writer();
+        let target = if let Some((table, column)) = owner {
+            let class = self.lock_definition(table, &["r", "p", "v"], AccessExclusive)?;
+            let attr = w.read.attributes(class.oid)?.into_iter()
+                .find(|a| a.attisdropped == 0 && a.attname == column)
+                .ok_or_else(|| Error::UndefinedColumn(column.into()))?;
+            Some((class, attr.attnum))
+        } else {
+            None
+        };
+        let seq = self.lock_class(name, "S", AccessExclusive)?;
+        let source = ObjectAddress::relation(seq.oid);
+        let old = w.read.outgoing(source)?.into_iter()
+            .find(|d| d.refclassid == Class::DEF.oid && d.refobjsubid > 0 && matches!(d.deptype.as_str(), "a" | "i"));
+        if let Some(edge) = &old {
+            if edge.deptype == "i" {
+                return Err(Error::UnsupportedConstraint);
+            }
+        }
+        let dest = if let Some((class, attnum)) = target {
+            if class.relowner != seq.relowner || class.relnamespace != seq.relnamespace {
+                return Err(Error::SequenceOwnership);
+            }
+            Some(ObjectAddress::column(class.oid, attnum)?)
+        } else {
+            None
+        };
+        if let Some(edge) = old {
+            w.remove(&edge)?;
+        }
+        if let Some(dest) = dest {
+            w.record_dependency(source, dest, DependencyKind::Auto)?;
+        }
+        Ok(())
+    }
+
     pub fn own_sequences(&self, name: TableName<'_>, owners: &[(Oid, i64)]) -> Result<(), Error> {
         let writer = self.writer();
         let namespace = writer

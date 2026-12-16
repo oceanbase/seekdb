@@ -1212,6 +1212,13 @@ impl Node {
         (self.kind == Kind::PgPartitionKey).then_some((self, self.children.as_slice()))
     }
 
+    pub fn sequence_owner(&self) -> Option<(TableNameSyntax<'_>, Option<(TableNameSyntax<'_>, &Node)>)> {
+        (self.kind == Kind::AlterSequenceOwner).then(|| {
+            let owner = self.children.get(1).map(|table| (TableNameSyntax::from_relation(table), &self.children[2]));
+            (TableNameSyntax::from_relation(&self.children[0]), owner)
+        })
+    }
+
     pub fn alter_persistence(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
         (self.kind == Kind::AlterPersistence).then(|| {
             (

@@ -329,6 +329,7 @@ pub enum NodeKind {
     CreateTable,
     NoData,
     FieldSelect,
+    AlterSequenceOwner,
     AlterPersistence,
     AlterPartitionMembership,
     CreatePartition,

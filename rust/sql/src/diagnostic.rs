@@ -259,6 +259,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some(format!(r#"Truncate table "{referencing}" at the same time, or use TRUNCATE ... CASCADE."#));
                 return Ok(report);
             }
+            Catalog::SequenceOwnership => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TruncateOnlyParent => {
                 let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.".into());

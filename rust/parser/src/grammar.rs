@@ -2698,6 +2698,15 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(Kind::DropStatementTrigger,args).value(behavior))
             }
+            / enabled(mode.postgres) kw("alter") kw("sequence") name:relation_name()
+                kw("owned") kw("by") owner:(kw("none") { None } / parts:qualified_name() { Some(parts) }) {?
+                    let mut args = vec![Node::relation(name)?];
+                    if let Some(mut parts) = owner {
+                        let column = parts.pop().ok_or("missing column")?;
+                        args.extend([Node::relation(parts)?,Node::name(column)]);
+                    }
+                    Ok(Node::new(Kind::AlterSequenceOwner,args))
+                }
             / enabled(mode.postgres) kw("alter") sequence:(kw("table") { false } / kw("sequence") { true })
                 name:relation_name() kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {?
                 Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?])

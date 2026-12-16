@@ -64,6 +64,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         )
     }
 
+    pub fn alter_sequence_owner(
+        &self,
+        name: TableName<'_>,
+        owner: Option<(TableName<'_>, &str)>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_sequence_owner(name, owner)?))
+    }
+
     pub fn own_sequences(&self, name: TableName<'_>, owners: &[(Oid, i64)]) -> error::Result<()> {
         if owners.is_empty() {
             return Ok(());

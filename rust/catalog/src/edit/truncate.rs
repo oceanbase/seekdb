@@ -31,6 +31,7 @@ impl CatalogEdit<'_> {
     ) -> Result<TruncateTargets, Error> {
         let read = self.writer().read;
         let mut roots = BTreeMap::new();
+        let mut requested = Vec::new();
         for &(name, only) in names {
             let class = self
                 .relation_target(read, name)?
@@ -38,6 +39,7 @@ impl CatalogEdit<'_> {
             if only && class.relkind == "p" {
                 return Err(Error::TruncateOnlyParent);
             }
+            requested.push(class.oid);
             roots
                 .entry(class.oid)
                 .and_modify(|(_, prev)| *prev &= only)
@@ -60,12 +62,18 @@ impl CatalogEdit<'_> {
 
         // Check a complete generation at once so that cycles, self references
         // and multiple paths to the same referencing table are harmless.
-        let mut wave = targets.keys().copied().collect::<Vec<_>>();
+        // RESTRICT reports the first offending table in statement order,
+        // independently of the order in which we acquired its locks.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut wave = requested.into_iter().chain(targets.keys().copied())
+            .filter(|oid| seen.insert(*oid)).collect::<Vec<_>>();
         let mut cascaded = Vec::new();
         while !wave.is_empty() {
             let mut next = BTreeMap::new();
             for oid in wave.drain(..) {
-                for fk in read.children::<Constraint>(Oid(5003), oid)? {
+                let mut references = read.children::<Constraint>(Oid(5003), oid)?;
+                references.sort_unstable_by_key(|fk| fk.conrelid);
+                for fk in references {
                     if targets.contains_key(&fk.conrelid) {
                         continue;
                     }

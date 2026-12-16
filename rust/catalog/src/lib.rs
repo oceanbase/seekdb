@@ -359,6 +359,8 @@ pub enum Error {
     UnsupportedConstraint,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
     TruncateReferenced { referencing: String, referenced: String },
+    #[error("sequence must have same owner and be in same schema as table it is linked to")]
+    SequenceOwnership,
     #[error("cannot truncate only a partitioned table")]
     TruncateOnlyParent,
     #[error("table does not exist")]

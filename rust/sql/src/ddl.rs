@@ -96,6 +96,10 @@ pub(crate) enum DdlStatement<'sql> {
     AlterComposite(TableReference<'sql>, Vec<alter::AttributeAction<'sql>>),
     DropComposite(TableReference<'sql>, DropBehavior),
     CreateTable(CreateTable<'sql>),
+    AlterSequenceOwner {
+        target: TableReference<'sql>,
+        owner: Option<(TableReference<'sql>, &'sql str)>,
+    },
     AlterSequencePersistence {
         target: TableReference<'sql>,
         unlogged: bool,
@@ -237,6 +241,20 @@ pub(crate) fn prepare_ddl<'a>(
             name: std::str::from_utf8(node.as_text())?,
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
+        NodeKind::AlterSequenceOwner => {
+            let (sequence, owner) = node.sequence_owner().ok_or_else(sql_error::syntax)?;
+            let table = |name: TableNameSyntax<'a>| TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            };
+            DdlStatement::AlterSequenceOwner {
+                target: table(sequence),
+                owner: match owner {
+                    Some((name, column)) => Some((table(name), std::str::from_utf8(column.as_text())?)),
+                    None => None,
+                },
+            }
+        }
         NodeKind::AlterPersistence => {
             let (name, unlogged, sequence) = node.alter_persistence().ok_or_else(sql_error::syntax)?;
             let target = TableReference {

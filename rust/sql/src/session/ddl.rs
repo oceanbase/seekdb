@@ -353,6 +353,14 @@ impl Session {
                 self.create_view(ddl, target, columns, query, replace, &options)?;
                 "CREATE VIEW"
             }
+            AlterSequenceOwner { target, owner } => {
+                let owner = match owner {
+                    Some((name, column)) => Some((self.existing_name(name)?, column)),
+                    None => None,
+                };
+                ddl.alter_sequence_owner(self.existing_name(target)?, owner)?;
+                "ALTER SEQUENCE"
+            }
             AlterSequencePersistence { target, unlogged } => {
                 ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
                 "ALTER SEQUENCE"
