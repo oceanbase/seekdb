@@ -613,7 +613,8 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::BinaryOperator { operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::Concat(crate::ConcatSyntax::Operator, operands)
+        OperandInput::Array(query::Function::ArrayConstructor, operands)
+        | OperandInput::Concat(crate::ConcatSyntax::Operator, operands)
         | OperandInput::Record(operands) | OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands, _) | OperandInput::Numeric(_, _, operands)
         | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
         | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
