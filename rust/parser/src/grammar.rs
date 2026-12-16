@@ -1618,9 +1618,11 @@ peg::parser! {
             rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:query_limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()? into:select_into(level)? {?
+            limit:limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
+            trailing:(enabled(limit.is_none() && lock.is_some()) bound:limit() { bound })?
+            into:select_into(level)? {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
-                let mut value=value.finish(order.unwrap_or_default(),limit,lock,into,approximate,parameters)?;
+                let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock,into,approximate,parameters)?;
                 value.with=with.or(value.with);Ok(value)
             }
         rule vector_parameter_value() -> Node
