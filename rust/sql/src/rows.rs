@@ -154,16 +154,42 @@ impl Access<'_> {
         name: catalog::TableName<'_>,
         mode: engine::ObjectLockMode,
     ) -> error::Result<Option<Relation>> {
-        self.lookup_with_wait(name, mode, false)
+        self.locked_relation(name, mode, false, |r| Ok(r.open()?))
     }
 
-    pub(crate) fn lookup_with_wait(
+    pub(crate) fn lock_table(
         &self,
         name: catalog::TableName<'_>,
         mode: engine::ObjectLockMode,
+        only: bool,
         nowait: bool,
-    ) -> error::Result<Option<Relation>> {
-        self.locked_relation(name, mode, nowait, |r| Ok(r.open()?))
+    ) -> error::Result<()> {
+        let tx = self.owner.ok_or_else(crate::diagnostic::no_transaction)?;
+        let engine = self.instance.engine();
+        let catalog = self.instance.catalog()?;
+        let actor = self.actor()?;
+        let resolve = || -> error::Result<_> {
+            let snapshot = engine.catalog_snapshot(tx)?;
+            let table = catalog.resolver(&snapshot).with_search_path(self.path)
+                .relation(name)?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+            Ok((snapshot.version(), table.lock_targets(actor, mode, only)?))
+        };
+        let (mut version, mut targets) = resolve()?;
+        loop {
+            for &id in &targets {
+                catalog.lock_relation(&engine.catalog_transaction(tx), id, mode, nowait)?;
+            }
+            // An ACL, name or inheritance link may have changed while waiting.
+            if engine.catalog_snapshot(tx)?.version() == version {
+                return Ok(());
+            }
+            let (latest, current) = resolve()?;
+            if current == targets {
+                return Ok(());
+            }
+            version = latest;
+            targets = current;
+        }
     }
 
     fn read_relation<T>(

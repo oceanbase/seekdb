@@ -33,9 +33,15 @@ pub enum RelationLockMode {
 }
 
 pub struct RelationLock<'a> {
-    pub relation: crate::TableNameSyntax<'a>,
+    targets: &'a [Node],
     pub mode: RelationLockMode,
     pub nowait: bool,
+}
+
+impl<'a> RelationLock<'a> {
+    pub fn targets(&self) -> impl Iterator<Item = (crate::TableNameSyntax<'a>, bool)> + '_ {
+        self.targets.iter().map(|n| (crate::TableNameSyntax::from_relation(n), n.value != 0))
+    }
 }
 
 impl Node {
@@ -53,9 +59,9 @@ impl Node {
             Share, ShareRowExclusive, Exclusive, AccessExclusive,
         ];
         Some(RelationLock {
-            relation: crate::TableNameSyntax::from_relation(&self.children[0]),
-            mode: modes[self.value as usize],
-            nowait: self.children[1].value != 0,
+            targets: &self.children,
+            mode: modes[(self.value >> 1) as usize],
+            nowait: self.value & 1 != 0,
         })
     }
 }

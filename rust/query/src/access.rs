@@ -116,6 +116,19 @@ impl<'sql> Query<'sql> {
         calls
     }
 
+    /// Collect named sources in this rule. Nested views have their own
+    /// authorization context, so their rules are visited separately.
+    pub fn relation_sources(&self, out: &mut Vec<(Oid, bool)>) {
+        out.extend(self.relations.iter().filter_map(RangeTableEntry::named_table)
+            .map(|table| (table.id, table.only)));
+        self.any_child(&mut |query, view| {
+            if view.is_none() {
+                query.relation_sources(out);
+            }
+            false
+        });
+    }
+
     /// Visit bound column references before the optimizer can fold or
     /// eliminate them. Each stored view starts its own authorization scope.
     pub fn visit_selected_columns(

@@ -521,13 +521,14 @@ impl Session {
                     Exclusive => Mode::Exclusive,
                     AccessExclusive => Mode::AccessExclusive,
                 };
-                let relation = crate::TableReference {
-                    schema: lock.relation.schema.map(parser::Node::as_text),
-                    name: lock.relation.table.as_text(),
-                };
                 let access = self.read_access()?;
-                let name = crate::rows::table_name(relation)?;
-                access.lookup_with_wait(name, mode, lock.nowait)?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+                for (target, only) in lock.targets() {
+                    let name = crate::rows::table_name(crate::TableReference {
+                        schema: target.schema.map(parser::Node::as_text),
+                        name: target.table.as_text(),
+                    })?;
+                    access.lock_table(name, mode, only, lock.nowait)?;
+                }
                 Ok(Reply::Command("LOCK TABLE", None))
             }
             Statement::Session(SessionCommand::SetParameter(action)) => {

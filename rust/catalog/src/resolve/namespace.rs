@@ -16,6 +16,8 @@
 //! of its kind. Only the consumer decides whether it can open that object.
 use super::*;
 
+mod lock;
+
 const SYSTEM: &str = "pg_catalog";
 
 #[derive(Clone, Copy)]

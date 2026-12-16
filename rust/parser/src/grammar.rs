@@ -3153,10 +3153,7 @@ peg::parser! {
                 Ok(Node::new(Kind::ReindexIndex,vec![Node::relation(name)?]))
             }
             / enabled(mode.postgres) kw("truncate") kw("table")?
-              targets:(only:kw("only")? name:relation_name() star:("*" _)? {?
-                  if only.is_some() && star.is_some() { return Err("conflicting inheritance options"); }
-                  Ok(Node::relation(name)?.value(u64::from(only.is_some())))
-              }) ++ ("," _)
+              targets:(inheritance_target() ++ ("," _))
               restart:(kw("restart") kw("identity") {1} / kw("continue") kw("identity") {0} / {0})
               behavior:drop_behavior() { Node::new(Kind::TruncateTable,targets).value(behavior | restart) }
             / enabled(!mode.postgres) kw("truncate") kw("table")? name:relation_name() {? Ok(Node::new(Kind::TruncateTable,vec![Node::relation(name)?])) }
@@ -3547,16 +3544,21 @@ peg::parser! {
             / kw("share") { crate::RelationLockMode::Share }
             / kw("exclusive") { crate::RelationLockMode::Exclusive }
             / kw("access") kw("exclusive") { crate::RelationLockMode::AccessExclusive }
+        rule inheritance_target() -> Node
+            = only:kw("only")? name:relation_name() star:("*" _)? {?
+                if only.is_some() && star.is_some() { return Err("conflicting inheritance options"); }
+                Ok(Node::relation(name)?.value(u64::from(only.is_some())))
+            }
         rule lock_tables() -> Node
             = kw("lock") (kw("table") / kw("tables")) tables:(table_lock() ++ ("," _)) {
                 Node::new(Kind::LockTables,tables)
             }
-            / kw("lock") kw("table") name:relation_name()
+            / kw("lock") targets:(enabled(mode.postgres) kw("table")? names:(inheritance_target() ++ ("," _)) { names }
+                / kw("table") name:relation_name() {? Ok(vec![Node::relation(name)?]) })
                 requested:(kw("in") lock:relation_lock_mode() kw("mode") { lock })?
-                nowait:kw("nowait")? {?
-                let wait = Node::new(Kind::Bool, vec![]).value(u64::from(nowait.is_some()));
-                Ok(Node::new(Kind::LockRelation, vec![Node::relation(name)?, wait])
-                    .value(requested.unwrap_or(crate::RelationLockMode::AccessExclusive) as u64))
+                nowait:kw("nowait")? {
+                let mode = requested.unwrap_or(crate::RelationLockMode::AccessExclusive);
+                Node::new(Kind::LockRelation, targets).value((mode as u64) << 1 | u64::from(nowait.is_some()))
             }
             / enabled(!pl) kw("unlock") (kw("table") / kw("tables")) { Node::new(Kind::UnlockTables,vec![]) }
         rule table_lock() -> Node = name:relation_name()
