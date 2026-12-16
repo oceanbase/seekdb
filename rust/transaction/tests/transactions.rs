@@ -774,3 +774,56 @@ fn closing_a_lock_cycle_releases_the_surviving_writer() {
         [Some(b"first".to_vec()), Some(b"winner".to_vec())]
     );
 }
+
+#[test]
+fn overlapping_freezes_keep_their_writer_cut_and_one_ordered_key_stream() {
+    use std::ops::Bound::Unbounded;
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    let tablet = TabletId(41);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let keys = (0..180_u16).map(u16::to_be_bytes).collect::<Vec<_>>();
+    let batch = |start: usize, value: &'static [u8]| {
+        keys.iter().skip(start).step_by(2)
+            .map(|key| Mutation::put(key, value)).collect::<Vec<_>>()
+    };
+    write(&engine, &writer, tablet, &batch(0, b"first")).unwrap();
+    let point = engine.savepoint(&writer).unwrap();
+    let (_, first) = engine.freeze_for_publication(tablet, 0).unwrap();
+    write(&engine, &writer, tablet, &batch(1, b"second")).unwrap();
+    write(&engine, &writer, tablet, &[Mutation::put(&keys[0], b"replace")]).unwrap();
+    let (_, second) = engine.freeze_for_publication(tablet, 0).unwrap();
+    let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    assert_eq!(write(&engine, &other, tablet, &[Mutation::put(&keys[2], b"busy")]),
+        Err(Error::Outcome(TxFailure::Conflict)));
+    engine.rollback_to(&writer, &point).unwrap();
+    write(&engine, &other, tablet, &batch(1, b"third")).unwrap();
+    engine.commit(&other).unwrap();
+    let before = engine.snapshot(None).unwrap();
+    engine.commit(&writer).unwrap();
+    let collect = |rows: transaction::FrozenRows| rows.map(|row| {
+        let row = row.unwrap();
+        (row.key.to_vec(), row.data.payload().to_vec())
+    }).collect::<Vec<_>>();
+    let old = collect(first);
+    assert_eq!(old.len(), 90);
+    assert!(old.iter().zip(keys.iter().step_by(2)).all(|((key, val), expected)| key == expected && val == b"first"));
+    let both = collect(second);
+    assert_eq!(both.len(), 181);
+    assert_eq!(both[0].1, b"replace");
+    assert_eq!(both[1].1, b"first");
+    assert_eq!(both[2].1, b"second");
+    assert!(both.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    let scan = |snapshot: transaction::Snapshot, reverse| {
+        snapshot.pin_physical(tablet, None).unwrap().scan_changes(transaction::ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse, limit: 150,
+        }).unwrap()
+    };
+    assert_eq!(scan(before, false).len(), 90);
+    let latest = scan(engine.snapshot(None).unwrap(), true);
+    assert_eq!(latest.len(), 150);
+    for (i, row) in latest.iter().enumerate() {
+        assert_eq!(row.key, keys[179-i]);
+        assert_eq!(row.value.as_deref().unwrap(), if i % 2 == 0 { b"third" } else { b"first" });
+    }
+}
