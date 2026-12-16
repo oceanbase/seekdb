@@ -2528,6 +2528,7 @@ pub enum CommentTarget<'a> {
     Column(&'a str),
     Index,
     Constraint(&'a str),
+    DomainConstraint(&'a str),
 }
 
 impl Node {
@@ -2540,6 +2541,7 @@ impl Node {
             4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
+            5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             _ => return None,
         };

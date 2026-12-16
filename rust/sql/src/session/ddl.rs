@@ -613,6 +613,13 @@ impl Session {
                 ddl.comment(relation.name(), object, text)?;
                 "COMMENT"
             }
+            CommentDomainConstraint(target, constraint, text) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let (_, ty) = resolver.resolve_domain(table_name(target)?)?;
+                ddl.comment_domain_constraint(ty.oid(), constraint, text)?;
+                "COMMENT"
+            }
             BinaryOperator(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());

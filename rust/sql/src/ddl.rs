@@ -95,6 +95,7 @@ pub(crate) enum DdlStatement<'sql> {
         bound: &'sql Node,
     },
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    CommentDomainConstraint(TableReference<'sql>, &'sql str, Option<&'sql str>),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
     Block(&'sql [u8]),
@@ -330,17 +331,19 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CommentRelation => {
             let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;
-            DdlStatement::Comment(
-                TableReference {schema:name.schema.map(Node::as_text),name:name.table.as_text()},
-                match target {
-                    parser::CommentTarget::Table => catalog::CommentTarget::Table,
-                    parser::CommentTarget::Sequence => catalog::CommentTarget::Sequence,
-                    parser::CommentTarget::Index => catalog::CommentTarget::Index,
-                    parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
-                    parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
-                },
-                text.map(std::str::from_utf8).transpose().map_err(|_|sql_error::syntax())?,
-            )
+            let owner = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
+            let object = match target {
+                parser::CommentTarget::DomainConstraint(name) => {
+                    return Ok(Some(DdlStatement::CommentDomainConstraint(owner, name, text)));
+                }
+                parser::CommentTarget::Table => catalog::CommentTarget::Table,
+                parser::CommentTarget::Sequence => catalog::CommentTarget::Sequence,
+                parser::CommentTarget::Index => catalog::CommentTarget::Index,
+                parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
+                parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
+            };
+            DdlStatement::Comment(owner, object, text)
         }
         NodeKind::CreateOperator | NodeKind::TransferOperator | NodeKind::DropOperator => {
             DdlStatement::BinaryOperator(node.binary_operator_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))

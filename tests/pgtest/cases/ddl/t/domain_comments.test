@@ -1,0 +1,37 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE SCHEMA catalog_aux;
+CREATE DOMAIN catalog_aux.marks AS int;
+SET search_path = public, catalog_aux;
+ALTER DOMAIN marks ADD CONSTRAINT bound CHECK (value < 10) NOT VALID;
+CREATE TABLE grades(n marks CONSTRAINT bound CHECK (n > 0));
+COMMENT ON CONSTRAINT bound ON grades IS 'table check';
+COMMENT ON CONSTRAINT bound ON DOMAIN marks IS 'domain check';
+--error 42704
+COMMENT ON CONSTRAINT missing ON DOMAIN marks IS 'missing';
+--error 42704
+COMMENT ON CONSTRAINT bound ON DOMAIN no_marks IS 'missing';
+CREATE ROLE notes_reader;
+GRANT USAGE ON SCHEMA catalog_aux TO notes_reader;
+SET SESSION AUTHORIZATION notes_reader;
+--error 42501
+COMMENT ON CONSTRAINT bound ON DOMAIN catalog_aux.marks IS 'forbidden';
+RESET SESSION AUTHORIZATION;
+REVOKE USAGE ON SCHEMA catalog_aux FROM notes_reader;
+DROP ROLE notes_reader;
+BEGIN;
+COMMENT ON CONSTRAINT bound ON DOMAIN catalog_aux.marks IS NULL;
+ROLLBACK;
+--kill
+--start
+SELECT obj_description(oid,'pg_constraint') AS note FROM pg_constraint WHERE conname='bound' ORDER BY note;
+ALTER DOMAIN catalog_aux.marks DROP CONSTRAINT bound;
+SELECT description FROM pg_description WHERE description IN ('domain check','table check');
+DROP TABLE grades;
+DROP DOMAIN catalog_aux.marks;
+DROP SCHEMA catalog_aux;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left constraint descriptions
+}

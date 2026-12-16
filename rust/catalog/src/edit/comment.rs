@@ -25,6 +25,24 @@ pub enum CommentTarget<'a> {
 }
 
 impl CatalogEdit<'_> {
+    pub fn stage_domain_constraint_comment(
+        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    ) -> Result<(), Error> {
+        let domain = self.owned_scalar_type(oid, true).map_err(|e| match e {
+            Error::NotOwner(_, name) => Error::NotOwner("type", name),
+            other => other,
+        })?;
+        let w = self.writer();
+        let row = match self.domain_constraint(&domain, constraint) {
+            Err(Error::DomainConstraintNotFound(name, _)) => {
+                let label = w.read.resolver().with_search_path(self.path).format_type(oid, None)?;
+                return Err(Error::MissingCommentConstraint(name, "domain", label));
+            }
+            result => result?,
+        };
+        w.set_comment(ObjectAddress::constraint(row.oid), text)
+    }
+
     pub fn stage_comment(
         &self,
         name: TableName<'_>,
@@ -38,8 +56,12 @@ impl CatalogEdit<'_> {
             CommentTarget::Column(_) => &["r", "p", "v"],
             CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p"],
         };
-        let class =
-            self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?;
+        let class = self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
+            .map_err(|error| match error {
+                Error::NotOwner(_, name) if matches!(target, CommentTarget::Constraint(_)) =>
+                    Error::NotOwner("relation", name),
+                other => other,
+            })?;
         let address = match target {
             CommentTarget::Column(column) => {
                 let attr = w
@@ -55,7 +77,8 @@ impl CatalogEdit<'_> {
                     .children::<Constraint>(Oid(2665), class.oid)?
                     .into_iter()
                     .find(|c| c.conname == name)
-                    .ok_or(Error::ConstraintNotFound)?;
+                    .ok_or_else(|| Error::MissingCommentConstraint(
+                        name.into(), "table", format!(r#""{}""#, class.relname)))?;
                 ObjectAddress::constraint(row.oid)
             }
             CommentTarget::Table | CommentTarget::Index | CommentTarget::Sequence => ObjectAddress::relation(class.oid),

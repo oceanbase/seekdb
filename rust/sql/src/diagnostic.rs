@@ -337,7 +337,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
-            Catalog::ConstraintNotFound | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::ConstraintNotFound | Catalog::MissingCommentConstraint(..) | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }

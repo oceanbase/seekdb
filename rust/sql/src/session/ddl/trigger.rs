@@ -229,6 +229,7 @@ impl Session {
                     DdlStatement::CreateTable(_)
                         | DdlStatement::CreatePartition { .. }
                         | DdlStatement::Comment(..)
+                        | DdlStatement::CommentDomainConstraint(..)
                         | DdlStatement::CreateDomain(..)
                 ) && !matches!(&command, DdlStatement::AlterTable { actions, .. } if actions.partition_membership()) {
                     return Err(sql_error::unsupported());

@@ -2870,7 +2870,9 @@ peg::parser! {
                 Ok(Node::new(Kind::CreatePartition,nodes).value(unlogged.is_some().into()))
             }
             / enabled(mode.postgres) kw("comment") kw("on")
-                target:(kw("constraint") constraint:ident() kw("on") { (3,Some(Node::name(constraint))) }
+                target:(kw("constraint") constraint:ident() kw("on") domain:(kw("domain") &relation_name() !kw("is"))? {
+                        (if domain.is_some() { 5 } else { 3 }, Some(Node::name(constraint)))
+                    }
                     / kw("sequence") { (4,None) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
                 name:relation_name() kw("is") comment:(value:string() {Some(value)} / kw("null") {None}) {?
