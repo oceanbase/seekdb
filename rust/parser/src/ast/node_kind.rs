@@ -199,6 +199,7 @@ pub enum NodeKind {
     MapLiteral,
     ArrayAgg,
     StringAgg,
+    JsonbAgg,
     ArrayMap,
     ArrayFilter,
     ArrayFirst,

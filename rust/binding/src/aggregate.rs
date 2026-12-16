@@ -61,6 +61,7 @@ impl<'sql> AggregateInput<'sql> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
+            NodeKind::JsonbAgg if context.catalog_types => AggregateFunction::JsonbAgg,
             NodeKind::ArrayAgg if context.catalog_types => AggregateFunction::ArrayAgg,
             NodeKind::StringAgg if context.catalog_types => AggregateFunction::StringAgg,
             NodeKind::Sum => AggregateFunction::Sum,
@@ -192,9 +193,9 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::StringAgg) {
+        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg) {
             if let Some(catalog) = parameters.builtins() {
-                let name = if self.function == AggregateFunction::StringAgg { "string_agg" } else { "array_agg" };
+                let name = self.function.name();
                 let mut value = crate::overload::function(catalog, name, arguments)?;
                 if let Expr::Aggregate(agg) = &mut value {
                     agg.order = order;

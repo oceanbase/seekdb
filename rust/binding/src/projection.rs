@@ -120,6 +120,23 @@ fn implicit_name(mut expr: &query::Expr) -> &'static str {
         } => "nullif",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
+        Expr::Aggregate(agg) => match agg.function {
+            query::AggregateFunction::JsonbAgg=>"jsonb_agg",query::AggregateFunction::ArrayAgg=>"array_agg",query::AggregateFunction::StringAgg=>"string_agg",
+            query::AggregateFunction::Count => "count",
+            query::AggregateFunction::Sum => "sum",
+            query::AggregateFunction::Avg => "avg",
+            query::AggregateFunction::Min => "min",
+            query::AggregateFunction::Max => "max",
+            query::AggregateFunction::Stddev => "stddev",
+            query::AggregateFunction::StddevPop => "stddev_pop",
+            query::AggregateFunction::StddevSamp => "stddev_samp",
+            query::AggregateFunction::Variance => "variance",
+            query::AggregateFunction::VarPop => "var_pop",
+            query::AggregateFunction::VarSamp => "var_samp",
+            query::AggregateFunction::BitAnd => "bit_and",
+            query::AggregateFunction::BitOr => "bit_or",
+            query::AggregateFunction::BitXor => "bit_xor",
+        },
         _ => "?column?",
     }
 }

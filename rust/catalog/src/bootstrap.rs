@@ -592,11 +592,12 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         prorettype: p.result,
         pronargs: p.args.len() as i64,
         proargtypes: argument_vector(p.args),
-        provariadic: p.variadic,
-        proisstrict: p.null_behavior.is_strict().into(),
-        proretset: matches!(procedure::implementation(p.oid), Implementation::Session(f) if f.returns_set()).into(),
-        provolatile: p.volatility,
-        prokind: p.kind,
+        proisstrict: p.implementation.strict().into(),
+        proretset:
+            matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
+                .into(),
+        provolatile: p.implementation.volatility().code().into(),
+        prokind: if matches!(p.implementation, sql_types::postgres::routines::Implementation::StringAgg | sql_types::postgres::routines::Implementation::ArrayAgg | sql_types::postgres::routines::Implementation::JsonbAgg) { "a" } else { "f" }.into(),
     }
 }
 

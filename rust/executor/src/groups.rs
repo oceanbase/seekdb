@@ -125,7 +125,8 @@ enum State {
     Number(i128),
     DistinctCount { last: ScalarValue, count: i64 },
     Extremum(ScalarValue),
-    Array(array::ArrayState),
+    Array(Vec<Option<String>>),
+    Jsonb(String),
     Text(Vec<u8>),
 }
 
@@ -175,14 +176,23 @@ impl Group {
                     memory.grow(value.retained_payload_bytes())?;
                     *state=State::Extremum(value.clone());continue;
                 }
-                AggregateExpr::ArrayAgg { slot, element, order } => {
+                AggregateExpr::JsonbAgg(slot) => {
                     let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    let item = (!value.is_null()).then(|| scalar::postgres_text(value, *element)).transpose()?;
-                    if matches!(state, State::Empty) {
-                        *state = State::Array(array::ArrayState::default());
+                    let bytes = value.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
+                    let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                    memory.grow(item.len() + 2)?;
+                    match state {
+                        State::Empty => *state = State::Jsonb(format!("[{item}")),
+                        State::Jsonb(out) => { out.push(','); out.push_str(item); }
+                        _ => return Err(Error::InvalidProgram.into()),
                     }
-                    let State::Array(array) = state else { return Err(Error::InvalidProgram.into()) };
-                    array.push::<E>(item, row, order, memory)?;
+                    continue;
+                }
+                AggregateExpr::ArrayAgg{slot,element}=>{
+                    let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    let item=(!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
+                    memory.grow(size_of::<Option<String>>()+item.as_ref().map_or(0,String::capacity))?;
+                    match state {State::Empty=>*state=State::Array(vec![item]),State::Array(items)=>items.push(item),_=>return Err(Error::InvalidProgram.into())}
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
@@ -255,11 +265,16 @@ impl Group {
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value)=>{row.push(value);continue;},
-                State::Array(array) => { row.push(scalar::text_array(array.items)); continue; }
+                State::Jsonb(mut out) => {
+                    out.push(']');
+                    row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
+                    continue;
+                }
+                State::Array(items)=>{row.push(scalar::text_array(items));continue;},
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::JsonbAgg(_)|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     let index = keys

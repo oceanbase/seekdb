@@ -741,6 +741,19 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
+            (SessionFunction::JsonbArrayElements, [raw]) => {
+                let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
+                    return Ok(Box::new(std::iter::empty()));
+                };
+                let values = serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(bytes)
+                    .map_err(|_| scalar::Error::Function(Box::new(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        if bytes.first() == Some(&b'{') { "cannot extract elements from an object" }
+                        else { "cannot extract elements from a scalar" },
+                    ))))?;
+                let rows = values.into_iter().map(|item| vec![system_view::text(item.get())]).collect::<Vec<_>>();
+                Ok(Box::new(rows.into_iter()))
+            }
             (SessionFunction::Unnest(ty), [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
 
                 use sql_types::postgres::{Array, Oid};

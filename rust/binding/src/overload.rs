@@ -1104,24 +1104,22 @@ fn apply_signature(
             }
         })
         .collect::<error::Result<_>>()?;
-    Ok(match proc.kind {
-        ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
-        ProcedureKind::Window => BoundCall::Window(proc, arguments),
-        ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
-            function: proc.into(),
-            sql: None,
-            nullable: nullable(proc, &arguments),
-            operands: arguments.into(),
-            return_type: result_type,
-        }),
-        ProcedureKind::Procedure => unreachable!(),
-    })
-}
-
-pub(super) fn nullable(routine: Routine, arguments: &[Expr]) -> bool {
-    match routine.nullability {
-        ResultNullability::Never => false,
-        ResultNullability::Propagate => arguments.iter().any(Expr::nullable),
-        ResultNullability::Always => true,
+    if matches!(proc.implementation, Implementation::StringAgg | Implementation::ArrayAgg | Implementation::JsonbAgg) {
+        let operands = if proc.implementation == Implementation::JsonbAgg {
+            vec![function(catalog, "to_json", operands)?]
+        } else { operands };
+        return Ok(Expr::Aggregate(Box::new(query::Aggregate {
+            function: match proc.implementation {
+                Implementation::StringAgg => query::AggregateFunction::StringAgg,
+                Implementation::JsonbAgg => query::AggregateFunction::JsonbAgg,
+                _ => query::AggregateFunction::ArrayAgg,
+            },
+            distinct: false,
+            arguments: operands,
+            order: Vec::new(),
+            return_type: Some(result_type),
+            nullable: true,
+            display_width: catalog_types::ColumnWidth::Default,
+        })));
     }
 }

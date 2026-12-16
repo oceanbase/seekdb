@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE examples (id int PRIMARY KEY, item jsonb, label text);
+INSERT INTO examples VALUES(1,'{"key":"z","n":2}','z'),(2,'{"key":"a","n":2}','a'),(3,'null',NULL),(4,NULL,'b');
+SELECT jsonb_agg(item ORDER BY id) AS items FROM examples;
+SELECT jsonb_agg(label ORDER BY id DESC) AS strings FROM examples;
+SELECT jsonb_agg(id ORDER BY id DESC) AS numbers FROM examples;
+SELECT jsonb_agg(id) AS empty_result FROM examples WHERE id<0;
+SELECT jsonb_agg(entry ORDER BY COALESCE((entry->>'n')::integer,0),entry->>'key') AS ordered FROM jsonb_array_elements('[{"n":2,"key":"z"},{"n":1,"key":"b"},{"n":2,"key":"a"}]'::jsonb) AS entry;
+SELECT COALESCE(jsonb_agg(entry ORDER BY entry->>'key'),'[]'::jsonb) AS empty_list FROM jsonb_array_elements('[]'::jsonb) AS entry;
+SELECT entry,entry IS NULL AS missing FROM jsonb_array_elements('[null,12345678901234567890.456,"text",true,{"item":1}]'::jsonb) AS entry;
+SELECT count(*) AS no_rows FROM jsonb_array_elements(NULL::jsonb) AS entry;
+--error 22023
+SELECT entry FROM jsonb_array_elements('{}'::jsonb) AS entry;
+--error 22023
+SELECT entry FROM jsonb_array_elements('null'::jsonb) AS entry;
+DROP TABLE examples;

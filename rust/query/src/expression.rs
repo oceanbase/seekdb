@@ -167,6 +167,52 @@ impl TargetEntry<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AggregateFunction {
+    ArrayAgg,
+    JsonbAgg,
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Stddev,
+    StddevPop,
+    StddevSamp,
+    Variance,
+    VarPop,
+    VarSamp,
+    BitAnd,
+    BitOr,
+    BitXor,
+    StringAgg,
+}
+
+impl AggregateFunction {
+    pub fn name(self) -> &'static str {
+        use AggregateFunction::*;
+        match self {
+            Count => "count",
+            ArrayAgg => "array_agg",
+            JsonbAgg => "jsonb_agg",
+            Sum => "sum",
+            Avg => "avg",
+            Min => "min",
+            Max => "max",
+            Stddev => "stddev",
+            StddevPop => "stddev_pop",
+            StddevSamp => "stddev_samp",
+            Variance => "variance",
+            VarPop => "var_pop",
+            VarSamp => "var_samp",
+            BitAnd => "bit_and",
+            BitOr => "bit_or",
+            BitXor => "bit_xor",
+            StringAgg => "string_agg",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
     pub function: super::ProcedureRef,

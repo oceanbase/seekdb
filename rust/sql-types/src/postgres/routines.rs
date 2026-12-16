@@ -236,6 +236,7 @@ pub enum SessionFunction {
     GenerateSeries,
     AvailableExtensions,
     Unnest(Oid),
+    JsonbArrayElements,
     CurrentSchemas,
     Block { oid: Oid, strict: bool, returns_set: bool },
     ToJson(Option<Oid>),
@@ -332,7 +333,7 @@ pub enum SessionFunction {
 impl Implementation {
     pub fn strict(self) -> bool {
         match self {
-            Self::ArrayConcat | Self::ArrayAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::ArrayConcat | Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
             Self::Session(function) => function.strict(),
             _ => true,
         }
@@ -341,7 +342,7 @@ impl Implementation {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::Session(function) => function.volatility(),
-            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned => Volatility::Stable,
+            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::JsonbAgg => Volatility::Stable,
             Self::ReferentialTrigger | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
@@ -382,7 +383,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
@@ -391,7 +392,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -427,6 +428,11 @@ pub enum Implementation {
     ArrayToString,
     ArrayUpper,
     ArrayLength,
+    ArrayAgg,
+    JsonbAgg,
+    StringAgg,
+    NullIf(super::Comparison),
+    Concat,
     ConcatWithCast,
     NextValue,
     SerialSequence,
@@ -579,6 +585,8 @@ routines! {
     6340: random(INT8,INT8) -> INT8, Random;
     3495: to_regclass(TEXT) -> REGCLASS, Session(ToRegclass);
     4086: to_regnamespace(TEXT) -> REGNAMESPACE, Session(ToRegnamespace);
+    3219: jsonb_array_elements(JSONB) -> JSONB, Session(JsonbArrayElements);
+    3267: jsonb_agg(ANYELEMENT) -> JSONB, JsonbAgg;
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;
     3538: string_agg(TEXT,TEXT) -> TEXT, StringAgg;
     3082: pg_available_extensions() -> RECORD, Session(AvailableExtensions);

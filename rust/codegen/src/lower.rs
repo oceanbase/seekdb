@@ -237,9 +237,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                         });
                         argument
                     }
-                    (ARRAY_AGG_TRANSFN, [argument]) if definition.final_function == ARRAY_AGG_FINALFN
-                        && definition.state_type == Oid::INTERNAL && !definition.transition_strict
-                        && definition.result_type == Oid::ANYARRAY && definition.initial_value.is_none() => {
+                    (AggregateFunction::JsonbAgg, [argument]) => {
+                        aggregates.push(AggregateExpr::JsonbAgg(slot));
+                        argument
+                    }
+                    (AggregateFunction::ArrayAgg, [argument]) => {
                         let element = argument.sql_type().and_then(|t| t.builtin())
                             .ok_or(LoweringError::Unsupported)?;
                         if descriptor.sql_type.oid().array_element() != Some(element) {

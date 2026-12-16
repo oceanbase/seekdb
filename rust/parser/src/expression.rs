@@ -353,6 +353,7 @@ pub fn call_name(call: &Node) -> &str {
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
         Kind::StringAgg => "string_agg",
+        Kind::JsonbAgg => "jsonb_agg",
         Kind::ArrayMap => "array_map",
         Kind::ArrayFilter => "array_filter",
         Kind::ArrayFirst => "array_first",
