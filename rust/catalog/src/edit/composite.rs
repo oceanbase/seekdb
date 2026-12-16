@@ -404,7 +404,18 @@ impl Reader<'_> {
                     let attr = attribute(owner.oid, dep.objsubid)?;
                     format!(r#"column "{}.{}""#, owner.relname, attr.attname)
                 } else if matches!(owner.relkind.as_str(), "i" | "I") {
-                    format!("index {}", owner.relname)
+                    // A key storing a record blocks changes to its layout
+                    // directly. Predicates and scalar results name the index.
+                    let field = if dep.refclassid == TypeDefinition::DEF.oid {
+                        self.attributes(owner.oid)?.into_iter().find(|a| a.atttypid == dep.refobjid)
+                    } else {
+                        None
+                    };
+                    if let Some(field) = field {
+                        format!(r#"column "{}.{}""#, owner.relname, field.attname)
+                    } else {
+                        format!("index {}", owner.relname)
+                    }
                 } else {
                     format!("table {}", owner.relname)
                 }

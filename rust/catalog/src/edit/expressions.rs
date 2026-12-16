@@ -66,7 +66,7 @@ impl TableEdit {
 }
 
 impl StoredIndex {
-    pub fn bind(&mut self, edit: &mut TableEdit, expressions: Vec<Expr>) -> Result<(), Error> {
+    pub fn bind(&mut self, catalog: &CatalogEdit<'_>, edit: &mut TableEdit, expressions: Vec<Expr>) -> Result<(), Error> {
         let index = edit
             .table
             .indexes
@@ -75,8 +75,9 @@ impl StoredIndex {
             .ok_or(Error::InvalidCatalog)?;
         let mut values = expressions.iter();
         for part in &mut index.parts {
-            if let IndexPart::Expression(e) = part {
-                **e = values.next().ok_or(Error::InvalidCatalog)?.clone();
+            if matches!(part, IndexPart::Expression(_)) {
+                let value = values.next().ok_or(Error::InvalidCatalog)?.clone();
+                *part = IndexPart::expression(catalog.writer().read, value)?;
             }
         }
         if let Some(predicate) = &mut index.predicate {
@@ -130,7 +131,7 @@ impl CatalogEdit<'_> {
                 .parts
                 .iter()
                 .filter_map(|part| match part {
-                    IndexPart::Expression(e) => Some(e.as_ref().clone()),
+                    IndexPart::Expression(e) => Some(e.value.clone()),
                     IndexPart::Column(_) | IndexPart::Included(_) => None,
                 })
                 .chain(index.predicate.as_deref().cloned())

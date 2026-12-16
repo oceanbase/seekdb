@@ -892,7 +892,7 @@ impl Reader<'_> {
             }
             let attributes = self.attributes(id)?;
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
-            ensure(entry.indclass == IndexEntry::classes(idx.relam, keys.iter().map(|a| a.atttypid)))?;
+            ensure(entry.indclass == self.index_classes(idx.relam, keys)?)?;
             ensure(idx.relpersistence == base.relpersistence && (idx.relkind == "I") == (base.relkind == "p"))?;
             if idx.relispartition != 0 {
                 let link = self.partition_link(idx.oid)?;

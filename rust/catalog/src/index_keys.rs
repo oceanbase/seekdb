@@ -23,7 +23,35 @@ use row_store::{KeyPart, RowCodec};
 pub enum IndexPart {
     Column(u64),
     Included(u64),
-    Expression(Box<Expr>),
+    Expression(Box<IndexExpression>),
+}
+
+/// Runtime properties are resolved when the expression is bound or loaded.
+/// Only the query tree is serialized into pg_index.
+#[derive(Clone, PartialEq)]
+pub struct IndexExpression {
+    pub(crate) value: Expr,
+    record: Option<row_store::RecordKey>,
+    name: std::borrow::Cow<'static, str>,
+}
+
+impl IndexPart {
+    pub(crate) fn expression(reader: Reader<'_>, value: Expr) -> Result<Self> {
+        let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
+        let (record, name) = if ty.is_composite() {
+            let key = reader.resolver().record_key(ty.oid())?;
+            let name = match &value {
+                Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
+                    reader.require::<Proc>(*oid)?.proname.into(),
+                Expr::Call { function: query::Function::Record, .. } => "row".into(),
+                _ => "expr".into(),
+            };
+            (Some(key), name)
+        } else {
+            (None, "expr".into())
+        };
+        Ok(Self::Expression(Box::new(IndexExpression { value, record, name })))
+    }
 }
 
 pub fn compile_index_predicate(
@@ -56,10 +84,13 @@ pub fn compile_parts(
                     .position(|v| v == id)
                     .ok_or(Error::InvalidCatalog)?,
             )),
-            IndexPart::Expression(expr) => Ok(KeyPart::Expression(compiler
-                .ok_or(Error::UnsupportedConstraint)?(
-                expr, &ids
-            )?)),
+            IndexPart::Expression(expr) => {
+                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
+                Ok(match &expr.record {
+                    Some(key) => KeyPart::Record(eval, key.clone()),
+                    None => KeyPart::Expression(eval),
+                })
+            }
         })
         .collect()
 }
@@ -107,6 +138,21 @@ impl IndexEntry {
 }
 
 impl Reader<'_> {
+    pub(crate) fn index_classes(self, method: Oid, attrs: &[Attribute]) -> Result<String> {
+        let types = attrs.iter().map(|a| {
+            let oid = a.atttypid;
+            // A computed attribute has no source column storage kind.
+            if a._kind == 0 && oid >= Oid(FIRST)
+                && self.require::<TypeDefinition>(oid)?.typtype == "c"
+            {
+                Ok(Oid::RECORD)
+            } else {
+                Ok(oid)
+            }
+        }).collect::<Result<Vec<_>>>()?;
+        Ok(IndexEntry::classes(method, types))
+    }
+
     pub(crate) fn exclusion_operators(self, attrs: &[Attribute]) -> Result<String> {
         let mut operators = Vec::with_capacity(attrs.len());
         for attr in attrs {
@@ -144,9 +190,7 @@ impl Reader<'_> {
         for (slot, key) in entry.indkey.split(' ').enumerate() {
             let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
             if num == 0 {
-                parts.push(IndexPart::Expression(Box::new(
-                    exprs.next().ok_or(Error::InvalidCatalog)?,
-                )));
+                parts.push(IndexPart::expression(self, exprs.next().ok_or(Error::InvalidCatalog)?)?);
             } else {
                 let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
                 if attr.attisdropped != 0 || num < 1 {
@@ -232,12 +276,16 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
                     .find(|a| a._id as u64 == *column && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
                     .clone(),
-                IndexPart::Expression(e) => Attribute::computed(
-                    id,
-                    slot,
-                    "expr",
-                    e.sql_type().ok_or(Error::UnsupportedConstraint)?,
-                )?,
+                IndexPart::Expression(e) => {
+                    let ty = e.value.sql_type().ok_or(Error::UnsupportedConstraint)?;
+                    if e.record.is_some() {
+                        let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
+                        attr.attstorage = Oid::RECORD.storage().into();
+                        attr
+                    } else {
+                        Attribute::computed(id, slot, &e.name, ty)?
+                    }
+                }
             };
             attr.attname = distinct_index_field(&mut names, &attr.attname);
             attr.into_index(id, slot + 1)
@@ -342,7 +390,7 @@ impl Writer<'_> {
     pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
         let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let indclass = IndexEntry::classes(method, keys.iter().map(|attr| attr.atttypid));
+        let indclass = self.read.index_classes(method, keys)?;
         if indclass != entry.indclass {
             self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
         }
@@ -416,7 +464,7 @@ impl Writer<'_> {
                     keys.push(i16::try_from(a.attnum)?);
                 }
                 IndexPart::Expression(e) => {
-                    exprs.push(e.as_ref().clone());
+                    exprs.push(e.value.clone());
                     keys.push(0);
                 }
             }
@@ -468,7 +516,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: IndexEntry::classes(class.relam, attrs.iter().take(key_count).map(|a| a.atttypid)),
+            indclass: self.read.index_classes(class.relam, &attrs[..key_count])?,
             indoption: vec!["0"; key_count].join(" "),
             indkey: keys
                 .iter()

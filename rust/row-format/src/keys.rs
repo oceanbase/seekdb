@@ -17,10 +17,14 @@
 use super::{Error, IndexTarget, RowCodec};
 use values::ScalarValue;
 
+mod record;
+pub use record::RecordKey;
+
 pub enum KeyPart {
     Column(usize),
     Included(u64),
     Expression(super::RowExpression),
+    Record(super::RowExpression, RecordKey),
 }
 
 impl RowCodec {
@@ -50,6 +54,7 @@ impl IndexTarget {
                 .map(|part| match part {
                     KeyPart::Column(_) | KeyPart::Included(_) => 0,
                     KeyPart::Expression(expr) => expr.heap_bytes(),
+                    KeyPart::Record(expr, layout) => expr.heap_bytes() + layout.heap_bytes(),
                 })
                 .sum::<usize>()
     }
@@ -92,6 +97,17 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Column(slot) => row.get(*slot).ok_or(Error::InvalidRow)?,
+                KeyPart::Record(eval, layout) => {
+                    let record = eval.evaluate(row).map_err(Error::Engine)?;
+                    if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
+                        key.push(0);
+                        layout.append(&mut key, text)?;
+                    } else {
+                        key.push(1);
+                        has_null = true;
+                    }
+                    continue;
+                }
                 KeyPart::Expression(eval) => {
                     value = eval.evaluate(row).map_err(Error::Engine)?;
                     &value
@@ -114,6 +130,16 @@ impl IndexTarget {
     }
 }
 
+fn append_bytes(key: &mut Vec<u8>, bytes: &[u8]) {
+    for &byte in bytes {
+        key.push(byte);
+        if byte == 0 {
+            key.push(255);
+        }
+    }
+    key.extend_from_slice(&[0, 0]);
+}
+
 pub fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
     if field.is_null() {
         key.push(1);
@@ -127,13 +153,7 @@ pub fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
     } else if let Ok(Some(n)) = field.as_float() {
         key.extend_from_slice(&float_key(n));
     } else if let Ok(Some(bytes)) = field.as_bytes() {
-        for &byte in bytes {
-            key.push(byte);
-            if byte == 0 {
-                key.push(255);
-            }
-        }
-        key.extend_from_slice(&[0, 0]);
+        append_bytes(key, bytes);
     } else {
         return Err(Error::Unsupported);
     }
@@ -308,7 +328,7 @@ impl IndexTarget {
                     keys.push(*slot);
                 }
                 KeyPart::Included(id) => included.push(u32::try_from(*id).ok()?),
-                KeyPart::Expression(_) => return None,
+                KeyPart::Expression(_) | KeyPart::Record(..) => return None,
             }
         }
         included.sort_unstable();

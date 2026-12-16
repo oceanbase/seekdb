@@ -68,7 +68,7 @@ impl Definition {
                     IndexPart::Included(id) => {
                         IndexPart::Included(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
                     }
-                    IndexPart::Expression(expr) => IndexPart::Expression(project(expr)?),
+                    IndexPart::Expression(expr) => IndexPart::expression(reader, *project(&expr.value)?)?,
                 })
             })
             .collect::<Result<_, Error>>()?;

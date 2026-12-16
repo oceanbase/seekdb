@@ -113,7 +113,7 @@ impl TableEdit {
                 || index.parts.iter().any(|part| match part {
                     crate::IndexPart::Column(key) | crate::IndexPart::Included(key) => *key == id,
                     crate::IndexPart::Expression(expr) => {
-                        expr.references_column(query::CatalogColumnId(id))
+                        expr.value.references_column(query::CatalogColumnId(id))
                     }
                 })
             {

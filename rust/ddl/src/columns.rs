@@ -776,7 +776,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     .iter()
                     .map(|sql| bind(&target, sql, ExpressionUse::Index))
                     .collect::<error::Result<Vec<_>>>()?;
-                index.bind(&mut edit, values)?;
+                index.bind(catalog, &mut edit, values)?;
             }
         }
         let adding_indexes = !plan.unique.is_empty();

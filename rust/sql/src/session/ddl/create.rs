@@ -271,7 +271,7 @@ impl Session {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    parts.push(catalog::IndexPart::Expression(Box::new(expr)));
+                    parts.push(resolver.index_expression(expr)?);
                 }
             }
             for node in index.include {
