@@ -636,7 +636,9 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
     };
-    let plan = compile(b"SELECT CONCAT('abcdefgh', 'i'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'i') END")
+    // Use a result long enough to exercise sharing of heap-allocated bytes.
+    let plan = compile(b"SELECT CONCAT('abcdefgh', 'ijklmnop'), \
+        CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('abcdefgh', 'ijklmnop') END")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let context = scalar::EvalContext::default();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
@@ -644,10 +646,10 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
         let [left, right] = batch[0].as_slice() else {
             panic!("expected two strings");
         };
-        let left=left.as_bytes().unwrap().unwrap();
-        let right=right.as_bytes().unwrap().unwrap();
-        assert_eq!(left,b"abcdefghi");
-        assert!(std::ptr::eq(left,right));
+        let left = left.as_bytes().unwrap().unwrap();
+        let right = right.as_bytes().unwrap().unwrap();
+        assert_eq!(left, b"abcdefghijklmnop");
+        assert!(std::ptr::eq(left, right));
         Ok(())
     }).unwrap();
     let unreachable = compile(b"SELECT CASE WHEN 1=1 THEN 7 ELSE 9223372036854775807+1 END, \
