@@ -283,3 +283,78 @@ impl UniqueProbe {
         read.contains_key(&key).map_err(Error::Engine)
     }
 }
+
+/// Losslessly recover simple key components and the included image. The
+/// locator is also the physical primary column, even for a hidden row ID.
+pub struct CoveringKey {
+    keys: Vec<usize>,
+    included: Vec<u32>,
+}
+
+impl IndexTarget {
+    pub fn covering_key(&self, codec: &RowCodec) -> Option<CoveringKey> {
+        if self.encoding != super::IndexEncoding::Tuple || codec.has_virtual_columns() {
+            return None;
+        }
+        let mut keys = Vec::new();
+        let mut included = Vec::new();
+        for part in &self.parts {
+            match part {
+                KeyPart::Column(slot) => {
+                    let ty = &codec.layout().column(*slot)?.sql_type;
+                    if !ty.is_signed_integer() && ty.builtin() != Some(sql_types::Oid::NAME) {
+                        return None;
+                    }
+                    keys.push(*slot);
+                }
+                KeyPart::Included(id) => included.push(u32::try_from(*id).ok()?),
+                KeyPart::Expression(_) => return None,
+            }
+        }
+        included.sort_unstable();
+        included.dedup();
+        if keys.is_empty() || included.is_empty() || !codec.columns().iter().enumerate().all(|(i, col)| {
+            i == codec.primary_slot() || keys.contains(&i) || included.iter().any(|id| u64::from(*id) == col.id)
+        }) {
+            return None;
+        }
+        Some(CoveringKey { keys, included })
+    }
+}
+
+impl CoveringKey {
+    pub fn slots(&self) -> &[usize] { &self.keys }
+
+    pub fn decode(&self, codec: &RowCodec, mut key: &[u8], payload: &[u8]) -> Result<Vec<ScalarValue>, Error> {
+        let (locator, image) = payload.split_at_checked(8).ok_or(Error::InvalidRow)?;
+        let mut values = codec.decode(locator, image, Some(&self.included))?.into_values();
+        for &slot in &self.keys {
+            let ty = &codec.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
+            values[slot] = match key.split_off_first().ok_or(Error::InvalidRow)? {
+                1 => ScalarValue::NULL,
+                0 if ty.is_signed_integer() => {
+                    let bytes = key.split_off(..8).ok_or(Error::InvalidRow)?;
+                    let encoded = u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?);
+                    ScalarValue::bigint((encoded ^ (1 << 63)) as i64)
+                }
+                0 if ty.builtin() == Some(sql_types::Oid::NAME) => {
+                    let mut bytes = Vec::new();
+                    loop {
+                        let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;
+                        if byte == 0 {
+                            match key.split_off_first().ok_or(Error::InvalidRow)? {
+                                0 => break,
+                                255 => {}
+                                _ => return Err(Error::InvalidRow),
+                            }
+                        }
+                        bytes.push(byte);
+                    }
+                    ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?
+                }
+                _ => return Err(Error::InvalidRow),
+            };
+        }
+        Ok(values)
+    }
+}

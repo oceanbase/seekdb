@@ -62,6 +62,9 @@ pub(crate) trait ReadCatalog {
     }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn tuple_index(
+        &mut self, _table: &Self::Table, _filter: &[query::Predicate],
+    ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
         &mut self, table: &Self::Table, primary: u64,
         allowed: impl Fn(&[u8]) -> bool,
@@ -166,6 +169,21 @@ impl<T, I> CompiledQuery<T, I> {
         match node {
             PhysicalNode::Scan { table, access: ScanAccess::Table(
                 PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, bool)> {
+        let mut node = &self.plan.root;
+        let limit = matches!(node, PhysicalNode::Limit { .. });
+        if limit { node = node.unary_input()?; }
+        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+            node = node.unary_input()?;
+        }
+        match node {
+            PhysicalNode::Scan { table, access: ScanAccess::Secondary {
+                index, key: executor::plan::IndexSearch::Tuple(key),
+            }} => Some((table, index, key, limit)),
             _ => None,
         }
     }
@@ -493,6 +511,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
         self.catalog.fulltext_indexes(table)
+    }
+
+    fn tuple_index(
+        &mut self, table: &C::Table, filter: &[query::Predicate],
+    ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
+        self.catalog.tuple_index(table, filter)
     }
 
     fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,

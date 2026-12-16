@@ -109,20 +109,8 @@ pub fn lookup<R: RowRead>(
             .map_err(Error::Engine)?
         }
         IndexEncoding::Tuple => {
-            let mut prefix = Vec::new();
-            row_format::append_key(&mut prefix, value)?;
-            let mut end = prefix.clone();
-            while end.last() == Some(&255) {
-                end.pop();
-            }
-            let last = end.last_mut().ok_or(Error::InvalidRow)?;
-            *last += 1;
-            read.scan(ScanRange {
-                lower: Included(&prefix),
-                upper: std::ops::Bound::Excluded(&end),
-                reverse: false,
-                limit: usize::MAX,
-            }).map_err(Error::Engine)?
+            let values = std::slice::from_ref(value);
+            tuple_range(read, Some(values), Some(values))?
         }
         IndexEncoding::Signed => {let n=signed()?; return signed_range(read,n,n)},
         IndexEncoding::PackedColumn => {let n=signed()?;
@@ -162,6 +150,58 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
             };
             let primary = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
             Ok((primary ^ (1 << 63)) as i64)
+        })
+    }
+}
+
+/// Inclusive prefix bounds include all trailing components and locators.
+pub fn tuple_range<R: RowRead>(
+    read: &R,
+    lower: Option<&[ScalarValue]>,
+    upper: Option<&[ScalarValue]>,
+) -> Result<R::Rows, Error> {
+    fn prefix(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        for value in values {
+            row_format::append_key(&mut bytes, value)?;
+        }
+        Ok(bytes)
+    }
+    let start = lower.map(prefix).transpose()?;
+    let mut end = upper.map(prefix).transpose()?;
+    if let Some(bytes) = &mut end {
+        while bytes.last() == Some(&255) { bytes.pop(); }
+        *bytes.last_mut().ok_or(Error::InvalidRow)? += 1;
+    }
+    read.scan(ScanRange {
+        lower: start.as_deref().map_or(Unbounded, Included),
+        upper: end.as_deref().map_or(Unbounded, std::ops::Bound::Excluded),
+        reverse: false,
+        limit: usize::MAX,
+    }).map_err(Error::Engine)
+}
+
+/// Group hits by signed locator block so base rows are visited once, in
+/// physical order, regardless of the order of secondary key components.
+#[derive(Default)]
+pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>);
+
+impl LocatorBitmap {
+    pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let bytes = payload.first_chunk::<8>().ok_or(Error::InvalidRow)?;
+        let id = (u64::from_be_bytes(*bytes) ^ (1 << 63)) as i64;
+        *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
+        Ok(())
+    }
+
+    pub fn locators(self) -> impl Iterator<Item = i64> {
+        self.0.into_iter().flat_map(|(block, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 { return None; }
+                let bit = bits.trailing_zeros();
+                bits &= bits - 1;
+                Some((block << 6) | i64::from(bit))
+            })
         })
     }
 }

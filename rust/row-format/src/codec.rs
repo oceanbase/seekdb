@@ -281,7 +281,7 @@ impl RowCodec {
     /// Before images must round-trip rows predating NOT VALID constraints.
     /// Only a newly written row must satisfy every enabled constraint.
     pub fn encode_before(&self, values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
-        self.encode_image(values, None, false)
+        self.encode_fields(values, None, false)?.finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
     }
 
     pub fn encode(
@@ -289,19 +289,26 @@ impl RowCodec {
         values: &[ScalarValue],
         assigned: Option<&[u64]>,
     ) -> Result<Vec<u8>, Error> {
-        self.encode_image(values, assigned, true)
+        let fields = self.encode_fields(values, assigned, true)?;
+        match assigned {
+            None => fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow),
+            Some(_) => Ok(fields.finish()),
+        }
     }
 
     pub(crate) fn encode_projection(&self, values: &[ScalarValue], included: &[u64]) -> Result<Vec<u8>, Error> {
-        self.encode_image(values, Some(included), false)
+        // A covering entry is read independently of the base row. Unlike
+        // a delta, it must carry the schema generation of its own fields.
+        self.encode_fields(values, Some(included), false)?
+            .finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
     }
 
-    fn encode_image(
+    fn encode_fields(
         &self,
         values: &[ScalarValue],
         assigned: Option<&[u64]>,
         enforce: bool,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Encoder, Error> {
         if values.len() != self.columns.len()
             || assigned.is_some_and(|ids| {
                 ids.iter()
@@ -384,12 +391,7 @@ impl RowCodec {
                     .ok_or(Error::InvalidRow)?;
             }
         }
-        match assigned {
-            None => encoded
-                .finish_image(self.physical.generation())
-                .ok_or(Error::InvalidRow),
-            Some(_) => Ok(encoded.finish()),
-        }
+        Ok(encoded)
     }
 
     pub fn decode(

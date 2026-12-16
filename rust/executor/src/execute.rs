@@ -753,6 +753,13 @@ fn scan<R: StatementReader>(
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
+            if let IndexSearch::Tuple(bounds) = key {
+                let mut rows = reader.tuple_rows(&storage, &probe, bounds, &mut || Ok(control.check()?))?;
+                return send_rows(Scan(move || {
+                    control.check()?;
+                    rows.next().transpose()
+                }), run);
+            }
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }

@@ -19,7 +19,7 @@ use sql_types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use values::RowAccess;
+use values::{RowAccess, ScalarValue};
 
 use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_BUDGET_BYTES};
 
@@ -115,6 +115,13 @@ pub trait IndexReader: ScanReader {
 
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
+
+    fn tuple_rows<'a>(
+        &'a self, _base: &'a Self::Storage, _probe: &'a Self::Probe, _key: &crate::plan::TupleSearch,
+        _check: &mut dyn FnMut() -> Result<(), Self::Error>,
+    ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
+        Err(Self::invalid_row())
+    }
 
     fn lookup(
         &self, base: &Self::Storage, probe: &Self::Probe, key: &crate::plan::IndexSearch,

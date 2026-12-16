@@ -22,6 +22,7 @@ use std::cell::RefCell;
 
 mod exclusion;
 mod scan;
+mod tuple;
 mod write;
 mod views;
 mod references;
@@ -478,6 +479,12 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn tuple_index(
+        &mut self, table: &BindingId, filters: &[query::Predicate],
+    ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
+        tuple::choose(self, table, filters)
+    }
+
     fn find_index<V>(
         &mut self,
         table: &BindingId,

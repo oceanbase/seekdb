@@ -1,0 +1,14 @@
+a	b	extra	tag
+-1	0	NULL	negative
+2	2	4	before
+a	b	extra	tag
+-1	0	NULL	negative
+2	2	4	before
+2	5	3	updated
+a	b	extra	tag
+30	0	2	late
+payload
+3.5
+4.5
+tag
+updated

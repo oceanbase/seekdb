@@ -48,7 +48,14 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
+pub struct TupleSearch {
+    pub comparison: scalar::Comparison,
+    pub bound: Vec<scalar::ScalarValue>,
+    pub bitmap: bool,
+}
+
 pub enum IndexSearch {
+    Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },
 }

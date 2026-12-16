@@ -36,7 +36,7 @@ pub(crate) enum BaseRead {
 
 pub(crate) enum Probe {
     Clustered,
-    Secondary(TabletRead, IndexEncoding),
+    Secondary(TabletRead, IndexEncoding, Oid),
 }
 
 impl Access<'_> {
@@ -255,7 +255,41 @@ impl<'tx> IndexReader for Access<'tx> {
             .instance
             .engine()
             .read(target.tablet, &self.snapshot, None)?;
-        Ok(Probe::Secondary(read, target.encoding))
+        Ok(Probe::Secondary(read, target.encoding, *id))
+    }
+
+    fn tuple_rows<'a>(
+        &'a self, base: &'a BaseRead, probe: &'a Probe, key: &executor::plan::TupleSearch,
+        check: &mut dyn FnMut() -> error::Result<()>,
+    ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
+        use scalar::Comparison;
+        let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
+        let Probe::Secondary(index, IndexEncoding::Tuple, id) = probe else { return Err(sql_error::invalid_row()) };
+        let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
+        let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
+        let rows = row_store::tuple_range(index, lower, upper)?;
+        let finish = move |mut values: Vec<ScalarValue>| {
+            if with_oid.is_some() { values.push(ScalarValue::bigint(i64::from(table.oid()))); }
+            values
+        };
+        if key.bitmap {
+            let mut bitmap = row_store::LocatorBitmap::default();
+            for row in rows {
+                check()?;
+                bitmap.insert(&row?.1)?;
+            }
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            return Ok(Box::new(bitmap.locators().map(move |id| {
+                let mut point = row_store::scan(table.codec(), read, Some(id), Some(id))?;
+                let row = point.advance()?.ok_or_else(sql_error::invalid_row)?;
+                Ok(finish(row.into_values()))
+            })));
+        }
+        let covering = table.index_target(*id)?.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
+        Ok(Box::new(rows.map(move |row| {
+            let (key, payload) = row?;
+            Ok(finish(covering.decode(table.codec(), &key, &payload)?))
+        })))
     }
 
     fn lookup(
@@ -272,7 +306,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
                 IndexEncoding::PackedColumn,
             ),
-            Probe::Secondary(read, encoding) => (read, *encoding),
+            Probe::Secondary(read, encoding, _) => (read, *encoding),
         };
         use executor::plan::IndexSearch;
         let cursor = match key {

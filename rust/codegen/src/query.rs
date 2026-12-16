@@ -66,6 +66,9 @@ pub trait PlanCatalog {
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
+    fn tuple_index(
+        &mut self, table: &Self::Table, filter: &[query::Predicate],
+    ) -> Result<Option<(Self::Index, executor::plan::TupleSearch)>, Self::Error>;
     fn index<V>(
         &mut self,
         table: &Self::Table,
@@ -551,6 +554,11 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    if hint.is_none() && !spec.filter.is_empty() {
+        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter)? {
+            return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
+        }
+    }
     let allowed = |name: &[u8]| {
         hint.is_none_or(|h| {
             h.names

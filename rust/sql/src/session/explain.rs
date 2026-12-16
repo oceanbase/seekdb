@@ -53,7 +53,42 @@ pub(super) fn describe(
     })?;
     let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
-    if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {
+    if let Some((scan, index, key, limit)) = plan.tuple_scan() {
+        let root = access.resolve(scan)?;
+        let relation = sql_types::postgres::identifier::quote(root.name.clone());
+        let index = root.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let range = alias.as_deref().unwrap_or(&root.name);
+        let terms = filters.iter().map(|p| filter(resolver, root.oid(), range, p)).collect::<error::Result<Vec<_>>>()?;
+        let (condition, residual) = match filters.as_slice() {
+            [Predicate::Compare {
+                left: Expr::Call { function: Function::Record, operands: fields, .. },
+                right: Expr::Call { function: Function::Record, operands: values, .. }, ..
+            }] => {
+                let width = key.bound.len();
+                let row = |items: &[Expr]| -> error::Result<String> {
+                    let items = items.get(..width).ok_or_else(sql_error::invalid_row)?;
+                    Ok(format!("ROW({})", resolver.render_expressions(root.oid(), items)?.join(", ")))
+                };
+                (format!("({} {} {})", row(fields)?, key.comparison.symbol(), row(values)?), terms.first())
+            }
+            _ => (format!("({})", terms.join(" AND ")), None),
+        };
+        let (prefix, indent) = if limit {
+            lines.push("Limit".to_owned());
+            ("  ->  ", "        ")
+        } else { ("", "  ") };
+        if key.bitmap {
+            lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
+            if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
+            lines.push(format!("{indent}->  Bitmap Index Scan on {name}"));
+            lines.push(format!("{indent}      Index Cond: {condition}"));
+        } else {
+            lines.push(format!("{prefix}Index Only Scan using {name} on {relation}"));
+            lines.push(format!("{indent}Index Cond: {condition}"));
+            if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
+        }
+    } else if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {
         let root = access.resolve(scan)?;
         let range = alias.as_deref().unwrap_or(&root.name);
         let binding = access.binding(scan)?;
@@ -207,12 +242,13 @@ fn filter(
             right,
             operator,
             ..
-        } => Ok(format!(
-            "({} {} {})",
-            expression(left)?,
-            operator.symbol(),
-            expression(right)?
-        )),
+        } => {
+            let mut rhs = expression(right)?;
+            if matches!(right, Expr::Literal(_)) && left.sql_type().and_then(|t| t.builtin()) == Some(Oid::NAME) {
+                rhs.push_str("::name");
+            }
+            Ok(format!("({} {} {rhs})", expression(left)?, operator.symbol()))
+        }
         other => expression(&Expr::Predicate(Box::new(other.clone()))),
     }
 }
