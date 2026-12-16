@@ -175,6 +175,27 @@ impl Variable {
     }
 
     fn assign(&mut self, value: Datum) -> error::Result<()> {
+        // A declared %ROWTYPE retains the relation's field names and
+        // types across INTO assignments. RECORD takes the query's layout.
+        if self.ty != Oid::RECORD {
+            if let Datum::Row(fields) = &mut self.value {
+                let mut input = match value {
+                    Datum::Row(row) => row.into_iter().map(|(_, _, value)| value).collect::<Vec<_>>(),
+                    Datum::Named(oid, values) if oid == self.ty => values,
+                    Datum::Null => Vec::new(),
+                    _ => return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                        "record assignment has incompatible type").into()),
+                }.into_iter();
+                let mut next = Vec::with_capacity(fields.len());
+                for (name, ty, _) in fields.iter() {
+                    let value = input.next().unwrap_or(Datum::Null);
+                    if !matches!(value, Datum::Null) { value.bind(ty.oid())?; }
+                    next.push((name.clone(), ty.clone(), value));
+                }
+                *fields = next;
+                return Ok(());
+            }
+        }
         let valid = match &value {
             Datum::Void | Datum::ReturnedRow { .. } => false,
             Datum::Null => true,
@@ -197,7 +218,7 @@ impl Variable {
 fn assign_into(variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
     if let [name] = names {
         let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-        if target.ty == Oid::RECORD {
+        if target.ty == Oid::RECORD || matches!(target.value, Datum::Row(_)) {
             target.assign(value)?;
             return Ok(());
         }
@@ -786,17 +807,21 @@ impl Session {
                         }
                     }
                 }
-                BlockStatement::Declare { name, schema, ty, initial } => {
+                BlockStatement::Declare { name, schema, ty, row_type, initial } => {
                     let oid = resolver.type_oid(schema.as_deref(), ty)?.ok_or_else(|| {
                         sql_error::Diagnostic::error(
                             sql_error::SqlState::UNDEFINED_OBJECT,
                             format!("type \"{ty}\" does not exist"),
                         )
                     })?;
-                    let mut variable = Variable { ty: oid, value: Datum::Null };
+                    let value = if *row_type {
+                        Datum::Row(resolver.composite_fields(oid)?.into_iter()
+                            .map(|(name, ty)| (name, ty, Datum::Null)).collect())
+                    } else { Datum::Null };
+                    let mut variable = Variable { ty: oid, value };
                     if let Some(query) = initial {
                         variable.assign(self.block_query(&access, query, frame, control)?)?;
-                        variable.bind()?;
+                        if !row_type { variable.bind()?; }
                     }
                     if frame.variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());

@@ -26,7 +26,7 @@ fn identifier(text: &str, mode: SqlMode) -> String {
 /// SQL fragments have already passed the corresponding grammar rule.
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
-    Declare { name: String, schema: Option<String>, ty: String, initial: Option<Vec<u8>> },
+    Declare { name: String, schema: Option<String>, ty: String, row_type: bool, initial: Option<Vec<u8>> },
     RowCount(String),
     Exception { body: Vec<BlockStatement>, handler: Vec<BlockStatement> },
     Rethrow,
@@ -2889,8 +2889,9 @@ peg::parser! {
             = !kw("begin") name:ident()
               target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
                     / ty:pg_type_alias() { (None, ty) })
+              row_type:("%" _ kw("rowtype"))?
               initial:((":=" _ / "=" _ / kw("default")) value:$(expr(0)) { [b"SELECT ".as_slice(),value].concat() })? ";" _ {
-                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, initial }
+                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, row_type:row_type.is_some(), initial }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
         rule block_body(level: usize) -> Vec<BlockStatement>
