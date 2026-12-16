@@ -28,7 +28,7 @@ fn input(expr: &Expr) -> error::Result<Option<Oid>> {
         return Ok(None);
     }
     // Keep unknown literals distinct from registered types that lack kernels.
-    expr.logical_type()
+    expr.sql_type()
         .map(|ty| ty.builtin().ok_or_else(sql_error::unsupported))
         .transpose()
 }
@@ -171,7 +171,7 @@ pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::R
     // NULLIF returns the left argument after operator coercion, including a
     // varchar-to-text relabel that an index predicate can usually elide.
     let op = bind_comparison(catalog, ::sql_types::postgres::Comparison::Eq, left, right, false)?;
-    let result = left.logical_type().ok_or_else(sql_error::unsupported)?;
+    let result = left.sql_type().ok_or_else(sql_error::unsupported)?;
     Ok(call(Function::NullIf(op), values, result))
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
     if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
         value = coerce(catalog, value, &Oid::TEXT.sql_type(), Coercion::Implicit)?;
     }
-    let target = value.logical_type().and_then(|ty| ty.with_collation_oid(oid))
+    let target = value.sql_type().and_then(|ty| ty.with_collation_oid(oid))
         .ok_or_else(|| Diagnostic::error(
             SqlState::DATATYPE_MISMATCH,
             "collations are not supported by this type",
@@ -205,7 +205,7 @@ fn result_collation<'a>(
         return Ok(result);
     }
     let collation = crate::type_rules::explicit_collation(inputs.clone())?.or_else(|| {
-        inputs.filter_map(Expr::logical_type)
+        inputs.filter_map(Expr::sql_type)
             .map(|ty| ty.collation_oid())
             .find(|oid| !matches!(*oid, Oid::INVALID | Oid::DEFAULT_COLLATION))
     });
@@ -257,11 +257,11 @@ pub(crate) fn common<'a>(
         }
     }
     let target = candidate.unwrap_or(Oid::TEXT);
-    let first = values.first().and_then(|v| v.logical_type());
+    let first = values.first().and_then(|v| v.sql_type());
     // Collation is selected independently. Different input collations alone
     // do not discard a common varchar length.
     let preserve = values.iter().all(|v| {
-        let ty = v.logical_type();
+        let ty = v.sql_type();
         ty == first || first.as_ref().is_some_and(|expected| {
             ty.and_then(|ty| ty.with_collation_oid(expected.collation_oid())).as_ref() == Some(expected)
         })
@@ -276,7 +276,7 @@ pub(crate) fn common<'a>(
         }
         let value = std::mem::replace(*expr, Expr::Null);
         **expr = coerce(catalog, value, &result, Coercion::Implicit)?;
-        if expr.logical_type().as_ref() != Some(&result) {
+        if expr.sql_type().as_ref() != Some(&result) {
             let value = std::mem::replace(*expr, Expr::Null);
             **expr = call(Function::Cast, vec![value], result.clone());
         }
@@ -317,7 +317,7 @@ pub(crate) fn coerce(
     if let Some(from) = input(&value)? {
         if from == to
             && ((context != Coercion::Explicit && target.typmod() == -1)
-                || value.logical_type().as_ref() == Some(target))
+                || value.sql_type().as_ref() == Some(target))
         {
             return Ok(value);
         }
@@ -333,7 +333,7 @@ pub(crate) fn coerce(
             )
             .into());
         }
-    } else if context != Coercion::Explicit && value.logical_type().as_ref() == Some(target) {
+    } else if context != Coercion::Explicit && value.sql_type().as_ref() == Some(target) {
         return Ok(value);
     }
     Ok(call(Function::Cast, vec![value], target.clone()))

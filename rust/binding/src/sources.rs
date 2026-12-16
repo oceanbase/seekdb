@@ -1020,7 +1020,7 @@ fn json_table_column_type(
     } else {
         let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
         let integer = syntax.integer_declaration().ok()??.bind().ok()?;
-        let logical_type = syntax.integer_logical_type()?;
+        let logical_type = syntax.integer_sql_type()?;
         let precision = integer
             .declared_display_width
             .unwrap_or_else(|| crate::types::integer_display_precision(integer.integer_type));

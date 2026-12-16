@@ -197,7 +197,7 @@ impl<C: Catalog> Context<'_, C> {
                         if routine.args.len() != operands.len()
                             || routine.result != return_type.oid()
                             || operands.iter().zip(routine.args).any(|(operand, &oid)| {
-                                operand.logical_type().is_some_and(|arg| arg.oid() != oid)
+                                operand.sql_type().is_some_and(|arg| arg.oid() != oid)
                             })
                         {
                             return Err(Error::InvalidDefinition);

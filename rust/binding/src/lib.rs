@@ -170,7 +170,7 @@ impl<'a> BindingContext<'a> {
 
     fn projection_type(self, expression: &Expr) -> Option<::sql_types::SqlType> {
         if self.catalog_types {
-            expression.logical_type().or_else(|| {
+            expression.sql_type().or_else(|| {
                 set::is_null_output(expression).then(|| ::sql_types::Oid::TEXT.sql_type())
             })
         } else {

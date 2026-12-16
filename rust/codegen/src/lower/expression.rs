@@ -190,7 +190,7 @@ impl<'a> Lowering<'a> {
                         let mut rhs = self.expression(right)?;
                         if ty == Oid::FLOAT8 {
                             for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
-                                if expr.logical_type().and_then(|t| t.builtin())
+                                if expr.sql_type().and_then(|t| t.builtin())
                                     == Some(Oid::FLOAT4)
                                 {
                                     *slot = Self::build(
@@ -220,7 +220,7 @@ impl<'a> Lowering<'a> {
                         PhysicalExprKind::Binary(BinaryOp::Compare(op), self.expression(l)?, self.expression(r)?),
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?, function,
-                        source: input.logical_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
+                        source: input.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
                         result: return_type.clone(),
                     },
                     _ => return Err(LoweringError::Unsupported),

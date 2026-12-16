@@ -121,7 +121,7 @@ impl Session {
                     .map_err(|_| sql_error::unsupported())?
                     .ok_or_else(sql_error::unsupported)?;
                 let logical_type = syntax
-                    .integer_logical_type()
+                    .integer_sql_type()
                     .ok_or_else(sql_error::unsupported)?;
                 let kind = if logical_type == sql_types::Oid::BOOL.sql_type() {
                     ColumnKind::Boolean

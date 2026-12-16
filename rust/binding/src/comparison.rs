@@ -26,7 +26,7 @@ pub(crate) fn resolve(
 ) -> error::Result<Comparison> {
     if operator != Comparison::NullSafeEq {
         let integer = |expr: &Expr| {
-            expr.logical_type()?.builtin().filter(|ty| {
+            expr.sql_type()?.builtin().filter(|ty| {
                 matches!(*ty, Oid::INT2 | Oid::INT4 | Oid::INT8)
             })
         };
@@ -81,7 +81,7 @@ fn resolve_inputs<'a>(
         if matches!(expr, Expr::Null) {
             continue;
         }
-        let Some(ty) = expr.logical_type().and_then(|t| t.builtin()).map(operand_type) else {
+        let Some(ty) = expr.sql_type().and_then(|t| t.builtin()).map(operand_type) else {
             return Ok(operator);
         };
         let Some(ty) = common_type(common.unwrap_or(ty), ty) else {

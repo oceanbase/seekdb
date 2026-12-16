@@ -20,7 +20,7 @@ fn a_null_and_an_inline_integer_borrow_their_declarations() {
     let declaration = Oid::INT8.sql_type();
     let value = ScalarValue::bigint(-7);
     assert_eq!(
-        value.view(&declaration).unwrap().to_logical_type(),
+        value.view(&declaration).unwrap().to_sql_type(),
         declaration
     );
     assert_eq!(value.as_i64(), Ok(Some(-7)));
@@ -77,7 +77,7 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
             let bytes = vec![b'x'; len];
             let v = ScalarValue::from_bytes(&t, &bytes).unwrap();
             let view = v.view(&t).unwrap();
-            assert_eq!(view.to_logical_type(), t);
+            assert_eq!(view.to_sql_type(), t);
             assert_eq!(v.as_bytes(), Ok(Some(bytes.as_slice())));
             assert_eq!(v.retained_payload_bytes() == 0, len <= limit);
             assert_eq!(view.into_owned(), v);
@@ -131,7 +131,7 @@ fn long_values_retain_their_sql_attributes_and_share_only_the_bytes() {
     ] {
         let value = ScalarValue::bytes(&declaration, payload.clone()).unwrap();
         let view = value.view(&declaration).unwrap();
-        assert_eq!(view.to_logical_type(), declaration);
+        assert_eq!(view.to_sql_type(), declaration);
         assert_eq!(view.into_owned(), value);
         let rebound = value.clone().with_type(&declaration).unwrap();
         assert!(Arc::ptr_eq(&rebound.into_bytes().unwrap(), &payload));
@@ -223,7 +223,7 @@ fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
         for bytes in [b"A".as_slice(), "A中🙂 repeated".as_bytes()] {
             let value = ScalarValue::from_bytes(&declaration, bytes).unwrap();
             let view = value.view(&declaration).unwrap();
-            assert_eq!(view.to_logical_type(), declaration);
+            assert_eq!(view.to_sql_type(), declaration);
             assert_eq!(view.into_owned(), value);
             let null = ScalarValue::NULL.view(&declaration).unwrap();
             assert_eq!(null, ScalarValueView::Null(&declaration));
@@ -246,10 +246,10 @@ fn changing_a_text_collation_keeps_the_lob_byte_limit() {
             let original = ScalarValue::from_bytes(&c, bytes).unwrap();
             original.validate_type(&default).unwrap();
             let view = original.view(&default).unwrap();
-            assert_eq!(view.to_logical_type(), default);
+            assert_eq!(view.to_sql_type(), default);
             assert_eq!(view.into_owned(), original);
             assert_eq!(view.as_bytes(), original.as_bytes());
-            assert_eq!(view.to_logical_type().max_bytes(), c.max_bytes());
+            assert_eq!(view.to_sql_type().max_bytes(), c.max_bytes());
         }
         if tier == LobSize::Tiny {
             assert_eq!(

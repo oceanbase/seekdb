@@ -239,7 +239,7 @@ fn bind_column_definitions<'a>(
         let (kind, size) = match (integer, lob) {
             (Some(integer), _) => {
                 let ty = syntax
-                    .integer_logical_type()
+                    .integer_sql_type()
                     .ok_or(ColumnError::Unsupported)?;
                 let kind = if ty == Oid::BOOL.sql_type() {
                     ColumnKind::Boolean

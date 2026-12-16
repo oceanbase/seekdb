@@ -41,7 +41,7 @@ impl<'a> TypeSyntax<'a> {
 
     /// Only a declared boolean may use the one-byte boolean representation.
     /// Other integer declarations require a matching catalog type.
-    pub fn integer_logical_type(&self) -> Option<sql_types::SqlType> {
+    pub fn integer_sql_type(&self) -> Option<sql_types::SqlType> {
         if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
             Some(sql_types::Oid::BOOL.sql_type())
         } else {

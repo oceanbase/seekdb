@@ -184,7 +184,7 @@ impl<'a> ScalarValueView<'a> {
     }
 
     /// Retain the declaration independently of the borrowed view.
-    pub fn to_logical_type(self) -> SqlType {
+    pub fn to_sql_type(self) -> SqlType {
         match self {
             Self::Null(t)
             | Self::Signed { declaration: t, .. }

@@ -19,7 +19,7 @@ use crate::{Expr, LiteralForm, NumericFunction};
 use ::sql_types::{SqlType, Oid};
 
 impl Expr {
-    pub fn logical_type(&self) -> Option<SqlType> {
+    pub fn sql_type(&self) -> Option<SqlType> {
         match self {
             Self::Call { .. }
             | Self::Column(_)
@@ -37,31 +37,31 @@ impl Expr {
             | Self::Collate { .. }
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
-            Self::DefaultColumn(expr) => expr.logical_type(),
+            Self::DefaultColumn(expr) => expr.sql_type(),
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),
-            Self::Arithmetic(expr) => common(expr.left.logical_type(), expr.right.logical_type()),
+            Self::Arithmetic(expr) => common(expr.left.sql_type(), expr.right.sql_type()),
             Self::Negate(value) if matches!(**value, Self::UnsignedInteger { .. }) => {
                 self.try_return_type().cloned()
             }
-            Self::Negate(value) => value.logical_type(),
+            Self::Negate(value) => value.sql_type(),
             Self::Numeric {
                 function: NumericFunction::Abs,
                 operands,
                 ..
             }
-            | Self::Coalesce { operands, .. } => operands.first()?.logical_type(),
+            | Self::Coalesce { operands, .. } => operands.first()?.sql_type(),
             Self::Round { .. } => Some(Oid::NUMERIC.sql_type()),
             Self::StringLength { .. } => Some(Oid::INT4.sql_type()),
             Self::StringEdit { .. } | Self::Concat { .. } => Some(Oid::TEXT.sql_type()),
             Self::Case(case) => {
-                let mut result = case.otherwise.logical_type();
+                let mut result = case.otherwise.sql_type();
                 for [_, value] in &case.arms {
-                    result = common(result, value.logical_type());
+                    result = common(result, value.sql_type());
                 }
                 result
             }
@@ -128,7 +128,7 @@ mod tests {
             (magnitude.clone(), Oid::NUMERIC),
             (Expr::Negate(Box::new(magnitude)), Oid::INT8),
         ] {
-            assert_eq!(expression.logical_type().unwrap().oid(), expected);
+            assert_eq!(expression.sql_type().unwrap().oid(), expected);
             assert_eq!(
                 expression.projection_column().unwrap().logical_type.oid(),
                 expected

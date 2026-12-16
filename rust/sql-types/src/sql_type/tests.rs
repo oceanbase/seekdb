@@ -59,7 +59,7 @@ fn integer_identity_selects_its_registered_domain() {
 }
 
 #[test]
-fn logical_type_preserves_length_and_text_metadata_for_the_same_kind() {
+fn sql_type_preserves_length_and_text_metadata_for_the_same_kind() {
     let first = SqlType::varchar(20, TEXT);
     let other = SqlType::varchar(20, TEXT);
     assert_eq!(first, other);
