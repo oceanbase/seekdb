@@ -707,6 +707,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 continue;
             }
         };
+        if matches!(expression, Expr::Row(_)) {
+            return Err(sql_error::unsupported());
+        }
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)
@@ -725,7 +728,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.explicit_alias
         } else if let Some(name) = column_name {
             name
-        } else if context.catalog_types && (context.view_definition || matches!(expression, Expr::Row(_))) {
+        } else if context.catalog_types && context.view_definition {
             projection::view_name(item.expression().as_node(), &expression)
         } else {
             names.alias

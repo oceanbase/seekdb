@@ -372,37 +372,18 @@ fn enum_cache_charge_includes_the_definition_and_label_bytes() {
     assert_eq!(short.clone().named_enum_heap_bytes(), Some(bytes));
     assert_eq!(make("中文").named_enum_heap_bytes(), Some(bytes + 5));
     assert_eq!(SqlType::I64.named_enum_heap_bytes(), None);
-    assert_eq!(SqlType::row([short]).named_enum_heap_bytes(), None);
+    assert_eq!(SqlType::opaque(Oid(40000), -1, Oid::INVALID).unwrap().named_enum_heap_bytes(), None);
 }
 
 #[test]
-fn anonymous_records_require_shape_even_when_oids_are_equal() {
+fn opaque_types_retain_identity_and_reject_reserved_oids() {
     assert!(SqlType::from_catalog(Oid::RECORD, -1, Oid::INVALID).is_none());
-    let first = SqlType::row([SqlType::row([SqlType::I32])]);
-    let other = SqlType::row([SqlType::row([SqlType::F32])]);
-    assert_ne!(first, other);
-    assert_eq!(first.oid(), other.oid());
-    assert!(first.supports_value());
-    assert_eq!(
-        first.bind_field("f1").unwrap().1.bind_field("f1"),
-        Ok((0, &SqlType::I32))
-    );
-    assert_eq!(first.bind_field("no"), Err(FieldError::Missing));
-    assert_eq!(SqlType::row([]).fields(), Some([].as_slice()));
-    assert!(SqlType::row([]).supports_value());
-    let duplicate = SqlType::record([
-        RecordField::new("x", SqlType::I32),
-        RecordField::new("x", SqlType::I64),
-    ]);
-    assert_eq!(duplicate.bind_field("x"), Err(FieldError::Ambiguous));
     let opaque = SqlType::opaque(Oid(40000), 12345, Oid(123)).unwrap();
     assert_eq!(
         (opaque.oid(), opaque.typmod(), opaque.collation_oid()),
         (Oid(40000), 12345, Oid(123))
     );
     assert!(!opaque.supports_value());
-    let nested = SqlType::row([SqlType::I64, SqlType::row([opaque])]);
-    assert!(!nested.supports_value());
     for oid in [Oid::RECORD, Oid::INVALID, Oid(20)] {
         assert!(SqlType::opaque(oid, -1, Oid::INVALID).is_none());
         assert!(SqlType::named_enum(oid, []).is_none());
@@ -453,33 +434,16 @@ fn catalog_and_direct_builtins_normalize_to_the_same_declaration() {
 #[test]
 fn shared_definitions_survive_moves_and_independent_reconstruction() {
     use std::collections::HashSet;
-    let make = || {
-        SqlType::row([
-            SqlType::named_enum(Oid(u32::MAX), [(Oid(20001), "ok".into())]).unwrap(),
-            SqlType::opaque(Oid(22000), i32::MIN, Oid(u32::MAX)).unwrap(),
-            SqlType::varchar(20, TEXT),
-        ])
-    };
-    let row = make();
-    let copied = row.clone();
+    let make = || SqlType::named_enum(Oid(u32::MAX), [(Oid(20001), "ok".into())]).unwrap();
+    let declaration = make();
+    let copied = declaration.clone();
     assert!(std::ptr::eq(
-        row.fields().unwrap(),
-        copied.fields().unwrap()
+        declaration.enum_members().unwrap(),
+        copied.enum_members().unwrap()
     ));
-    drop(row);
+    drop(declaration);
     let copy = std::thread::spawn(move || {
-        let fields = copied.fields().unwrap();
-        assert_eq!(
-            fields[0]
-                .logical_type
-                .enum_members()
-                .unwrap()
-                .label(Oid(20001)),
-            Some("ok")
-        );
-        assert_eq!(fields[1].logical_type.typmod(), i32::MIN);
-        assert_eq!(fields[1].logical_type.collation_oid(), Oid(u32::MAX));
-        assert_eq!(fields[2].logical_type.max_chars(), Some(20));
+        assert_eq!(copied.enum_members().unwrap().label(Oid(20001)), Some("ok"));
         copied
     })
     .join()
@@ -488,29 +452,18 @@ fn shared_definitions_survive_moves_and_independent_reconstruction() {
 }
 
 #[test]
-fn shared_record_owns_its_nested_enum_across_threads() {
-    let domain = SqlType::named_enum(Oid(13070), [(Oid(13072), "ready".into())]).unwrap();
-    let row = SqlType::row([SqlType::row([domain])]);
+fn shared_enum_can_be_cloned_across_threads() {
+    let declaration = SqlType::named_enum(Oid(13070), [(Oid(13072), "ready".into())]).unwrap();
     std::thread::scope(|scope| {
         for _ in 0..4 {
-            let retained = row.clone();
+            let retained = declaration.clone();
             scope.spawn(move || {
                 for _ in 0..1000 {
                     let copy = retained.clone();
-                    let (_, nested) = copy.bind_field("f1").unwrap();
-                    assert_eq!(
-                        nested
-                            .bind_field("f1")
-                            .unwrap()
-                            .1
-                            .enum_members()
-                            .unwrap()
-                            .label(Oid(13072)),
-                        Some("ready")
-                    );
+                    assert_eq!(copy.enum_members().unwrap().label(Oid(13072)), Some("ready"));
                 }
             });
         }
-        drop(row);
+        drop(declaration);
     });
 }

@@ -29,8 +29,7 @@ pub use ddl_history::is_table_ddl_operation;
 pub use declaration::FloatingDeclarationError;
 pub use expression::CollationCoercibility;
 pub use sql_type::{
-    DecimalDeclarationError, EnumMembers, FieldError, SqlType, NumericSpec,
-    RecordField, TypeInfo,
+    DecimalDeclarationError, EnumMembers, SqlType, NumericSpec, TypeInfo,
 };
 pub use postgres::Oid;
 pub use schema::{ColumnDesc, RowLayout};

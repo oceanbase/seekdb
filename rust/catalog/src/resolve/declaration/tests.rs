@@ -97,7 +97,7 @@ fn catalog_resolution_validates_modifiers_and_visible_collations() -> Result<()>
 }
 
 #[test]
-fn opaque_rows_have_identity_but_no_layout_and_record_needs_fields() -> Result<()> {
+fn opaque_rows_have_identity_without_anonymous_record_support() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());
     let view = engine.snapshot(None)?;
@@ -109,10 +109,8 @@ fn opaque_rows_have_identity_but_no_layout_and_record_needs_fields() -> Result<(
     let opaque = resolver.resolve_type(oid, -1, Oid::INVALID)?;
     assert_eq!(opaque.oid(), oid);
     assert!(!opaque.supports_value());
-    assert_eq!(resolver.type_oid(None, "record")?, Some(Oid::RECORD));
-    assert!(resolver
-        .resolve_type(Oid::RECORD, -1, Oid::INVALID)
-        .is_err());
+    assert_eq!(resolver.type_oid(None, "record")?, None);
+    assert!(resolver.resolve_type(Oid(2249), -1, Oid::INVALID).is_err());
 
     // Exercise an unimplemented extension typmod, unlike the known numeric
     // encoding above. Its raw bits are meaningful only to that extension.

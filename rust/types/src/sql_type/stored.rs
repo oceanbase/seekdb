@@ -16,13 +16,13 @@
 //! are borrowed during encoding. Decoding validates the combination before
 //! allocating a shared definition. Inline bits and pointers never cross this boundary.
 
-use super::{info, EnumMembers, LobSize, SqlType, Oid, RecordField, Repr, TypeInfo};
+use super::{info, EnumMembers, LobSize, SqlType, Oid, Repr, TypeInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredType<Fields, Members> {
+struct StoredType<Members> {
     oid: Oid,
     typmod: i32,
     collation: Oid,
@@ -31,22 +31,19 @@ struct StoredType<Fields, Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     lob_size: Option<LobSize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    fields: Option<Fields>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     members: Option<Members>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opaque: Option<bool>,
 }
 
 impl SqlType {
-    fn stored(&self) -> StoredType<&[RecordField], &EnumMembers> {
+    fn stored(&self) -> StoredType<&EnumMembers> {
         StoredType {
             oid: self.oid(),
             typmod: self.typmod(),
             collation: self.collation_oid(),
             width: self.0.width(),
             lob_size: self.lob_size(),
-            fields: self.fields(),
             members: self.enum_members(),
             opaque: matches!(self.type_info(), Some(TypeInfo::Opaque { .. })).then_some(true),
         }
@@ -65,7 +62,7 @@ impl fmt::Debug for SqlType {
     }
 }
 
-impl StoredType<Box<[RecordField]>, EnumMembers> {
+impl StoredType<EnumMembers> {
     fn resolve(self) -> Option<SqlType> {
         let Self {
             oid,
@@ -73,27 +70,23 @@ impl StoredType<Box<[RecordField]>, EnumMembers> {
             collation,
             width,
             lob_size,
-            fields,
             members,
             opaque,
         } = self;
         let plain = typmod == -1 && collation == Oid::INVALID;
-        match (fields, members, opaque, width, lob_size) {
-            (None, None, None, None, None) => {
+        match (members, opaque, width, lob_size) {
+            (None, None, None, None) => {
                 if oid == Oid::INVALID && plain {
                     Some(SqlType::NULL)
                 } else {
                     SqlType::from_catalog(oid, typmod, collation)
                 }
             }
-            (Some(fields), None, None, None, None) if oid == Oid::RECORD && plain => {
-                Some(SqlType::shared(TypeInfo::Record { fields }))
-            }
-            (None, Some(members), None, None, None) if info::user_defined(oid) && plain => {
+            (Some(members), None, None, None) if info::user_defined(oid) && plain => {
                 Some(SqlType::shared(TypeInfo::NamedEnum { oid, members }))
             }
-            (None, None, Some(true), None, None) => SqlType::opaque(oid, typmod, collation),
-            (None, None, None, Some(width), None) if typmod == -1 => {
+            (None, Some(true), None, None) => SqlType::opaque(oid, typmod, collation),
+            (None, None, Some(width), None) if typmod == -1 => {
                 SqlType::from_catalog(oid, typmod, collation)?;
                 match oid {
                     Oid::BYTEA => Some(SqlType::varbinary(width)),
@@ -103,7 +96,7 @@ impl StoredType<Box<[RecordField]>, EnumMembers> {
                     _ => None,
                 }
             }
-            (None, None, None, None, Some(size))
+            (None, None, None, Some(size))
                 if typmod == -1 && matches!(oid, Oid::TEXT | Oid::BYTEA) =>
             {
                 SqlType::from_catalog(oid, typmod, collation)?;

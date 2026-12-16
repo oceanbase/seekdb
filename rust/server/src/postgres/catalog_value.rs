@@ -96,7 +96,6 @@ impl ToSqlText for Regtype {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         match Oid(self.0) {
             Oid::INVALID => out.put_slice(b"-"),
-            Oid::RECORD => out.put_slice(b"record"),
             oid if oid.is_builtin() => out.put_slice(oid.display_name().as_bytes()),
             _ => out.put_slice(self.0.to_string().as_bytes()),
         }

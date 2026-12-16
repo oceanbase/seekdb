@@ -96,7 +96,6 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             function: Function::TypeOf(_),
             ..
         } => "pg_typeof",
-        Expr::Row(_) => "row",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
         Expr::Aggregate(agg) => match agg.function {

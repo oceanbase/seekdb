@@ -15,7 +15,6 @@
 //! Self-contained SQL scalars. Frequently used declarations fit in the tag's
 //! padding. Large payloads and ordered label sets retain their own owners.
 
-use crate::record::RecordData;
 use crate::scalar_value_view::ByteFormat;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
@@ -34,7 +33,6 @@ enum Repr {
     Float32(f32),
     Float64(f64),
     NamedEnum(Oid, SqlType),
-    Record(Arc<(SqlType, RecordData)>),
     Decimal(Arc<(SqlType, Decimal)>),
     ShortBinary {
         len: u8,
@@ -119,13 +117,6 @@ impl ScalarValue {
 
     pub fn named_enum(declaration: &SqlType, member: Oid) -> Result<Self, Error> {
         Ok(ScalarValueView::named_enum(declaration, member)?.into_owned())
-    }
-
-    /// A present record can have no fields or exclusively NULL fields.
-    /// Use ScalarValue::null for a NULL parent.
-    pub fn record(declaration: &SqlType, fields: Vec<Self>) -> Result<Self, Error> {
-        let data = RecordData::values(declaration, fields)?;
-        Ok(Self(Repr::Record(Arc::new((declaration.clone(), data)))))
     }
 
     /// A scalar without a narrower bound, e.g. an exact intermediate.
@@ -293,9 +284,6 @@ impl ScalarValue {
             Repr::DeclaredBytes(pair) => {
                 (2 * HEADER + size_of_val(&**pair)).saturating_add(pair.1.len())
             }
-            Repr::Record(pair) => {
-                (HEADER + size_of_val(&**pair)).saturating_add(pair.1.retained_payload_bytes())
-            }
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<(SqlType, Decimal)>() + 64,
             _ => 0,
@@ -342,7 +330,6 @@ impl ScalarValue {
                 value: &pair.1,
                 declaration: &pair.0,
             },
-            Repr::Record(pair) => pair.1.view(&pair.0),
             Repr::NamedEnum(member, declaration) => V::NamedEnum {
                 member: *member,
                 declaration,
@@ -411,7 +398,6 @@ impl ScalarValueView<'_> {
             | Self::Signed { declaration: d, .. }
             | Self::Decimal { declaration: d, .. }
             | Self::NamedEnum { declaration: d, .. }
-            | Self::Record { declaration: d, .. }
             | Self::Text {
                 declaration: Some(d),
                 ..
@@ -451,9 +437,6 @@ impl ScalarValueView<'_> {
                 member,
                 declaration,
             } => Repr::NamedEnum(member, declaration.clone()),
-            Self::Record { value, declaration } => {
-                Repr::Record(Arc::new((declaration.clone(), value.into_owned())))
-            }
             Self::Decimal {
                 value,
                 declaration: t,
@@ -576,12 +559,7 @@ impl ScalarValue {
                 collation: actual, ..
             } if target.text_collation() == Some(actual) => self.bind_bytes(target),
             ScalarValueView::Binary { .. } if target.is_binary_string() => self.bind_bytes(target),
-            ScalarValueView::NamedEnum { declaration: t, .. }
-            | ScalarValueView::Record { declaration: t, .. }
-                if t == target =>
-            {
-                Ok(self)
-            }
+            ScalarValueView::NamedEnum { declaration: t, .. } if t == target => Ok(self),
             _ => Err(mismatch),
         }
     }

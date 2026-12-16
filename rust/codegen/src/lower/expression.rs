@@ -459,31 +459,6 @@ impl<'a> Lowering<'a> {
         self.build(node)
     }
 
-    /// Project the leaves with their bound types in evaluation order. Record
-    /// parents are assembled after selection, sorting and hidden key removal.
-    pub(super) fn project_fields(
-        &mut self,
-        expression: &Expr,
-        declaration: &SqlType,
-        slots: &mut Vec<Arc<PhysicalExpr>>,
-        columns: &mut Vec<types::ColumnDesc>,
-    ) -> Result<(), LoweringError> {
-        if let Expr::Row(children) = expression {
-            let fields = declaration.fields().ok_or(LoweringError::Unsupported)?;
-            if fields.len() != children.len() {
-                return Err(LoweringError::Unsupported);
-            }
-            for (child, field) in children.iter().zip(fields) {
-                self.project_fields(child, &field.logical_type, slots, columns)?;
-            }
-        } else {
-            super::check_declaration(declaration)?;
-            slots.push(self.expression(expression)?);
-            columns.push(types::ColumnDesc::new(declaration.clone(), expression.nullable()));
-        }
-        Ok(())
-    }
-
     pub fn assignment(
         &mut self,
         expression: &Expr,

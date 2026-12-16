@@ -419,20 +419,6 @@ trait Seed: Copy {
 pub(super) const COLLATIONS: &[(Oid, &str, &str)] =
     &[(Oid::DEFAULT_COLLATION, "default", "d"), (Oid::C_COLLATION, "C", "c")];
 
-pub(super) fn record_type() -> TypeDefinition {
-    TypeDefinition {
-        oid: Oid::RECORD,
-        typname: "record".into(),
-        typnamespace: Oid(11),
-        typtype: "p".into(),
-        typrelid: Oid::INVALID,
-        typlen: -1,
-        typcollation: Oid::INVALID,
-        typcategory: "P".into(),
-        typispreferred: 0,
-    }
-}
-
 fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
     Oid::BUILTINS
         .iter()
@@ -447,7 +433,6 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
             typcategory: oid.category().into(),
             typispreferred: oid.preferred().into(),
         })
-        .chain([record_type()])
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {

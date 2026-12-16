@@ -18,28 +18,6 @@
 use super::{SqlType, Repr};
 use crate::Oid;
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct RecordField {
-    pub name: Box<str>,
-    pub logical_type: SqlType,
-}
-
-impl RecordField {
-    pub fn new(name: impl Into<Box<str>>, logical_type: SqlType) -> Self {
-        Self {
-            name: name.into(),
-            logical_type,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FieldError {
-    NotRecord,
-    Missing,
-    Ambiguous,
-}
-
 /// Entries are in pg_enum.enumsortorder order. Persist entries only.
 /// The two indexes borrow no storage outside this definition.
 #[derive(Debug, Eq, PartialEq, Hash, serde::Deserialize)]
@@ -133,9 +111,6 @@ pub enum TypeInfo {
         oid: Oid,
         members: EnumMembers,
     },
-    Record {
-        fields: Box<[RecordField]>,
-    },
     /// Registered in this database, with no local execution kernel.
     Opaque {
         oid: Oid,
@@ -192,41 +167,5 @@ impl SqlType {
             TypeInfo::NamedEnum { members, .. } => Some(members),
             _ => None,
         }
-    }
-
-    pub fn row(types: impl IntoIterator<Item = Self>) -> Self {
-        Self::record(
-            types
-                .into_iter()
-                .enumerate()
-                .map(|(i, field)| RecordField::new(format!("f{}", i + 1), field)),
-        )
-    }
-
-    pub fn record(fields: impl IntoIterator<Item = RecordField>) -> Self {
-        Self::shared(TypeInfo::Record {
-            fields: fields.into_iter().collect(),
-        })
-    }
-
-    pub fn fields(&self) -> Option<&[RecordField]> {
-        match self.type_info()? {
-            TypeInfo::Record { fields } => Some(fields),
-            _ => None,
-        }
-    }
-
-    pub fn bind_field(&self, name: &str) -> Result<(usize, &Self), FieldError> {
-        let mut found = self
-            .fields()
-            .ok_or(FieldError::NotRecord)?
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| field.name.as_ref() == name);
-        let (index, field) = found.next().ok_or(FieldError::Missing)?;
-        if found.next().is_some() {
-            return Err(FieldError::Ambiguous);
-        }
-        Ok((index, &field.logical_type))
     }
 }

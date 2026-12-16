@@ -95,8 +95,6 @@ pub struct IndexNestedLoopJoin<T, I> {
 
 pub enum Projection {
     Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
-    /// Assemble ROW constructors from the preceding projection's field vectors.
-    AssembleRecords(Vec<SqlType>),
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }

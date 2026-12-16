@@ -99,13 +99,6 @@ pub(super) fn project_query<'sql, T, I>(
     let mut aggregates = Vec::new();
     let mut window = None;
     let mut group_keys = Vec::new();
-    let records = query.projection.iter().any(|item| matches!(item.expression, Expr::Row(_)));
-    if records && (query.distinct || !query.group_keys.is_empty()
-        || query.projection.iter().any(|item| matches!(item.expression, Expr::Window(_) | Expr::Aggregate(_))))
-    {
-        return Err(LoweringError::Unsupported);
-    }
-    let mut scalar_slots = Vec::new();
     for key in &query.group_keys {
         // AggregateExpr::GroupKey forwards this value to the result. A key
         // written as an expression needs the same declaration as an alias.
@@ -128,14 +121,6 @@ pub(super) fn project_query<'sql, T, I>(
     for item in &query.projection {
         let descriptor = target_column(item)?;
         output.push(descriptor.clone());
-        if records {
-            if matches!(item.expression, Expr::Row(_)) {
-                scalar_slots.push(None);
-                lowering.project_fields(&item.expression, &descriptor.logical_type, &mut slots, &mut columns)?;
-                continue;
-            }
-            scalar_slots.push(Some(slots.len()));
-        }
         let (expression, column) = match &item.expression {
             Expr::Window(expression) => {
                 if window.is_some() || expression.function != WindowFunction::RowNumber
@@ -197,7 +182,7 @@ pub(super) fn project_query<'sql, T, I>(
         return Err(LoweringError::Unsupported);
     }
     let mut has_hidden_columns = false;
-    let visible_width = if records { slots.len() } else { output.len() };
+    let visible_width = output.len();
     if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
@@ -206,7 +191,7 @@ pub(super) fn project_query<'sql, T, I>(
                 expression => query.projection.iter().position(|item| item.expression == *expression),
             };
             let slot = if let Some(slot) = projected {
-                if records { scalar_slots[slot].ok_or(LoweringError::Unsupported)? } else { slot }
+                slot
             } else {
                 if query.distinct || !aggregates.is_empty() {
                     return Err(LoweringError::Unsupported);
@@ -296,14 +281,6 @@ pub(super) fn project_query<'sql, T, I>(
             expressions: Projection::Prefix(visible_width),
         };
     }
-    if records {
-        root = PhysicalNode::Projection {
-            input: Box::new(root),
-            expressions: Projection::AssembleRecords(
-                output.columns().iter().map(|column| column.logical_type.clone()).collect(),
-            ),
-        };
-    }
     Ok(LoweredQuery {
         plan: PhysicalPlan { root, output },
         parameter_types: lowering.parameter_types(),
@@ -316,12 +293,6 @@ pub(super) fn project_query<'sql, T, I>(
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.logical_type {
-        if matches!(item.expression, Expr::Row(_)) {
-            if declaration.fields().is_none() || !declaration.supports_value() {
-                return Err(LoweringError::Unsupported);
-            }
-            return Ok(ColumnDesc::new(declaration.clone(), false));
-        }
         check_declaration(declaration)?;
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
@@ -331,8 +302,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 // A catalog declaration can be valid before its scalar kernel is installed.
 // Reject it when constructing an executable plan, even for LIMIT 0.
 fn check_declaration(declaration: &SqlType) -> Result<(), LoweringError> {
-    if declaration.is_record()
-        || !declaration.supports_value()
+    if !declaration.supports_value()
         || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
     {
         return Err(LoweringError::Unsupported);
@@ -340,10 +310,11 @@ fn check_declaration(declaration: &SqlType) -> Result<(), LoweringError> {
     Ok(())
 }
 
-// Hex literals are supported as binary operands, but not as standalone result columns.
+// Tuple and binary operands can occur inside predicates.
 fn check_projection(expression: &Expr) -> Result<(), LoweringError> {
-    if matches!(expression, Expr::Literal(literal)
-        if literal.form == query::LiteralForm::Hex && literal.return_type.is_binary_string())
+    if matches!(expression, Expr::Row(_))
+        || matches!(expression, Expr::Literal(literal)
+            if literal.form == query::LiteralForm::Hex && literal.return_type.is_binary_string())
     {
         return Err(LoweringError::Unsupported);
     }
@@ -547,56 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn row_constructors_preserve_field_declarations_and_reject_untyped_layouts() {
-        use super::{project_query, ProjectionSpec};
-        use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use types::{Oid, SqlType};
-
-        let fields = vec![Expr::Row(vec![Expr::Null]), Expr::Row(vec![]), Expr::Null];
-        let amount = SqlType::numeric(9, 2).unwrap();
-        let unknown = Oid::UNKNOWN.logical_type();
-        let row = SqlType::row([
-            SqlType::row([amount.clone()]),
-            SqlType::row([]),
-            unknown.clone(),
-        ]);
-        let prepare = |ty| {
-            let spec = ProjectionSpec {
-                projection: vec![target(Expr::Row(fields.clone()), ty)],
-                ..Default::default()
-            };
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
-        };
-        assert!(prepare(SqlType::row([])).is_err());
-        assert!(prepare(SqlType::I64).is_err());
-        let plan = prepare(row.clone()).unwrap().plan;
-        let column = plan.output.column(0).unwrap();
-        assert_eq!(column.logical_type, row);
-        assert!(!column.nullable);
-        let PhysicalNode::Projection {
-            input,
-            expressions: Projection::AssembleRecords(types),
-        } = plan.root
-        else {
-            panic!()
-        };
-        assert_eq!(types, [row]);
-        let PhysicalNode::Projection {
-            expressions: Projection::Expressions { items, .. },
-            ..
-        } = *input
-        else {
-            panic!()
-        };
-        let [ProjectionItem::Constant(first), ProjectionItem::Constant(second)] = items.as_slice()
-        else {
-            panic!()
-        };
-        assert_eq!(first, &ScalarValue::null(amount));
-        assert_eq!(second, &ScalarValue::null(unknown));
-    }
-
-    #[test]
     fn unsupported_declarations_are_rejected_before_execution() {
         use query::BoundParameter;
         use types::{SqlType, Oid};
@@ -606,7 +527,6 @@ mod tests {
             SqlType::numeric(9, -1).unwrap(),
             SqlType::numeric(3, 5).unwrap(),
             SqlType::opaque(Oid(13071), 13, Oid::INVALID).unwrap(),
-            SqlType::row([SqlType::I64]),
         ] {
             let param = Expr::Parameter(BoundParameter::Prepare {
                 index: 0,

@@ -10,7 +10,6 @@ import re
 import secrets
 import signal
 import socket
-import struct
 import subprocess
 import tempfile
 import time
@@ -296,20 +295,12 @@ def check_type_metadata(client):
     assert result.fetchone() == (1, True, 3, True, "value")
 
     pg = client.pgconn
-    # These records have the same outer OID. ROW() and ROW(NULL) even have
-    # identical text output, but their field counts differ on the wire.
-    query = b"SELECT ROW(), ROW(NULL), ROW(j, NULL::numeric(9,2)) AS item FROM type_probe"
-    for binary in (0, 1):
-        result = pg.exec_params(query, [], result_format=binary)
-        assert result.status == psycopg.pq.ExecStatus.TUPLES_OK, result.error_message
-        assert [result.fname(i) for i in range(3)] == [b"row", b"row", b"item"]
-        assert [(result.ftype(i), result.fmod(i)) for i in range(3)] == [(2249, -1)] * 3
-        expected = [
-            struct.pack("!i", 0),
-            struct.pack("!iii", 1, 705, -1),
-            struct.pack("!iiiiii", 2, 23, 4, 2, 1700, -1),
-        ] if binary else [b"()", b"()", b"(2,)"]
-        assert [result.get_value(0, i) for i in range(3)] == expected
+    query = b"SELECT ROW(j, NULL::numeric(9,2)) AS item FROM type_probe"
+    for result_format in (0, 1):
+        result = pg.exec_params(query, [], result_format=result_format)
+        assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
+        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
+    assert client.execute("SELECT oid FROM pg_type WHERE oid=2249").fetchone() is None
 
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
     assert prepared.status == psycopg.pq.ExecStatus.COMMAND_OK, prepared.error_message

@@ -15,13 +15,11 @@
 //! Exact decimal arithmetic, SQL scalars and rows.
 
 pub mod decimal;
-mod record;
 mod row;
 mod scalar_value;
 mod scalar_value_view;
 
 pub use decimal::{Decimal, DecimalError};
-pub use record::RecordView;
 pub use row::{Row, RowAccess};
 pub use scalar_value::ScalarValue;
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};

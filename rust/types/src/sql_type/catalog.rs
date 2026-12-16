@@ -76,7 +76,7 @@ impl SqlType {
     }
 
     /// Rebuild a known builtin exactly as declared. Non-builtin OIDs require
-    /// catalog resolution, including the field list for an anonymous record.
+    /// catalog resolution.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
@@ -148,7 +148,6 @@ impl SqlType {
     pub fn oid(&self) -> Oid {
         match self.type_info() {
             Some(TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
-            Some(TypeInfo::Record { .. }) => Oid::RECORD,
             None => self.0.inline_oid().expect("inline type"),
         }
     }

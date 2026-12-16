@@ -23,7 +23,7 @@ mod info;
 mod repr;
 mod stored;
 pub use catalog::NumericSpec;
-pub use info::{EnumMembers, FieldError, RecordField, TypeInfo};
+pub use info::{EnumMembers, TypeInfo};
 use repr::Repr;
 
 /// A SQL declaration. Copies of variable-size definitions share ownership.
@@ -55,14 +55,9 @@ impl SqlType {
     pub const TEXT: Self = Oid::TEXT.logical_type();
     pub const BYTEA: Self = Oid::BYTEA.logical_type();
 
-    /// Check whether scalar execution supports this declaration and its fields.
+    /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
-        match self.fields() {
-            Some(fields) => fields
-                .iter()
-                .all(|field| field.logical_type.supports_value()),
-            None => self.is_null() || self.builtin().is_some() || self.is_named_enum(),
-        }
+        self.is_null() || self.builtin().is_some() || self.is_named_enum()
     }
 
     /// Width and sign of the integer carrier used by scalar and column
@@ -116,9 +111,6 @@ impl SqlType {
     }
     pub fn is_named_enum(&self) -> bool {
         self.enum_members().is_some()
-    }
-    pub fn is_record(&self) -> bool {
-        self.fields().is_some()
     }
     pub const fn is_null(&self) -> bool {
         matches!(self.0.inline_oid(), Some(Oid::INVALID))

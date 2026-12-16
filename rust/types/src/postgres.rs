@@ -28,7 +28,7 @@ impl Oid {
     pub const INVALID: Self = Self(0);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
-    pub const RECORD: Self = Self(2249);
+    pub(crate) const RECORD: Self = Self(2249);
 }
 
 impl From<Oid> for i64 {

@@ -88,10 +88,6 @@ impl TypeDefinition {
             {
                 return Err(Error::InvalidCatalog);
             }
-        } else if self.oid == Oid::RECORD {
-            if *self != bootstrap::record_type() {
-                return Err(Error::InvalidCatalog);
-            }
         } else if self.typtype == "c" {
             if reader.require::<Class>(self.typrelid)?.row_type() != *self {
                 return Err(Error::InvalidCatalog);

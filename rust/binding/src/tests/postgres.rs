@@ -193,28 +193,24 @@ fn a_bare_output_conflicts_with_later_inference_but_can_reuse_an_earlier_type() 
 }
 
 #[test]
-fn row_fields_preserve_modifiers_and_apply_collate_only_at_its_use() {
+fn projections_preserve_modifiers_and_apply_collate_only_at_its_use() {
     let result = declarations(
-        r#"SELECT label, ROW(amount, label COLLATE "C", ROW(1, NULL::int)) AS item,
+        r#"SELECT label, amount, label COLLATE "C",
                   amount * 2, (amount * 2)::numeric(10,2)
            FROM (SELECT NULL::numeric(9,2) AS amount, 'A'::varchar(20) AS label) q"#,
     )
     .unwrap();
-    assert_eq!(result.len(), 4);
+    assert_eq!(result.len(), 5);
     assert_eq!(result[0], Oid::VARCHAR.declared(20).unwrap());
     assert_eq!(result[0].collation_oid(), Oid::DEFAULT_COLLATION);
-    let row = &result[1];
-    assert_eq!(row.oid(), Oid::RECORD);
-    assert_eq!(row.bind_field("f1").unwrap().1.typmod(), 589_830);
-    let (index, label) = row.bind_field("f2").unwrap();
-    assert_eq!(index, 1);
+    assert_eq!(result[1], SqlType::numeric(9, 2).unwrap());
+    let label = &result[2];
     assert_eq!(
         (label.oid(), label.typmod(), label.collation_oid()),
-        (Oid(1043), 24, Oid(950))
+        (Oid::VARCHAR, 24, Oid::C_COLLATION)
     );
-    assert_eq!(row.bind_field("f3").unwrap().1.fields().unwrap().len(), 2);
-    assert_eq!(result[2], Oid::NUMERIC.logical_type());
-    assert_eq!(result[3].typmod(), 655_366);
+    assert_eq!(result[3], Oid::NUMERIC.logical_type());
+    assert_eq!(result[4].typmod(), 655_366);
 }
 
 #[test]
@@ -310,18 +306,10 @@ fn union_of_collated_literals_retains_the_shared_varchar_length() {
 }
 
 #[test]
-fn record_fields_keep_unknown_literals_and_distinguish_empty_rows() {
-    let columns = declarations("SELECT ROW(), ROW(NULL), ROW('x', 'x'::text, NULL::int4)").unwrap();
-    assert_eq!(columns[0].fields().unwrap().len(), 0);
-    assert_eq!(columns[1].fields().unwrap().len(), 1);
-    assert_eq!(columns[1].bind_field("f1").unwrap().1.oid(), Oid(705));
-    let fields = columns[2].fields().unwrap();
+fn record_values_are_unsupported() {
     assert_eq!(
-        fields
-            .iter()
-            .map(|f| f.logical_type.oid())
-            .collect::<Vec<_>>(),
-        [Oid(705), Oid(25), Oid(23)]
+        diagnostic(&declarations("SELECT ROW(1, NULL::int4)").unwrap_err()).state,
+        SqlState::FEATURE_NOT_SUPPORTED
     );
 }
 

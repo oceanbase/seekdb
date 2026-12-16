@@ -72,7 +72,7 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
                 return Ok(NonZeroUsize::MIN);
             };
             row_bytes = row_bytes.saturating_add(payload as usize);
-        } else if declaration.is_record() || declaration.is_decimal() {
+        } else if declaration.is_decimal() {
             return Ok(NonZeroUsize::MIN);
         }
     }

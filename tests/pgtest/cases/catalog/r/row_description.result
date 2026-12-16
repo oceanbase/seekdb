@@ -48,11 +48,11 @@ original	doubled	repeated	v
 NULL	NULL	NULL	Value
 3	6	3	value
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
-item	0	0	2249	-1	15	-1	0
+item	0	0	1043	-1	5	12	0
 amount	0	0	1700	-1	4	589830	0
 item	amount
-(Value,"(4,)")	NULL
-(value,"(2,3)")	3.00
+Value	NULL
+value	3.00
 attname	atttypid	atttypmod	typlen
 i	21	-1	2
 j	23	-1	4

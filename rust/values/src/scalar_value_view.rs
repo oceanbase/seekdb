@@ -83,11 +83,6 @@ pub enum ScalarValueView<'a> {
         declaration: &'a SqlType,
     },
     #[non_exhaustive]
-    Record {
-        value: crate::RecordView<'a>,
-        declaration: &'a SqlType,
-    },
-    #[non_exhaustive]
     Binary {
         bytes: &'a [u8],
         format: ByteFormat,
@@ -250,8 +245,7 @@ impl<'a> ScalarValueView<'a> {
                 ..
             }
             | Self::Decimal { declaration: t, .. }
-            | Self::NamedEnum { declaration: t, .. }
-            | Self::Record { declaration: t, .. } => t.clone(),
+            | Self::NamedEnum { declaration: t, .. } => t.clone(),
             Self::Float32 { .. } => SqlType::F32,
             Self::Float64 { .. } => SqlType::F64,
             Self::Text {

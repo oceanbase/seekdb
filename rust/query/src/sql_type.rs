@@ -39,21 +39,6 @@ impl Expr {
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::DefaultColumn(expr) => expr.logical_type(),
-            Self::Row(fields) => {
-                let types = fields
-                    .iter()
-                    // PostgreSQL resolves a bare output string to text, but
-                    // preserves an untyped literal inside an anonymous row.
-                    .map(|field| match field {
-                        Self::Null => Some(Oid::UNKNOWN.logical_type()),
-                        Self::Literal(literal) if literal.form == LiteralForm::Text => {
-                            Some(Oid::UNKNOWN.logical_type())
-                        }
-                        _ => field.logical_type(),
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(SqlType::row(types))
-            }
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Text => SqlType::TEXT,
                 LiteralForm::Hex => SqlType::BYTEA,
@@ -97,7 +82,6 @@ pub fn common(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> 
     if left == right {
         return Some(left);
     }
-    // The RECORD pseudotype OID alone never establishes compatibility.
     let pair = (left.builtin()?, right.builtin()?);
     if pair.0 == pair.1 && left.collation_oid() == right.collation_oid() {
         let unmodified = left.without_typmod();
@@ -154,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_order_record_preserves_nested_declarations_and_member_order() {
+    fn stored_enum_preserves_member_order() {
         let state = SqlType::named_enum(
             Oid(13070),
             [
@@ -164,27 +148,16 @@ mod tests {
             ],
         )
         .unwrap();
-        let item = SqlType::row([
-            SqlType::numeric(9, 2).unwrap(),
-            SqlType::from_catalog(Oid::VARCHAR, 24, Oid::C_COLLATION).unwrap(),
-            state,
-        ]);
-        let encoded = serde_json::to_vec(&item).unwrap();
+        let encoded = serde_json::to_vec(&state).unwrap();
         let restored: SqlType = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(restored, item);
+        assert_eq!(restored, state);
         assert!(restored.supports_value());
-        let (index, label) = restored.bind_field("f2").unwrap();
-        assert_eq!(
-            (index, label.oid(), label.typmod(), label.collation_oid()),
-            (1, Oid::VARCHAR, 24, Oid::C_COLLATION)
-        );
-        let members = restored.bind_field("f3").unwrap().1.enum_members().unwrap();
+        let members = restored.enum_members().unwrap();
         assert_eq!(members.rank(members.oid("running").unwrap()), Some(1));
         let bad = String::from_utf8(encoded)
             .unwrap()
             .replace("running", "done");
         assert!(serde_json::from_str::<SqlType>(&bad).is_err());
-        assert!(common(Some(item), Some(SqlType::row([]))).is_none());
     }
 
     #[test]
@@ -199,10 +172,6 @@ mod tests {
             (
                 Oid::VARCHAR.declared(20).unwrap(),
                 r#"{"oid":1043,"typmod":24,"collation":100}"#,
-            ),
-            (
-                SqlType::row([]),
-                r#"{"oid":2249,"typmod":-1,"collation":0,"fields":[]}"#,
             ),
             (
                 SqlType::varbinary(u32::MAX),
@@ -227,6 +196,7 @@ mod tests {
             r#"{"oid":65556,"typmod":-1,"collation":0}"#,
             r#"{"oid":20,"typmod":-1,"collation":0,"opaque":true}"#,
             r#"{"oid":2249,"typmod":-1,"collation":0}"#,
+            r#"{"oid":2249,"typmod":-1,"collation":0,"fields":[]}"#,
             r#"{"oid":20,"typmod":-1,"collation":0,"fields":[]}"#,
             r#"{"Builtin":{"oid":20,"typmod":-1,"collation":0}}"#,
             "12345678",

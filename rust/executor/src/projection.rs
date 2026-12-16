@@ -72,11 +72,6 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
                 let mut slots = Vec::new();
                 match expressions {
                     Projection::Prefix(width) => slots.extend(0..*width),
-                    Projection::AssembleRecords(_) => {
-                        // The child projection maps record fields to input slots.
-                        node = node.unary_input()?;
-                        continue;
-                    }
                     Projection::Expressions { items, .. } => {
                         for item in items {
                             match item {
@@ -144,7 +139,7 @@ impl<'a> Project<'a> {
                     }
                 })
                 .collect(),
-            Projection::Prefix(_) | Projection::AssembleRecords(_) => Vec::new(),
+            Projection::Prefix(_) => Vec::new(),
         };
         Self {
             projection,
@@ -180,17 +175,6 @@ impl<'a> Project<'a> {
                 }
                 row.truncate(*width);
                 return Ok(row);
-            }
-            Projection::AssembleRecords(columns) => {
-                let mut fields = row.into_iter();
-                let result = columns
-                    .iter()
-                    .map(|declaration| assemble(&mut fields, declaration))
-                    .collect::<Result<_, _>>()?;
-                if fields.next().is_some() {
-                    return Err(Error::InvalidRow);
-                }
-                return Ok(result);
             }
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
@@ -244,25 +228,6 @@ impl<'a> Project<'a> {
         )?;
         Ok(result)
     }
-}
-
-// Read leaves in projection order. A ROW of NULL fields is still present.
-fn assemble(
-    input: &mut impl Iterator<Item = ScalarValue>,
-    declaration: &scalar::SqlType,
-) -> Result<ScalarValue, Error> {
-    if let Some(fields) = declaration.fields() {
-        let values = fields
-            .iter()
-            .map(|field| assemble(input, &field.logical_type))
-            .collect::<Result<Vec<_>, _>>()?;
-        return Ok(ScalarValue::record(declaration, values)?);
-    }
-    let value = input.next().ok_or(Error::MissingInput)?;
-    if &value.to_logical_type() != declaration {
-        return Err(Error::TypeMismatch);
-    }
-    Ok(value)
 }
 
 pub(super) fn filter(

@@ -36,63 +36,6 @@ fn double(reversed: bool) -> Projection {
 }
 
 #[test]
-fn record_projection_preserves_fields_and_present_null_rows() {
-    let amount = SqlType::numeric(9, 2).unwrap();
-    let inner = SqlType::row([amount.clone()]);
-    let empty = SqlType::row([]);
-    let record = SqlType::row([SqlType::I32, inner.clone(), empty.clone()]);
-    let projection = Projection::AssembleRecords(vec![record.clone(), SqlType::I64]);
-    let input = [2, 0, 2]
-        .into_iter()
-        .map(|i| {
-            vec![
-                ScalarValue::integer(i),
-                ScalarValue::null(amount.clone()),
-                ScalarValue::bigint(i64::from(i) + 1),
-            ]
-        })
-        .collect();
-    let output = Project::new(&projection)
-        .apply(input, &[], Default::default())
-        .unwrap();
-    assert_eq!(output.len(), 3);
-    for (row, n) in [2, 0, 2].into_iter().enumerate() {
-        let outer = output[row][0].view();
-        assert_eq!(outer.to_logical_type(), record);
-        assert_eq!(outer.field(0).unwrap(), ScalarValue::integer(n).view());
-        let child = outer.field(1).unwrap();
-        assert_eq!(child.to_logical_type(), inner);
-        assert!(!child.is_null());
-        let value = child.field(0).unwrap();
-        assert!(value.is_null());
-        assert_eq!(value.to_logical_type(), amount);
-        assert_eq!(outer.field(2).unwrap().to_logical_type(), empty);
-        assert_eq!(
-            output[row][1].view(),
-            ScalarValue::bigint(i64::from(n) + 1).view()
-        );
-    }
-    let projection = Projection::AssembleRecords(vec![empty]);
-    let rows = Project::new(&projection)
-        .apply(vec![vec![]; 8], &[], Default::default())
-        .unwrap();
-    assert_eq!(rows.len(), 8);
-    assert!(!rows[7][0].is_null());
-}
-
-#[test]
-fn record_projection_rejects_mismatched_nested_declarations() {
-    let record = SqlType::row([SqlType::row([SqlType::numeric(9, 2).unwrap()])]);
-    let projection = Projection::AssembleRecords(vec![record]);
-    let value = ScalarValue::null(SqlType::numeric(9, 3).unwrap());
-    let input = vec![vec![value]];
-    assert!(matches!(
-        Project::new(&projection).apply(input, &[], Default::default()),
-        Err(Error::TypeMismatch)
-    ));
-}
-
-#[test]
 fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
     use scalar::Decimal;
     use types::postgres::{

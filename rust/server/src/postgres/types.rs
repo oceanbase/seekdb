@@ -11,8 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-mod record;
-
 use ::types::{SqlType, Oid};
 use charset::{CharacterSet, TextCollation};
 use pgwire::api::portal::{Format, Portal};
@@ -20,6 +18,7 @@ use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
+use postgres_types::Kind;
 use sql::SelectColumn;
 use sql_error::SqlState;
 use values::{ScalarValue, ScalarValueView};
@@ -61,6 +60,23 @@ pub(super) fn parameter_type(ty: Option<&SqlType>) -> PgWireResult<Type> {
         .map_err(super::errors::query_error)
 }
 
+fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
+    if let Some(builtin) = ty.builtin() {
+        return Ok((wire_type(builtin)?, builtin.len_bytes()));
+    }
+    if ty.is_named_enum() {
+        // RowDescription needs the database-local OID and type length.
+        let pg = Type::new(
+            String::new(),
+            ty.oid().0,
+            Kind::Enum(Vec::new()),
+            String::new(),
+        );
+        return Ok((pg, 4));
+    }
+    Err(sql_error::unsupported())
+}
+
 pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result<Vec<FieldInfo>> {
     if columns.len() > i16::MAX as usize {
         return Err(sql_error::unsupported());
@@ -74,7 +90,7 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
         .enumerate()
         .map(|(index, column)| {
             let ty = &column.descriptor.logical_type;
-            let (data_type, len) = record::output_type(ty, 0)?;
+            let (data_type, len) = output_type(ty)?;
             let name =
                 String::from_utf8(column.name.clone()).map_err(|_| sql_error::invalid_row())?;
             Ok(FieldInfo::new(
@@ -104,9 +120,8 @@ pub(super) fn encode(
     Ok(encoder.take_row())
 }
 
-// Top-level columns and composite fields use the same PostgreSQL codecs.
 fn encode_value(
-    encoder: &mut impl record::FieldWriter,
+    encoder: &mut DataRowEncoder,
     ty: &SqlType,
     value: ScalarValueView<'_>,
 ) -> error::Result<()> {
@@ -139,16 +154,13 @@ fn encode_value(
         ScalarValueView::NamedEnum { declaration, .. } if declaration == ty => {
             encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
         }
-        ScalarValueView::Record { declaration, value, .. } if declaration == ty => {
-            encoder.encode_field(&record::Record { declaration, value })
-        }
         _ => return Err(sql_error::unsupported()),
     };
     result.map_err(|_| sql_error::invalid_row())
 }
 
 fn encode_integer(
-    encoder: &mut impl record::FieldWriter,
+    encoder: &mut DataRowEncoder,
     ty: Oid,
     value: i64,
 ) -> error::Result<PgWireResult<()>> {
@@ -296,6 +308,22 @@ mod tests {
     use super::*;
     use pgwire::api::stmt::StoredStatement;
     use pgwire::messages::extendedquery::Bind;
+
+    #[test]
+    fn named_enum_uses_its_catalog_oid_and_binary_label() {
+        let state = SqlType::named_enum(Oid(13070), [(Oid(13075), "a,b".into())]).unwrap();
+        let member = ScalarValue::named_enum(&state, Oid(13075)).unwrap();
+        let (pg, size) = output_type(&state).unwrap();
+        assert_eq!((pg.oid(), size), (13070, 4));
+        let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
+            .with_type_size(size);
+        let mut encoder = DataRowEncoder::new(vec![field].into());
+        encode_value(&mut encoder, &state, member.view()).unwrap();
+        assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
+
+        let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
+        assert!(output_type(&opaque).is_err());
+    }
 
     #[test]
     fn bind_keeps_supplied_and_inferred_declarations_on_data_and_nulls() {
