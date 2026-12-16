@@ -355,6 +355,7 @@ fn describe_node<'a, T, I>(
 }
 
 pub(crate) enum SelectPurpose<'a> {
+    InsertSource(crate::catalog::Parameters<'a>),
     Execute(crate::catalog::Parameters<'a>),
     View,
 }
@@ -386,7 +387,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
     let parameters = match purpose {
-        SelectPurpose::Execute(parameters) => parameters,
+        SelectPurpose::Execute(parameters) | SelectPurpose::InsertSource(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
             crate::catalog::Parameters::Simple
@@ -422,7 +423,11 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             parameters,
             resolver,
         );
-        binding::bind_native_read(node, sql, context, &snapshot)
+        if matches!(purpose, SelectPurpose::InsertSource(_)) {
+            binding::bind_insert_source(node, sql, context, &snapshot)
+        } else {
+            binding::bind_native_read(node, sql, context, &snapshot)
+        }
     };
     // Check privilege even when binding rejected a column on a table it resolved.
     let tables = tables

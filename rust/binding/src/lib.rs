@@ -304,8 +304,8 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
     Some((parallel, timeout))
 }
 
-/// Bind a read for native planning and defer predicate normalization to rewrite.
-pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
+/// INSERT resolves untyped output parameters against target columns.
+pub fn bind_insert_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
     mut context: BindingContext<'sql>,
@@ -313,7 +313,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> error::Result<Option<Query<'sql>>> {
     context.set_catalog_mode(catalog.builtins().is_some());
     context.defer_predicate_rewrite = true;
-    let Some(mut bound) = bind_query(node, source, context, catalog)
+    let Some(bound) = bind_query(node, source, context, catalog)
         .map_err(namespace::finish_lookup)?
     else {
         return Ok(None);
@@ -323,6 +323,19 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     {
         return Ok(None);
     }
+    Ok(Some(bound))
+}
+
+/// Bind a read for native planning and defer predicate normalization to rewrite.
+pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql parser::Node,
+    source: &'sql [u8],
+    context: BindingContext<'sql>,
+    catalog: &C,
+) -> error::Result<Option<Query<'sql>>> {
+    let Some(mut bound) = bind_insert_source(node, source, context, catalog)? else {
+        return Ok(None);
+    };
     for column in &mut bound.projection {
         if let Expr::Parameter(BoundParameter::Prepare { index, sql_type }) = &mut column.expression {
             if sql_type.is_none() {

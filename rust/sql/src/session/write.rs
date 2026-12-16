@@ -135,13 +135,32 @@ impl WritePlan {
             }
             return Ok(Self { target: root, conflict: None, returning: None, key_width: 0, source: None, children });
         };
-        let source = super::compile_read(access, crate::QuerySource {
-            node: query, source: write.source, settings: write.settings,
-        }, types)?;
-        let types = source_types(query, &source);
-        let node = write.node.insert_parameter_row(types.len()).ok_or_else(sql_error::unsupported)?;
+        let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
+        let resolver = access.resolver()?;
+        let mut analyzed = crate::select::analyze_select(Some(resolver), b"", input,
+            crate::select::SelectPurpose::InsertSource(types), || Ok(access))?;
+        // A string literal, NULL or untyped parameter in a SELECT feeding
+        // INSERT is assigned directly, just as in a VALUES row.
+        let output = &mut analyzed.query.projection;
+        let projected = output.iter().map(|column| match &column.expression {
+            query::Expr::Null => None,
+            query::Expr::Literal(lit) if lit.form == query::LiteralForm::Text => None,
+            query::Expr::Parameter(query::BoundParameter::Prepare { sql_type, .. }) => sql_type.clone(),
+            _ => column.sql_type.clone(),
+        }).collect::<Vec<_>>();
+        let node = write.node.insert_parameter_row(projected.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
-            crate::catalog::Parameters::Prepared(&types))?;
+            crate::catalog::Parameters::Prepared(&projected))?;
+        let lookup = crate::catalog::Snapshot::new(
+            |_: &catalog_types::TableName<'_>| Err::<(), _>(sql_error::unsupported()), types, Some(resolver));
+        for ((column, known), assigned) in output.iter_mut().zip(&projected).zip(target.parameter_types(projected.len())) {
+            if known.is_none() {
+                let ty = assigned.ok_or_else(sql_error::unsupported)?;
+                column.expression = binding::assignment_expression(&lookup, column.expression.clone(), ty.clone())?;
+                column.sql_type = Some(ty);
+            }
+        }
+        let source = crate::select::plan_select(analyzed)?;
         Ok(Self {target, conflict: None, returning: None, key_width: 0, source: Some(source), children: Vec::new()})
     }
 
