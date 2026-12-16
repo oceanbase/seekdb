@@ -30,7 +30,7 @@ use std::{
 };
 
 use smallvec::SmallVec;
-use tablet_memory::{Tablet, WritePin};
+use memtable::{Tablet, WritePin};
 mod image;
 pub(crate) use image::ResidentImage;
 
@@ -545,8 +545,8 @@ pub struct FrozenTabletRow {
     pub logical_row_delta: Option<i8>,
 }
 
-pub(crate) type TabletIndex = tablet_memory::MemTable<VersionChain>;
-pub(crate) type TabletRows = tablet_memory::Rows<VersionChain>;
+pub(crate) type TabletIndex = memtable::MemTable<VersionChain>;
+pub(crate) type TabletRows = memtable::Rows<VersionChain>;
 
 /// A writer may commit, abort or roll back to a savepoint before any
 /// page is consumed. Pin its durable sequence and undo ranges at rotation.
@@ -579,7 +579,7 @@ struct PendingExport {
 }
 
 pub(crate) struct TabletExport {
-    cursor: tablet_memory::Cursor<VersionChain>,
+    cursor: memtable::Cursor<VersionChain>,
     pending: Option<Box<PendingExport>>,
 }
 
@@ -789,7 +789,7 @@ impl Rows {
         Ok(())
     }
 
-    pub(crate) fn drain_writers(&self, inputs: &[(TabletId, u64)]) -> Vec<tablet_memory::Drain<VersionChain>> {
+    pub(crate) fn drain_writers(&self, inputs: &[(TabletId, u64)]) -> Vec<memtable::Drain<VersionChain>> {
         let tablets = self.tablets.0.read().unwrap();
         inputs.iter().filter_map(|(id, _)| tablets.get(id)?.drain()).collect()
     }
@@ -1303,7 +1303,7 @@ impl Rows {
     }
 
     fn freeze_row_chains<'a>(
-        chains: impl Iterator<Item = (&'a Arc<[u8]>, tablet_memory::Chains<'a, VersionChain>)>,
+        chains: impl Iterator<Item = (&'a Arc<[u8]>, memtable::Chains<'a, VersionChain>)>,
         lower_exclusive: u64,
         through: u64,
         pending: Option<&FrozenWriters>,

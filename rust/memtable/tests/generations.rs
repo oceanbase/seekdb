@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::time::{Duration, Instant};
-use tablet_memory::Tablet;
+use memtable::Tablet;
 
 #[test]
 fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {

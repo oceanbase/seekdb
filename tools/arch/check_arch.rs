@@ -52,7 +52,7 @@ const CRATES: &[Crate] = &[
         .private(&[
             member("storage"),
             member("transaction"),
-            member("tablet_memory").used_by(&["transaction"]),
+            member("memtable").used_by(&["transaction"]),
             member("wal").used_and_exposed_by(&["transaction"]),
         ]),
     member("kv").used_by(&["server"]),
