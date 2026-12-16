@@ -24,6 +24,7 @@ mod columns;
 mod composite;
 mod constraint;
 mod foreign_key;
+mod statistics;
 mod like;
 mod deletion;
 mod domain;

@@ -54,7 +54,7 @@ pub use edit::{
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
-    PersistenceChange, RecordChange, SequenceReplacement, TruncateTargets, StoredCheck, StoredIndex, TableChange,
+    PersistenceChange, RecordChange, SequenceReplacement, TruncateTargets, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;
@@ -282,6 +282,16 @@ pub enum Error {
     VirtualUnique,
     #[error("primary keys on virtual generated columns are not supported")]
     VirtualPrimary,
+    #[error("cannot create extended statistics on a single non-virtual column")]
+    SingleStatisticsColumn,
+    #[error("cannot have more than 8 columns in statistics")]
+    StatisticsTooWide,
+    #[error("duplicate {0} in statistics definition")]
+    DuplicateStatisticsKey(&'static str),
+    #[error("cannot specify statistics kinds when building univariate statistics")]
+    UnivariateStatisticsKinds,
+    #[error(r#"unrecognized statistics kind "{0}""#)]
+    UnknownStatisticsKind(String),
     #[error("column already exists")]
     DuplicateColumn,
     #[error("cannot alter type of a column used by a view or rule")]

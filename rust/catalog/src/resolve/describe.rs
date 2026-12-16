@@ -402,9 +402,48 @@ impl Resolver<'_, '_> {
         Ok(Some(expressions.join(", ")))
     }
 
-    pub fn statistics_columns(self, oid: Oid) -> Result<Option<String>> {
+    pub fn statistics_oid(self, name: TableName<'_>) -> Result<Option<Oid>> {
+        self.find_in_path((!name.schema.is_empty()).then_some(name.schema), |ns| {
+            Ok(self.reader.lookup::<Statistics>(Oid(3997), &qualified(name.table, ns))?.map(|s| s.oid))
+        })
+    }
+
+    pub fn statistics_expressions(self, oid: Oid) -> Result<Option<Vec<String>>> {
         let Some(stats) = self.reader.get::<Statistics>(oid)? else { return Ok(None) };
-        Ok(Some(self.key_names(stats.stxrelid, &stats.stxkeys)?.join(", ")))
+        if stats.stxexprs.is_none() { return Ok(None); }
+        let (exprs, _) = stats.expressions(self.reader)?;
+        Ok(Some(exprs.iter().map(|expr| self.render_expression(stats.stxrelid, expr, false))
+            .collect::<Result<Vec<_>>>()?))
+    }
+
+    fn statistics_items(self, stats: &Statistics) -> Result<String> {
+        let mut items = self.key_names(stats.stxrelid, &stats.stxkeys)?;
+        let (exprs, _) = stats.expressions(self.reader)?;
+        for expr in &exprs {
+            let text = self.render_expression(stats.stxrelid, expr, false)?;
+            let function = matches!(expr, query::Expr::Call {
+                function: query::Function::Procedure(proc), ..
+            } if proc.operator.is_none());
+            items.push(if function || (text.starts_with('(') && text.ends_with(')')) {
+                text
+            } else { format!("({text})") });
+        }
+        Ok(items.join(", "))
+    }
+
+    pub fn statistics_columns(self, oid: Oid) -> Result<Option<String>> {
+        self.reader.get::<Statistics>(oid)?.map(|stats| self.statistics_items(&stats)).transpose()
+    }
+
+    pub fn statistics_definition(self, oid: Oid) -> Result<Option<String>> {
+        let Some(stats) = self.reader.get::<Statistics>(oid)? else { return Ok(None) };
+        let schema = self.reader.require::<Namespace>(stats.stxnamespace)?;
+        let table = self.relation_label(stats.stxrelid)?.ok_or(Error::InvalidCatalog)?;
+        let kinds = stats.kinds();
+        let options = if kinds.is_empty() || kinds.len() == 3 { String::new() }
+            else { format!(" ({})", kinds.join(", ")) };
+        Ok(Some(format!("CREATE STATISTICS {}.{}{options} ON {} FROM {table}",
+            identifier(&schema.nspname), identifier(&stats.stxname), self.statistics_items(&stats)?)))
     }
 
     fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {

@@ -221,9 +221,12 @@ Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarVa
 Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
                     .map_or(ScalarValue::NULL, |oid| ScalarValue::bigint((*oid).into())))
             }
-            (StatisticsColumns, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.statistics_columns(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
-            }
+            (StatisticsDefinition, [id]) => Ok(self.access.resolver()?.statistics_definition(oid_arg(id)?)?
+                .map_or(ScalarValue::NULL, text)),
+            (StatisticsExpressions, [id]) => Ok(self.access.resolver()?.statistics_expressions(oid_arg(id)?)?
+                .map_or(ScalarValue::NULL, |values| scalar::text_array(values.into_iter().map(Some).collect()))),
+            (StatisticsColumns, [id]) => Ok(self.access.resolver()?.statistics_columns(oid_arg(id)?)?
+                .map_or(ScalarValue::NULL, text)),
             (Publishable, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                     .map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))

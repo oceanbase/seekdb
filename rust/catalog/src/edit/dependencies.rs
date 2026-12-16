@@ -57,6 +57,11 @@ fn relation_dependents(
                 if constraint.contype != "c" || dropping(ObjectAddress::relation(constraint.conrelid)) { continue; }
                 format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
             }
+            oid if oid == Statistics::DEF.oid => {
+                let stats = read.require::<Statistics>(id)?;
+                if dropping(ObjectAddress::relation(stats.stxrelid)) { continue; }
+                format!("statistics object {}", quote(stats.stxname))
+            }
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
                 if rule.ev_type != "1" || dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
@@ -222,6 +227,9 @@ impl CatalogEdit<'_> {
             }
             if let Some(kind) = SupportKind::from_class(address.class_id) {
                 if !roots.contains_key(address) { kind.lock(self, address.object_id)?; }
+            }
+            if address.class_id == Statistics::DEF.oid && !roots.contains_key(address) {
+                self.lock_statistics(address.object_id)?;
             }
             if address.class_id == Operator::DEF.oid && !roots.contains_key(address) {
                 self.lock_operator(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -463,6 +471,13 @@ impl DependencyClosure<'_> {
             }
             if let Some(kind) = SupportKind::from_class(object.class_id) {
                 tables.push(kind.describe(read, object.object_id)?);
+            }
+            if dropping_schema && object.class_id == Statistics::DEF.oid {
+                let stats = read.require::<Statistics>(object.object_id)?;
+                if !self.selected.contains(&ObjectAddress::relation(stats.stxrelid)) {
+                    let schema = read.require::<Namespace>(stats.stxnamespace)?;
+                    tables.push(format!("statistics object {}.{}", quote(schema.nspname), quote(stats.stxname)));
+                }
             }
             if dropping_schema && object.class_id == Operator::DEF.oid {
                 let op = read.require::<Operator>(object.object_id)?;
@@ -811,7 +826,7 @@ impl Writer<'_> {
         for dep in self.read.outgoing(object)? {
             self.remove(&dep)?;
         }
-        if classid == Class::DEF.oid || classid == Constraint::DEF.oid {
+        if classid == Class::DEF.oid || classid == Constraint::DEF.oid || classid == Statistics::DEF.oid {
             self.remove_comments(object)?;
         }
         if object.sub_id != 0 {
@@ -856,6 +871,7 @@ impl Writer<'_> {
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
             id if id == AccessOperator::DEF.oid => self.remove(&self.read.require::<AccessOperator>(oid)?)?,
+            id if id == Statistics::DEF.oid => self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?,
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,

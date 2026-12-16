@@ -22,9 +22,14 @@ pub struct RevisionDependencies {
     domain_columns: BTreeSet<u64>,
     pub(super) checks: BTreeSet<Oid>,
     pub(super) indexes: BTreeSet<Oid>,
+    pub(super) statistics: BTreeSet<Oid>,
 }
 
 impl RevisionDependencies {
+    pub fn has_statistics_changes(&self) -> bool {
+        !self.statistics.is_empty()
+    }
+
     pub fn has_domain_changes(&self) -> bool {
         !self.domain_columns.is_empty()
     }
@@ -81,6 +86,8 @@ impl CatalogEdit<'_> {
                 for dep in read.incoming(ObjectAddress::column(oid, num)?)? {
                     if dep.classid == Class::DEF.oid {
                         impact.indexes.insert(dep.objid);
+                    } else if dep.classid == Statistics::DEF.oid {
+                        impact.statistics.insert(dep.objid);
                     } else if dep.classid == Constraint::DEF.oid {
                         let row = read.require::<Constraint>(dep.objid)?;
                         match row.contype.as_str() {

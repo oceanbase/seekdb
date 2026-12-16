@@ -111,6 +111,7 @@ impl Session {
                 identity: clause.identity,
                 generated: clause.generated,
                 comments: clause.comments,
+                statistics: clause.statistics,
             })?);
         }
         let mut columns = crate::ddl::definition::TableElements::bind_expanded(

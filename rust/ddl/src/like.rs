@@ -72,6 +72,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for index in &copy.indexes {
             self.with_catalog(|edit| self.populate_indexes(edit.copy_index(name, *index)?))?;
         }
-        Ok(())
+        self.with_catalog(|edit| Ok(edit.install_copied_statistics(name, copy)?))
     }
 }

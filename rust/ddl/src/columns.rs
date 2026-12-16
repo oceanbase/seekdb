@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 pub enum ExpressionUse {
     Check,
     Index,
+    Statistics,
     Assignment(sql_types::SqlType),
 }
 
@@ -613,9 +614,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let affected = if plan.rebind.is_some() {
                     catalog
                         .affected_expressions(parent.columns(), &plan.dependencies)?
-                        .checks
                 } else {
-                    Vec::new()
+                    catalog::AffectedExpressions::default()
                 };
                 self.project_records(
                     &catalog,
@@ -636,11 +636,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 Ok(affected)
             })?
         } else {
-            Vec::new()
+            catalog::AffectedExpressions::default()
         };
-        if !affected.is_empty() || !plan.expressions.checks.is_empty() {
+        if !affected.checks.is_empty() || !affected.statistics.is_empty() || !plan.expressions.checks.is_empty() {
             let target = parent.binding_relation(&plan.schema)?.in_schema(namespace);
-            self.rebind_checks(&target, affected, &plan.rebind)?;
+            self.rebind_statistics(&target, affected.statistics, &plan.rebind)?;
+            self.rebind_checks(&target, affected.checks, &plan.rebind)?;
             if parent.columns().inherited() {
                 // Root checks have already been queued for every descendant.
                 self.stage_checks(&target, plan.expressions.checks, false, &mut Vec::new(), merged)?;
@@ -655,6 +656,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         } else {
             Ok(None)
         }
+    }
+
+    fn rebind_statistics(
+        &self,
+        target: &catalog::Relation,
+        statistics: Vec<catalog::StoredStatistics>,
+        rebind: &Option<Box<Rebind<'_>>>,
+    ) -> error::Result<()> {
+        if statistics.is_empty() { return Ok(()); }
+        let bind = rebind.as_ref().ok_or(catalog::Error::UnsupportedConstraint)?;
+        self.with_catalog(|catalog| {
+            for stored in statistics {
+                let values = stored.sql.iter().map(|sql| bind(target, sql, ExpressionUse::Statistics))
+                    .collect::<error::Result<Vec<_>>>()?;
+                catalog.replace_statistics_expressions(stored, values)?;
+            }
+            Ok(())
+        })
     }
 
     fn rebind_checks(
@@ -724,7 +743,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             )?;
         }
         let action = plan.storage_action(edit.table());
-        let mut affected = if action == StorageAction::Rewrite || !plan.regenerated.is_empty() {
+        let mut affected = if action == StorageAction::Rewrite || !plan.regenerated.is_empty()
+            || plan.dependencies.has_statistics_changes() {
             catalog.affected_expressions(edit.columns(), &plan.dependencies)?
         } else {
             catalog::AffectedExpressions::default()
@@ -796,7 +816,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         };
         let ordinary_child = edit.columns().inherited() && edit.columns().ordinary();
         let table_id = edit.table().oid;
+        let statistics_target = (!affected.statistics.is_empty()).then(|| edit.binding_relation()).transpose()?;
         catalog.stage_table(edit, change)?;
+        if let Some(target) = statistics_target {
+            self.rebind_statistics(&target, affected.statistics, &plan.rebind)?;
+        }
         for (oid, key) in plan.adopted {
             self.with_catalog(|catalog| Ok(catalog.adopt_constraint_index(table_id, oid, &key)?))?;
         }

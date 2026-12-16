@@ -163,14 +163,7 @@ fn index_label(table: &str, fields: &[&str], suffix: &str) -> String {
     let mut names = std::collections::BTreeSet::new();
     let fields = fields.iter().map(|field| crate::index_keys::distinct_index_field(&mut names, field))
         .collect::<Vec<_>>().join("_");
-    // Keep the suffix intact and shorten the longer component first.
-    let (mut left, mut right) = (table.len(), fields.len());
-    while left + right + suffix.len() + 2 > 63 {
-        if left > right { left -= 1; } else { right -= 1; }
-    }
-    let table = &table[..table.floor_char_boundary(left)];
-    let fields = &fields[..fields.floor_char_boundary(right)];
-    format!("{table}_{fields}_{suffix}")
+    super::generated_name(table, &fields, suffix)
 }
 
 impl CatalogEdit<'_> {

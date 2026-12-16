@@ -161,6 +161,7 @@ pub(crate) enum DdlStatement<'sql> {
         behavior: DropBehavior,
         if_exists: bool,
     },
+    Statistics(parser::StatisticsCommand<'sql>),
     CreatePublication {
         name: &'sql str,
         tables: Vec<(TableReference<'sql>, Vec<&'sql str>)>,
@@ -220,6 +221,9 @@ pub(crate) fn prepare_ddl<'a>(
     settings: crate::CompileSettings,
 ) -> error::Result<Option<DdlStatement<'a>>> {
     let ddl = match node.kind() {
+        NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
+        | NodeKind::PgCommentStatistics | NodeKind::PgAlterStatistics =>
+            DdlStatement::Statistics(node.statistics_command().ok_or_else(sql_error::syntax)?),
         NodeKind::PgCreatePublication => {
             let mut tables = Vec::new();
             for (table, columns) in node.publication_tables() {

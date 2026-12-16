@@ -252,6 +252,8 @@ impl Reader<'_> {
                 .with_search_path(path)
                 .format_type(edge.objid, None)?;
             format!("type {name}")
+        } else if edge.classid == Statistics::DEF.oid {
+            format!("statistics object {}", local.require::<Statistics>(edge.objid)?.stxname)
         } else if edge.classid == Publication::DEF.oid {
             format!(
                 "publication {}",

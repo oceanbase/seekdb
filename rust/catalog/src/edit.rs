@@ -46,7 +46,7 @@ pub use sequence::SequenceReplacement;
 mod inherited_checks;
 pub use inherited_checks::{CheckInheritance, InheritedCheck};
 mod expressions;
-pub use expressions::{AffectedExpressions, StoredCheck, StoredIndex};
+pub use expressions::{AffectedExpressions, StoredCheck, StoredIndex, StoredStatistics};
 mod composite;
 mod comment;
 pub use comment::CommentTarget;
@@ -74,6 +74,8 @@ pub use role::{RoleDefinition, RoleOptions};
 mod membership;
 pub use membership::{MemberOptions, MembershipChange, MembershipNotice};
 mod index_tree;
+mod statistics;
+pub use statistics::StatisticsDefinition;
 mod like;
 mod ordinary;
 mod ordinary_membership;
@@ -296,4 +298,15 @@ impl CatalogEdit<'_> {
         };
         writer.change(Some(&old), Some(&new))
     }
+}
+
+fn generated_name(table: &str, fields: &str, suffix: &str) -> String {
+    // Keep the suffix intact and shorten the longer component first.
+    let (mut left, mut right) = (table.len(), fields.len());
+    while left + right + suffix.len() + 2 > 63 {
+        if left > right { left -= 1; } else { right -= 1; }
+    }
+    let table = &table[..table.floor_char_boundary(left)];
+    let fields = &fields[..fields.floor_char_boundary(right)];
+    format!("{table}_{fields}_{suffix}")
 }

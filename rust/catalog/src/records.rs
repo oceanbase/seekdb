@@ -614,7 +614,7 @@ relations! {
 
     table Statistics pg_statistic_ext 3381 false {
         oid: OID, stxrelid: OID, stxname: NAME, stxnamespace: OID,
-        stxowner: OID, stxstattarget: INT2, stxkeys: INT2_VECTOR, stxkind: CHAR_ARRAY,
+        stxowner: OID, stxkeys: INT2_VECTOR, stxstattarget: OptionalInt2, stxkind: CHAR_ARRAY, stxexprs: OptionalNode,
     }
     primary 3380 pg_statistic_ext_oid_index (oid);
     index 3379 pg_statistic_ext_relid_index (stxrelid) false;

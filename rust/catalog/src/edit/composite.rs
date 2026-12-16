@@ -238,6 +238,13 @@ impl CatalogEdit<'_> {
                     // Stored record constructors are remapped by attnum on load.
                     continue;
                 }
+                if dep.classid == Statistics::DEF.oid {
+                    if requires_value {
+                        let stats = r.require::<Statistics>(dep.objid)?;
+                        return Err(record_in_use(class, format!("statistics object {}", stats.stxname)));
+                    }
+                    continue;
+                }
                 if dep.classid == Rewrite::DEF.oid {
                     if requires_value {
                         let rule = r.require::<Rewrite>(dep.objid)?;
@@ -336,6 +343,7 @@ impl Reader<'_> {
             self.require::<Attribute>((i64::from(table) << 16) | number)
         };
         Ok(Some(match dep.classid {
+            id if id == Statistics::DEF.oid => format!("statistics object {}", self.require::<Statistics>(dep.objid)?.stxname),
             id if id == Rewrite::DEF.oid => {
                 let rule = self.require::<Rewrite>(dep.objid)?;
                 let view = self.require::<Class>(rule.ev_class)?;

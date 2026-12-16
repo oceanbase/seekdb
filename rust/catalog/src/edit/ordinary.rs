@@ -137,6 +137,7 @@ impl CatalogEdit<'_> {
                 generated: true,
                 identity: false,
                 comments: false,
+                statistics: false,
             },
         )
     }

@@ -60,6 +60,13 @@ impl CatalogEdit<'_> {
             }
             CommentTarget::Table | CommentTarget::Index | CommentTarget::Sequence => ObjectAddress::relation(class.oid),
         };
+        w.set_comment(address, text)
+    }
+}
+
+impl Writer<'_> {
+    pub(super) fn set_comment(self, address: ObjectAddress, text: Option<&str>) -> Result<(), Error> {
+        let w = self;
         let old = w.read.get::<Description>(address.description_key())?;
         let new = text.filter(|s| !s.is_empty()).map(|s| Description {
             _key: address.description_key(),

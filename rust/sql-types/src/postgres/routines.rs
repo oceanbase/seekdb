@@ -220,6 +220,8 @@ pub enum SessionFunction {
     PartitionTree,
     PartitionAncestors,
     Publishable,
+    StatisticsDefinition,
+    StatisticsExpressions,
     StatisticsColumns,
     Version,
     Database,
@@ -577,6 +579,8 @@ routines! {
     2288: pg_size_pretty(INT8) -> TEXT, Session(SizePretty);
     1597: pg_encoding_to_char(INT4) -> NAME, Session(EncodingName);
     2092: array_upper(ANYARRAY,INT4) -> INT4, ArrayUpper;
+    3415: pg_get_statisticsobjdef(OID) -> TEXT, Session(StatisticsDefinition);
+    6173: pg_get_statisticsobjdef_expressions(OID) -> TEXT_ARRAY, Session(StatisticsExpressions);
     6174: pg_get_statisticsobjdef_columns(OID) -> TEXT, Session(StatisticsColumns);
     89: version() -> TEXT, Session(Version);
     745: current_user() -> NAME, Session(User);

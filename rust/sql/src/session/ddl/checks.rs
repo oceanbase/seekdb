@@ -133,6 +133,7 @@ impl Session {
             let location = match usage {
                 ddl::ExpressionUse::Check => "check constraints",
                 ddl::ExpressionUse::Index => "index expressions",
+                ddl::ExpressionUse::Statistics => "statistics expressions",
                 ddl::ExpressionUse::Assignment(_) => "column expressions",
             };
             return Err(sql_error::Diagnostic::error(

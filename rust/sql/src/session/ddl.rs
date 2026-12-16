@@ -110,6 +110,7 @@ mod alter_table;
 mod column_changes;
 mod composite;
 mod create;
+mod statistics;
 mod schema;
 mod partition;
 mod create_as;
@@ -307,6 +308,7 @@ impl Session {
             ddl.ensure_temporary_namespace(namespace)?;
         }
         let tag = match command {
+            Statistics(command) => self.statistics(&ddl, command, notices)?,
             CreatePublication { name, tables, schemas, options } => {
                 let mut members = Vec::with_capacity(tables.len());
                 for (table, columns) in tables {

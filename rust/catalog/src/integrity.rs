@@ -91,6 +91,7 @@ impl Reader<'_> {
                 id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == TypeDefinition::DEF.oid => local.require::<TypeDefinition>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Statistics::DEF.oid => local.require::<Statistics>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Publication::DEF.oid => local.require::<Publication>(edge.objid)?.owner_dependency(edge.dbid),
                 _ => return Err(Error::InvalidCatalog),
             };
@@ -173,11 +174,21 @@ impl Reader<'_> {
             .into_iter()
             .map(|c| (c.oid, c))
             .collect();
+        for row in self.all::<Statistics>()? {
+            self.verify_owner(&row)?;
+            self.require::<Namespace>(row.stxnamespace)?;
+            ensure(matches!(self.require::<Class>(row.stxrelid)?.relkind.as_str(), "r" | "p"))?;
+            for dependency in row.dependencies(row.validate(self)?)? {
+                ensure(edges.remove(&dependency))?;
+            }
+        }
         for row in self.all::<Description>()? {
             ensure(!row.description.is_empty())?;
             let address = if row.classoid == Constraint::DEF.oid {
                 ensure(row.objsubid == 0 && self.get::<Constraint>(row.objoid)?.is_some())?;
                 Address::constraint(row.objoid)
+            } else if row.classoid == Statistics::DEF.oid && row.objsubid == 0 {
+                self.require::<Statistics>(row.objoid)?.address()
             } else {
                 ensure(row.classoid == Class::DEF.oid && classes.contains_key(&row.objoid))?;
                 if row.objsubid == 0 {

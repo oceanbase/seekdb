@@ -60,6 +60,12 @@ impl OwnedRecord for Proc {
     }
 }
 
+impl OwnedRecord for Statistics {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.stxowner)
+    }
+}
+
 impl OwnedRecord for Publication {
     fn owner(&self) -> Option<Oid> {
         Some(self.pubowner)
@@ -207,6 +213,14 @@ impl CatalogEdit<'_> {
             // Defaults describe a creator's future objects. They remain
             // with that creator even if existing objects change owners.
             kind if kind == DefaultAcl::DEF.oid => {}
+            kind if kind == Statistics::DEF.oid => {
+                let row = self.lock_statistics(id)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.stxowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
             kind if kind == Publication::DEF.oid => {
                 let row = read.require::<Publication>(id)?;
                 self.lock_record(&row, ObjectLockKind::Publication, AccessExclusive)?;

@@ -43,8 +43,15 @@ pub struct StoredIndex {
     expressions: Vec<Expr>,
 }
 
+pub struct StoredStatistics {
+    oid: Oid,
+    refs: codec::References,
+    pub sql: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct AffectedExpressions {
+    pub statistics: Vec<StoredStatistics>,
     pub checks: Vec<StoredCheck>,
     pub indexes: Vec<StoredIndex>,
 }
@@ -93,7 +100,7 @@ impl CatalogEdit<'_> {
         edit: ColumnTarget<'_>,
         impact: &RevisionDependencies,
     ) -> Result<AffectedExpressions, Error> {
-        if impact.checks.is_empty() && impact.indexes.is_empty() {
+        if impact.checks.is_empty() && impact.indexes.is_empty() && !impact.has_statistics_changes() {
             return Ok(AffectedExpressions::default());
         }
         let read = self.writer().read;
@@ -109,7 +116,15 @@ impl CatalogEdit<'_> {
         let mut result = AffectedExpressions {
             checks,
             indexes: Vec::new(),
+            statistics: Vec::new(),
         };
+        for &oid in &impact.statistics {
+            let Some(row) = read.get::<Statistics>(oid)? else { continue };
+            let (expressions, refs) = row.expressions(read)?;
+            if expressions.is_empty() { continue; }
+            let sql = expressions.iter().map(&mut render).collect::<Result<Vec<_>, _>>()?;
+            result.statistics.push(StoredStatistics { oid, refs, sql });
+        }
         for index in edit.indexes.iter().filter(|i| impact.indexes.contains(&i.oid)) {
             let expressions: Vec<_> = index
                 .parts
@@ -138,6 +153,23 @@ impl CatalogEdit<'_> {
             });
         }
         Ok(result)
+    }
+
+    pub fn replace_statistics_expressions(&self, stored: StoredStatistics, values: Vec<Expr>) -> Result<(), Error> {
+        let writer = self.writer();
+        let current = self.lock_statistics(stored.oid)?;
+        let mut next = current.clone();
+        let mut refs = codec::References::default();
+        next.stxexprs = crate::index_keys::store_expressions(
+            &writer.read.resolver(), current.stxrelid, values, &mut refs,
+        )?;
+        if refs != stored.refs {
+            return Err(Error::UnsupportedConstraint);
+        }
+        if next != current {
+            writer.change(Some(&current), Some(&next))?;
+        }
+        Ok(())
     }
 
     pub fn replace_index_expressions(&self, stored: StoredIndex) -> Result<(), Error> {

@@ -23,6 +23,7 @@ pub struct LikeOptions {
     pub defaults: bool,
     pub generated: bool,
     pub identity: bool,
+    pub statistics: bool,
     pub indexes: bool,
     pub constraints: bool,
     pub comments: bool,
@@ -40,6 +41,7 @@ pub struct TableCopy {
     pub columns: Vec<ColumnDefinition>,
     pub not_null: Vec<NotNullName>,
     pub source: Option<Oid>,
+    pub(super) statistics: Vec<super::statistics::CopiedStatistics>,
     pub indexes: Vec<Oid>,
     pub comments: Vec<(String, String)>,
     pub generated: Vec<(Vec<u8>, Expr)>,
@@ -120,6 +122,9 @@ impl CatalogEdit<'_> {
                 }
                 _ => {}
             }
+        }
+        if options.statistics {
+            result.statistics = read.copy_statistics(class.oid, options.comments)?;
         }
         if options.indexes {
             result.indexes = read
