@@ -191,6 +191,12 @@ impl Session {
                 ddl.link_parents(name,&parents)?;
             }
             ddl.own_sequences(name, &owners)?;
+            for node in columns.exclusions {
+                let mut index = crate::ddl::definition::exclusion(table.target.name, node)?
+                    .ok_or_else(sql_error::unsupported)?;
+                index.schema = Some(name.schema.as_bytes());
+                self.create_index(&ddl, index, ::ddl::IndexKind::Exclusion, notices)?;
+            }
             self.add_foreign_keys(&ddl, name, columns.foreign_keys)
         };
         match self.instance.engine().with_savepoint(tx, create) {

@@ -34,3 +34,16 @@ alter table tags alter t type text, add exclude ((t like 'a') with =);
 insert into tags values ('b');
 select pg_get_constraintdef(oid,true) as def from pg_constraint where conname='tags_expr_excl';
 drop table tags;
+create table reservations(k int, note text, exclude using btree (k with =) include(note));
+insert into reservations select x,null from generate_series(1,3) x;
+begin;
+--error 25001
+create index concurrently on reservations(note);
+rollback;
+--kill
+--start
+select conkey,conexclop,pg_get_constraintdef(oid) as def from pg_constraint where conrelid='reservations'::regclass;
+--error 23P01
+insert into reservations values(1,'different payload');
+select count(*) as kept from reservations;
+drop table reservations;

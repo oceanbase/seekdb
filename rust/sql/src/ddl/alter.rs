@@ -205,15 +205,8 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             primary,
         });
     }
-    if let Some((name, keys, predicate)) = action.exclusion() {
-        if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction) {
-            return Err(sql_error::unsupported());
-        }
-        return Ok(Exclude(super::CreateIndex {
-            include: &[],
-            keys, name, predicate, schema: None, table, column: Vec::new(),
-            unique: true, nulls_not_distinct: false, if_not_exists: false,
-        }));
+    if let Some(index) = super::definition::exclusion(table, action)? {
+        return Ok(Exclude(index));
     }
     if let Some((kind, index)) = action.replica_identity() {
         use catalog::ReplicaIdentity as Identity;

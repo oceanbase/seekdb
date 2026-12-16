@@ -259,7 +259,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             edit.advance_revision()?;
             let table = edit.table();
             self.backfill_index(target, table.tablet, table.revision, unique,
-                (kind == IndexKind::Exclusion).then_some(table), &mut project)?;
+                unique.then_some(table), &mut project)?;
             catalog
                 .stage_table(edit, TableChange::Index { constraint: false })
                 .map_err(error::Error::from)

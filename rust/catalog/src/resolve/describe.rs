@@ -549,9 +549,13 @@ impl Resolver<'_, '_> {
         let definition = match c.contype.as_str() {
             "x" => {
                 let index = self.reader.require::<IndexEntry>(c.conindid)?;
-                let keys = self.index_keys(&index, pretty)?.into_iter()
-                    .map(|s| format!("{s} WITH =")).collect::<Vec<_>>().join(", ");
+                let columns = self.index_keys(&index, pretty)?;
+                let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+                let keys = keys.iter().map(|s| format!("{s} WITH =")).collect::<Vec<_>>().join(", ");
                 let mut text = format!("EXCLUDE USING btree ({keys})");
+                if !included.is_empty() {
+                    text.push_str(&format!(" INCLUDE ({})", included.join(", ")));
+                }
                 if let Some(bytes) = index.indpred {
                     let expr = self.generation_expression(index.indrelid, bytes.as_bytes())?;
                     let condition = self.render_expression(index.indrelid, &expr, pretty)?;

@@ -157,6 +157,11 @@ impl Session {
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
         );
+        if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
+            ).into());
+        }
         if self.active.is_some() && matches!(command, DdlStatement::Maintenance { vacuum: true, .. }) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "VACUUM cannot run inside a transaction block",
@@ -621,7 +626,14 @@ impl Session {
                 "CLUSTER"
             }
             ReindexIndex(index) => {
-                ddl.reindex(self.existing_name(index)?)?;
+                let name = self.existing_name(index).map_err(|error| {
+                    if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
+                        crate::diagnostic::missing_relation(&String::from_utf8_lossy(index.name))
+                    } else {
+                        error
+                    }
+                })?;
+                ddl.reindex(name)?;
                 "REINDEX"
             }
             TruncateTable { tables, restart, cascade } => {

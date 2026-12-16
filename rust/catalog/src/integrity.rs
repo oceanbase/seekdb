@@ -657,10 +657,13 @@ impl Reader<'_> {
             }
             if c.contype == "x" {
                 let index = self.require::<IndexEntry>(c.conindid)?;
+                let count = usize::try_from(index.indnkeyatts)?;
+                let attrs = self.attributes(c.conindid)?;
+                let keys = attrs.get(..count).ok_or(Error::InvalidCatalog)?;
                 ensure(index.indrelid == c.conrelid && index.indisexclusion == 1
                     && index.indisunique == 0 && index.indisprimary == 0 && index.is_tuple()
-                    && c.conkey == format!("{{{}}}", index.indkey.replace(' ', ","))
-                    && c.conexclop == Some(self.exclusion_operators(&self.attributes(c.conindid)?)?))?;
+                    && c.conkey == format!("{{{}}}", index.indkey.split_whitespace().take(count).collect::<Vec<_>>().join(","))
+                    && c.conexclop == Some(self.exclusion_operators(keys)?))?;
                 ensure(owned.insert(c.conindid, (c, 0)).is_none())?;
                 continue;
             }

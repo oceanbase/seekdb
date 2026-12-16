@@ -39,6 +39,7 @@ pub enum ColumnError {
 }
 
 pub struct CreateIndex<'a> {
+    pub concurrently: bool,
     pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
     pub keys: Vec<parser::IndexColumnSyntax<'a>>,
@@ -63,6 +64,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         return None;
     }
     Some(CreateIndex {
+        concurrently: index.concurrently,
         include: index.include,
         predicate: index.predicate,
         schema: index.table.schema.map(Node::as_text),

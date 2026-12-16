@@ -1962,8 +1962,20 @@ peg::parser! {
                 let mask = options.into_iter().fold(0, |bits,(include,flag)| if include {bits|flag} else {bits & !flag});
                 Ok(Node::new(Kind::TableLikeSource,vec![Node::relation(name)?]).value(mask))
             }
+        rule pg_exclusion() -> Node
+            = enabled(mode.postgres) name:(kw("constraint") n:ident() { Node::name(n) })?
+                kw("exclude") (kw("using") kw("btree"))? "(" _
+                keys:((key:index_column(false, false) kw("with") "=" _ { key }) ++ ("," _)) ")" _
+                include:index_include()?
+                predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? {
+                Node::new(Kind::PgExclusion, vec![
+                    Node::optional(name), Node::optional(predicate), Node::new(Kind::IndexColumns, keys),
+                    Node::new(Kind::IndexInclude, include.unwrap_or_default()),
+                ])
+            }
         rule table_element() -> Node
             = like_clause()
+            / pg_exclusion()
             / pg_not_null()
             / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
             / foreign_key()
@@ -2384,14 +2396,7 @@ peg::parser! {
                 kw("using") kw("index") index:ident() end:position!() {
                 Node::new(Kind::PgUsingIndex, constraint.into_iter().collect()).text(index.text).value(primary.into()).at(start,end)
             }
-            / enabled(mode.postgres) kw("add") name:(kw("constraint") n:ident() { Node::name(n) })?
-                kw("exclude") (kw("using") kw("btree"))? "(" _
-                keys:((key:index_column(false, false) kw("with") "=" _ { key }) ++ ("," _)) ")" _
-                predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? {
-                let mut children = vec![Node::optional(name), Node::optional(predicate)];
-                children.extend(keys);
-                Node::new(Kind::PgExclusion, children)
-            }
+            / kw("add") value:pg_exclusion() { value }
             / enabled(mode.postgres) kw("replica") kw("identity")
               action:(kw("default") { Node::new(Kind::PgReplicaIdentity, vec![]).text("d".into()) }
                 / kw("nothing") { Node::new(Kind::PgReplicaIdentity, vec![]).text("n".into()) }
@@ -2964,14 +2969,14 @@ peg::parser! {
                     temporary:temporary.is_some(), if_not_exists:absent.is_some(),
                 }.into_node().value(unlogged.is_some().into()))
             }
-            / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") absent:if_not_exists()?
+            / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
                 method:index_method()? kw("on") table:relation_name()
                 pg_method:(enabled(mode.postgres && method.is_none()) value:index_method() { value })?
                 "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
                 predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
-                    kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
+                    kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
                     columns, include:include.unwrap_or_default(), options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
                 }.into_node())
             }

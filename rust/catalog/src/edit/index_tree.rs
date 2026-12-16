@@ -160,7 +160,9 @@ pub struct PartitionKeyRebuild {
 }
 
 fn index_label(table: &str, fields: &[&str], suffix: &str) -> String {
-    let fields = fields.join("_");
+    let mut names = std::collections::BTreeSet::new();
+    let fields = fields.iter().map(|field| crate::index_keys::distinct_index_field(&mut names, field))
+        .collect::<Vec<_>>().join("_");
     // Keep the suffix intact and shorten the longer component first.
     let (mut left, mut right) = (table.len(), fields.len());
     while left + right + suffix.len() + 2 > 63 {

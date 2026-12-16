@@ -25,11 +25,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         table: TabletId,
         revision: NonZeroU64,
         unique: bool,
-        exclusion: Option<&catalog::Table>,
+        conflict_table: Option<&catalog::Table>,
         project: &mut IndexKey<'_>,
     ) -> error::Result<()> {
         target.backfill(table, revision, unique, project, |tablet, primary, row, error| {
-            let Some(table) = exclusion else { return Err(error) };
+            let Some(table) = conflict_table else { return Err(error) };
             let descriptor = table.clone().into_descriptor()?;
             let values = descriptor.codec().decode(primary, row, None)?;
             Err(descriptor.index_build_error(

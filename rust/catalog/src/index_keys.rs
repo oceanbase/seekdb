@@ -228,6 +228,18 @@ impl Attribute {
     }
 }
 
+pub(crate) fn distinct_index_field(names: &mut std::collections::BTreeSet<String>, base: &str) -> String {
+    let mut name = base.to_owned();
+    let mut suffix = 0;
+    while !names.insert(name.clone()) {
+        suffix += 1;
+        let digits = suffix.to_string();
+        let end = base.floor_char_boundary((63 - digits.len()).min(base.len()));
+        name = format!("{}{digits}", &base[..end]);
+    }
+    name
+}
+
 fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
     let mut names = std::collections::BTreeSet::new();
     parts
@@ -247,17 +259,7 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
                     e.sql_type().ok_or(Error::UnsupportedConstraint)?,
                 )?,
             };
-            if !names.insert(attr.attname.clone()) {
-                let base = attr.attname;
-                let mut n = 1;
-                attr.attname = loop {
-                    let candidate = format!("{base}{n}");
-                    if names.insert(candidate.clone()) {
-                        break candidate;
-                    }
-                    n += 1;
-                };
-            }
+            attr.attname = distinct_index_field(&mut names, &attr.attname);
             attr.into_index(id, slot + 1)
         })
         .collect()
@@ -387,7 +389,7 @@ impl Writer<'_> {
             let key = self.read.children::<Constraint>(Oid(2665), entry.indrelid)?.into_iter()
                 .find(|c| c.contype == "x" && c.conindid == entry.indexrelid)
                 .ok_or(Error::InvalidCatalog)?;
-            let ops = self.read.exclusion_operators(&next)?;
+            let ops = self.read.exclusion_operators(next.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?)?;
             if key.conexclop.as_ref() != Some(&ops) {
                 let updated = Constraint { conexclop: Some(ops), ..key.clone() };
                 self.change(Some(&key), Some(&updated))?;
@@ -494,7 +496,7 @@ impl Writer<'_> {
         })?;
         if index.exclusion {
             let key = KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID };
-            let operators = self.read.exclusion_operators(&attrs)?;
+            let operators = self.read.exclusion_operators(&attrs[..key_count])?;
             self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;
             return Ok(refs);
         }

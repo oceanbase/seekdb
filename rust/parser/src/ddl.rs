@@ -256,10 +256,11 @@ impl CreateTable {
 }
 
 impl Node {
-    pub fn exclusion(&self) -> Option<(Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, Option<&Node>)> {
+    pub fn exclusion(&self) -> Option<(Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
         (self.kind == Kind::PgExclusion).then(|| (
             (self.children[0].kind != Kind::Missing).then(|| self.children[0].as_text()),
-            index_key_parts(&self.children[2..]).collect(),
+            index_key_parts(list(self, Kind::IndexColumns)).collect(),
+            list(self, Kind::IndexInclude),
             (self.children[1].kind != Kind::Missing).then_some(&self.children[1]),
         ))
     }
@@ -1504,6 +1505,7 @@ impl<'a> TableNameSyntax<'a> {
 }
 
 pub struct CreateIndexSyntax<'a> {
+    pub concurrently: bool,
     pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
     pub name: Option<TableNameSyntax<'a>>,
@@ -1627,6 +1629,7 @@ impl Node {
         }
         let definition = index_definition(self);
         Some(CreateIndexSyntax {
+            concurrently: self.value & 16 != 0,
             include: list(self, Kind::IndexInclude),
             predicate: list(self, Kind::IndexPredicate).first(),
             name: definition.has_name.then(|| TableNameSyntax::from_relation(index_definition_name(self))),

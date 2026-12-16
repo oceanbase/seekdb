@@ -34,6 +34,7 @@ pub(crate) struct ForeignKey<'a> {
 }
 
 pub(crate) struct TableElements<'a> {
+    pub exclusions: Vec<&'a Node>,
     pub foreign_keys: Vec<ForeignKey<'a>>,
     pub serials: Vec<usize>,
     pub generated: Vec<(&'a [u8], &'a parser::Node)>,
@@ -55,6 +56,18 @@ pub(crate) fn resolve_column<'a>(
     super::defaults::declaration(resolver, context, column, syntax.attributes, addition)
 }
 
+pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
+    let Some((name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
+    if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction) {
+        return Err(sql_error::unsupported());
+    }
+    Ok(Some(super::CreateIndex {
+        concurrently: false,
+        include, keys, name, predicate, schema: None, table, column: Vec::new(),
+        unique: true, nulls_not_distinct: false, if_not_exists: false,
+    }))
+}
+
 impl<'a> TableElements<'a> {
     pub(crate) fn bind(table: &[u8], elements: &'a [Node]) -> error::Result<Self> {
         Self::bind_expanded(table, elements, Vec::new(), std::iter::empty())
@@ -71,9 +84,12 @@ impl<'a> TableElements<'a> {
         let mut required = Vec::new();
         let mut foreign_keys = Vec::new();
         let mut table_keys = Vec::new();
+        let mut exclusions = Vec::new();
         for node in elements {
             if let Some(column) = node.not_null_column() {
                 required.push((column, node));
+            } else if node.kind() == parser::NodeKind::PgExclusion {
+                exclusions.push(node);
             } else if let Some(key) = node.foreign_key() {
                 foreign_keys.push(ForeignKey { inline: None, key });
             } else if let Some(check) = node.check_constraint() {
@@ -148,6 +164,7 @@ impl<'a> TableElements<'a> {
             indexes.push(index);
         }
         Ok(Self {
+            exclusions,
             foreign_keys,
             serials: constraints.serials,
             generated: constraints.generated,

@@ -72,7 +72,16 @@ impl WritePlan {
             node: query, source: write.source, settings: write.settings,
         }, types)?;
         let columns = source.columns();
-        let types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
+        let mut types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
+        // A bare NULL acquires its target type on assignment. The standalone
+        // SELECT descriptor would otherwise have already resolved it to text.
+        if let Some(select) = query.as_query().filter(|q| q.set_query().is_none() && q.projections().len() == columns.len()) {
+            for (ty, projection) in types.iter_mut().zip(select.projections()) {
+                if projection.expression().literal().is_some_and(|v| v.kind == parser::LiteralKind::Null) {
+                    *ty = None;
+                }
+            }
+        }
         let node = write.node.insert_parameter_row(columns.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
             crate::catalog::Parameters::Prepared(&types))?;
