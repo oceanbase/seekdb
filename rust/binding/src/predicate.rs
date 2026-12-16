@@ -140,6 +140,43 @@ impl BindPredicate for Predicate {
 
 }
 
+// PostgreSQL resolves row membership as a disjunction of row equalities.
+// Keep each comparison scalar so mixed types, collations and NULL fields
+// behave the same in stored expressions and in ordinary query predicates.
+fn row_membership(
+    catalog: &dyn crate::catalog::Builtins,
+    subject: &[Expr],
+    values: Vec<Expr>,
+    negated: bool,
+) -> error::Result<Option<Predicate>> {
+    let (comparison, inner, outer) = if negated {
+        (Comparison::Ne, LogicalOperator::Or, LogicalOperator::And)
+    } else {
+        (Comparison::Eq, LogicalOperator::And, LogicalOperator::Or)
+    };
+    let mut rows = Vec::with_capacity(values.len());
+    for value in values {
+        let Expr::Row(fields) = value else { return Ok(None) };
+        if subject.len() != fields.len() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "unequal number of entries in row expressions").into());
+        }
+        let mut operands = Vec::with_capacity(fields.len());
+        for (mut left, mut right) in subject.iter().cloned().zip(fields) {
+            crate::type_rules::explicit_collation([&left, &right])?;
+            let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
+            operands.push(Expr::Predicate(Box::new(Predicate::Compare {
+                operator,
+                comparison_type: crate::type_rules::postgres_comparison_type(&left, &right),
+                left,
+                right,
+            })));
+        }
+        rows.push(Expr::Predicate(Box::new(Predicate::Logical { operator: inner, operands })));
+    }
+    Ok(Some(Predicate::Logical { operator: outer, operands: rows }))
+}
+
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
     BooleanTest(OperandInput<'sql>, bool, bool),
@@ -377,6 +414,9 @@ impl<'sql> PredicateInput<'sql> {
                     let value = bind!(input);
                     crate::type_rules::explicit_collation([&subject, &value])?;
                     values.push(value);
+                }
+                if let (Some(catalog), Expr::Row(fields)) = (parameters.builtins(), &subject) {
+                    return row_membership(catalog, fields, values, *negated);
                 }
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
                 let op = if *negated { Comparison::Ne } else { Comparison::Eq };
