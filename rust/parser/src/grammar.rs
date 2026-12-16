@@ -1552,8 +1552,19 @@ peg::parser! {
                 Node::new(Kind::WithClause,tables).value(u64::from(recursive.is_some()))
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
-            columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as") "(" _ query:query_expression(level+1) ")" _ {?
-                query.into_cte(name,columns.unwrap_or_default(),recursive)
+            columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as") "(" _
+            body:(query:query_expression(level+1) { Ok(query) }
+                / enabled(mode.postgres && !recursive && level == 0)
+                  &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
+                let columns = columns.unwrap_or_default();
+                match body {
+                    Ok(query) => query.into_cte(name,columns,recursive),
+                    Err(write) => Ok(Node::new(Kind::CommonTable,vec![
+                        Node::name(name),
+                        Node::list(Kind::ColumnList,columns.into_iter().map(Node::name).collect()),
+                        write,
+                    ])),
+                }
             }
         rule set_operator() -> Kind
             = kw("union") modifier:(kw("all") { Kind::UnionAll } / distinct_keyword() { Kind::Union })? { modifier.unwrap_or(Kind::Union) }
@@ -2903,10 +2914,10 @@ peg::parser! {
               message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })* {
                 BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
             }
-            / kw("select") values:$((item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()?) {
+            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()?) {
                 BlockStatement::SelectInto {
                     names:names.into_iter().map(|n| n.text).collect(),
-                    query:[b"SELECT ".as_slice(),values,b" ",tail].concat(),
+                    query:[values,b" ",tail].concat(),
                 }
             }
             / name:ident() (":=" / "=") _ source:ident() "." _ field:ident() &";" {

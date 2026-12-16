@@ -272,6 +272,17 @@ impl Session {
         else {
             return Err(sql_error::unsupported());
         };
+        if query.node.has_writable_cte() {
+            let checks = frame.checks.as_ref().ok_or_else(sql_error::unsupported)?;
+            let (output, mut rows) = self.with_block_writer(access, |writer| {
+                self.execute_writable_query(access, writer, control, &mut checks.borrow_mut(), query, (mode, &parameters))
+            }).map_err(|err| parsed.locate(err))?;
+            let columns = output.into_iter().map(|column| {
+                Ok((String::from_utf8(column.name).map_err(|_| sql_error::invalid_row())?, column.descriptor.sql_type))
+            }).collect::<error::Result<Vec<_>>>()?;
+            if first_only { rows.truncate(1); }
+            return Ok(BlockRows { columns, rows: rows.into_iter() });
+        }
         let plan = compile_read(access, query, mode).map_err(|err| parsed.locate(err))?;
         let columns = plan.columns().iter().map(|column| {
             Ok((std::str::from_utf8(&column.name)?.to_owned(), column.descriptor.sql_type.clone()))
@@ -591,6 +602,7 @@ impl Session {
                 path: self.search_path(),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 bindings: Default::default(),
+                common: &[],
                 owner: Some(tx),
                 reads: None,
                 instance: &self.instance,

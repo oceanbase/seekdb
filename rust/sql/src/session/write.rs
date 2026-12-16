@@ -26,6 +26,7 @@ use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
 mod conflict;
+mod cte;
 use conflict::Conflict;
 
 /// When a query feeds a write it owns the user parameters. Projected rows
@@ -327,6 +328,20 @@ impl Session {
         write: crate::WriteSource<'_>,
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
+        self.with_block_writer(access, |writer| {
+            let result = self.execute_write(access, writer, control, pending, write, params)?;
+            let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
+                return Err(sql_error::unsupported());
+            };
+            Ok((changed, returned))
+        })
+    }
+
+    pub(super) fn with_block_writer<T>(
+        &self,
+        access: &Access<'_>,
+        action: impl FnOnce(&mut Writer<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(txn)?;
@@ -346,12 +361,9 @@ impl Session {
             resolver: access.resolver()?,
             authorized_functions: Default::default(),
         };
-        let result = self.execute_write(access, &mut writer, control, pending, write, params);
+        let result = action(&mut writer);
         engine.end_statement(txn, &statement, result.is_err())?;
-        let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result? else {
-            return Err(sql_error::unsupported());
-        };
-        Ok((changed, returned))
+        result
     }
 
     fn execute_write(
@@ -491,6 +503,7 @@ impl Session {
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),
+                    common: &[],
                     reads: None,
                     owner: Some(&txn),
                     instance: &instance,

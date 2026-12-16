@@ -41,7 +41,7 @@ pub(crate) struct BindingId {
 
 impl BindingId {
     pub(crate) fn is_virtual(&self) -> bool {
-        matches!(self.source, ScanSource::Virtual(_))
+        !matches!(self.source, ScanSource::Stored(_))
     }
 }
 
@@ -49,6 +49,7 @@ impl BindingId {
 enum ScanSource {
     Stored(usize),
     Virtual(VirtualSource),
+    Common(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,14 @@ impl Binding {
     }
 }
 
+pub(crate) struct CommonRows {
+    pub name: Vec<u8>,
+    pub columns: Vec<crate::SelectColumn>,
+    pub rows: Vec<Vec<values::ScalarValue>>,
+}
+
 pub(crate) struct Access<'a> {
+    pub common: &'a [CommonRows],
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
         &'a variables::SessionSettings,
@@ -111,24 +119,13 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl Access<'_> {
-    /// Resolving a relation may wait on a DDL lock. An invalidation during
-    /// that wait can also invalidate a negative routine lookup.
-    pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
-        if binding.as_ref().is_err_and(|error| !error.is::<sql_error::Diagnostic>())
-            || self.snapshot.catalog_generation().is_some()
-        {
-            return Ok(false);
-        }
-        // Private writes disable cache use even if there was no concurrent
-        // DDL. Check the committed generation to avoid retrying on data writes.
-        let latest = self.instance.engine().snapshot(None)?;
-        Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
-    }
-
-    fn actor(&self) -> error::Result<Oid> {
-        match self.settings {
-            Some((_, settings)) => Ok(Oid(settings.current_role())),
-            None => Ok(self.resolver()?.current_role()?),
+    /// Each statement in a WITH list binds its own scans against the same read
+    /// view. Only the preceding definitions are visible in the namespace.
+    pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
+        Access {
+            common, bindings: Default::default(), settings: self.settings,
+            path: self.path, owner: self.owner, reads: self.reads,
+            instance: self.instance, snapshot: self.snapshot.clone(),
         }
     }
 
@@ -460,6 +457,7 @@ pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Res
 pub(crate) enum Source {
     Stored(Relation),
     Virtual(catalog::RelationVersion, VirtualSource),
+    Common(catalog::RelationVersion, usize),
 }
 
 impl ReadCatalog for &Access<'_> {
@@ -471,7 +469,12 @@ impl ReadCatalog for &Access<'_> {
         base_table(self.table(source)?)
     }
 
-    fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
+    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<Option<ReadSource<Source>>> {
+        if source.schema.is_none() {
+            if let Some((slot, entry)) = self.common.iter().enumerate().find(|(_, c)| c.name == source.name) {
+                return Ok(Some(ReadSource::Base(common_table(slot, entry)?)));
+            }
+        }
         let name = table_name(source)?;
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
             checks.add(&r, self.actor()?, None)?;
@@ -521,6 +524,7 @@ impl ReadCatalog for &Access<'_> {
     fn authorize_select(&mut self, source: Source) -> error::Result<BindingId> {
         Ok(match source {
             Source::Stored(table) => self.bind(table),
+            Source::Common(version, slot) => BindingId { version, source: ScanSource::Common(slot) },
             Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
         })
     }
@@ -661,6 +665,33 @@ fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
         ordinary_columns: true,
         fulltext_columns: false,
         handle: Source::Stored(table),
+    })
+}
+
+fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Source>> {
+    if entry.columns.is_empty() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("WITH query \"{}\" does not have a RETURNING clause", String::from_utf8_lossy(&entry.name))).into());
+    }
+    let columns: Vec<_> = entry.columns.iter().enumerate().map(|(i, output)| catalog_types::Column {
+        width: catalog_types::ColumnWidth::Default,
+        id: i as u64 + 1,
+        name: output.name.clone(),
+        visibility: catalog_types::ColumnVisibility::Visible,
+        not_null_for_read: !output.descriptor.nullable,
+        auto_increment: false,
+        generated: false,
+        column_type: output.descriptor.clone(),
+    }).collect();
+    let version = std::num::NonZeroU64::new(slot as u64 + 1).ok_or_else(sql_error::invalid_row)?;
+    Ok(ReadTable {
+        handle: Source::Common(catalog::RelationVersion { oid: Oid::INVALID, revision: version }, slot),
+        name: entry.name.clone(),
+        slots: columns.iter().map(|c| c.id).collect(),
+        columns: catalog_types::Table {
+            schema: Vec::new(), id: Oid::INVALID, version, has_triggers: false, columns,
+        },
+        primary_key: None, ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
     })
 }
 

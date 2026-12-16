@@ -240,6 +240,7 @@ mod tests {
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
             bindings: Default::default(),
+            common: &[],
             reads: None,
             owner: None,
             instance: &instance,

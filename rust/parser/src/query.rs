@@ -221,6 +221,17 @@ impl Node {
         WithClause(child(self, Kind::WithClause))
     }
 
+    pub fn has_writable_cte(&self) -> bool {
+        self.with_clause().definitions().any(|entry|
+            matches!(entry.query.kind, Kind::Insert | Kind::Delete | Kind::Update))
+    }
+
+    pub fn without_with_clause(&self) -> Self {
+        let mut node = self.copy_subtree();
+        node.children.retain(|child| child.kind != Kind::WithClause);
+        node
+    }
+
     pub fn as_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
             || !self.children.iter().all(|node| {
@@ -1007,7 +1018,7 @@ pub(crate) fn cte_columns(cte: &Node) -> &[Node] {
     list(cte, Kind::ColumnList)
 }
 pub(crate) fn cte_query(cte: &Node) -> &Node {
-    required(cte, Kind::Select)
+    &cte.children[2]
 }
 pub fn assignment_target(assignment: &Node) -> &Node {
     &assignment.children[0]

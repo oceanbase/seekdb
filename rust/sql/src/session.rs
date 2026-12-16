@@ -473,6 +473,7 @@ impl Session {
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
             bindings: Default::default(),
+            common: &[],
             instance: &self.instance,
             owner: self.active.as_ref(),
             reads: None,
@@ -713,6 +714,19 @@ impl Session {
                 ).map_err(|err| parsed.locate(err))?;
                 self.emit_rows(rows, &mut emit)
             }
+            Statement::Select { query, explain: None } if query.node.has_writable_cte() => {
+                self.mode_fixed = true;
+                let implicit = self.autocommit() && self.active.is_none();
+                let rows = self.with_statement(implicit, |session, access, writer, control, pending| {
+                    let rows = session.execute_writable_query(access, writer, control, pending, query,
+                        execution_parameters(prepared))?;
+                    if let Some((metadata, _)) = prepared {
+                        metadata.validate_result(&rows.0)?;
+                    }
+                    Ok(rows)
+                }).map_err(|err| parsed.locate(err))?;
+                self.emit_rows(rows, &mut emit)
+            }
             Statement::Select {
                 query,
                 explain: None,
@@ -789,6 +803,7 @@ impl Session {
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
+                common: &[],
                 instance: &self.instance,
                 owner: None,
                 reads: Some(&reads),
@@ -830,6 +845,7 @@ impl Session {
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
+                common: &[],
                 owner: self.active.as_ref(),
                 reads: None,
                 instance: &self.instance,

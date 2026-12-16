@@ -1213,7 +1213,7 @@ fn append_relation<'sql>(
         RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
     let schema = if table.schema.is_empty() { schema } else { table.schema };
-    if schema.is_empty() {
+    if schema.is_empty() && table.id != catalog_types::Oid::INVALID {
         return Err(crate::diagnostic::no_schema());
     }
     if !context.catalog_types && table
