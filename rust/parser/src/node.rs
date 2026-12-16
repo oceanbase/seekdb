@@ -481,7 +481,7 @@ impl Node {
 
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
         if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
-            n.kind == Kind::WriteSources || n.kind == Kind::AssignList && n.contains_subquery())
+            n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())
             || !self.children.iter().all(|n| matches!(n.kind,
                 Kind::FromList | Kind::AssignList | Kind::WriteSources | Kind::Where | Kind::WithClause)) {
             return None;
