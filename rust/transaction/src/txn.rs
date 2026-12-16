@@ -3399,19 +3399,24 @@ impl Engine {
             engine.reader.fence();
             return Err(error);
         }
-        let publisher = Arc::clone(&engine.publisher);
-        std::thread::Builder::new()
-            .name("txn-publisher".into())
-            .spawn(move || publisher.run())
-            .map_err(|_| Error::Exhausted)?;
-        let publisher = Arc::clone(&engine.publisher);
-        let admission = Arc::clone(&engine.commit_admission);
-        let lifetime = Arc::clone(&engine.append_lifetime);
-        let wal = engine.wal.clone();
-        std::thread::Builder::new()
-            .name("txn-intake".into())
-            .spawn(move || publisher.reserve_deferred(&wal, receiver, &admission, &lifetime))
-            .map_err(|_| Error::Exhausted)?;
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let publisher = Arc::clone(&engine.publisher);
+            std::thread::Builder::new()
+                .name("txn-publisher".into())
+                .spawn(move || publisher.run())
+                .map_err(|_| Error::Exhausted)?;
+            let publisher = Arc::clone(&engine.publisher);
+            let admission = Arc::clone(&engine.commit_admission);
+            let lifetime = Arc::clone(&engine.append_lifetime);
+            let wal = engine.wal.clone();
+            std::thread::Builder::new()
+                .name("txn-intake".into())
+                .spawn(move || publisher.reserve_deferred(&wal, receiver, &admission, &lifetime))
+                .map_err(|_| Error::Exhausted)?;
+        }
+        #[cfg(target_os = "emscripten")]
+        drop(receiver);
         Ok(engine)
     }
 
@@ -3429,6 +3434,7 @@ impl Engine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction> {
+        #[cfg(not(target_os = "emscripten"))]
         self.deadlines.start(Arc::downgrade(self))?;
         self.begin_with_access(isolation, read_only, Some(deadline), client_id, explicit)
     }
@@ -4936,6 +4942,10 @@ impl Engine {
         if records.len() > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
             return Ok(false);
         }
+        // A single-threaded caller must use the synchronous commit path.
+        if cfg!(target_os = "emscripten") {
+            return Ok(false);
+        }
         let Some(permit) = DeferredPermit::take(&self.deferred_count) else { return Ok(false) };
         let notify = Box::new(move |result| {
             drop(permit);
@@ -4958,6 +4968,13 @@ impl Engine {
             let turn = Arc::new(CommitTurn::default());
             (PendingCommit { rows, delivery: CommitDelivery::Wait(Arc::clone(&turn)) }, turn)
         })?;
+        #[cfg(target_os = "emscripten")]
+        {
+            // WAL submission is complete before reserve_commit returns.
+            let pending = self.publisher.pending.lock().unwrap();
+            let lsn = *pending.first_key_value().ok_or(Error::Fenced)?.0;
+            self.publisher.publish_rows(lsn, pending)?;
+        }
         turn.wait_outcome()
     }
 

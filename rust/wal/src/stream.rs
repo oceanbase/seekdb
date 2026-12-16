@@ -818,6 +818,7 @@ impl Stream {
         let mut queue = self.lock_append_admission(records.len(), bytes)?;
         let mut state = self.lock()?;
         state.check_writable()?;
+        #[cfg(not(target_os = "emscripten"))]
         self.ensure_worker(&mut queue)?;
         let mut end_lsn = state.reserved_end_lsn;
         let mut end_scn = state.reserved_end_scn;
@@ -847,7 +848,7 @@ impl Stream {
             });
         }
         drop(queue);
-        self.inner.append_changed.notify_one();
+        self.dispatch_appends();
         Ok(TrackedAppendBatch {
             preceding: positions,
             last,
@@ -956,6 +957,7 @@ impl Stream {
         let mut queue = self.lock_append_admission(1, bytes_len)?;
         let mut state = self.lock()?;
         state.check_writable()?;
+        #[cfg(not(target_os = "emscripten"))]
         self.ensure_worker(&mut queue)?;
         let result = state.reserve_append(payload.len(), ref_scn)?;
         if matches!(kind, AppendKind::Tracked) {
@@ -971,7 +973,7 @@ impl Stream {
             bytes_len,
         });
         drop(queue);
-        self.inner.append_changed.notify_one();
+        self.dispatch_appends();
         Ok((result, completion))
     }
 
@@ -1001,6 +1003,23 @@ impl Stream {
             return Err(Error::LocalAppendDisabled);
         }
         Ok(queue)
+    }
+
+    // Browser instances are owned by one Web Worker. Run the same batch writer
+    // after releasing both locks, before a caller can wait for its ticket.
+    fn dispatch_appends(&self) {
+        #[cfg(not(target_os = "emscripten"))]
+        self.inner.append_changed.notify_one();
+        #[cfg(target_os = "emscripten")]
+        loop {
+            let mut queue = self.inner.appends.lock().unwrap();
+            if queue.pending_appends.is_empty() {
+                break;
+            }
+            let requests = queue.take_append_batch();
+            drop(queue);
+            Self::execute_append_batch(&self.inner, requests);
+        }
     }
 
     fn ensure_worker(&self, queue: &mut AppendQueue) -> Result<()> {

@@ -136,6 +136,7 @@ pub struct KVStore {
 struct Inner {
     engine: Arc<StorageEngine>,
     fenced: AtomicBool,
+    #[cfg(not(target_os = "emscripten"))]
     _maintenance: engine::MaintenanceWorker,
 }
 
@@ -198,11 +199,13 @@ impl KVStore {
         let engine = Arc::new(StorageEngine::open_directory(
             directory, options, metadata, summary,
         ).map_err(Error::storage)?);
+        #[cfg(not(target_os = "emscripten"))]
         let maintenance = engine.start_maintenance("kv-maintenance", || (engine::DEFAULT_MAINTENANCE_INTERVAL, 2))?;
         Ok(Self {
             inner: Arc::new(Inner {
                 engine,
                 fenced: AtomicBool::new(false),
+                #[cfg(not(target_os = "emscripten"))]
                 _maintenance: maintenance,
             }),
         })
