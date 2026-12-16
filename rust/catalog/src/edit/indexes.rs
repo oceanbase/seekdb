@@ -299,6 +299,7 @@ impl Writer<'_> {
         index.relpersistence.clone_from(&base.relpersistence);
         self.insert(&index)?;
         let mut numbers = Vec::new();
+        let mut types = Vec::new();
         for (slot, (num, column)) in keys.iter().enumerate() {
             if column.definition.storage.virtual_only {
                 return Err(if role == IndexRole::Constraint {
@@ -310,6 +311,7 @@ impl Writer<'_> {
             let attr =
                 Attribute::new(index.oid, slot + 1, column)?.into_index(index.oid, slot + 1)?;
             self.insert(&attr)?;
+            types.push(attr.atttypid);
             numbers.push(num.to_string());
         }
         self.insert(&IndexEntry {
@@ -327,6 +329,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
+            indclass: IndexEntry::btree_classes(types.into_iter().take(key_count)),
             indoption: vec!["0"; key_count].join(" "),
             indkey: numbers.join(" "),
             indexprs: None,

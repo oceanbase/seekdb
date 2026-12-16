@@ -22,7 +22,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v27";
+const FORMAT: &[u8] = b"pg-catalog-v28";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -456,12 +456,15 @@ trait Seed: Copy {
                 idx.relisshared = d.shared.into();
                 self.accept(&idx)?;
                 let mut numbers = Vec::with_capacity(index.keys.len());
+                let mut types = Vec::with_capacity(index.keys.len());
                 for (n, key) in index.keys.iter().enumerate() {
                     let pos = visible
                         .iter()
                         .position(|c| c.definition.name == key.as_bytes())
                         .ok_or(Error::InvalidCatalog)?;
-                    self.accept(&Attribute::new(idx.oid, n + 1, visible[pos])?)?;
+                    let attr = Attribute::new(idx.oid, n + 1, visible[pos])?;
+                    types.push(attr.atttypid);
+                    self.accept(&attr)?;
                     numbers.push((pos + 1).to_string());
                 }
                 self.accept(&IndexEntry {
@@ -472,6 +475,7 @@ trait Seed: Copy {
                     indisvalid: 1, indisclustered: 0, indisreplident: 0, indisready: 1, indislive: 1,
                     indnatts: numbers.len() as i64, indnkeyatts: numbers.len() as i64, indimmediate: 1,
                     indnullsnotdistinct: 0, indpred: None,
+                    indclass: IndexEntry::btree_classes(types),
                     indoption: vec!["0"; numbers.len()].join(" "),
                     indkey: numbers.join(" "),
                     indexprs: None,

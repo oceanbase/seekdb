@@ -1,0 +1,7 @@
+indexrelid	indkey	indclass
+cls_pkey	1	1978
+cls_v	2 1 3	1978 1978
+indkey	indclass
+2 1 3	3124 1978
+k	v	note
+1	3	value

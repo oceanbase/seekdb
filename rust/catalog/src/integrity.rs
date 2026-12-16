@@ -730,6 +730,9 @@ impl Reader<'_> {
                 // Checked as a pair against the owning relation above.
                 continue;
             }
+            let attributes = self.attributes(id)?;
+            let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
+            ensure(entry.indclass == IndexEntry::btree_classes(keys.iter().map(|a| a.atttypid)))?;
             ensure(idx.relpersistence == base.relpersistence && (idx.relkind == "I") == (base.relkind == "p"))?;
             if idx.relispartition != 0 {
                 let link = self.partition_link(idx.oid)?;
@@ -747,7 +750,7 @@ impl Reader<'_> {
                         && (entry.indisvalid == 1 || (entry.indisvalid == 0 && idx.relkind == "I"))
                         && matches!(entry.indisunique, 0 | 1),
                 )?;
-                let attrs = self.attributes(id)?;
+                let attrs = attributes;
                 let mut expected = self.index_attributes(id, rel, &parts)?;
                 for ((attr, key), part) in attrs.iter().zip(&mut expected).zip(&parts) {
                     if matches!(part, crate::IndexPart::Expression(_)) {
@@ -788,7 +791,7 @@ impl Reader<'_> {
             )?;
             let attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
             ensure(attr.attisdropped == 0 && attr._id == entry._column)?;
-            ensure(self.attributes(id)? == [attr.into_index(id, 1)?])?;
+            ensure(attributes == [attr.into_index(id, 1)?])?;
             let clustered = entry.is_clustered_key(idx);
             if clustered {
                 ensure(primary.remove(&(rel, num)))?;

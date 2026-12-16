@@ -688,7 +688,7 @@ relations! {
         indexrelid: OID, indrelid: OID, indisunique: BOOL, indisprimary: BOOL, indisexclusion: BOOL,
         indisvalid: BOOL, indisclustered: BOOL, indisreplident: BOOL, indisready: BOOL, indislive: BOOL, indkey: INT2_VECTOR,
         indnatts: INT2, indnkeyatts: INT2, indimmediate: BOOL, indnullsnotdistinct: BOOL,
-        indoption: INT2_VECTOR, indpred: OptionalNode, indexprs: OptionalNode, _column: HiddenInt,
+        indclass: OID_VECTOR, indoption: INT2_VECTOR, indpred: OptionalNode, indexprs: OptionalNode, _column: HiddenInt,
     }
     primary 2679 pg_index_indexrelid_index (indexrelid);
     index 2678 pg_index_indrelid_index (indrelid) false;

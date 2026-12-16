@@ -94,6 +94,21 @@ pub(crate) struct StoredKeys {
 }
 
 impl IndexEntry {
+    /// Only search keys select an operator class. For types without a
+    /// registered PG class keep an invalid OID, never another type's class.
+    pub(crate) fn btree_classes(types: impl IntoIterator<Item = Oid>) -> String {
+        let classes = types.into_iter().map(|ty| {
+            let input = match ty {
+                Oid::CSTRING => Oid::NAME,
+                Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
+                _ => ty,
+            };
+            OperatorClass::default_oid(crate::opclass::BTREE, input).unwrap_or(Oid::INVALID)
+        }).collect::<Vec<_>>();
+        crate::records::argument_vector(&classes)
+    }
+
+
     /// A single-column primary index can own its own tablet after USING
     /// INDEX. Only a primary index sharing the base root is the row key.
     pub(crate) fn is_clustered_key(&self, class: &Class) -> bool {
@@ -341,6 +356,15 @@ impl Writer<'_> {
         Ok(())
     }
 
+    pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
+        let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
+        let indclass = IndexEntry::btree_classes(keys.iter().map(|attr| attr.atttypid));
+        if indclass != entry.indclass {
+            self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn refresh_index_attributes(
         self,
         entry: &IndexEntry,
@@ -369,6 +393,7 @@ impl Writer<'_> {
                 self.change(Some(&key), Some(&updated))?;
             }
         }
+        self.refresh_index_classes(entry, &next)?;
         for (before, after) in old.iter().zip(&mut next) {
             after.attstattarget = before.attstattarget;
             if before != after {
@@ -457,6 +482,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
+            indclass: IndexEntry::btree_classes(attrs.iter().take(key_count).map(|a| a.atttypid)),
             indoption: vec!["0"; key_count].join(" "),
             indkey: keys
                 .iter()
