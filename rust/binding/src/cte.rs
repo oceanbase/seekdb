@@ -277,7 +277,7 @@ fn working_table_sources(
     (count, illegal_join)
 }
 
-/// Split the supported recursive UNION ALL form into a seed and a
+/// Split a recursive UNION or UNION ALL into a seed and a
 /// single reference to the work table. Non-recursive siblings do not iterate.
 pub fn recursive_terms<'sql>(
     table: &CommonTable<'sql>,
@@ -290,7 +290,7 @@ pub fn recursive_terms<'sql>(
         return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
     };
     let [anchor, step] = set.operands else { return Err(sql_error::unsupported()) };
-    if set.operator != SetOperator::UnionAll || syntax.contains_with_clause()
+    if !matches!(set.operator, SetOperator::UnionAll | SetOperator::Union) || syntax.contains_with_clause()
         || !syntax.has_only_binding_clauses(false) || syntax.limit().is_some() || syntax.order().len() != 0 {
         return Err(sql_error::unsupported());
     }

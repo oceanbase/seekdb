@@ -172,7 +172,7 @@ fn walk_definitions(
 ) -> error::Result<Vec<CommonRows>> {
     let mut retained = 0;
     let mut common: Vec<CommonRows> = Vec::new();
-    for definition in query.node.with_clause().definitions() {
+    for definition in query.node.materialized_with_clause().definitions() {
         let name = definition.name.as_text();
         if common.iter().any(|entry| entry.name == name) {
             return Err(Diagnostic::error(
@@ -184,11 +184,14 @@ fn walk_definitions(
             )
             .into());
         }
-        let terms = if query.node.with_clause().is_recursive() {
+        let terms = if query.node.materialized_with_clause().is_recursive() {
             binding::recursive_terms(&definition, query.settings.binding(b"", false))?
         } else { None };
         let node = terms.map_or(definition.query, |(seed, _)| seed);
-        let (mut columns, rows) = visit(&access.with_common(&common), QuerySource { node, ..query })?;
+        let distinct = terms.is_some() && definition.query.as_query().and_then(|q| q.set_query())
+            .is_some_and(|set| set.operator == parser::SetOperator::Union);
+        let mut seen = distinct.then(std::collections::HashSet::new);
+        let (mut columns, mut rows) = visit(&access.with_common(&common), QuerySource { node, ..query })?;
         if definition.columns.len() > columns.len() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
@@ -199,7 +202,7 @@ fn walk_definitions(
         for (column, alias) in columns.iter_mut().zip(definition.columns) {
             column.name = alias.as_text().to_vec();
         }
-        control.account_rows(&mut retained, &rows)?;
+        retain_iteration(control, &mut retained, &mut seen, &mut rows)?;
         common.push(CommonRows {
             name: name.to_vec(),
             columns,
@@ -214,14 +217,14 @@ fn walk_definitions(
             let mut result = Vec::new();
             loop {
                 control.check()?;
-                let (columns, next) = visit(&access.with_common(&common), part)?;
+                let (columns, mut next) = visit(&access.with_common(&common), part)?;
                 let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
                 if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
                     .any(|(a, b)| a.descriptor.sql_type.oid() != b.descriptor.sql_type.oid()) {
                     return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                         "recursive query column types do not match the non-recursive term").into());
                 }
-                control.account_rows(&mut retained, &next)?;
+                retain_iteration(control, &mut retained, &mut seen, &mut next)?;
                 result.append(&mut work.rows);
                 if next.is_empty() {
                     work.rows = result;
@@ -232,6 +235,32 @@ fn walk_definitions(
         }
     }
     Ok(common)
+}
+
+// UNION filters duplicates against all previous iterations, including the
+// seed and other rows in the same batch. NULLs compare equal for this purpose.
+fn retain_iteration(
+    control: ExecContext<'_>,
+    used: &mut usize,
+    seen: &mut Option<std::collections::HashSet<Vec<u8>>>,
+    rows: &mut Vec<Vec<ScalarValue>>,
+) -> error::Result<()> {
+    if let Some(seen) = seen {
+        let mut keep = 0;
+        for i in 0..rows.len() {
+            control.check()?;
+            let key = row_store::not_distinct_key(&rows[i])?;
+            let bytes = size_of::<Vec<u8>>().saturating_add(key.capacity());
+            if seen.insert(key) {
+                control.account_bytes(used, bytes)?;
+                rows.swap(keep, i);
+                keep += 1;
+            }
+        }
+        rows.truncate(keep);
+    }
+    control.account_rows(used, rows)?;
+    Ok(())
 }
 
 // A global aggregate can produce a row even for an empty working table.

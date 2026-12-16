@@ -241,6 +241,24 @@ fn plan_probes<'sql>(
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
+        if kind == SubqueryKind::Set && child.set.is_some() {
+            // Unlike an ordinary EXISTS, the set operation owns its projections.
+            // Run the complete set plan and test only the presence of its rows.
+            let expression = Expr::Boolean(true);
+            let target = query::TargetEntry {
+                sql_type: expression.try_return_type().cloned(), expression,
+                source_name: Default::default(), original_name: None, display_name: Default::default(),
+                from_star: false, explicit_alias: false, parameter_template: None,
+            };
+            let input = LogicalPlan::Inline {
+                lateral: false, input: Box::new(optimize(child)?),
+                schema: Vec::new(), name: Vec::new(), alias: Vec::new(),
+            };
+            return Ok(ScalarProbe {
+                kind, children: Vec::new(), order: Vec::new(), count: 1, independent: true,
+                input, predicates: Vec::new(), target,
+            });
+        }
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);

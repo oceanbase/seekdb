@@ -229,14 +229,42 @@ impl Node {
         WithClause(if self.kind == Kind::WithClause { Some(self) } else { child(self, Kind::WithClause) })
     }
 
+    // A standalone EXISTS projection has no outer relations or siblings.
+    // Its recursive work tables can be bound for the duration of this query
+    // without making them visible to unrelated expressions or FROM items.
+    fn recursive_exists(&self) -> Option<&Self> {
+        if self.kind != Kind::Select || self.children.len() != 1 { return None; }
+        let [item] = query_projection(self) else { return None };
+        let mut value = projection_expression(item).unparenthesized();
+        if value.kind == Kind::Cast {
+            value = crate::expression::cast_argument(value);
+        }
+        value.exists_query().filter(|query| query.with_clause().is_recursive())
+    }
+
+    pub fn materialized_with_clause(&self) -> WithClause<'_> {
+        self.recursive_exists().unwrap_or(self).with_clause()
+    }
+
     pub fn requires_cte_materialization(&self) -> bool {
-        self.with_clause().is_recursive() || self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
+        self.materialized_with_clause().is_recursive() || self.with_clause().0.is_some_and(|clause| clause.children.iter().any(|cte|
             cte.value != 0 || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update)))
     }
 
     pub fn without_with_clause(&self) -> Self {
         let mut node = self.copy_subtree();
-        node.children.retain(|child| child.kind != Kind::WithClause);
+        if self.recursive_exists().is_some() {
+            let mut stack = vec![&mut node];
+            while let Some(expr) = stack.pop() {
+                if expr.kind == Kind::Exists {
+                    expr.children[0].children.retain(|child| child.kind != Kind::WithClause);
+                    break;
+                }
+                stack.extend(&mut expr.children);
+            }
+        } else {
+            node.children.retain(|child| child.kind != Kind::WithClause);
+        }
         node
     }
 
