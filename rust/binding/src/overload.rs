@@ -67,8 +67,12 @@ fn select(
     inputs: &[Option<Oid>],
     candidates: Vec<Routine>,
 ) -> error::Result<Routine> {
-    // The numeric subset alone cannot disambiguate two unknown operands.
-    if matches!(name, CallName::Operator("+" | "-" | "*" | "/")) && inputs == [None, None] {
+    // The numeric subset omits non-numeric overloads such as unary minus
+    // on intervals. Their presence in PostgreSQL makes these calls ambiguous.
+    if matches!((name, inputs),
+        (CallName::Operator("+" | "-" | "*" | "/"), [None, None])
+        | (CallName::Operator("-"), [None]))
+    {
         return Err(
             Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION, "operator is not unique").into(),
         );
@@ -480,8 +484,8 @@ pub(crate) fn symbol(op: ArithmeticOperator) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn negate(catalog: &dyn Builtins, value: Expr) -> error::Result<Expr> {
-    bind(catalog, CallName::Operator("-"), vec![value])
+pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {
+    bind(catalog, CallName::Operator(symbol), vec![value])
 }
 
 pub(crate) fn operator(

@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Cast, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    routines::{CallName, Cast, Routine, ARITHMETIC, CASTS, FUNCTIONS, UNARY},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -127,6 +127,11 @@ impl Builtins for Catalog {
                 operator: Some(Oid(98)),
                 ..::sql_types::postgres::routines::routine(Oid(67)).unwrap()
             }],
+            CallName::Operator(symbol) if args.len() == 1 => UNARY
+                .iter()
+                .filter(|(_, name, _)| *name == symbol)
+                .map(|&(operator, _, proc)| Routine { operator: Some(operator), ..proc })
+                .collect(),
             CallName::Operator(symbol) => ARITHMETIC
                 .iter()
                 .filter(|(_, op, _)| op.symbol() == symbol)
@@ -136,7 +141,10 @@ impl Builtins for Catalog {
     }
 }
 
-fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
+fn projection<T>(
+    sql: &str,
+    output: impl Fn(query::TargetEntry<'_>) -> T,
+) -> error::Result<Vec<T>> {
     let input = sql.as_bytes();
     let parsed = parse(
         input,
@@ -158,11 +166,11 @@ fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
         &Catalog::default(),
     )?
     .unwrap_or_else(|| panic!("failed to bind {sql}"));
-    Ok(bound
-        .projection
-        .into_iter()
-        .map(|column| column.sql_type.expect("typed projection"))
-        .collect())
+    Ok(bound.projection.into_iter().map(output).collect())
+}
+
+fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
+    projection(sql, |column| column.sql_type.expect("typed projection"))
 }
 
 #[test]
@@ -327,4 +335,42 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
             Oid::NUMERIC.sql_type()
         ]
     );
+}
+
+#[test]
+fn unary_operators_preserve_order_and_both_catalog_identities() {
+    let result = projection("SELECT -(+1)", |column| column.expression).unwrap();
+    let mut expression = &result[0];
+    for (operator, procedure) in [(558, 212), (1918, 1912)] {
+        let Expr::Call { function: query::Function::Procedure(reference), operands, .. } = expression else {
+            panic!("expected a bound unary operator");
+        };
+        assert_eq!(reference.operator, Some(Oid(operator)));
+        assert_eq!(reference.oid, Oid(procedure));
+        let [operand] = &**operands else { panic!("expected one operand") };
+        expression = operand;
+    }
+    assert!(matches!(expression, Expr::SignedInteger { value: 1, .. }));
+    assert_eq!(declarations("SELECT +'1', +NULL").unwrap(), vec![Oid::FLOAT8.sql_type(); 2]);
+    for (sql, state) in [
+        ("SELECT +true", SqlState::UNDEFINED_FUNCTION),
+        ("SELECT +'1'::text", SqlState::UNDEFINED_FUNCTION),
+        ("SELECT -'1'", SqlState::AMBIGUOUS_FUNCTION),
+        ("SELECT -NULL", SqlState::AMBIGUOUS_FUNCTION),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, state, "{sql}");
+    }
+}
+
+#[test]
+fn minus_folds_only_into_numeric_literals_before_integer_sizing() {
+    let types = declarations(
+        "SELECT -2147483648, + -2147483648, - +2147483648,
+                -9223372036854775808, -(9223372036854775808), -(-9223372036854775808),
+                -9223372036854775809, -1.25",
+    ).unwrap();
+    assert_eq!(types, [
+        Oid::INT4, Oid::INT4, Oid::INT8, Oid::INT8, Oid::INT8,
+        Oid::NUMERIC, Oid::NUMERIC, Oid::NUMERIC,
+    ].map(Oid::sql_type));
 }

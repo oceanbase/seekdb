@@ -95,6 +95,11 @@ impl DefaultColumnScope<'_> {
     }
 }
 
+pub(crate) enum NumericPrefix {
+    Operator(&'static str),
+    Negations(usize),
+}
+
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     DefaultColumn(&'sql [Node]),
@@ -137,7 +142,7 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NumericSigns(Box<Self>, usize),
+    NumericSigns(Box<Self>, NumericPrefix),
     NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
     QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
     Call(Option<&'sql str>, &'sql str, Box<[Self]>),
@@ -308,7 +313,17 @@ impl<'sql> OperandInput<'sql> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
-        if let Some(signs) = node.numeric_signs() {
+        if context.catalog_types {
+            if let Some((symbol, operand)) = node.numeric_prefix() {
+                let operand = Self::read_nested(operand, context, arithmetic_precision, depth + 1)?;
+                if let ("-", Self::Constant(value)) = (symbol, &operand) {
+                    if let Some(negative) = negative_literal(value) {
+                        return Some(Self::Constant(negative));
+                    }
+                }
+                return Some(Self::NumericSigns(Box::new(operand), NumericPrefix::Operator(symbol)));
+            }
+        } else if let Some(signs) = node.numeric_signs() {
             use parser::UnaryOperand;
             let operand = match signs.operand {
                 UnaryOperand::Resolve(operand) => Self::read_nested(operand, context, arithmetic_precision, depth + 1)?,
@@ -326,7 +341,7 @@ impl<'sql> OperandInput<'sql> {
                     numeric_literal(kind, integer, text, context, arithmetic_precision)?,
                 ),
             };
-            return Some(Self::NumericSigns(Box::new(operand), signs.negations));
+            return Some(Self::NumericSigns(Box::new(operand), NumericPrefix::Negations(signs.negations)));
         }
         if let Some((mode, columns, search)) = node.match_against() {
             use parser::FulltextMode;
@@ -1218,15 +1233,17 @@ impl<'sql> OperandInput<'sql> {
                     _ => unreachable!(),
                 }
             }
-            Self::NumericSigns(value, negations) => {
-                let Some(mut value) = value.bind(scope,context,location,parameters)? else {return Ok(None)};
-                if let Some(catalog) = parameters.builtins() {
-                    if !matches!(value, Expr::SignedInteger { .. } | Expr::Literal(_)) {
-                        for _ in 0..*negations { value = crate::overload::negate(catalog,value)?; }
-                        return Ok(Some(value));
+            Self::NumericSigns(value, prefix) => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                match prefix {
+                    NumericPrefix::Operator(symbol) => {
+                        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                        crate::overload::unary_operator(catalog, symbol, value)?
                     }
+                    NumericPrefix::Negations(count) => value.with_numeric_signs(*count),
                 }
-                return Ok(Some(value.with_numeric_signs(*negations)));
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
@@ -3245,6 +3262,31 @@ pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: Option<TextCollation>
         form,
         return_type: types::string(StringShape::Varying, i32::try_from(length).ok()?, collation)?,
     })))
+}
+
+// PostgreSQL folds minus into an immediately adjacent numeric constant before
+// choosing int4, int8 or numeric. A cast or unary plus ends that literal.
+fn negative_literal(value: &Expr) -> Option<Expr> {
+    Some(match *value {
+        Expr::SignedInteger { value, length, precision } => match value.checked_neg() {
+            Some(value) => Expr::SignedInteger { value, length, precision },
+            None => Expr::UnsignedInteger { value: value.unsigned_abs(), length, precision },
+        },
+        Expr::UnsignedInteger { value, length, precision } if value == i64::MIN.unsigned_abs() => {
+            Expr::SignedInteger { value: i64::MIN, length, precision }
+        }
+        Expr::UnsignedInteger { value, .. } => return decimal_literal(format!("-{value}").as_bytes()),
+        Expr::Literal(ref literal) if matches!(literal.form, LiteralForm::Decimal | LiteralForm::Double) => {
+            let bytes = match literal.bytes.strip_prefix(b"-") {
+                Some(digits) => digits.into(),
+                None => [b"-".as_slice(), &literal.bytes].concat().into_boxed_slice(),
+            };
+            Expr::Literal(Box::new(crate::Literal {
+                bytes, form: literal.form, return_type: literal.return_type.clone(),
+            }))
+        }
+        _ => return None,
+    })
 }
 
 fn decimal_literal(text: &[u8]) -> Option<Expr> {
