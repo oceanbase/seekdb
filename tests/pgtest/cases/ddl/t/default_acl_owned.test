@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE author_role;
+CREATE ROLE successor;
+CREATE ROLE reader;
+GRANT CREATE ON DATABASE test TO author_role;
+SET ROLE author_role;
+CREATE SCHEMA owned;
+ALTER DEFAULT PRIVILEGES IN SCHEMA owned GRANT SELECT ON TABLES TO reader;
+CREATE TABLE owned.first_table(id int);
+RESET ROLE;
+REASSIGN OWNED BY author_role TO successor;
+REVOKE CREATE ON DATABASE test FROM author_role;
+--error 2BP01
+DROP ROLE author_role;
+SELECT defaclrole::regrole AS creator FROM pg_default_acl;
+SET ROLE successor;
+CREATE TABLE owned.next_table(id int);
+RESET ROLE;
+DROP OWNED BY author_role;
+DROP ROLE author_role;
+SELECT count(*) AS remaining FROM pg_default_acl;
+SELECT has_table_privilege('reader','owned.first_table','SELECT') AS old_table,
+has_table_privilege('reader','owned.next_table','SELECT') AS new_table;
+ALTER DEFAULT PRIVILEGES FOR ROLE successor IN SCHEMA owned GRANT ALL ON TABLES TO reader;
+DROP OWNED BY reader;
+DROP ROLE reader;
+SELECT count(*) AS remaining FROM pg_default_acl;
+ALTER DEFAULT PRIVILEGES FOR ROLE successor IN SCHEMA owned GRANT SELECT ON TABLES TO PUBLIC;
+DROP SCHEMA owned CASCADE;
+SELECT count(*) AS remaining FROM pg_default_acl;
+DROP ROLE successor;

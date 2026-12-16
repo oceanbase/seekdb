@@ -1,0 +1,4 @@
+can_grant	can_create	public_temp
+t	t	t
+direct	indirect
+t	f
