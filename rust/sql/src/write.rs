@@ -24,7 +24,7 @@ pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
-    pub read_denied: Option<catalog::Error>,
+    pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub catalog: Table,
@@ -46,7 +46,7 @@ pub fn prepare_write<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-    let mut table = resolve((&target.source).into(), &target.kind)?;
+    let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
         query: settings.binding(&table.catalog.schema, false),
         safe_updates: false,
@@ -61,20 +61,8 @@ pub fn prepare_write<T>(
         })
     }, parameters, Some(resolver));
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
-    if let Some(denied) = table.read_denied.take() {
-        // UPDATE and DELETE need SELECT on referenced old values, not
-        // on columns that are only assigned constants or DEFAULT.
-        let reads = |filter: &[query::Predicate]| filter.iter().any(|p| p.any_operand(query::Expr::depends_on_row));
-        let reads_old = match &bound {
-            query::BoundWrite::Insert(_) => false,
-            query::BoundWrite::Update { filter, assignments } => reads(filter) ||
-                assignments.iter().any(|a| matches!(&a.value,
-                    query::AssignmentValue::Scalar(expr) if expr.depends_on_row())),
-            query::BoundWrite::Delete { filter } => reads(filter),
-        };
-        if reads_old {
-            return Err(denied.into());
-        }
+    if let Some(access) = &table.access {
+        check_write_columns(access, &bound)?;
     }
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
         apply_identity_override(&table, &mut bound, node.identity_override())?;
@@ -115,6 +103,41 @@ pub fn prepare_write<T>(
         operation,
         parameter_types,
     })
+}
+
+/// Check the statement's own references before expanding generated
+/// expressions or filling omitted columns with defaults.
+fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite) -> error::Result<()> {
+    use sql_types::postgres::acl::Privileges;
+    let mut reads = std::collections::BTreeSet::new();
+    let filter = match write {
+        query::BoundWrite::Insert(rows) => {
+            for assignment in rows.iter().flatten() {
+                access.require(assignment.column.0, Privileges::INSERT)?;
+            }
+            return Ok(());
+        }
+        query::BoundWrite::Update { filter, assignments } => {
+            for assignment in assignments {
+                access.require(assignment.column.0, Privileges::UPDATE)?;
+                if let query::AssignmentValue::Scalar(expr) = &assignment.value {
+                    expr.read_columns(&mut reads);
+                }
+            }
+            filter
+        }
+        query::BoundWrite::Delete { filter } => filter,
+    };
+    for predicate in filter {
+        predicate.any_operand(|expr| {
+            expr.read_columns(&mut reads);
+            false
+        });
+    }
+    for id in reads {
+        access.require(id, Privileges::SELECT)?;
+    }
+    Ok(())
 }
 
 fn apply_identity_override<T>(

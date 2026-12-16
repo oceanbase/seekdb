@@ -59,7 +59,11 @@ impl AclKind {
     }
 
     pub(super) fn validate(self, modes: Privileges) -> Result<(), Error> {
-        let invalid = modes.without(self.modes());
+        Self::validate_for(self.name(), self.modes(), modes)
+    }
+
+    pub(super) fn validate_for(kind: &'static str, all: Privileges, modes: Privileges) -> Result<(), Error> {
+        let invalid = modes.without(all);
         if !invalid.is_empty() {
             for name in [
                 "INSERT",
@@ -77,7 +81,7 @@ impl AclKind {
                 "MAINTAIN",
             ] {
                 if invalid.contains(Privileges::from_name(name).ok_or(Error::InvalidCatalog)?) {
-                    return Err(Error::InvalidRelationPrivilege(name, self.name()));
+                    return Err(Error::InvalidRelationPrivilege(name, kind));
                 }
             }
             return Err(Error::InvalidCatalog);

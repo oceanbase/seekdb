@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind};
+pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;

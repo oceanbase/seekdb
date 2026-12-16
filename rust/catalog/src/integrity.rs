@@ -64,6 +64,10 @@ impl Reader<'_> {
             row.settings()?;
         }
         for edge in owners {
+            if edge.objsubid != 0 {
+                ensure(edge.classid == Class::DEF.oid && edge.deptype == "a"
+                    && edge.dbid != Oid::INVALID && (1..=32767).contains(&edge.objsubid))?;
+            }
             if edge.dbid == Oid::INVALID {
                 ensure(edge.classid == Database::DEF.oid && edge.deptype == "a"
                     && edge.refclassid == Role::DEF.oid
@@ -75,6 +79,11 @@ impl Reader<'_> {
             if edge.deptype == "a" {
                 ensure(edge.refclassid == Role::DEF.oid)?;
                 let roles = match edge.classid {
+                    id if id == Class::DEF.oid && edge.objsubid != 0 => {
+                        let class = local.require::<Class>(edge.objid)?;
+                        let attr = local.require::<Attribute>((i64::from(edge.objid) << 16) | edge.objsubid)?;
+                        local.column_acl_roles(&class, &attr)?
+                    }
                     id if id == Class::DEF.oid => local.acl_roles(&local.require::<Class>(edge.objid)?)?,
                     id if id == Namespace::DEF.oid => local.acl_roles(&local.require::<Namespace>(edge.objid)?)?,
                     id if id == DefaultAcl::DEF.oid => local.acl_roles(&local.require::<DefaultAcl>(edge.objid)?)?,
@@ -404,6 +413,8 @@ impl Reader<'_> {
                     let mut expected = Attribute::view_output(c.oid, i, target)?;
                     check_name(&attrs[i].attname)?;
                     expected.attname.clone_from(&attrs[i].attname);
+                    expected.attacl.clone_from(&attrs[i].attacl);
+                    self.verify_column_grants(c, &attrs[i])?;
                     if attrs[i].atthasdef != 0 {
                         expected.atthasdef = 1;
                         ensure(defaults.insert((c.oid, expected.attnum)))?;
@@ -468,6 +479,7 @@ impl Reader<'_> {
                 .enumerate()
             {
                 let stored = self.require::<Attribute>((i64::from(c.oid) << 16) | i64::try_from(i + 1)?)?;
+                self.verify_column_grants(c, &stored)?;
                 let a = Attribute::table_column(c, i + 1, column, Some(&stored))?;
                 ensure(stored == a)?;
                 if a.attisdropped != 0 {

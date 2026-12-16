@@ -128,9 +128,9 @@ impl Session {
             name: syntax.table.table.as_text(),
             schema: syntax.table.schema.map(parser::Node::as_text),
         };
-        let (table, write) = match syntax.direction {
+        let (table, write, reads) = match syntax.direction {
             CopyDirection::ToStdout => {
-                let table = access.table(source)?;
+                let (table, reads) = access.copy_source(source)?;
                 if table.is_partitioned() {
                     let mut report = Diagnostic::error(
                         SqlState::WRONG_OBJECT_TYPE,
@@ -139,7 +139,7 @@ impl Session {
                     report.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
                     return Err(report.into());
                 }
-                (table, None)
+                (table, None, reads)
             }
             _ => {
                 if self
@@ -150,10 +150,17 @@ impl Session {
                     return Err(error::transaction::Failure::ReadOnly.into());
                 }
                 let write = access.write_target(source, &crate::WriteKind::Insert, None)?;
-                (access.resolve(&write.handle)?, Some(write))
+                (access.resolve(&write.handle)?, Some(write), None)
             }
         };
         let fields = fields(&table, syntax.columns, write.is_some())?;
+        if let Some(columns) = reads.as_ref().or_else(|| write.as_ref()?.access.as_ref()) {
+            use sql_types::postgres::acl::Privileges;
+            let required = if write.is_some() { Privileges::INSERT } else { Privileges::SELECT };
+            for field in &fields {
+                columns.require(table.codec().columns()[field.slot].id, required)?;
+            }
+        }
         let insert = if let Some(write) = write {
             let assignments = fields
                 .iter()

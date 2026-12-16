@@ -343,6 +343,17 @@ impl Session {
             }
             Privileges(syntax) => {
                 use sql_types::postgres::acl::Privileges as Modes;
+                let mut columns = Vec::new();
+                if !syntax.column_privileges.is_empty() {
+                    if !matches!(syntax.target, parser::GrantTarget::Relations { sequence: false, .. }) {
+                        return Err(sql_error::unsupported());
+                    }
+                    for (mode, names) in syntax.column_privileges {
+                        let right = if mode == "all" { Modes::COLUMN }
+                            else { Modes::from_name(mode).ok_or_else(sql_error::unsupported)? };
+                        columns.extend(names.into_iter().map(|name| (name, right)));
+                    }
+                }
                 let rights = if syntax.privileges.as_slice() == ["all"] {
                     // Resolve ALL per target. A grant can list tables and sequences.
                     None
@@ -369,7 +380,7 @@ impl Session {
                             };
                             names.push(self.lookup_name(tx, table)?);
                         }
-                        let warnings = ddl.change_relation_privileges(names, grantees, rights, change, sequence)?;
+                        let warnings = ddl.change_relation_privileges(names, grantees, rights, &columns, change, sequence)?;
                         for sequence in warnings {
                             notices.warning(sql_error::SqlState::INVALID_GRANT_OPERATION, format!(
                                 r#"sequence "{sequence}" only supports USAGE, SELECT, and UPDATE privileges"#

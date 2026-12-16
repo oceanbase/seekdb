@@ -292,6 +292,9 @@ impl CatalogEdit<'_> {
             }) {
                 return Err(Error::UnsupportedConstraint);
             }
+            if let Some(old) = old.filter(|_| a.attisdropped != 0) {
+                writer.remove_column_acl(old)?;
+            }
             if old != Some(&a) {
                 writer.change(old, Some(&a))?;
             }

@@ -4084,12 +4084,15 @@ peg::parser! {
             = kw("grant") { (Kind::PgGrant, false) }
             / kw("revoke") opt:(kw("grant") kw("option") kw("for"))? { (Kind::PgRevoke, opt.is_some()) }
 
+        rule pg_grant_columns() -> Vec<Node>
+            = "(" _ names:pg_role_names() ")" _ { names }
+
         rule pg_privilege_modes() -> Node
-            = rights:(kw("all") kw("privileges")? { vec![Node::new(Kind::Privilege, vec![]).text("all".into())] }
-                / modes:((mode:(kw("truncate") { "truncate" } / kw("maintain") { "maintain" }
+            = rights:(kw("all") kw("privileges")? cols:pg_grant_columns()? { vec![Node::new(Kind::Privilege, cols.unwrap_or_default()).text("all".into())] }
+                / modes:((right:(kw("truncate") { "truncate" } / kw("maintain") { "maintain" }
                     / kw("temporary") { "temporary" } / kw("temp") { "temporary" }
-                    / kw("connect") { "connect" } / privilege_name())
-                    { Node::new(Kind::Privilege, vec![]).text(mode.into()) }) ++ ("," _)) { modes })
+                    / kw("connect") { "connect" } / privilege_name()) cols:pg_grant_columns()?
+                    { Node::new(Kind::Privilege, cols.unwrap_or_default()).text(right.into()) }) ++ ("," _)) { modes })
               { Node::new(Kind::Privileges, rights) }
 
         rule pg_grantees(op: (Kind, bool)) -> Node

@@ -143,7 +143,8 @@ impl CatalogEdit<'_> {
         key: &ForeignKeySpec<'_>,
     ) -> Result<ForeignKey, Error> {
         let child = self.lock_definition(name, &["r", "p"], ShareRowExclusive)?;
-        let parent = self.lock_with_privilege(key.referenced, &["r", "p"], ShareRowExclusive, Privileges::REFERENCES)?;
+        let parent = self.lock_checked(key.referenced, &["r", "p"], ShareRowExclusive, |_| Ok(()))?;
+        let access = self.writer().read.column_access(&parent, self.actor, Privileges::REFERENCES, false)?;
         for root in [&child, &parent] {
             if root.relkind == "p" {
                 self.lock_hierarchy(root.clone(), ShareRowExclusive)?;
@@ -195,6 +196,11 @@ impl CatalogEdit<'_> {
         } else {
             Error::InvalidForeignKey(parent.relname.clone())
         })?;
+        if let Some(access) = access {
+            for attr in &target {
+                access.require(attr._id.try_into()?, Privileges::REFERENCES)?;
+            }
+        }
         self.catalog.lock_relation(self.tx, index, catalog_storage::ObjectLockMode::AccessShare, false)?;
         let generated = format!("{}_{}_fkey", child.relname, key.columns.join("_"));
         let conname = w.object_name(

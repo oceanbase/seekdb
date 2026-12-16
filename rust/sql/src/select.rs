@@ -39,6 +39,37 @@ pub(crate) enum ReadSource<T, V = Table> {
     View(V),
 }
 
+/// A relation can occur both directly and through a view in one statement.
+/// Its effective role, and therefore its allowed columns, can differ.
+#[derive(Default)]
+pub(crate) struct ColumnChecks(
+    BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
+);
+
+impl ColumnChecks {
+    pub fn add(&mut self, relation: &::catalog::ResolvedRelation<'_, '_>, actor: catalog_types::Oid,
+        via: Option<catalog_types::Oid>) -> error::Result<()> {
+        if let Some(access) = relation.column_access(actor, via, sql_types::postgres::acl::Privileges::SELECT, false)? {
+            self.0.insert((via, relation.oid()), access);
+        }
+        Ok(())
+    }
+
+    fn enforce(self, query: &query::Query<'_>) -> error::Result<()> {
+        if self.0.is_empty() { return Ok(()); }
+        let mut denied = None;
+        let stopped = query.visit_selected_columns(|via, oid, id| {
+            if let Some(access) = self.0.get(&(via, oid)) {
+                denied = access.require(id, sql_types::postgres::acl::Privileges::SELECT).err();
+            }
+            denied.is_some()
+        });
+        if let Some(error) = denied { return Err(error.into()); }
+        if stopped { return Err(sql_error::invalid_row()); }
+        Ok(())
+    }
+}
+
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
     type Metadata;
@@ -46,13 +77,14 @@ pub(crate) trait ReadCatalog {
     type Index;
 
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
-    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<Option<ReadSource<Self::Metadata>>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, _checks: &mut ColumnChecks) -> error::Result<Option<ReadSource<Self::Metadata>>> {
         self.lookup_table(source).map(ReadSource::Base).map(Some)
     }
     fn stored_source(
         &mut self,
         _: &RelationRef<'_>,
         _via: Option<catalog_types::Oid>,
+        _checks: &mut ColumnChecks,
     ) -> error::Result<ReadSource<Self::Metadata, Box<query::Query<'static>>>> {
         Err(sql_error::unsupported())
     }
@@ -354,13 +386,14 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
     let mut views = std::collections::BTreeSet::new();
+    let mut checks = ColumnChecks::default();
     let bound = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
                 let Some(source) = catalog.lookup_source(TableReference {
                     schema: name.schema_explicit.then_some(name.schema),
                     name: name.name,
-                })?
+                }, &mut checks)?
                 else {
                     return Ok(catalog_types::RelationLookup::Missing);
                 };
@@ -388,6 +421,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         .map(|table| table.authorize(&mut catalog))
         .collect::<Result<Vec<_>, _>>()?;
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
+    checks.enforce(&bound)?;
     Ok(AnalyzedSelect {
         query: bound,
         views,
@@ -438,6 +472,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let expanded = !views.is_empty();
     if expanded {
         let mut references = 0usize;
+        let mut checks = ColumnChecks::default();
         rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
             if stack.is_empty() && !views.contains(&reference.id) {
                 return Ok(None);
@@ -457,7 +492,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
                 )
                 .into());
             }
-            match catalog.stored_source(reference, stack.last().copied())? {
+            match catalog.stored_source(reference, stack.last().copied(), &mut checks)? {
                 ReadSource::Base(table) => {
                     tables.push(table.authorize(&mut catalog)?);
                     Ok(None)
@@ -465,6 +500,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
                 ReadSource::View(query) => Ok(Some(query)),
             }
         })?;
+        checks.enforce(&bound)?;
     }
     rewrite::expand_virtuals(&mut bound, tables.iter().map(|table| (table.columns.id, &table.virtuals)));
     rewrite::query(&mut bound);

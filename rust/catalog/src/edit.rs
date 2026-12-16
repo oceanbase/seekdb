@@ -37,7 +37,7 @@ mod checks;
 mod generation;
 mod foreign_key;
 mod acl;
-pub use acl::{PrivilegeChange, SequenceAccess, AclKind};
+pub use acl::{PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
 pub(crate) use acl::AclRecord;
 mod sequence;
 mod truncate;

@@ -85,6 +85,7 @@ impl CatalogEdit<'_> {
             // Defaults belong to the view columns, independent of the SELECT rule.
             for (new, old) in attributes.iter_mut().zip(&columns) {
                 new.atthasdef = old.atthasdef;
+                new.attacl.clone_from(&old.attacl);
             }
             if !attributes.starts_with(&columns) {
                 return Err(Error::InvalidViewReplacement);

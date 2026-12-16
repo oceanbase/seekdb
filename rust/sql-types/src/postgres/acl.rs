@@ -79,6 +79,7 @@ impl Privileges {
     pub const SCHEMA: Self = Self::USAGE.union(Self::CREATE);
     pub const DATABASE: Self = Self::CREATE.union(Self::TEMPORARY).union(Self::CONNECT);
     pub const MAINTAIN: Self = Self(1 << 14);
+    pub const COLUMN: Self = Self::INSERT.union(Self::SELECT).union(Self::UPDATE).union(Self::REFERENCES);
     pub const TABLE: Self = Self::INSERT.union(Self::SELECT).union(Self::UPDATE)
         .union(Self::DELETE).union(Self::TRUNCATE).union(Self::REFERENCES)
         .union(Self::TRIGGER).union(Self::MAINTAIN);

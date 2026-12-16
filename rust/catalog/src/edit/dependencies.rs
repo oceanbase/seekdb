@@ -900,6 +900,7 @@ impl Writer<'_> {
                     self.remove(&self.read.require::<IndexEntry>(oid)?)?;
                 }
                 for attr in self.read.all_attributes(oid)? {
+                    self.remove_column_acl(&attr)?;
                     self.remove(&attr)?;
                 }
                 self.remove_acl(&class)?;

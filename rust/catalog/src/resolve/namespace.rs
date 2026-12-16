@@ -460,6 +460,18 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub fn authorize(
         &self, actor: Oid, via: Option<Oid>, required: sql_types::postgres::acl::Privileges,
     ) -> Result<sql_types::postgres::acl::Privileges> {
+        let role = self.effective_actor(actor, via)?;
+        self.reader.require_privileges(&self.class, role, required)
+    }
+
+    pub fn column_access(
+        &self, actor: Oid, via: Option<Oid>, required: sql_types::postgres::acl::Privileges,
+        check_reads: bool,
+    ) -> Result<Option<crate::ColumnAccess>> {
+        self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
+    }
+
+    fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
         let role = if let Some(id) = via {
             let view = self.reader.require::<Class>(id)?;
             if view.relkind != "v" {
@@ -473,7 +485,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         } else {
             actor
         };
-        self.reader.require_privileges(&self.class, role, required)
+        Ok(role)
     }
 
     pub fn parent_oids(&self) -> Result<Vec<Oid>> {

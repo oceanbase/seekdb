@@ -176,10 +176,10 @@ impl Writer<'_> {
             None => initial.clone(),
         };
         for &grantee in grantees {
-            acl.apply(&initial.owner, grantee, rights, change)?;
+            acl.apply(&initial.owner, grantee, rights, change, &[])?;
         }
         if let PrivilegeChange::Revoke { cascade, .. } = change {
-            acl.prune(cascade)?;
+            acl.prune(cascade, &[])?;
         }
         if acl.matches_initial(&initial) {
             if let Some(row) = old {

@@ -267,8 +267,14 @@ impl Reader<'_> {
                 "c" => "type",
                 _ => "table",
             };
+            let column = if edge.objsubid == 0 {
+                String::new()
+            } else {
+                let attr = local.require::<Attribute>((i64::from(class.oid) << 16) | edge.objsubid)?;
+                format!("column {} of ", attr.attname)
+            };
             format!(
-                "{kind} {}",
+                "{column}{kind} {}",
                 local
                     .resolver()
                     .with_search_path(path)
@@ -382,6 +388,7 @@ impl Writer<'_> {
         if after.reltype != Oid::INVALID {
             self.transfer_type(after.reltype, owner)?;
         }
+        self.transfer_column_grants(&before, owner)?;
         self.transfer_acl(&before, &mut after)?;
         self.sync_toast_owner(&after)?;
         self.change_owned(Some(&before), Some(&after))

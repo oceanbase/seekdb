@@ -172,6 +172,7 @@ impl Attribute {
     pub(crate) fn table_column(class: &Class, num: usize, column: &VersionedColumn, old: Option<&Self>) -> Result<Self> {
         let mut attr = Self::new(class.oid, num, column)?;
         if attr.attisdropped == 0 {
+            attr.attacl = old.and_then(|prev| prev.attacl.clone());
             attr.attstattarget = old.and_then(|prev| prev.attstattarget);
             // The internal version is the generation that introduced this
             // attribute, independent of user changes to planner estimates.

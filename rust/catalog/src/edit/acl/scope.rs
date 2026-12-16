@@ -223,7 +223,7 @@ impl CatalogEdit<'_> {
                     ObjectLockMode::AccessExclusive,
                     None,
                 )?;
-                self.apply_privileges(&row, roles, row.all_privileges(), revoke)?;
+                self.edit_relation_grants(&row, roles, row.all_privileges(), &[], revoke)?;
             }
             kind if kind == Database::DEF.oid => {
                 let db = w.read.require::<Database>(id)?;

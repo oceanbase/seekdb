@@ -13,6 +13,8 @@
 // limitations under the License.
 
 //! Privilege checks, grant paths and dependency updates share one ACL representation.
+mod column;
+pub use column::ColumnAccess;
 mod defaults;
 mod object;
 mod scope;
@@ -105,6 +107,10 @@ impl Acl {
         let Some(text) = row.acl() else {
             return Ok(Self::initial(owner, kind, row.public_rights()?));
         };
+        Self::decode(owner, kind.modes(), text)
+    }
+
+    fn decode(owner: String, all: Privileges, text: &str) -> Result<Self, Error> {
         let items = decode_text_array(text)
             .ok_or(Error::InvalidCatalog)?
             .iter()
@@ -113,7 +119,7 @@ impl Acl {
         Ok(Self {
             owner,
             items,
-            all: kind.modes(),
+            all,
         })
     }
 
@@ -161,6 +167,7 @@ impl Acl {
         grantee: &str,
         modes: Privileges,
         change: PrivilegeChange,
+        parents: &[AclItem],
     ) -> Result<(), Error> {
         let entry = self
             .items
@@ -174,7 +181,7 @@ impl Acl {
                 if with_option && grantor != self.owner {
                     // A grantor must still be able to delegate without any
                     // grant options derived from this grantee.
-                    let independent = self.reachable(Some(grantee));
+                    let independent = self.reachable(Some(grantee), parents);
                     let allowed = independent.get(grantor).copied().unwrap_or_default();
                     if !modes.without(allowed).is_empty() {
                         return Err(Error::CircularGrant);
@@ -214,11 +221,11 @@ impl Acl {
 
     /// Keep grants reachable from the owner for each mode independently.
     /// An alternate grant path survives a revoke, a disconnected cycle does not.
-    fn reachable(&self, exclude: Option<&str>) -> BTreeMap<String, Privileges> {
+    fn reachable(&self, exclude: Option<&str>, parents: &[AclItem]) -> BTreeMap<String, Privileges> {
         let mut reachable = BTreeMap::from([(self.owner.clone(), self.all)]);
         loop {
             let mut changed = false;
-            for item in &self.items {
+            for item in self.items.iter().chain(parents) {
                 if exclude == Some(&item.grantee) {
                     continue;
                 }
@@ -237,8 +244,8 @@ impl Acl {
         reachable
     }
 
-    fn prune(&mut self, cascade: bool) -> Result<(), Error> {
-        let reachable = self.reachable(None);
+    fn prune(&mut self, cascade: bool, parents: &[AclItem]) -> Result<(), Error> {
+        let reachable = self.reachable(None, parents);
         for item in &mut self.items {
             let available = reachable.get(&item.grantor).copied().unwrap_or_default();
             let supported = item.rights.intersection(available);
@@ -355,13 +362,18 @@ impl Reader<'_> {
         self,
         row: &T,
     ) -> Result<Vec<SharedDependency>, Error> {
+        self.acl_edges(Oid(T::DEF.scope(self.db).0), ObjectAddress::whole(T::DEF.oid, row.key()))
+    }
+
+    fn acl_edges(self, db: Oid, object: ObjectAddress) -> Result<Vec<SharedDependency>, Error> {
         Ok(self
             .all::<SharedDependency>()?
             .into_iter()
             .filter(|edge| {
-                edge.dbid == Oid(T::DEF.scope(self.db).0)
-                    && edge.classid == T::DEF.oid
-                    && edge.objid == row.key()
+                edge.dbid == db
+                    && edge.classid == object.class_id
+                    && edge.objid == object.object_id
+                    && edge.objsubid == i64::from(object.sub_id)
                     && edge.deptype == "a"
             })
             .collect())
@@ -374,6 +386,7 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         grantees: &[&str],
         requested: Option<Privileges>,
+        columns: &[(&str, Privileges)],
         change: PrivilegeChange,
         explicit: bool,
     ) -> Result<Option<String>, Error> {
@@ -404,7 +417,10 @@ impl CatalogEdit<'_> {
             catalog_storage::ObjectLockMode::ShareRowExclusive,
             None,
         )?;
-        if !self.apply_privileges(&class, grantees, requested, change)? {
+        if !columns.is_empty() && (class.relkind == "S" || class.oid < Oid(FIRST)) {
+            return Err(Error::UnsupportedConstraint);
+        }
+        if !self.edit_relation_grants(&class, grantees, requested, columns, change)? {
             return Err(class.permission_denied());
         }
         Ok(warning)
@@ -422,13 +438,30 @@ impl CatalogEdit<'_> {
         let writer = self.writer();
         let read = writer.read;
         let mut acl = Acl::load(read, class)?;
+        if !self.edit_acl(&mut acl, None, grantees, requested, change)? {
+            return Ok(false);
+        }
+        if !requested.is_empty() {
+            writer.publish_acl(class, &acl)?;
+        }
+        Ok(true)
+    }
+
+    // Table grant options can authorize a column grant, never the reverse.
+    // Keep parent entries out of the ACL being written.
+    fn edit_acl(
+        &self, acl: &mut Acl, parent: Option<&Acl>, grantees: &[&str],
+        requested: Privileges, change: PrivilegeChange,
+    ) -> Result<bool, Error> {
+        let read = self.writer().read;
         let mut actor = acl.owner.clone();
         let mut modes = requested;
-        if !self.superuser()? && self.actor != class.acl_owner() {
+        if !self.superuser()? {
             modes = Privileges::default();
             for id in read.inherited_roles(self.actor)? {
                 let name = read.require::<Role>(id)?.rolname;
-                let available = acl.options(&name).intersection(requested);
+                let inherited = parent.map(|p| p.options(&name)).unwrap_or_default();
+                let available = acl.options(&name).union(inherited).intersection(requested);
                 if available.count() > modes.count() {
                     actor = name;
                     modes = available;
@@ -449,13 +482,13 @@ impl CatalogEdit<'_> {
         if modes.is_empty() {
             return Ok(false);
         }
+        let parents = parent.map_or(&[][..], |p| p.items.as_slice());
         for &name in grantees {
-            acl.apply(&actor, name, modes, change)?;
+            acl.apply(&actor, name, modes, change, parents)?;
         }
         if let PrivilegeChange::Revoke { cascade, .. } = change {
-            acl.prune(cascade)?;
+            acl.prune(cascade, parents)?;
         }
-        writer.publish_acl(class, &acl)?;
         Ok(true)
     }
 }
@@ -479,6 +512,12 @@ impl Writer<'_> {
         }
         let mut acl = Acl::load(self.read, before)?;
         let owner = self.read.require::<Role>(after.acl_owner())?.rolname;
+        Self::move_grants(&mut acl, owner);
+        after.set_acl(acl.encode());
+        self.sync_acl_roles(before, &acl)
+    }
+
+    fn move_grants(acl: &mut Acl, owner: String) {
         let old = std::mem::replace(&mut acl.owner, owner);
         for mut item in std::mem::take(&mut acl.items) {
             if item.grantor == old {
@@ -489,8 +528,6 @@ impl Writer<'_> {
             }
             acl.merge(item);
         }
-        after.set_acl(acl.encode());
-        self.sync_acl_roles(before, &acl)
     }
 
     pub(super) fn remove_acl(self, row: &impl AclRecord) -> Result<(), Error> {
@@ -503,15 +540,21 @@ impl Writer<'_> {
     }
 
     fn sync_acl_roles<T: AclRecord>(self, class: &T, acl: &Acl) -> Result<(), Error> {
+        self.sync_grant_edges(T::DEF.scope(self.read.db), ObjectAddress::whole(T::DEF.oid, class.key()),
+            class.acl().is_some(), acl)
+    }
+
+    fn sync_grant_edges(
+        self, db: DatabaseId, object: ObjectAddress, had_acl: bool, acl: &Acl,
+    ) -> Result<(), Error> {
         let mut roles = acl.roles(self.read)?;
-        if class.acl().is_some() {
-            for edge in self.read.acl_dependencies(class)? {
+        if had_acl {
+            for edge in self.read.acl_edges(Oid(db.0), object)? {
                 if !roles.remove(&edge.refobjid) {
                     self.remove(&edge)?;
                 }
             }
         }
-        let db = T::DEF.scope(self.read.db);
         // Shared grants share the database/role OID allocator. Using a
         // local OID here would collide across databases in pg_shdepend.
         let allocator = Writer {
@@ -522,9 +565,9 @@ impl Writer<'_> {
             self.insert(&SharedDependency {
                 _key: (i64::from(db.0) << 32) | i64::from(allocator.oid()?),
                 dbid: Oid(db.0),
-                classid: T::DEF.oid,
-                objid: class.key(),
-                objsubid: 0,
+                classid: object.class_id,
+                objid: object.object_id,
+                objsubid: i64::from(object.sub_id),
                 refclassid: Role::DEF.oid,
                 refobjid: role,
                 deptype: "a".into(),
