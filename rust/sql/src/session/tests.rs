@@ -717,3 +717,55 @@ fn routine_syntax_parses_without_preparing_the_body_for_execution() {
         assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{source}");
     }
 }
+
+#[test]
+fn acl_columns_are_selectable() {
+    use catalog_types::acl::{acl_out, Acl};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
+
+    // The column type is still the catalog's aclitem[] value; text output
+    // arrives with the privilege views.
+    let name = |oid: catalog_types::Oid| {
+        (oid.0 == 0)
+            .then(String::new)
+            .unwrap_or_else(|| "root".into())
+    };
+    for (sql, expected) in [
+        (
+            "SELECT relacl FROM pg_class WHERE relname='pg_class'",
+            "{=r/root,root=arwdDxtm/root}",
+        ),
+        (
+            "SELECT relacl FROM pg_class WHERE relname='pg_authid'",
+            "{root=arwdDxtm/root}",
+        ),
+        (
+            "SELECT nspacl FROM pg_namespace WHERE nspname='public'",
+            "{=U/root,root=UC/root}",
+        ),
+    ] {
+        let rows = query(&mut session, sql).unwrap();
+        assert_eq!(rows.len(), 1, "{sql}");
+        let [value] = &rows[0][..] else {
+            panic!("{sql}: expected one column")
+        };
+        let bytes = value.as_bytes().unwrap().unwrap_or_else(|| panic!("{sql}: bytes"));
+        let acl = Acl::decode(bytes).unwrap_or_else(|| panic!("{sql}: {bytes:?}"));
+        assert_eq!(acl_out(&acl, &name), expected, "{sql}");
+    }
+    // Nothing has been granted on the user table, the database or columns.
+    for sql in [
+        "SELECT relacl FROM pg_class WHERE relname='people'",
+        "SELECT datacl FROM pg_database",
+        "SELECT attacl FROM pg_attribute LIMIT 1",
+    ] {
+        let rows = query(&mut session, sql).unwrap();
+        assert_eq!(rows.len(), 1, "{sql}");
+        assert!(rows[0][0].is_null(), "{sql}");
+    }
+}

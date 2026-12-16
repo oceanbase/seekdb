@@ -712,6 +712,30 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
 }
 
 #[test]
+fn root_role_has_full_attributes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::races::store(tmp.path());
+    let catalog = ClusterCatalog;
+    let snapshot = store.snapshot(None).unwrap();
+    let root = catalog.shared(&snapshot).require::<Role>(Oid(10)).unwrap();
+    assert_eq!(root.rolname, "root");
+    assert_eq!(
+        (
+            root.rolsuper,
+            root.rolinherit,
+            root.rolcreaterole,
+            root.rolcreatedb,
+            root.rolreplication,
+            root.rolbypassrls,
+            root.rolcanlogin,
+        ),
+        (1, 1, 1, 1, 1, 1, 1)
+    );
+    assert_eq!(root.rolconnlimit, -1);
+    assert_eq!((root.rolpassword, root.rolvaliduntil, root.rolconfig), (None, None, None));
+}
+
+#[test]
 fn system_tables_get_postgres_default_privileges() {
     let tmp = tempfile::tempdir().unwrap();
     let store = crate::races::store(tmp.path());
