@@ -150,6 +150,7 @@ pub enum Error {
     InvalidIntegerText,
     UndefinedRelation,
     InvalidIntegerLiteral(IntegerWidth, String),
+    RandomSourceUnavailable,
     InvalidRandomBounds,
     InvalidTemporal,
     TemporalFieldOverflow,
@@ -517,7 +518,9 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Parameter {
         slot: usize,
     },
-    Like {
+    RandomUuid,
+    Random,
+    Regex {
         input: T,
         pattern: T,
         escape: T,
@@ -655,11 +658,11 @@ impl<T> PhysicalExprKind<T> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
-            Self::Like { input, pattern, escape, cache } => PhysicalExprKind::Like {
-                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache,
-            },
-            Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
-                input: map(input)?, array: map(array)?, function, all,
+            Self::Constant(value) => PhysicalExprKind::Constant(value),
+            Self::RandomUuid => PhysicalExprKind::RandomUuid,
+            Self::Random => PhysicalExprKind::Random,
+            Self::Regex { input, pattern, insensitive, negate, mode, cache } => PhysicalExprKind::Regex {
+                input: map(input)?, pattern: map(pattern)?, insensitive, negate, mode, cache,
             },
             Self::SqlCall { arguments, body, returns_set, strict, notices } => PhysicalExprKind::SqlCall {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -788,6 +791,8 @@ impl<T> PhysicalExprKind<T> {
         match self {
             Self::Input(_)
             | Self::Parameter { .. }
+            | Self::RandomUuid
+            | Self::Random
             | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
             Self::Call { arguments, .. } => arguments.iter().for_each(&mut visit),
@@ -1254,6 +1259,11 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
             }
+            PhysicalExprKind::RandomUuid => {
+                let id = uuid_generator::generate_v4().map_err(|_| Error::RandomSourceUnavailable)?;
+                Ok(ScalarValue::from_bytes(&sql_types::Oid::UUID.sql_type(), id.as_bytes())?)
+            }
+            PhysicalExprKind::Random => Ok(ScalarValue::double(fastrand::f64())),
             PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};

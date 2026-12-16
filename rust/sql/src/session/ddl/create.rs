@@ -65,7 +65,7 @@ impl Session {
                 return Err(catalog::Error::VirtualPrimary.into());
             }
         }
-        table.resolve_types(resolver, &mut columns.columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+        table.resolve_types(resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
         if table.partition.is_some() {
             if let Some(key) = columns.columns.iter_mut().find(|c| c.key_position != 0) {
                 key.key_position = 0;

@@ -81,6 +81,9 @@ fn render_view(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error>
             std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?.into()
         }
         value @ ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
+        ScalarValueView::Binary { bytes, .. } if source == Oid::UUID => {
+            sql_types::postgres::Uuid::from_slice(bytes).map_err(|_| Error::TypeMismatch)?.to_string()
+        }
         ScalarValueView::Binary { bytes, .. } => {
             use std::fmt::Write;
             let mut s = String::from("\\x");
@@ -115,6 +118,12 @@ fn convert(
     let target = result.builtin().ok_or(Error::InvalidProgram)?;
     let view = value.view(source_type)?;
     match target {
+        Oid::UUID if source == Oid::UUID => Ok(value),
+        Oid::UUID => {
+            let id = sql_types::postgres::parse_uuid(view.as_bytes()?.ok_or(Error::InvalidText)?)
+                .ok_or(Error::InvalidText)?;
+            Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
+        }
         Oid::INET | Oid::CIDR => {
             let network =
                 sql_types::postgres::Network::parse(&render_view(view, source)?, target == Oid::CIDR)

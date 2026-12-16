@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! UUID v1 generation with one process-wide node ID and clock sequence.
+//! UUID v1 generation with a process-wide node ID and clock sequence, and random v4 UUIDs.
 //! Every platform uses a random node without reading network-interface addresses.
 
 use std::sync::OnceLock;
@@ -38,6 +38,12 @@ impl std::error::Error for Error {}
 
 type Result<T> = std::result::Result<T, Error>;
 static GENERATOR: OnceLock<Result<Generator>> = OnceLock::new();
+
+pub fn generate_v4() -> Result<Uuid> {
+    let mut bytes = [0; 16];
+    random_bytes(&mut bytes)?;
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
+}
 
 pub fn generate() -> Result<Uuid> {
     generator()?.generate()

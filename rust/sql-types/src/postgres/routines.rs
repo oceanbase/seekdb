@@ -202,6 +202,25 @@ pub enum SessionFunction {
     IsBlocked,
 }
 
+impl Implementation {
+    pub fn strict(self) -> bool {
+        match self {
+            Self::ArrayConcat | Self::ArrayAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::Session(function) => function.strict(),
+            _ => true,
+        }
+    }
+
+    pub fn volatility(self) -> Volatility {
+        match self {
+            Self::Session(function) => function.volatility(),
+            Self::ReferentialTrigger | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
+            Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
+            _ => Volatility::Immutable,
+        }
+    }
+}
+
 impl SessionFunction {
     /// Number of fixed arguments before the variadic values.
     pub fn variadic_start(self) -> Option<usize> {
@@ -274,6 +293,8 @@ pub enum Implementation {
     ConcatWithCast,
     NextValue,
     SerialSequence,
+    RandomUuid,
+    Random,
     ViewDefinition,
     Regex { insensitive: bool, negate: bool },
     Session(SessionFunction),
@@ -390,6 +411,7 @@ routines! {
     2505: pg_get_viewdef(TEXT,BOOL) -> TEXT, ViewDefinition;
     2506: pg_get_viewdef(OID,BOOL) -> TEXT, ViewDefinition;
     3159: pg_get_viewdef(OID,INT4) -> TEXT, ViewDefinition;
+    3432: gen_random_uuid() -> UUID, RandomUuid;
     1598: random() -> FLOAT8, Random;
     6339: random(INT4,INT4) -> INT4, Random;
     6340: random(INT8,INT8) -> INT8, Random;

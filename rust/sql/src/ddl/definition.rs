@@ -70,6 +70,19 @@ pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<
 }
 
 impl<'a> TableElements<'a> {
+    /// Named types initially share a placeholder with composite columns.
+    /// Check the effective storage type only after catalog lookup.
+    pub(crate) fn validate_index_types(&self) -> error::Result<()> {
+        for name in self.indexes.iter().flat_map(|index| &index.columns) {
+            let column = self.columns.iter().find(|column| column.name == *name)
+                .ok_or_else(crate::diagnostic::unknown_column)?;
+            if !column.data_type.supports_index_key() {
+                return Err(sql_error::unsupported());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn bind(table: &[u8], elements: &'a [Node]) -> error::Result<Self> {
         Self::bind_expanded(table, elements, Vec::new(), std::iter::empty())
     }
@@ -140,9 +153,6 @@ impl<'a> TableElements<'a> {
                     .iter()
                     .find(|column| column.name == *key)
                     .ok_or_else(crate::diagnostic::unknown_column)?;
-                if !column.data_type.supports_index_key() {
-                    return Err(sql_error::unsupported());
-                }
                 clustered |= column.key_position != 0;
             }
             // Identical UNIQUE declarations collapse into one index. Prefer

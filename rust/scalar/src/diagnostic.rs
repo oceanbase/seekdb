@@ -57,6 +57,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TypeMismatch,
             ..
         }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
+        Eval::RandomSourceUnavailable => (SqlState::INTERNAL_ERROR, "could not generate random UUID"),
         Eval::InvalidRandomBounds => (
             SqlState::INVALID_PARAMETER_VALUE,
             "lower bound must be less than or equal to upper bound",

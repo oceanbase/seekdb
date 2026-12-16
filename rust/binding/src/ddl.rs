@@ -615,9 +615,10 @@ fn bind_column_definitions<'a>(
                 return Err(ColumnError::ConflictingAttributes);
             }
             if !column.data_type.supports_native_index_key() {
-                if !case_sensitive || !column.data_type.supports_index_key() {
+                if !case_sensitive {
                     return Err(ColumnError::Unsupported);
                 }
+                // PostgreSQL resolves named types before checking index support.
                 // Keys that do not fit the integer locator use a separate
                 // unique index, just like multi-column primary keys.
                 column.key_position = 0;

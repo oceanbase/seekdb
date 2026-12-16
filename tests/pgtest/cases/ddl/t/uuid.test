@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE uuid_keys (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), label TEXT NOT NULL);
+INSERT INTO uuid_keys(label) VALUES ('a'), ('b'), ('c');
+SELECT label, substring(id::text,15,1)='4' AS v4, substring(id::text,20,1) IN ('8','9','a','b') AS variant FROM uuid_keys ORDER BY label;
+INSERT INTO uuid_keys(id,label) VALUES ('{A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11}', 'fixed');
+SELECT id,label FROM uuid_keys WHERE id='a0eebc999c0b4ef8bb6d6bb9bd380a11';
+--error 23505
+INSERT INTO uuid_keys VALUES ('a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11','duplicate');
+--error 22P02
+SELECT '12345678-1234-1234'::uuid;
+--error 22P02
+SELECT 'a0eeb-c999c0b4ef8bb6d6bb9bd380a11'::uuid;
+SELECT '00000000-0000-0000-0000-000000000000'::uuid < 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid AS ordered;
+CREATE TABLE uuid_child (ref UUID UNIQUE REFERENCES uuid_keys(id) ON DELETE CASCADE);
+INSERT INTO uuid_child VALUES ('a0eebc999c0b4ef8bb6d6bb9bd380a11');
+--error 23503
+INSERT INTO uuid_child VALUES ('00000000-0000-0000-0000-000000000000');
+DELETE FROM uuid_keys WHERE label='fixed';
+SELECT count(*) AS remaining FROM uuid_child;
+DROP TABLE uuid_child;
+--kill
+--start
+SELECT label FROM uuid_keys ORDER BY label;
+DROP TABLE uuid_keys;

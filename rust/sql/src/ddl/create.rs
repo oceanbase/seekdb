@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::TableReference;
-use catalog_types::column_history::ColumnDefinition;
 use parser::Node;
 
 pub(crate) struct CreateTable<'sql> {
@@ -79,14 +78,14 @@ impl CreateTable<'_> {
     pub(crate) fn resolve_types(
         &self,
         resolver: catalog::Resolver<'_, '_>,
-        columns: &mut [ColumnDefinition],
+        bound: &mut super::definition::TableElements<'_>,
         context: binding::BindingContext<'_>,
     ) -> error::Result<()> {
         for column in self.elements.iter().filter_map(Node::as_column_definition) {
             let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
-            let def = columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
+            let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
             super::definition::resolve_column(resolver, context, column, def, None)?;
         }
-        Ok(())
+        bound.validate_index_types()
     }
 }

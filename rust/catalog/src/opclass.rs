@@ -92,6 +92,7 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (3122, BTREE, "date_ops", 434, Oid::DATE, true),
     (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
     (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
+    (10065, BTREE, "uuid_ops", 2968, Oid::UUID, true),
     (10015, BTREE, "inet_ops", 1974, Oid::INET, true),
     (10009, BTREE, "cidr_ops", 1974, Oid::INET, false),
     (3126, BTREE, "text_ops", 1994, Oid::TEXT, true),

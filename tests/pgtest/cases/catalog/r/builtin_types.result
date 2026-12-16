@@ -53,9 +53,7 @@ oid	typname	typlen
 2204	regoperator	4
 2205	regclass	4
 2206	regtype	4
-2210	_regclass	-1
-3220	pg_lsn	8
-3802	jsonb	-1
+2950	uuid	16
 4089	regnamespace	4
 4096	regrole	4
 5069	xid8	8

@@ -244,6 +244,10 @@ fn encode_value(
                     _ => encoder.encode_field(&text),
                 }
             }
+        ScalarValueView::Binary { bytes, .. } if oid == Oid::UUID => {
+            let id = sql_types::postgres::Uuid::from_slice(bytes).map_err(|_| sql_error::invalid_row())?;
+            encoder.encode_field(&super::catalog_value::UuidField(id))
+        }
         ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
         ScalarValueView::NamedEnum { .. } => {
             encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
@@ -295,6 +299,20 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 return Ok(ScalarValue::NULL);
             };
             let value = match pg_type {
+                Type::UUID => {
+                    let bytes = portal.parameters[i].as_deref().unwrap();
+                    let id = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        if bytes.len() < 16 {
+                            return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
+                        }
+                        sql_types::postgres::Uuid::from_slice(bytes)
+                            .map_err(|_| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary UUID"))?
+                    } else {
+                        sql_types::postgres::parse_uuid(bytes)
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type uuid"))?
+                    };
+                    Some(ScalarValue::binary(id.as_bytes().as_slice().into()))
+                }
                 Type::POINT => {
                     let point = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         let ([x, y], []) = bytes.as_chunks::<8>() else {

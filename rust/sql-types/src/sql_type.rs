@@ -155,7 +155,7 @@ impl SqlType {
         self.0.lob_size()
     }
     pub fn is_binary_string(&self) -> bool {
-        self.oid() == Oid::BYTEA
+        matches!(self.oid(), Oid::BYTEA | Oid::UUID)
     }
 
     #[inline]
@@ -247,7 +247,9 @@ impl SqlType {
 
     #[inline]
     pub const fn binary_width(&self) -> Option<u32> {
-        if matches!(self.builtin(), Some(Oid::BYTEA)) {
+        if matches!(self.builtin(), Some(Oid::UUID)) {
+            Some(16)
+        } else if matches!(self.builtin(), Some(Oid::BYTEA)) {
             self.0.width()
         } else {
             None

@@ -23,22 +23,24 @@ use std::error::Error;
 use sql_types::postgres::Array;
 
 #[derive(Debug)]
-pub(super) struct InternalChar(pub u8);
+pub(super) struct UuidField(pub sql_types::postgres::Uuid);
 
-impl ToSql for InternalChar {
+impl ToSql for UuidField {
     fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
-        out.put_u8(self.0);
+        out.put_slice(self.0.as_bytes());
         Ok(IsNull::No)
     }
+
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::CHAR
+        *ty == Type::UUID
     }
+
     to_sql_checked!();
 }
 
-impl ToSqlText for InternalChar {
+impl ToSqlText for UuidField {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        values::write_postgres_char(out, self.0)?;
+        out.put_slice(self.0.hyphenated().encode_lower(&mut [0; 36]).as_bytes());
         Ok(IsNull::No)
     }
 }

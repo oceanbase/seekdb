@@ -1328,6 +1328,7 @@ dependencies = [
  "sql-function",
  "sql-types",
  "thiserror",
+ "uuid-generator",
  "values",
 ]
 
@@ -1578,6 +1579,7 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "serde",
+ "uuid",
 ]
 
 [[package]]

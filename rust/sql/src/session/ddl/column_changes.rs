@@ -523,10 +523,12 @@ fn apply_column<'a, 'eval>(
         let mut fields = crate::ddl::definition::TableElements::bind(
             relname.as_bytes(), std::slice::from_ref(definition),
         )?;
-        let mut column = fields.columns.pop().ok_or_else(sql_error::unsupported)?;
+        let column = fields.columns.last_mut().ok_or_else(sql_error::unsupported)?;
         let mut per_row = crate::ddl::definition::resolve_column(
-            resolver, context, target, &mut column, Some(eval),
+            resolver, context, target, column, Some(eval),
         )?;
+        fields.validate_index_types()?;
+        let mut column = fields.columns.pop().ok_or_else(sql_error::unsupported)?;
         if !fields.serials.is_empty() {
             let (sequence, program) = serial(&mut column)?;
             let attnum = schema.columns.iter().filter(|c| c.definition.visible).count() + 1;
