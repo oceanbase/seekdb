@@ -17,7 +17,7 @@ use executor::plan::{
     PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
-use scalar::{PhysicalExpr, Value};
+use scalar::{PhysicalExpr, ScalarValue};
 use std::sync::Arc;
 use sql_types::SqlType;
 
@@ -26,18 +26,18 @@ use super::{Lowering, LoweringError};
 pub struct WriteColumn {
     pub primary: bool,
     pub id: u64,
-    pub ty: SqlType,
+    pub sql_type: SqlType,
     pub default: ColumnDefault,
 }
 
 pub enum ColumnDefault {
     Absent,
-    Constant(Value),
+    Constant(ScalarValue),
     Unsupported,
 }
 
 pub struct LoweredWrite {
-    pub parameter_types: std::collections::BTreeMap<usize, sql_types::postgres::TypeRef>,
+    pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
     pub operation: WriteOperation,
 }
 
@@ -128,9 +128,9 @@ fn lower_default(
     column: &WriteColumn,
 ) -> Result<Arc<PhysicalExpr>, LoweringError> {
     let value = match &column.default {
-        ColumnDefault::Absent => Value::Null,
+        ColumnDefault::Absent => ScalarValue::NULL,
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
-    lowering.constant_assignment(value, column.ty)
+    lowering.constant_assignment(value, column.sql_type.clone())
 }

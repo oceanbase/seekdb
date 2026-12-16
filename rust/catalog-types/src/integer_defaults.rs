@@ -11,7 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::IntegerType;
 use std::num::IntErrorKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +35,7 @@ pub struct StoredDefaults<'a> {
 impl StoredDefaults<'_> {
     pub fn decode(
         self,
-        kind: IntegerType,
+        kind: sql_types::IntegerWidth,
     ) -> Result<(Option<IntegerDefault>, Option<IntegerDefault>), DecodeError> {
         let decode = |bytes: Option<&[u8]>| bytes.map(|raw| decode_integer(kind, raw)).transpose();
         // Validate each field in storage order, including fields superseded by v2.
@@ -48,48 +47,53 @@ impl StoredDefaults<'_> {
     }
 }
 
-pub fn decode_integer(kind: IntegerType, raw: &[u8]) -> Result<IntegerDefault, DecodeError> {
+pub fn decode_integer(
+    kind: sql_types::IntegerWidth,
+    raw: &[u8],
+) -> Result<IntegerDefault, DecodeError> {
     let text = std::str::from_utf8(raw).map_err(|_| DecodeError::Invalid)?;
     let value = text.parse::<i128>().map_err(|error| match error.kind() {
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => DecodeError::OutOfRange,
         _ => DecodeError::Invalid,
     })?;
-    match kind {
-        IntegerType::Signed(width) => {
-            let max = i128::from(width.unsigned_max() >> 1);
-            if !(-max - 1..=max).contains(&value) {
-                return Err(DecodeError::OutOfRange);
-            }
-            Ok(IntegerDefault::Signed(value as i64))
-        }
-        IntegerType::Unsigned(width) => {
-            if !(0..=i128::from(width.unsigned_max())).contains(&value) {
-                return Err(DecodeError::OutOfRange);
-            }
-            Ok(IntegerDefault::Unsigned(value as u64))
-        }
+    let (min, max) = kind.bounds();
+    if !(min..=max).contains(&value) {
+        return Err(DecodeError::OutOfRange);
     }
+    Ok(if kind.is_signed_integer() {
+        IntegerDefault::Signed(value as i64)
+    } else {
+        IntegerDefault::Unsigned(value as u64)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_types::IntegerWidth;
 
     #[test]
     fn integer_defaults_validate_width_without_datetime_context() {
-        let tiny = IntegerType::Signed(IntegerWidth::Bits8);
-        let big = IntegerType::Unsigned(IntegerWidth::Bits64);
-        assert_eq!(decode_integer(tiny, b"-128"), Ok(IntegerDefault::Signed(-128)));
+        let tiny = sql_types::IntegerWidth::I8;
+        let big = sql_types::IntegerWidth::U64;
+        assert_eq!(
+            decode_integer(tiny, b"-128"),
+            Ok(IntegerDefault::Signed(-128))
+        );
         assert_eq!(decode_integer(tiny, b"128"), Err(DecodeError::OutOfRange));
-        assert_eq!(decode_integer(big, b"18446744073709551615"), Ok(IntegerDefault::Unsigned(u64::MAX)));
-        assert_eq!(decode_integer(big, b"18446744073709551616"), Err(DecodeError::OutOfRange));
+        assert_eq!(
+            decode_integer(big, b"18446744073709551615"),
+            Ok(IntegerDefault::Unsigned(u64::MAX))
+        );
+        assert_eq!(
+            decode_integer(big, b"18446744073709551616"),
+            Err(DecodeError::OutOfRange)
+        );
         assert_eq!(decode_integer(big, b"-1"), Err(DecodeError::OutOfRange));
     }
 
     #[test]
     fn stored_defaults_replace_with_v2_only_after_checking_v1() {
-        let kind = IntegerType::Signed(IntegerWidth::Bits64);
+        let kind = sql_types::IntegerWidth::I64;
         let mut fields = StoredDefaults {
             original: Some(b"12"),
             current: Some(b"3"),

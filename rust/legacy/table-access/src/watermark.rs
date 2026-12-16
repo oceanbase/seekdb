@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{CatalogTable, Error, ReadStatement, Result, Statement};
-use sql_decimal::Decimal;
+use values::Decimal;
 
 const MAX_SCN: u64 = (1 << 62) - 1;
 const GLOBAL_STAT_TABLE: &str = "__all_global_stat";

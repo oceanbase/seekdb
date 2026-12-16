@@ -14,7 +14,6 @@
 
 use crate::arithmetic::NumericSigns;
 use crate::arithmetic::BindArithmeticOperator;
-use crate::scalar::BindBitwise;
 use crate::case::BindCase;
 use crate::predicate::{comparison, logical_operands, BindPredicate};
 use std::{borrow::Cow, collections::HashSet};
@@ -22,8 +21,8 @@ use std::{borrow::Cow, collections::HashSet};
 use parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
-    scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
-    Arithmetic, ArithmeticOperator, BitwiseOperator, CaseExpr, CastOutput, CatalogSnapshot,
+    scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
+    Arithmetic, ArithmeticOperator, CaseExpr, CastOutput, CatalogSnapshot,
     ColumnScope, Comparison, Expr, Namespace, OperandInput, ParameterFacts,
     Predicate, BindingContext,
 };
@@ -92,15 +91,13 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
         return Ok(options.bind(value, None));
     }
-    if let Some((function, values, charset)) = input.charset_function() {
-        let Some(charset) = charset.function_charset() else { return Ok(None) };
-        let Some(collation) = catalog.charset_collation(charset) else { return Ok(None) };
+    if let Some(parser::expression::CharsetFunction { function, values, charset }) = input.charset_function() {
         let mut operands = Vec::with_capacity(values.len() + 1);
         for value in values {
             let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
             operands.push(value);
         }
-        return Ok(crate::scalar::bind_charset_function(function, operands, charset, collation, None));
+        return Ok(crate::scalar::bind_charset_function(function, operands, charset, catalog, None));
     }
     if let Some(((target, charset), document, path, arguments)) = crate::scalar::json_query_input(input) {
         let Some(collation) = crate::scalar::cast_target_collation(target, charset, context, catalog) else {
@@ -111,7 +108,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let mut operands = vec![document, path];
         operands.extend(arguments.map(crate::scalar::json_option_integer));
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Query,
+            target,
+            "json_query",
+            operands.into_boxed_slice(),
+            collation,
         ));
     }
     if let Some(input) = crate::scalar::json_value_input(input) {
@@ -132,7 +133,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             operands.push(value);
         }
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Value(target), "json_value", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Value,
+            target,
+            "json_value",
+            operands.into_boxed_slice(),
+            collation,
         ));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
@@ -148,23 +153,66 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         // The LOAD executor supplies the file variable types after resolution.
         return Ok(Some(match function {
             ScalarFunction::Numeric(function) => Expr::Numeric {
-                function, name: name.as_bytes().into(), operands, ty: None,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
-            ScalarFunction::Round => Expr::Round { name: name.as_bytes().into(), operands, ty: None },
-            ScalarFunction::Truncate => Expr::Truncate { operands, ty: None },
-            ScalarFunction::Power => Expr::Power { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Round => Expr::Round {
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
+            },
+            ScalarFunction::Truncate => Expr::Truncate {
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
+            },
+            ScalarFunction::Power => Expr::Power {
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
+            },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
             ScalarFunction::StringEdit(function) => Expr::StringEdit {
-                function, name: name.as_bytes().into(), operands, ty: None,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::Trim(function) => Expr::Trim {
-                function, name: name.as_bytes().into(), operands, ty: None,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::StringLength(kind) => Expr::StringLength {
-                kind, name: name.as_bytes().into(), operands, ty: None,
+                kind,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
+            ScalarFunction::StringInteger(parser::expression::StringIntegerFunction::FindInSet) => return Ok(None),
             ScalarFunction::StringInteger(function) => Expr::StringInteger {
-                function, name: name.as_bytes().into(), operands, ty: None,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::JsonDocument(function) => {
                 let Some(value) = crate::scalar::json_document(function, name, operands) else {
@@ -173,17 +221,47 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 value
             }
             ScalarFunction::Lower | ScalarFunction::Upper => Expr::CaseConversion {
-                uppercase: matches!(function, ScalarFunction::Upper), name: name.as_bytes().into(), operands, ty: None,
+                uppercase: matches!(function, ScalarFunction::Upper),
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::Concat => Expr::Concat {
-                syntax: crate::ConcatSyntax::Function(name).own_names(), operands, ty: None,
+                syntax: crate::ConcatSyntax::Function(name).own_names(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::ConcatWs => Expr::Concat {
-                syntax: crate::ConcatSyntax::WithSeparator(name).own_names(), operands, ty: None,
+                syntax: crate::ConcatSyntax::WithSeparator(name).own_names(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
-            ScalarFunction::IfNull => Expr::IfNull { name: name.as_bytes().into(), operands, ty: None },
-            ScalarFunction::Coalesce => Expr::Coalesce { operands, ty: None },
-            ScalarFunction::NullIf => Expr::NullIf { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::IfNull => Expr::IfNull {
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+            },
+            ScalarFunction::Coalesce => Expr::Coalesce {
+                operands,
+                return_type: None,
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+            },
+            ScalarFunction::NullIf => Expr::NullIf {
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+            },
         }));
     }
     if let Some(case) = input.case_expression() {
@@ -252,17 +330,26 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             };
             operands.push(value);
         }
-        let comparison_type = crate::type_rules::membership_comparison_type(&subject, &operands);
+        let Some(comparison_type) = crate::type_rules::membership_comparison_type(&subject, &operands) else { return Ok(None) };
         let operator = crate::comparison::membership(catalog, negated, &subject, &operands)?;
         let predicate = Predicate::membership(subject, operands, comparison_type, operator, negated);
         return Ok(Some(Expr::Predicate(Box::new(predicate))));
     }
     if let Some((value, name)) = input.explicit_collation() {
-        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
-        let Some(name) = name_case_collation(name, Some(context.case_sensitive_table_names), false)
-            .catalog_name(name) else { return Ok(None) };
-        let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
-        return Ok(Some(Expr::Collate { value: Box::new(value), collation, ty: None }));
+        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(collation) = charset::TextCollation::from_sql_name(name) else {
+            return Ok(None);
+        };
+        if value.operand_type().and_then(::sql_types::SqlType::text_collation)
+            .is_some_and(|rule| rule.charset() != collation.charset()) {
+            return Ok(None);
+        }
+        return Ok(Some(Expr::Collate {
+            value: Box::new(value),
+            target: query::CollationTarget::Deferred(collation),
+        }));
     }
     if let Some((operand, target, charset)) = crate::scalar::scalar_cast(input) {
         let Some(value) = bind_set_value(operand, context, catalog, depth + 1)? else {
@@ -274,8 +361,10 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(Some(Expr::Cast {
             value: Box::new(value),
-            target,
-            output: CastOutput::Deferred { collation },
+            output: CastOutput::Deferred {
+                syntax: target,
+                collation,
+            },
         }));
     }
     if let Some(signs) = input.numeric_signs() {
@@ -297,15 +386,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(operand.map(|value| value.with_numeric_signs(signs.negations)));
     }
-    if let Some(value) = input.bitwise_negation() {
-        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
-            Expr::Bitwise {
-                operator: BitwiseOperator::Not,
-                operands: Box::new([operand]),
-                ty: None,
-            }
-        }));
-    }
     if let Some((operator, left, right)) = input.binary_expression() {
         if let Some((operator, inputs)) = logical_operands(operator, left, right) {
             let mut operands = Vec::new();
@@ -319,18 +399,15 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }
         enum Operator {
             Arithmetic(ArithmeticOperator),
-            Bitwise(BitwiseOperator),
             Comparison(Comparison),
             Concat,
         }
         let operator = match (
             ArithmeticOperator::from_syntax(operator),
-            BitwiseOperator::from_binary(operator),
             comparison(operator),
         ) {
-            (Some(operator), _, _) => Operator::Arithmetic(operator),
-            (_, Some(operator), _) => Operator::Bitwise(operator),
-            (_, _, Some(operator)) => Operator::Comparison(operator),
+            (Some(operator), _) => Operator::Arithmetic(operator),
+            (_, Some(operator)) => Operator::Comparison(operator),
             _ if operator == parser::BinaryOperator::Concat => Operator::Concat,
             _ => return Ok(None),
         };
@@ -341,27 +418,36 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         };
         let value = match operator {
-            Operator::Arithmetic(operator) => {
-                Expr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))
-            }
-            Operator::Bitwise(operator) => Expr::Bitwise {
+            Operator::Arithmetic(operator) => Expr::Arithmetic(Box::new(Arithmetic {
                 operator,
-                operands: Box::new([left, right]),
-                ty: None,
-            },
+                left,
+                right,
+                return_type: None,
+                nullable: true,
+                precision: -1,
+            })),
             Operator::Comparison(operator) => {
                 let operator = crate::comparison::resolve(catalog, operator, &left, &right)?;
                 let comparison_type = crate::type_rules::comparison_type(&left, &right);
-                Expr::Predicate(Box::new(Predicate::Compare { operator, comparison_type, left, right }))
+                Expr::Predicate(Box::new(Predicate::Compare {
+                    operator,
+                    comparison_type,
+                    left,
+                    right,
+                }))
             }
             Operator::Concat => Expr::Concat {
-                syntax: crate::ConcatSyntax::Operator, operands: Box::new([left, right]), ty: None,
+                syntax: crate::ConcatSyntax::Operator,
+                operands: Box::new([left, right]),
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
         };
         return Ok(Some(value));
     }
     match OperandInput::read(input, context) {
-        Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value
+        Some(value @ OperandInput::Constant(_)) => value
             .bind(
                 &Namespace::from_tables(&[]),
                 context,

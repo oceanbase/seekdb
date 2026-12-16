@@ -270,42 +270,6 @@ impl Engine {
         self.set_named_savepoint(tx, name, false)
     }
 
-    /// Report surviving row writes or storage effects since a named savepoint,
-    /// or since the start of the transaction when no savepoint is supplied.
-    pub fn has_pending_changes(&self, tx: &Transaction, since: Option<&[u8]>) -> Result<bool> {
-        self.reader.check_owner(&tx.owner)?;
-        let _operation = self.lock_active_operation(tx)?;
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        let entry = &state.transactions[&tx.id];
-        if entry.outcome() != Outcome::Active {
-            return Err(Error::Finished);
-        }
-        let (sequence, effect_count) = match since {
-            Some(name) => {
-                let read = entry.read_state();
-                let points = read.savepoints.as_deref().ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
-                let index = points.named_point(name).ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
-                let point = &points.boundaries[&index];
-                (point.sequence, point.effect_count)
-            }
-            None => (0, 0),
-        };
-        let all_rows_undone = entry.visibility.with_undo_ranges(|undo| {
-            undo.range(..entry.current_sequence())
-                .next_back()
-                .is_some_and(|(&after, &through)| {
-                    after <= sequence && through >= entry.current_sequence()
-                })
-        });
-        Ok((sequence < entry.current_sequence() && !all_rows_undone)
-            || entry
-                .workspace()
-                .effects
-                .as_deref()
-                .is_some_and(|effects| effects.len() > effect_count))
-    }
-
     fn set_named_savepoint(&self, tx: &Transaction, name: &[u8], shadow: bool) -> Result<()> {
         validate_savepoint_name(name)?;
         self.reader.check_owner(&tx.owner)?;

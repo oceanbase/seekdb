@@ -15,7 +15,6 @@
 use super::*;
 use catalog_types::column_history::ColumnDefinition;
 use catalog_types::native_table::{decode_kind, encode_kind, ColumnLifetime, VersionedColumn};
-use sql_types::postgres::TypeRef;
 
 impl Class {
     pub fn relation(
@@ -46,8 +45,8 @@ impl Class {
         }
     }
 
-    pub fn row_type(&self) -> Type {
-        Type {
+    pub fn row_type(&self) -> TypeDefinition {
+        TypeDefinition {
             oid: self.reltype,
             typname: self.relname.clone(),
             typnamespace: self.relnamespace,
@@ -79,18 +78,21 @@ impl Attribute {
         } else {
             String::from_utf8(d.name.clone()).map_err(|_| Error::InvalidCatalog)?
         };
-        let ty = d.logical_type.ok_or(Error::InvalidCatalog)?;
+        let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
+        if ty.oid() == Oid::INVALID {
+            return Err(Error::InvalidCatalog);
+        }
         Ok(Self {
             _key: (i64::from(rel) << 16) | attnum,
             attrelid: rel,
             attname,
             attnum,
-            atttypid: if dropped { Oid::INVALID } else { ty.oid },
+            atttypid: if dropped { Oid::INVALID } else { ty.oid() },
             attnotnull: (!d.nullable && !dropped).into(),
             atthasdef: (s.has_current_default && !dropped).into(),
             attisdropped: dropped.into(),
-            atttypmod: ty.typmod.into(),
-            attcollation: ty.collation,
+            atttypmod: ty.typmod().into(),
+            attcollation: ty.collation_oid(),
             _kind: encode_kind(d.data_type)
                 .map_err(|_| Error::InvalidCatalog)?
                 .into(),
@@ -106,6 +108,40 @@ impl Attribute {
         })
     }
 
+    /// The native row codec constrains the type and size, while a column
+    /// can specify its own collation independently of the type default.
+    pub(crate) fn declaration(&self, resolver: Resolver<'_, '_>) -> Result<::sql_types::SqlType> {
+        let typmod = self.atttypmod.try_into()?;
+        // Catalog relations have fixed codecs shared across different SQL
+        // identities (e.g. OID, int8 and regproc).
+        if self.attrelid < Oid(FIRST) {
+            return resolver.resolve_type(self.atttypid, typmod, self.attcollation);
+        }
+        let kind = decode_kind(self._kind.try_into()?).map_err(|_| Error::InvalidCatalog)?;
+        let expected = kind
+            .declared_type(self._size.try_into()?)
+            .ok_or(Error::InvalidCatalog)?;
+        let oid = match self.attisdropped {
+            0 if self.atttypid == expected.oid() => self.atttypid,
+            1 if self.atttypid == Oid::INVALID => expected.oid(),
+            _ => return Err(Error::InvalidCatalog),
+        };
+        if typmod != expected.typmod()
+            || (self.attcollation == Oid::INVALID) != (expected.collation_oid() == Oid::INVALID)
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        let ty = resolver.resolve_type(oid, typmod, self.attcollation)?;
+        // BYTEA and TEXT do not encode the storage limit in their PG typmod.
+        if ty.collation_oid() == expected.collation_oid() {
+            Ok(expected)
+        } else {
+            expected
+                .with_collation_oid(ty.collation_oid())
+                .ok_or(Error::InvalidCatalog)
+        }
+    }
+
     fn column(&self, r: Reader<'_>) -> Result<VersionedColumn> {
         let kind = decode_kind(self._kind.try_into()?).map_err(|_| Error::InvalidCatalog)?;
         let mut definition = ColumnDefinition::for_create(
@@ -116,23 +152,9 @@ impl Attribute {
             self._key_position,
             self.attnotnull == 0,
         );
-        // Preserve the stored SQL identity. Validate the independently
-        // persisted codec and modifiers even for historical column layouts.
-        let declared = definition.logical_type.ok_or(Error::InvalidCatalog)?;
-        let ty = TypeRef {
-            oid: self.atttypid,
-            typmod: self.atttypmod.try_into()?,
-            collation: self.attcollation,
-        };
-        let expected = if self.attisdropped == 0 {
-            declared
-        } else {
-            TypeRef { oid: Oid::INVALID, ..declared }
-        };
-        if ty != expected {
-            return Err(Error::InvalidCatalog);
-        }
-        definition.logical_type = Some(ty);
+        // A dropped attribute publishes OID 0, but old rows still need the
+        // original declaration to interpret this column in earlier layouts.
+        definition.sql_type = Some(self.declaration(r.resolver())?);
         let s = &mut definition.storage;
         s.precision = self._precision.try_into()?;
         s.scale = self._scale.try_into()?;
@@ -160,11 +182,24 @@ impl Attribute {
 }
 
 impl Reader<'_> {
-    pub fn open(self, c: &Class) -> Result<Table> {
+    pub(crate) fn table_attributes(self, c: &Class) -> Result<Vec<Attribute>> {
         let attrs = self.attributes(c.oid)?;
-        if attrs.len() != usize::try_from(c.relnatts)? || c.relkind != "r" || c.oid < Oid(FIRST) {
+        if attrs.len() != usize::try_from(c.relnatts)?
+            || attrs
+                .iter()
+                .enumerate()
+                .any(|(i, a)| a.attnum != i as i64 + 1 || a.attrelid != c.oid)
+        {
             return Err(Error::InvalidCatalog);
         }
+        Ok(attrs)
+    }
+
+    pub fn open(self, c: &Class) -> Result<Table> {
+        if c.relkind != "r" || c.oid < Oid(FIRST) {
+            return Err(Error::InvalidCatalog);
+        }
+        let attrs = self.table_attributes(c)?;
         let mut columns = Vec::new();
         if !attrs.iter().any(|a| a._key_position != 0) {
             columns.push(VersionedColumn {
@@ -175,10 +210,7 @@ impl Reader<'_> {
                 },
             });
         }
-        for (i, a) in attrs.iter().enumerate() {
-            if a.attnum != i as i64 + 1 || a.attrelid != c.oid {
-                return Err(Error::InvalidCatalog);
-            }
+        for a in &attrs {
             columns.push(a.column(self)?);
         }
         let mut indexes = Vec::new();
@@ -206,7 +238,6 @@ impl Reader<'_> {
             oid: c.oid,
             tablet: c.root(self.db)?,
             revision: NonZeroU64::new(c._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
-            varchar_collation: sql_types::TextCollation::Utf8mb4GeneralCi,
             schema: VersionedColumns {
                 generation: c._generation.try_into()?,
                 columns,

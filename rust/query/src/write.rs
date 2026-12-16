@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Expr, Predicate};
-use sql_types::SqlType;
+use ::sql_types::SqlType;
 
 pub enum AssignmentValue {
     Default,

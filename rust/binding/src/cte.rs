@@ -24,12 +24,11 @@ use crate::{
     BindingCatalog, Query, SetOperation, Column, Expr, TargetEntry,
     OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
-    output::{bind_target, variable_projection_type},
+    output::bind_target,
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
-    types::{ColumnType, ScalarType},
 };
 
 pub use query::{CommonTableExpr, CommonTableRef};
@@ -165,15 +164,15 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         defer_host_group_checks(&query, frame.deferred_child_checks);
-        if let Some(error) = query.output_target.as_ref().and_then(crate::output::variable_error) {
-            return Err(error);
-        }
         if matches!(query.output_target, Some(OutputTarget::File(_))) {
             // File destination validation can precede diagnostics in the outer query.
             frame.deferred_child_checks.set(true);
         }
-        if has_variable_projection_casts(&query)
-            && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
+        if projects_into_variables(&query)
+            && query
+                .projection
+                .iter()
+                .any(|column| column.expression.operand_type().is_none())
         {
             return Ok(None);
         }
@@ -190,7 +189,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     Ok(Some(definitions))
 }
 
-fn has_variable_projection_casts(query: &Query<'_>) -> bool {
+fn projects_into_variables(query: &Query<'_>) -> bool {
     matches!(query.output_target, Some(OutputTarget::Variables(_)))
         && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
 }
@@ -221,7 +220,6 @@ fn table_columns(
     });
     let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    let casts_into_variables = has_variable_projection_casts(query);
     for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
@@ -229,10 +227,9 @@ fn table_columns(
         if aliases.is_empty() && !implicit_names.insert(name) {
             return Err(crate::diagnostic::duplicate_column(name));
         }
-        let mut column = query_output_column(output, index, name, rollup);
-        if casts_into_variables {
-            column.ty = variable_projection_type(column.ty, context.connection_collation);
-        }
+        let Some(column) = query_output_column(output, index, name, rollup) else {
+            return Ok(None);
+        };
         columns.push(column);
     }
     Ok(Some(columns))
@@ -340,19 +337,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.ty = ColumnType {
-                scalar: ScalarType::Varchar,
-                nullable: true,
-                precision: -1,
-                scale: -1,
-                length: 0,
-                length_in_characters: false,
-                collation: 63,
-            };
-        } else if column.ty.scalar == ScalarType::Untyped {
+            column.column_type =
+                ::sql_types::ColumnDesc::new(::sql_types::SqlType::varbinary(0), true);
+        } else if column.column_type.sql_type.is_null() {
             return Ok(None);
         }
-        column.ty.nullable = true;
+        column.column_type.nullable = true;
     }
     let (direct, illegal_join) = working_table_sources(step_syntax, name, context);
     if direct != self_references(step_syntax, name, context) {
@@ -410,9 +400,6 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     if working_columns.len() != step.projection.len() {
         return Err(crate::diagnostic::query_width());
     }
-    if let Some(error) = output.as_ref().and_then(crate::output::variable_error) {
-        return Err(error);
-    }
     if matches!(output, Some(OutputTarget::File(_))) {
         frame.deferred_child_checks.set(true);
     }
@@ -425,10 +412,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| TargetEntry {
-            logical_type: output.logical_type,
+            sql_type: Some(column.column_type.sql_type.clone()),
             expression: Expr::OutputRef {
                 index: crate::OutputOrdinal(index),
-                ty: Some(column.ty),
+                nullable: column.column_type.nullable,
+                display_width: column.width,
+                return_type: Some(column.column_type.sql_type),
             },
             source_name: output.source_name.clone(),
             original_name: None,

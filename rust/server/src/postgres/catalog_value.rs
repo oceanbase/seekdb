@@ -17,7 +17,7 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
-use sql_types::postgres::{routines::procedure_label, Oid};
+use ::sql_types::postgres::{routines::procedure_label, Oid};
 use std::error::Error;
 
 #[derive(Debug)]
@@ -94,10 +94,10 @@ impl ToSql for Regtype {
 
 impl ToSqlText for Regtype {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        match sql_types::postgres::Builtin::from_oid(Oid(self.0)) {
-            Some(ty) => out.put_slice(ty.display_name().as_bytes()),
-            None if self.0 == 0 => out.put_slice(b"-"),
-            None => out.put_slice(self.0.to_string().as_bytes()),
+        match Oid(self.0) {
+            Oid::INVALID => out.put_slice(b"-"),
+            oid if oid.is_builtin() => out.put_slice(oid.display_name().as_bytes()),
+            _ => out.put_slice(self.0.to_string().as_bytes()),
         }
         Ok(IsNull::No)
     }

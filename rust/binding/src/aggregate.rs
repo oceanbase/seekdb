@@ -13,22 +13,20 @@
 // limitations under the License.
 
 use crate::scalar::ExpressionScope;
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
-use parser::{AggregateQuantifier, Node, NodeKind};
+
 use parser::query::{NullPlacement, SortDirection};
+use parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::{ColumnType, ScalarType};
-use crate::{
-    SortKey, BoundParameter, ColumnScope, Expr, Namespace, ParameterType,
-    BindingContext,
-};
+use crate::{BindingContext, ColumnScope, Expr, Namespace, SortKey};
+use ::sql_types::{Oid, SqlType};
+use catalog_types::ColumnWidth;
 
 pub use query::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
-    fn check_distinct(self, distinct: bool) -> error::Result<()>;
+    fn check_supported(self, distinct: bool) -> error::Result<()>;
 }
 
 impl BindAggregate for AggregateFunction {
@@ -37,9 +35,11 @@ impl BindAggregate for AggregateFunction {
             | Self::Variance | Self::VarPop | Self::VarSamp)
     }
 
-    fn check_distinct(self, distinct: bool) -> error::Result<()> {
-        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+    fn check_supported(self, distinct: bool) -> error::Result<()> {
+        if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(sql_error::syntax())
+        } else if matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor) {
+            Err(sql_error::unsupported())
         } else {
             Ok(())
         }
@@ -66,7 +66,6 @@ impl<'sql> AggregateInput<'sql> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
-            NodeKind::ArrayAgg => AggregateFunction::ArrayAgg,
             NodeKind::Sum => AggregateFunction::Sum,
             NodeKind::Avg => AggregateFunction::Avg,
             NodeKind::Min => AggregateFunction::Min,
@@ -129,7 +128,7 @@ impl<'sql> AggregateInput<'sql> {
         if !scope.query_aggregates {
             return Ok(None);
         }
-        self.function.check_distinct(self.distinct)?;
+        self.function.check_supported(self.distinct)?;
         // HAVING aggregate arguments can refer to any input column.
         let argument_scope = if location == ColumnScope::Having {
             ColumnScope::HavingAggregate
@@ -169,13 +168,16 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        let ty = result_type(self.function, arguments.first(), context);
+        let result = result_type(self.function, arguments.first(), context);
+        let (return_type, width) = result.unzip();
         Ok(Some(Expr::Aggregate(Box::new(Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
             order,
-            ty,
+            nullable: true,
+            display_width: width.unwrap_or_default(),
+            return_type,
         }))))
     }
 }
@@ -184,129 +186,74 @@ pub(crate) fn result_type(
     function: AggregateFunction,
     argument: Option<&Expr>,
     context: BindingContext<'_>,
-) -> Option<ColumnType> {
+) -> Option<(SqlType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
-    let integer = match function {
-        Count => Some(Signed(Bits64)),
-        AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => Some(Unsigned(Bits64)),
-        _ => None,
-    };
-    if let Some(integer) = integer {
-        return Some(ColumnType {
-            scalar: ScalarType::Integer(integer),
-            nullable: true,
-            precision: 20,
-            scale: 0,
-            length: 20,
-            length_in_characters: false,
-            collation: 63,
-        });
+    if function == Count {
+        return Some((Oid::INT8.sql_type(), ColumnWidth::declared(20, 20)));
     }
     let argument = argument?;
-    if function == AggregateFunction::ArrayAgg {
-        return crate::array::aggregate_type(argument);
+    if context.catalog_types {
+        use ::sql_types::postgres::Oid;
+        let source = argument.sql_type()?;
+        let result = match function {
+            Min | Max => source,
+            Sum | Avg => match source.builtin()? {
+                Oid::INT2 | Oid::INT4 if function == Sum => Oid::INT8.sql_type(),
+                Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC => Oid::NUMERIC.sql_type(),
+                Oid::FLOAT4 if function == Sum => Oid::FLOAT4.sql_type(),
+                Oid::FLOAT4 | Oid::FLOAT8 => Oid::FLOAT8.sql_type(),
+                _ => return None,
+            },
+            _ => return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default)),
+        };
+        return Some((result, ColumnWidth::Default));
     }
     if function.is_statistical() {
-        let scalar = match argument.scalar_type().map(|ty| ty.scalar) {
-            Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,
-            _ => ScalarType::Float64,
-        };
-        return Some(ColumnType {
-            scalar, nullable: true, precision: -1, scale: -1,
-            length: -1, length_in_characters: false, collation: 63,
-        });
+        return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
     }
-    let mut ty = match argument.scalar_type() {
-        Some(ty) => ty,
-        None if matches!(function, Sum | Avg)
-            && matches!(
-                argument,
-                Expr::Null
-                    | Expr::Parameter(BoundParameter::Value {
-                        ty: ParameterType::Null,
-                        ..
-                    })
-            ) =>
-        {
-            return Some(ColumnType {
-                scalar: ScalarType::Float64,
-                nullable: true,
-                precision: -1,
-                scale: if function == Avg {
-                    context.div_precision_increment
-                } else {
-                    0
-                },
-                length: -1,
-                length_in_characters: false,
-                collation: 63,
-            });
+    let declaration = match argument.operand_type() {
+        Some(argument_type) => argument_type,
+        None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
+            return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
         }
         None => return None,
     };
-    ty.nullable = true;
     match function {
-        Min | Max => Some(ty.enum_set_labels()),
-        Sum | Avg => Some(numeric_result(
-            ty,
+        Min | Max => Some((
+            declaration.clone(),
+            argument.width(),
+        )),
+        Sum | Avg => numeric_result(
+            declaration,
+            argument.precision(),
             function == Avg,
             context.div_precision_increment,
-        )),
+        ),
         _ => unreachable!("fixed aggregate result types returned above"),
     }
 }
 
-fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
-    use ScalarType::*;
-
+fn numeric_result(
+    input: &SqlType,
+    input_precision: i16,
+    average: bool,
+    div_precision_increment: i16,
+) -> Option<(SqlType, ColumnWidth)> {
     let increment = if average { div_precision_increment } else { 0 };
-    let width = match ty.scalar {
-        Integer(integer) => crate::types::integer_display_precision(integer),
-        Float32 | UnsignedFloat32 | Float64 | UnsignedFloat64 => {
-            ty.scalar = Float64;
-            if ty.scale >= 0 {
-                ty.scale = ty.scale.saturating_add(increment);
-                ty.precision = if average {
-                    ty.precision.saturating_add(increment)
-                } else {
-                    f64::DIGITS as i16 + 2 + ty.scale
-                };
-                if ty.scale > 30 || ty.precision > 255 {
-                    ty.scale = -1;
-                    ty.precision = -1;
-                }
-                ty.length = i32::from(ty.precision);
-            }
-            return ty;
-        }
-        Character | Varchar | TinyText | Text | MediumText | LongText | Json | HexString => {
-            ty.scalar = Float64;
-            ty.scale = if ty.scale >= 0 {
-                ty.scale.saturating_add(increment)
-            } else {
-                ty.scale
-            };
-            ty.length_in_characters = false;
-            ty.collation = 63;
-            return ty;
-        }
-        _ => ty.precision,
-    };
-    let max_precision = if ty.scalar.integer().is_some() {
-        65
+    if input.is_floating() || input.text_collation().is_some() || input.is_binary_string() {
+        return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
+    }
+    let precision = if average {
+        input_precision.saturating_add(increment)
     } else {
-        81
+        let width = input
+            .integer_width()
+            .map_or(input_precision, crate::types::integer_display_precision);
+        input_precision.max(width).saturating_add(22).min(65)
     };
-    ty.scalar = Decimal;
-    ty.precision = if average {
-        ty.precision.saturating_add(increment)
-    } else {
-        ty.precision
-            .max(width)
-            .saturating_add(22)
-            .min(max_precision)
-    };
-    ty.scale = ty.scale.max(0).saturating_add(increment).min(30);
-    ty.length = i32::from(ty.precision);
-    ty
+    let scale = input.scale().max(0).saturating_add(increment).min(30);
+    Some((
+        crate::types::number(Oid::NUMERIC.sql_type(), precision, scale)?,
+        ColumnWidth::Length(precision.into()),
+    ))
 }

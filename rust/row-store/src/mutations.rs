@@ -16,7 +16,7 @@ use storage_row::{Mutation, StatementWrite, TabletId, WriteFailure, WriteTarget}
 
 use row_format::row_key;
 use super::{Error, LeafStorage};
-use row_data::Value;
+use values::ScalarValue;
 
 /// All base and index changes, including rewrites, share the caller's statement.
 pub struct RowWriter<W> {
@@ -101,8 +101,8 @@ impl<W: StatementWrite> RowWriter<W> {
 fn index_keys<'a>(
     table: &'a LeafStorage,
     primary: &'a [u8],
-    before: Option<&'a [Value]>,
-    after: Option<&'a [Value]>,
+    before: Option<&'a [ScalarValue]>,
+    after: Option<&'a [ScalarValue]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| {
@@ -157,7 +157,7 @@ impl<W: StatementWrite> RowWriter<W> {
                 values.extend(
                     slots
                         .iter()
-                        .map(|slot| slot.map_or(Value::Null, |i| row.values()[i].clone())),
+                        .map(|slot| slot.map_or(ScalarValue::NULL, |i| row.values()[i].clone())),
                 );
                 &values
             };
@@ -167,7 +167,7 @@ impl<W: StatementWrite> RowWriter<W> {
         Ok(())
     }
 
-    pub fn insert(&self, table: &LeafStorage, row: &[Value]) -> Result<(), Error> {
+    pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
         let mut physical;
         let row =
             if table.codec.columns().first().is_some_and(|c| {
@@ -176,7 +176,7 @@ impl<W: StatementWrite> RowWriter<W> {
                 let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
                 physical = row.to_vec();
                 *physical.first_mut().ok_or(Error::InvalidRow)? =
-                    Value::Signed(id.try_into().map_err(|_| Error::InvalidRow)?);
+                    ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
                 &physical[..]
             } else {
                 row
@@ -193,7 +193,7 @@ impl<W: StatementWrite> RowWriter<W> {
         )
     }
 
-    pub fn delete(&self, table: &LeafStorage, row: &[Value]) -> Result<(), Error> {
+    pub fn delete(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
         let key = row_key(&table.codec, row)?;
         let old = table.codec.encode(row, None)?;
         self.write_row(
@@ -209,8 +209,8 @@ impl<W: StatementWrite> RowWriter<W> {
     pub fn update(
         &self,
         table: &LeafStorage,
-        before: &[Value],
-        after: &[Value],
+        before: &[ScalarValue],
+        after: &[ScalarValue],
         assigned: &[u64],
     ) -> Result<(), Error> {
         let key = row_key(&table.codec, before)?;

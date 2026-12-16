@@ -14,15 +14,12 @@
 
 use std::{cmp::Ordering, ops::Range};
 
-use sql_types::{collation, TextCollation};
-
 use super::Cell;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ColumnOrder {
     Signed,
     Binary,
-    Utf8mb4GeneralCi,
 }
 
 /// Physical extrema in a bound and actual keys have different meanings.
@@ -49,11 +46,6 @@ pub fn compare_datum(order: ColumnOrder, left: Datum<'_>, right: Datum<'_>) -> O
         }
         (Value(Cell::Bytes(left)), Value(Cell::Bytes(right))) if order == ColumnOrder::Binary => {
             left.cmp(right)
-        }
-        (Value(Cell::Bytes(left)), Value(Cell::Bytes(right)))
-            if order == ColumnOrder::Utf8mb4GeneralCi =>
-        {
-            collation::compare(TextCollation::Utf8mb4GeneralCi, left, right)
         }
         _ => return None,
     })

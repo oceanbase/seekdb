@@ -49,10 +49,9 @@ The columns list direct in-tree Cargo paths and Bazel Rust library dependencies.
 | number-parser | — | — |
 | path-utils | — | — |
 | physical-plan | sql-scalar | sql-scalar |
-| pl-runtime | sql-decimal, sql-parser, sql-scalar | sql-decimal, sql-parser, sql-scalar |
 | regex-engine | — | — |
 | rpc | — | — |
-| seekdb-rust | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser |
+| seekdb-rust | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser |
 | spatial-covering | — | — |
 | sql-binding | json, logger, physical-plan, sql-decimal, sql-executor, sql-parser, sql-scalar, sql-types, table-access | json, logger, physical-plan, sql-decimal, sql-executor, sql-parser, sql-scalar, sql-types, table-access |
 | sql-command | config, sql-decimal, sql-parser, sql-types | config, sql-decimal, sql-parser, sql-types |

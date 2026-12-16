@@ -14,15 +14,12 @@
 
 use parser::Node;
 
-
 pub enum ParameterLookup {
-    Prepare(Option<sql_types::postgres::TypeRef>),
-    Value(ParameterType),
+    Prepare(Option<::sql_types::SqlType>),
+    Value(::sql_types::SqlType),
     Missing,
     Unsupported,
 }
-
-pub use query::ParameterType;
 
 pub use query::BoundParameter;
 

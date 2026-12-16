@@ -118,9 +118,10 @@ impl WriteTarget<'_> {
                     };
                     let mut row = Vec::with_capacity(assignments.len());
                     for (column, value) in insert.columns.iter().zip(assignments) {
-                        let Some(item) = bind_assignment(catalog, crate::CatalogColumnId(column.id),
-                            column.ty, column.logical_type, value)? else { return Ok(None) };
-                        row.push(item);
+                        row.push(bind_assignment(
+                            catalog, crate::CatalogColumnId(column.id),
+                            column.column_type.sql_type.clone(), value,
+                        )?);
                     }
                     rows.push(row);
                 }
@@ -133,9 +134,9 @@ impl WriteTarget<'_> {
                 let mut assignments = Vec::with_capacity(update.assignments.len());
                 for assignment in update.assignments {
                     let Some(id) = assignment.target.catalog_id() else {return Ok(None)};
-                    let Some(item) = bind_assignment(catalog, id, assignment.target.ty,
-                        assignment.target.logical_type, assignment.value)? else {return Ok(None)};
-                    assignments.push(item);
+                    assignments.push(bind_assignment(
+                        catalog, id, assignment.target.column_type.sql_type, assignment.value,
+                    )?);
                 }
                 BoundWrite::Update {
                     filter,

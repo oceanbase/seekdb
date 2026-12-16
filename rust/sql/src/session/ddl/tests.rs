@@ -28,10 +28,20 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
     use catalog_types::column_history::{ColumnDefinition, ColumnKind};
     super::VersionedColumns::initial(vec![
         ColumnDefinition::for_create(
-            16, name.to_vec(), ColumnKind::Signed(sql_types::IntegerWidth::Bits64), 8, 1, false,
+            16,
+            name.to_vec(),
+            ColumnKind::Signed(sql_types::IntegerWidth::I64),
+            8,
+            1,
+            false,
         ),
         ColumnDefinition::for_create(
-            17, b"payload".to_vec(), ColumnKind::Blob(sql_types::LobKind::Long), 0, 0, false,
+            17,
+            b"payload".to_vec(),
+            ColumnKind::Blob(::sql_types::LobSize::Long),
+            0,
+            0,
+            false,
         ),
     ])
 }
@@ -705,7 +715,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
 #[test]
 fn index_projection_blocks_writers_but_allows_readers_until_commit() {
     use crate::session::{tests::query, Session};
-    use row_data::Value;
+    use values::ScalarValue;
     use variables::instance::Config;
 
     let dir = tempfile::tempdir().unwrap();
@@ -742,7 +752,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
                 projected += 1;
                 assert_eq!(
                     query(&mut other, "SELECT v FROM events").unwrap(),
-                    [vec![Value::Signed(7)]]
+                    [vec![ScalarValue::integer(7)]]
                 );
                 for sql in writes {
                     assert!(
@@ -765,7 +775,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
     engine.commit(&tx).unwrap();
     assert_eq!(
         query(&mut other, "SELECT id FROM events WHERE v=7").unwrap(),
-        [vec![Value::Signed(1)]]
+        [vec![ScalarValue::integer(1)]]
     );
     for sql in writes {
         query(&mut other, sql).unwrap();
@@ -775,7 +785,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
         .is_empty());
     assert_eq!(
         query(&mut other, "SELECT id FROM events WHERE v=8").unwrap(),
-        [vec![Value::Signed(2)]]
+        [vec![ScalarValue::integer(2)]]
     );
 }
 
@@ -1222,7 +1232,7 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
             .unwrap().unwrap();
         assert_eq!(table.indexes().len(), 1);
         assert_eq!(query(&mut session, &format!("SELECT id FROM {name} WHERE v=7")).unwrap(),
-            [vec![row_data::Value::Signed(1)]]);
+            [vec![values::ScalarValue::integer(1)]]);
     }
     ClusterCatalog.validate_storage_references(engine.as_ref()).unwrap();
 }

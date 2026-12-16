@@ -22,7 +22,7 @@ use pgwire::api::portal::Format;
 use pgwire::api::results::DataRowEncoder;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
-use row_data::Value;
+use values::ScalarValue;
 use sql::SelectColumn;
 
 
@@ -60,14 +60,14 @@ impl<'a> Rows<'a> {
     pub(super) fn write(
         &mut self,
         columns: &[SelectColumn],
-        batch: Vec<Vec<Value>>,
+        batch: Vec<Vec<ScalarValue>>,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
             let fields = types::fields(columns, self.format)?;
             if let Some(expected) = self.expected {
                 if expected.len() != columns.len()
                     || expected.iter().zip(columns).any(|(old, new)| {
-                        old.logical_type != new.logical_type
+                        old.descriptor.sql_type != new.descriptor.sql_type
                     })
                 {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED, "cached statement cannot change result type").into());
@@ -80,7 +80,7 @@ impl<'a> Rows<'a> {
             self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
         }
         for row in batch {
-            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, row)?;
+            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, &row)?;
             self.send(&frame)?;
             self.count += 1;
         }

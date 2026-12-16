@@ -152,10 +152,7 @@ impl<'sql> TailInput<'sql> {
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
                             ColumnScope::Order).into());
                     };
-                    Expr::OutputRef {
-                        index: crate::OutputOrdinal(index),
-                        ty: column.expression.scalar_type(),
-                    }
+                    column.reference(crate::OutputOrdinal(index))
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
@@ -190,10 +187,8 @@ impl<'sql> TailInput<'sql> {
                     .map(|bound| {
                         bound.map(|expression| {
                             let cast_signed = expression
-                                .scalar_type()
-                                .is_none_or(|ty| {
-                                    !matches!(ty.scalar.integer(), Some(sql_types::IntegerType::Signed(_)))
-                                });
+                                .operand_type()
+                                .is_none_or(|column_type| !column_type.is_signed_integer());
                             LimitValue {
                                 expression,
                                 cast_signed,
@@ -286,10 +281,9 @@ fn find_output_column(
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found(Expr::OutputRef {
-            index: crate::OutputOrdinal(index),
-            ty: column.expression.scalar_type(),
-        }),
+        Some((index, column)) => {
+            OutputReference::Found(column.reference(crate::OutputOrdinal(index)))
+        }
         None => OutputReference::Missing,
     })
 }

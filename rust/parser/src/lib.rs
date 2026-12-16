@@ -100,5 +100,3 @@ pub use expression::{AstExpr, CollectionChildren};
 mod type_declaration;
 mod type_parameter;
 pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};
-mod temporal_declaration;
-pub use temporal_declaration::temporal_declaration;

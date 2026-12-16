@@ -14,10 +14,13 @@
 
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
-use crate::{
-    BinaryStringType, CharacterType, FloatingDeclarationError, FloatingType, FloatingWidth,
-    IntegerType, IntegerWidth,
-};
+use crate::SqlType;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatingDeclarationError {
+    BinaryPrecision,
+    UnsupportedModifier,
+}
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
 
@@ -28,32 +31,16 @@ pub enum IntegerDeclarationError<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TemporalDeclarationError<'a> {
-    InvalidParameter(IntegerDeclarationError<'a>),
-    FractionalPrecisionTooLarge(u64),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDeclaration {
-    pub ty: IntegerType,
+    pub integer_type: crate::IntegerWidth,
     pub declared_display_width: Option<i16>,
 }
 
 #[derive(Clone, Copy)]
 pub struct IntegerDeclarationInput {
-    pub ty: IntegerType,
+    pub integer_type: crate::IntegerWidth,
     pub length: u64,
     pub boolean: bool,
-}
-
-impl IntegerType {
-    pub fn declared(width: IntegerWidth, unsigned: bool, zerofill: bool) -> Self {
-        if unsigned || zerofill {
-            Self::Unsigned(width)
-        } else {
-            Self::Signed(width)
-        }
-    }
 }
 
 impl IntegerDeclarationInput {
@@ -64,38 +51,41 @@ impl IntegerDeclarationInput {
             return Err(IntegerDeclarationError::DisplayWidthTooLarge);
         }
         Ok(IntegerDeclaration {
-            ty: self.ty,
+            integer_type: self.integer_type,
             declared_display_width: (width > 0).then_some(width),
         })
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct FloatingDeclaration {
-    pub width: FloatingWidth,
-    pub unsigned: bool,
+    pub base: SqlType,
+    unsigned: bool,
     pub precision: u64,
     pub scale: Option<u64>,
 }
 
 impl FloatingDeclaration {
     pub fn new(
-        width: FloatingWidth,
+        base: SqlType,
         unsigned: bool,
         zerofill: bool,
         precision: u64,
         scale: Option<u64>,
     ) -> Self {
         Self {
-            width,
+            base,
             unsigned: unsigned || zerofill,
             precision,
             scale,
         }
     }
 
-    pub fn bind(self) -> Result<FloatingType, FloatingDeclarationError> {
-        FloatingType::declare(self.width, self.unsigned, self.precision, self.scale)
+    pub fn bind(self) -> Result<SqlType, FloatingDeclarationError> {
+        if self.unsigned {
+            return Err(FloatingDeclarationError::UnsupportedModifier);
+        }
+        SqlType::declare_floating(self.base, self.precision, self.scale)
     }
 }
 
@@ -115,8 +105,8 @@ impl StringDeclaration {
     /// Return the SQL declaration limit if the width exceeds it.
     pub fn exceeded_limit(self) -> Option<u32> {
         let limit = match (self.binary, self.fixed) {
-            (false, true) => CharacterType::MAX_CHAR_WIDTH,
-            (true, false) => BinaryStringType::MAX_VARBINARY_BYTES,
+            (false, true) => crate::SqlType::MAX_CHAR_WIDTH,
+            (true, false) => crate::SqlType::MAX_VARBINARY_BYTES,
             _ => return None,
         };
         (self.width > limit).then_some(limit)

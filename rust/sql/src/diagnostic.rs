@@ -155,7 +155,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
-            Catalog::ConstraintExists => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::ConstraintExists | Catalog::TypeExists => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::InvalidEnumDefinition => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::WrongObjectType => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
@@ -218,7 +219,7 @@ fn transaction(failure: Failure) -> Diagnostic {
 pub(crate) fn write_failure(
     error: crate::RowStoreError,
     table: &catalog::Relation,
-    row: &[row_data::Value],
+    row: &[values::ScalarValue],
 ) -> error::Error {
     use crate::RowStoreError;
     let mut diagnostic = match error {
@@ -259,7 +260,7 @@ pub(crate) fn write_failure(
                 format!("duplicate key value violates unique constraint \"{constraint}\""),
             );
             report.constraint = Some(constraint);
-            if let Some(row_data::Value::Signed(value)) = row.get(slot) {
+            if let Some(value) = row.get(slot).and_then(|value| value.as_i64().ok().flatten()) {
                 let column = String::from_utf8_lossy(&table.codec().columns()[slot].name);
                 report.detail = Some(format!("Key ({column})=({value}) already exists."));
             }
@@ -286,7 +287,6 @@ pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::
 }
 
 pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {
-    use sql_types::column::ScalarType;
     let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
         return error;
     };
@@ -300,14 +300,14 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
     let mut diagnostic = assignment.diagnostic();
     diagnostic.table = Some(table.name.to_string());
     diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
-    if assignment.issue == AssignmentIssue::TooLong && column.ty.length_in_characters {
-        let ty = match column.ty.scalar {
-            ScalarType::Varchar => Some("character varying"),
-            ScalarType::Character => Some("character"),
+    if let (AssignmentIssue::TooLong, Some(length)) = (assignment.issue, column.column_type.sql_type.max_chars()) {
+        let type_name = match &column.column_type.sql_type {
+            declaration if declaration.is_varchar() => Some("character varying"),
+            declaration if declaration.is_char() => Some("character"),
             _ => None,
         };
-        if let Some(ty) = ty {
-            diagnostic.message = format!("value too long for type {ty}({})", column.ty.length);
+        if let Some(type_name) = type_name {
+            diagnostic.message = format!("value too long for type {type_name}({length})");
         }
     }
     diagnostic.into()

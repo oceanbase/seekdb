@@ -15,14 +15,14 @@
 use crate::rows::Access;
 use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use row_data::Value;
+use values::ScalarValue;
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
 use crate::catalog::Parameters;
-use sql_types::postgres::{Builtin, TypeRef};
+use sql_types::{SqlType, Oid};
 use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
@@ -49,14 +49,44 @@ pub enum Reply {
     Rows,
 }
 
-pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
+// Bound the input and output rows held before the next socket write.
+// Large or unknown payloads and ordered diagnostics stay row-at-a-time.
+fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
+    const MAX_ROWS: usize = 1024;
+    const MEMORY_BUDGET: usize = 64 * 1024;
+    let Some(table) = plan.streaming_scan() else {
+        return Ok(NonZeroUsize::MIN);
+    };
+    let relation = access.resolve(table)?;
+    let layout = relation.codec().layout();
+    let mut row_bytes = 2 * size_of::<Vec<ScalarValue>>();
+    for column in layout
+        .columns()
+        .iter()
+        .chain(plan.columns().iter().map(|c| &c.descriptor))
+    {
+        let declaration = &column.sql_type;
+        row_bytes = row_bytes.saturating_add(size_of::<ScalarValue>());
+        if declaration.is_text() || declaration.is_binary_string() {
+            let Some(payload) = declaration.max_bytes() else {
+                return Ok(NonZeroUsize::MIN);
+            };
+            row_bytes = row_bytes.saturating_add(payload as usize);
+        } else if declaration.is_decimal() {
+            return Ok(NonZeroUsize::MIN);
+        }
+    }
+    Ok(NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
+}
+
+pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
 /// every execution. Only parameter and result types survive across DDL.
 /// Literal point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
-    pub parameters: Vec<Option<TypeRef>>,
+    pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 
@@ -71,12 +101,12 @@ fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate
 type ReadPlan = crate::CompiledQuery<crate::rows::RelationVersion, catalog::Oid>;
 
 enum ReadExecution {
-    Ordinary(ReadPlan, Vec<Value>),
-    Point(Arc<ReadPlan>, Value),
+    Ordinary(ReadPlan, Vec<ScalarValue>),
+    Point(Arc<ReadPlan>, ScalarValue),
 }
 
 impl ReadExecution {
-    fn parts(&self) -> (&ReadPlan, &[Value]) {
+    fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
             Self::Ordinary(plan, values) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
@@ -85,8 +115,8 @@ impl ReadExecution {
 }
 
 fn execution_parameters<'a>(
-    prepared: Option<(&'a PreparedMetadata, &'a [Value])>,
-) -> (Parameters<'a>, &'a [Value]) {
+    prepared: Option<(&'a PreparedMetadata, &'a [ScalarValue])>,
+) -> (Parameters<'a>, &'a [ScalarValue]) {
     match prepared {
         Some((metadata, values)) => (Parameters::Prepared(&metadata.parameters), values),
         None => (Parameters::Simple, &[]),
@@ -165,6 +195,7 @@ impl Session {
     fn compile_settings(&self) -> crate::CompileSettings {
         let mut settings = crate::CompileSettings::default();
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
+        settings.connection_collation = self.settings.connection_collation();
         settings
     }
 
@@ -199,7 +230,7 @@ impl Session {
     }
 
     pub fn describe_prepared(
-        &mut self, source: &[u8], supplied: &[Option<TypeRef>],
+        &mut self, source: &[u8], supplied: &[Option<SqlType>],
     ) -> error::Result<PreparedMetadata> {
         self.reset_wait_limits();
         let parsed = parse(source, self.compile_settings())?;
@@ -245,7 +276,7 @@ impl Session {
         };
         for (slot, hint) in parameters.iter_mut().zip(supplied) {
             if hint.is_some() {
-                *slot = *hint;
+                slot.clone_from(hint);
             }
         }
         Ok(PreparedMetadata {
@@ -266,30 +297,35 @@ impl Session {
         })
     }
 
+    /// Execute a statement. Prepared payloads arrive validated against their parameter declarations.
     pub fn query(
         &mut self,
         query: &[u8],
-        prepared: Option<(&PreparedMetadata, &[Value])>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
         self.reset_wait_limits();
-        let parameters = prepared.map(|(_, values)| values);
-        let point = (!failed_transaction && parameters.is_none()).then(|| PointRead::recognize(query)).flatten();
+        let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| self.point_reads.contains(*point, settings)) {
             return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
         let parsed = parse(query, settings)?;
-        if let Some(values) = parameters {
+        if let Some((metadata, values)) = prepared {
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
-            if usize::from(count) != values.len() {
+            if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {
                 return Err(sql_error::invalid_parameters());
+            }
+            for (value, declaration) in values.iter().zip(&metadata.parameters) {
+                if let Some(declaration) = declaration {
+                    value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
+                }
             }
         }
         let statement = self.bind_session_function(parsed.classify()?)?;
@@ -312,7 +348,7 @@ impl Session {
                 self.emit_rows(self.instance.environment.show(), &mut emit)
             }
             Statement::Session(SessionCommand::Function { procedure, args, label }) => {
-                let rows = self.session_function(procedure, args, label, parameters.unwrap_or_default())?;
+                let rows = self.session_function(procedure, args, label, prepared)?;
                 self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
@@ -355,11 +391,11 @@ impl Session {
                 Ok(Reply::DeallocateAll)
             }
             Statement::Session(SessionCommand::UseDatabase(_)) => Err(sql_error::unsupported()),
-            Statement::Session(SessionCommand::SetNames { charset, collation })
-                if charset.eq_ignore_ascii_case(b"utf8mb4")
-                    && collation
-                        .is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_bin")) =>
-            {
+            Statement::Session(SessionCommand::SetNames { charset, collation }) => {
+                let rule = charset::TextCollation::resolve(
+                    Some(charset), collation, charset::TextCollation::DEFAULT,
+                ).ok_or_else(sql_error::unsupported)?;
+                self.settings.set_names(rule);
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
@@ -408,11 +444,11 @@ impl Session {
     fn read(
         &mut self,
         query: crate::QuerySource<'_>,
-        prepared: Option<(&PreparedMetadata, &[Value])>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let (types, parameters) = execution_parameters(prepared);
@@ -439,18 +475,17 @@ impl Session {
         &mut self,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         let implicit = self.active.is_none() && self.autocommit();
         let mut run = |access: &Access<'_>, execution: ReadExecution| {
             let (plan, parameters) = execution.parts();
-            // A single row can contain a large LOB. Let socket backpressure
-            // suspend the scan before the executor materializes the next row.
+            let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), Default::default(), |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            plan.execute(parameters, access, Default::default(), scalar::EvalContext::default(), |mut batches| {
+                while let Some(batch) = batches.next_batch(limit)? {
                     emit(columns, batch)?;
                 }
                 Ok(())
@@ -600,8 +635,17 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>) -> error::Result<()>,
     ) -> error::Result<Reply> {
+        for row in &rows {
+            if row.len() != columns.len() {
+                return Err(sql_error::invalid_row());
+            }
+            for (value, column) in row.iter().zip(&columns) {
+                value.validate_type(&column.descriptor.sql_type)
+                    .map_err(|_| sql_error::invalid_row())?;
+            }
+        }
         emit(&columns, rows)?;
         Ok(Reply::Rows)
     }
@@ -617,7 +661,7 @@ impl Session {
                 SessionValue::Version => sql_value(snapshot.effective.get(Key::Version)),
                 SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VersionComment)),
                 SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
-            };
+            }?;
             columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, ty));
             row.push(value);
         }
@@ -643,8 +687,8 @@ impl Session {
             rows.push(vec![system_view::text(key.name()), system_view::text(value.to_string())]);
         }
         Ok((vec![
-            system_view::column(b"Variable_name", Builtin::Text),
-            system_view::column(b"Value", Builtin::Text),
+            system_view::column(b"Variable_name", Oid::TEXT),
+            system_view::column(b"Value", Oid::TEXT),
         ], rows))
     }
 
@@ -783,17 +827,22 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn sql_value(value: &Setting) -> (Builtin, Value) {
-    match value {
-        Setting::Signed(value) => (Builtin::Int8, Value::Signed(*value)),
-        Setting::Bool(value) => (Builtin::Int8, Value::Signed(i64::from(*value))),
+fn sql_value(value: &Setting) -> error::Result<(Oid, ScalarValue)> {
+    Ok(match value {
+        Setting::Charset(None) => (Oid::TEXT, ScalarValue::NULL),
+        Setting::Signed(value) => (Oid::INT8, ScalarValue::bigint(*value)),
+        Setting::Bool(value) => (Oid::INT8, ScalarValue::bigint(i64::from(*value))),
         Setting::Integer(value) => match i64::try_from(*value) {
-            Ok(n) => (Builtin::Int8, Value::Signed(n)),
-            Err(_) => (Builtin::Numeric, Value::Unsigned(*value)),
+            Ok(n) => (Oid::INT8, ScalarValue::bigint(n)),
+            Err(_) => (
+                Oid::NUMERIC,
+                ScalarValue::decimal(values::Decimal::from_integer((*value).into()))
+                    .map_err(|_| sql_error::invalid_row())?,
+            ),
         },
-        Setting::Text(value) => (Builtin::Text, system_view::text(value.as_bytes())),
-        other => (Builtin::Text, system_view::text(other.to_string())),
-    }
+        Setting::Text(value) => (Oid::TEXT, system_view::text(value.as_bytes())),
+        other => (Oid::TEXT, system_view::text(other.to_string())),
+    })
 }
 
 fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> error::Result<bool> {

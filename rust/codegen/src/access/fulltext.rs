@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use catalog_types::FulltextIndex;
-use query::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expr, TargetEntry, RelationIndex, ColumnRef};
-use sql_types::{column::ScalarType, IntegerType};
+use query::{
+    LiteralForm, FulltextMatch, FulltextMode, Predicate, Expr, TargetEntry, RelationIndex,
+    ColumnRef,
+};
 
 use optimizer::Unsupported;
 use super::AccessStrategy;
@@ -29,7 +31,8 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
+        || !output.column_type.sql_type.is_signed_integer()
+    {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;
@@ -58,5 +61,5 @@ pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(query::Var, &[u8]
     if literal.form != LiteralForm::Text {
         return None;
     }
-    Some((*column, &literal.bytes))
+    Some((column.clone(), &literal.bytes))
 }

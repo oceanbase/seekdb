@@ -15,203 +15,67 @@
 //! Instantiation of resolved physical plans on one statement snapshot.
 
 use std::num::NonZeroUsize;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::atomic::Ordering;
 
-use crate::plan::{
-    IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, Projection,
-    ScanAccess,
-};
-use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
+use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
+use values::{RowAccess, ScalarValue};
+use sql_types::RowLayout;
+use scalar::{Error, EvalContext};
 
+use crate::memory::MemoryBudget;
+use crate::operators::Sort;
+use crate::projection::{filter, Project};
 use crate::retrieval::{AnnScan, FulltextScan};
-use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, ScanBounds, StatementReader};
-use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
-use crate::memory::{MemoryBudget, row_bytes};
-use scalar::{EvalContext, PhysicalExpr};
-use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
+use crate::{
+    with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader,
+    ReadInterruption, Scan, ScanBounds, StatementReader,
+};
 
-enum RowValues<'a> {
-    Borrowed {
-        width: usize,
-        get: &'a dyn Fn(usize) -> Result<ValueRef<'a>, scalar::Error>,
-    },
-    Owned(Vec<Value>),
-}
+pub(super) type Pull<'a, E> =
+    dyn FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> + 'a;
+pub(super) type Run<'a, E> = dyn FnMut(&mut Pull<'_, E>) -> Result<(), E> + 'a;
 
-impl RowValues<'_> {
-    fn evaluate(&self, expression: &PhysicalExpr, parameters: &[Value], eval: EvalContext<'_>) -> Result<Value, scalar::Error> {
-        match self {
-            Self::Borrowed { get, .. } => expression.evaluate_with_borrowed_input(|slot| get(slot.0), parameters, eval),
-            Self::Owned(values) => expression.evaluate_with_values(values, parameters, eval),
+pub(super) fn collect_rows<E: From<Error>>(
+    max: NonZeroUsize,
+    mut pull: impl FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E>,
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+    let mut remaining = max.get();
+    let mut rows = Vec::new();
+    while let Some(request) = NonZeroUsize::new(remaining) {
+        let Some(mut batch) = pull(request)? else { break };
+        remaining = remaining.checked_sub(batch.len()).ok_or(Error::InvalidRow)?;
+        if rows.is_empty() {
+            rows = batch;
+        } else {
+            rows.append(&mut batch);
         }
     }
-
-    fn into_values(self, count: usize) -> Result<Vec<Value>, scalar::Error> {
-        match self {
-            Self::Borrowed { width, get } if count <= width =>
-                (0..count).map(|slot| get(slot).map(ValueRef::into_owned)).collect(),
-            Self::Owned(mut values) if count <= values.len() => {
-                values.truncate(count);
-                Ok(values)
-            }
-            _ => Err(scalar::Error::InvalidRow),
-        }
-    }
-
-    fn width(&self) -> usize {
-        match self {
-            Self::Borrowed { width, .. } => *width,
-            Self::Owned(values) => values.len(),
-        }
-    }
+    Ok((!rows.is_empty()).then_some(rows))
 }
 
-enum RowStep<'a> {
-    Filter(&'a [Arc<PhysicalExpr>]),
-    Projection(&'a Projection, usize),
+pub(super) fn limited<E>(
+    child: &mut Pull<'_, E>,
+    remaining: &mut u64,
+    max: NonZeroUsize,
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+    let Some(request) = NonZeroUsize::new(usize::try_from(*remaining).unwrap_or(usize::MAX)) else {
+        return Ok(None);
+    };
+    let rows = child(max.min(request))?;
+    *remaining -= rows.as_ref().map_or(0, |batch| batch.len() as u64);
+    Ok(rows)
 }
 
-/// Adjacent row operators evaluate from the leaf toward the root. With a
-/// storage cursor the first step reads slots directly from its borrowed row.
-#[derive(Default)]
-struct RowPipeline<'a> {
-    steps: Vec<RowStep<'a>>,
-    parameters: &'a [Value],
-    eval: EvalContext<'a>,
+fn send_rows<E>(
+    mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    run(&mut |max| source.next_batch(max))
 }
 
-impl RowPipeline<'_> {
-    // Only operators below the first projection address physical table slots.
-    fn input_slots(&self) -> Option<Vec<usize>> {
-        let mut slots = Vec::new();
-        for step in self.steps.iter().rev() {
-            let expressions = match step {
-                RowStep::Filter(predicates) => *predicates,
-                RowStep::Projection(Projection::Expressions { expressions, .. }, _) => expressions.as_ref(),
-                RowStep::Projection(Projection::Prefix, width) => {
-                    slots.extend(0..*width);
-                    break;
-                }
-            };
-            for expr in expressions {
-                expr.visit_inputs(&mut |slot| slots.push(slot.0));
-            }
-            if matches!(step, RowStep::Projection(..)) { break; }
-        }
-        if !self.steps.iter().any(|s| matches!(s, RowStep::Projection(..))) { return None; }
-        slots.sort_unstable();
-        slots.dedup();
-        Some(slots)
-    }
-
-    fn evaluate(&self, mut row: RowValues<'_>) -> Result<Option<Vec<Value>>, scalar::Error> {
-        for step in self.steps.iter().rev() {
-            match step {
-                RowStep::Filter(predicates) => {
-                    for predicate in *predicates {
-                        if row.evaluate(predicate, self.parameters, self.eval)?.truth()? != Truth::True {
-                            return Ok(None);
-                        }
-                    }
-                }
-                RowStep::Projection(Projection::Expressions { expressions, memo_slots }, _) => {
-                    let input = |slot: scalar::InputSlot| match &row {
-                        RowValues::Borrowed { get, .. } => get(slot.0),
-                        RowValues::Owned(values) => values.get(slot.0).map(Value::as_ref).ok_or(scalar::Error::MissingInput),
-                    };
-                    let values = PhysicalExpr::evaluate_projection(expressions, *memo_slots, input, self.parameters, self.eval)?;
-                    row = RowValues::Owned(values);
-                }
-                RowStep::Projection(Projection::Prefix, width) => {
-                    row = RowValues::Owned(row.into_values(*width)?);
-                }
-            }
-        }
-        let width = row.width();
-        row.into_values(width).map(Some)
-    }
-
-    fn borrowed(&self, row: &dyn Row) -> Result<Option<Vec<Value>>, scalar::Error> {
-        self.evaluate(RowValues::Borrowed {
-            width: row.layout().len(),
-            get: &|slot| Ok(row.value(slot)?),
-        })
-    }
-
-    fn batches<E: From<scalar::Error>>(
-        &self,
-        input: &mut Rows<'_, E>,
-        run: &mut Run<'_, E>,
-    ) -> Result<(), E> {
-        if self.steps.is_empty() {
-            return run(input);
-        }
-        run(&mut PipelineBatches { input, pipeline: self })
-    }
-}
-
-type Rows<'a, E> = dyn BatchSource<Row = Vec<Value>, Error = E> + 'a;
-type Run<'a, E> = dyn FnMut(&mut Rows<'_, E>) -> Result<(), E> + 'a;
-
-struct PipelineBatches<'a, 'source, 'plan, E> {
-    input: &'a mut Rows<'source, E>,
-    pipeline: &'a RowPipeline<'plan>,
-}
-
-impl<E: From<scalar::Error>> BatchSource for PipelineBatches<'_, '_, '_, E> {
-    type Row = Vec<Value>;
-    type Error = E;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
-        while let Some(mut rows) = self.input.next_batch(max_rows)? {
-            let mut kept = 0;
-            for index in 0..rows.len() {
-                let row = std::mem::take(&mut rows[index]);
-                if let Some(result) = self.pipeline.evaluate(RowValues::Owned(row))? {
-                    rows[kept] = result;
-                    kept += 1;
-                }
-            }
-            if kept != 0 {
-                rows.truncate(kept);
-                return Ok(Some(rows));
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// Preserve index and base cursor lifetimes while passing each borrowed base row to its consumer.
-fn index_rows<'a, R: IndexReader>(
-    reader: &'a R,
-    table: &'a R::Storage,
-    probe: &'a R::Probe,
-    key: &Value,
-    control: ExecContext<'a>,
-    mut consume: impl FnMut(&dyn Row) -> Result<Option<Vec<Value>>, R::Error> + 'a,
-) -> Result<impl BatchSource<Row = Vec<Value>, Error = R::Error> + 'a, R::Error> {
-    control.check()?;
-    let mut keys = reader.lookup(table, probe, key)?;
-    Ok(Scan(move || loop {
-        control.check()?;
-        let Some(key) = keys.next().transpose()? else {
-            return Ok(None);
-        };
-        let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
-        let row = point.advance()?;
-        if let Some(row) = row {
-            if let Some(output) = consume(&row)? {
-                return Ok(Some(output));
-            }
-        }
-    }))
-}
-
-/// Pullable rows and their output layout. The stream borrows the execution
-/// state, including its cursors, for the duration of the consumer callback.
 pub struct QueryBatches<'a, E> {
     layout: &'a RowLayout,
-    root: Option<&'a mut Rows<'a, E>>,
+    root: Option<&'a mut Pull<'a, E>>,
     control: ExecContext<'a>,
 }
 
@@ -220,12 +84,18 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
         self.layout
     }
 
-    pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<Value>>>, E> {
-        let Some(root) = &mut self.root else { return Ok(None) };
+    /// Pull up to `max_rows` owned rows. EOF or an error closes the stream.
+    pub fn next_batch(
+        &mut self,
+        max_rows: NonZeroUsize,
+    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+        let Some(root) = &mut self.root else {
+            return Ok(None);
+        };
         let result = self.control.check().map_err(E::from).and_then(|()| {
-            let batch = root.next_batch(max_rows)?;
+            let rows = root(max_rows)?;
             self.control.check()?;
-            Ok(batch)
+            Ok(rows)
         });
         if !matches!(result, Ok(Some(_))) {
             self.root = None;
@@ -234,293 +104,358 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
     }
 }
 
-/// Instantiate a read on a live statement. Returning from the callback,
-/// including on error or before EOF, releases its cursors and joins workers.
 pub fn execute<R: StatementReader>(
     plan: &PhysicalPlan<R::Table, R::Index>,
-    parameters: &[Value],
+    parameters: &[ScalarValue],
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
     let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    let eval = EvalContext { control: control.execution(), ..eval };
-    instantiate(&plan.root, parameters, reader, control, eval, &memory, &mut |root| {
-        consume(QueryBatches { layout: &plan.output, root: Some(&mut &mut *root), control })
-    })
+    let eval = EvalContext {
+        control: control.execution(),
+        ..eval
+    };
+    let ordered = crate::projection::needs_row_order(&plan.root);
+    let slots = crate::projection::scan_slots(&plan.root);
+    instantiate(
+        &plan.root,
+        Inputs {
+            parameters,
+            scan_slots: slots.as_deref(),
+        },
+        reader,
+        control,
+        eval,
+        &memory,
+        &mut |root| {
+            if ordered {
+                let mut ordered_pull = |max| collect_rows(max, |_| root(NonZeroUsize::MIN));
+                consume(QueryBatches {
+                    layout: &plan.output,
+                    root: Some(&mut ordered_pull),
+                    control,
+                })
+            } else {
+                consume(QueryBatches {
+                    layout: &plan.output,
+                    root: Some(root),
+                    control,
+                })
+            }
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    parameters: &'a [ScalarValue],
+    scan_slots: Option<&'a [usize]>,
 }
 
 fn instantiate<R: StatementReader>(
-    mut node: &PhysicalNode<R::Table, R::Index>,
-    parameters: &[Value],
+    node: &PhysicalNode<R::Table, R::Index>,
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    let mut pipeline = RowPipeline { steps: Vec::new(), parameters, eval };
+    let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    loop {
-        match node {
-            PhysicalNode::Filter { input, predicates } => {
-                pipeline.steps.push(RowStep::Filter(predicates));
-                node = input;
-            }
-            PhysicalNode::Projection { input, expressions, output } => {
-                pipeline.steps.push(RowStep::Projection(expressions, output.len()));
-                node = input;
-            }
-            PhysicalNode::OneRow => {
+    match node {
+        PhysicalNode::Filter { input, predicates } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| {
+                    collect_rows(max, |request| {
+                        check()?;
+                        child(request)?
+                            .map(|b| filter(b, predicates, params, eval))
+                            .transpose()
+                            .map_err(R::Error::from)
+                    })
+                })
+            })
+        }
+        PhysicalNode::Projection { input, expressions } => {
+            let projection = Project::new(expressions);
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| {
+                    child(max)?
+                        .map(|rows| projection.apply(rows, params, eval))
+                        .transpose()
+                        .map_err(R::Error::from)
+                })
+            })
+        }
+        PhysicalNode::OneRow => {
+            let mut pending = Some(vec![Vec::new()]);
+            run(&mut |_| Ok(pending.take()))
+        }
+        PhysicalNode::Values { rows } => {
+            let mut rows = rows.iter();
+            send_rows(
+                Scan(|| {
+                    check()?;
+                    rows.next()
+                        .map(|row| {
+                            row.iter()
+                                .map(|e| e.evaluate_without_row(params, eval))
+                                .collect::<Result<_, _>>()
+                        })
+                        .transpose()
+                        .map_err(R::Error::from)
+                }),
+                run,
+            )
+        }
+        PhysicalNode::ScalarSubquery { input, result_type } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut pending = true;
-                return run(&mut Scan(|| {
+                run(&mut |_| {
                     if !std::mem::take(&mut pending) {
                         return Ok(None);
                     }
-                    Ok(pipeline.evaluate(RowValues::Owned(Vec::new()))?)
-                }));
-            }
-            PhysicalNode::Values { rows } => {
-                let mut rows = rows.iter();
-                return run(&mut Scan(|| {
-                    for row in rows.by_ref() {
-                        check()?;
-                        let values = row.iter().map(|expr| expr.evaluate_without_row(parameters, eval))
-                            .collect::<Result<_, _>>()?;
-                        if let Some(values) = pipeline.evaluate(RowValues::Owned(values))? {
-                            return Ok(Some(values));
-                        }
+                    check()?;
+                    let Some(result) = child(NonZeroUsize::MIN)? else {
+                        return Ok(Some(vec![vec![ScalarValue::NULL]]));
+                    };
+                    if result.first().is_none_or(|row| row.len() != 1) {
+                        return Err(Error::InvalidRow.into());
                     }
-                    Ok(None)
-                }));
-            }
-            PhysicalNode::ScalarSubquery { input } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    let mut pending = true;
-                    run(&mut Scan(|| {
-                        if !std::mem::take(&mut pending) {
-                            return Ok(None);
-                        }
-                        check()?;
-                        let row = match child.next_batch(NonZeroUsize::MIN)? {
-                            None => vec![Value::Null],
-                            Some(mut batch) => {
-                                let row = batch.pop().filter(|row| row.len() == 1).ok_or(scalar::Error::InvalidRow)?;
-                                if !batch.is_empty() || child.next_batch(NonZeroUsize::MIN)?.is_some() {
-                                    return Err(scalar::Error::SubqueryCardinality.into());
-                                }
-                                row
-                            }
-                        };
-                        Ok(pipeline.evaluate(RowValues::Owned(row))?)
+                    if result.len() != 1 || child(NonZeroUsize::MIN)?.is_some() {
+                        return Err(Error::SubqueryCardinality.into());
+                    }
+                    result[0][0].validate_type(result_type).map_err(Error::from)?;
+                    Ok(Some(result))
+                })
+            })
+        }
+        PhysicalNode::NestedLoop { outer, inner, probe } => {
+            instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+                let storage = reader.prepare(inner)?;
+                let layout = R::layout(&storage);
+                crate::nested_loop::join(child, *probe, |key| {
+                    let bounds = match key {
+                        None => ScanBounds::Full,
+                        Some(key) => ScanBounds::PrimaryKey(
+                            key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
+                        ),
+                    };
+                    let mut cursor = reader.scan(&storage, bounds)?;
+                    Ok(Scan(move || {
+                        control.check()?;
+                        cursor.advance()?.map(|row| row.into_row_values(layout)
+                            .map_err(|e| R::Error::from(Error::from(e)))).transpose()
                     }))
-                });
-            }
-            PhysicalNode::Scan { table, access } => {
-                return scan(table, access, &pipeline, reader, control, run);
-            }
-            PhysicalNode::SubqueryFilter { outer, inner, predicates, test } => {
-                use crate::plan::SubqueryTest;
-                return instantiate(outer, parameters, reader, control, eval, memory, &mut |input| {
-                    let storage = reader.prepare(inner)?;
-                    run(&mut FilterProject {
-                        input,
-                        evaluate: |left: Vec<Value>| {
+                }, memory, run)
+            })
+        }
+        PhysicalNode::SubqueryFilter { outer, inner, predicates, test } => {
+            use crate::plan::SubqueryTest;
+            instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+                let storage = reader.prepare(inner)?;
+                run(&mut |max| {
+                    collect_rows(max, |request| {
+                        let Some(batch) = child(request)? else { return Ok(None) };
+                        let mut selected = Vec::new();
+                        for left in batch {
                             let mut rows = reader.scan(&storage, ScanBounds::Full)?;
                             let accept = 'probe: loop {
-                                control.check()?;
+                                check()?;
                                 let Some(right) = rows.advance()? else {
                                     break match test {
                                         SubqueryTest::Exists { negated } => *negated,
                                         SubqueryTest::Quantified { any, .. } => !*any,
                                     };
                                 };
-                                let row = RowValues::Borrowed {
-                                    width: left.len() + right.layout().len(),
-                                    get: &|slot| match left.get(slot) {
-                                        Some(value) => Ok(value.as_ref()),
-                                        None => Ok(right.value(slot - left.len())?),
-                                    },
+                                let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
+                                    let value = expr.evaluate_with_borrowed_input(|slot, declaration| {
+                                        if let Some(value) = left.get(slot.0) {
+                                            Ok(value.view(declaration)?)
+                                        } else {
+                                            Ok(right.value(slot.0 - left.len(), declaration)?)
+                                        }
+                                    }, params, eval)?;
+                                    Ok(value.truth()? == scalar::Truth::True)
                                 };
                                 for predicate in predicates {
-                                    if row.evaluate(predicate, parameters, eval)?.truth().map_err(scalar::Error::from)? != Truth::True {
-                                        continue 'probe;
-                                    }
+                                    if !matches(predicate)? { continue 'probe; }
                                 }
                                 match test {
                                     SubqueryTest::Exists { negated } => break !*negated,
                                     SubqueryTest::Quantified { comparison, any } => {
-                                        // In a WHERE clause UNKNOWN never qualifies. For ALL
-                                        // it rules out success, for ANY keep searching.
-                                        let pass = row.evaluate(comparison, parameters, eval)?.truth().map_err(scalar::Error::from)? == Truth::True;
+                                        // WHERE treats UNKNOWN as a failed test. ANY continues,
+                                        // whereas ALL can already reject the outer row.
+                                        let pass = matches(comparison)?;
                                         if pass == *any { break pass; }
                                     }
                                 }
                             };
-                            if !accept { return Ok(None); }
-                            pipeline.evaluate(RowValues::Owned(left)).map_err(R::Error::from)
+                            if accept {
+                                selected.push(left);
+                            }
                         }
+                        Ok(Some(selected))
                     })
-                });
-            }
-            PhysicalNode::NestedLoop {outer,inner,probe} => {
-                return instantiate(outer,parameters,reader,control,eval,memory,&mut |child|{
-                    let storage=reader.prepare(inner)?;
-                    let lookup=|left:Vec<Value>|{
-                        let bounds=match probe {
-                            None=>ScanBounds::Full,
-                            Some(slot)=>match left.get(slot.0) {
-                                Some(Value::Signed(key))=>ScanBounds::PrimaryKey(*key),
-                                Some(Value::Null)=>return Ok(None),
-                                _=>return Err(R::invalid_row()),
-                            }
-                        };
-                        let mut rows=reader.scan(&storage,bounds)?;
-                        let pipeline=&pipeline;
-                        let mut reservation=memory.reserve();
-                        reservation.grow(row_bytes(&left))?;
-                        Ok(Some(Scan(move ||{
-                            let _hold=&reservation;
-                            loop {
-                                control.check()?;
-                                let Some(right)=rows.advance()? else {return Ok(None)};
-                                let joined=pipeline.evaluate(RowValues::Borrowed{
-                                    width:left.len()+right.layout().len(),
-                                    get:&|slot|match left.get(slot){
-                                        Some(v)=>Ok(v.as_ref()),
-                                        None=>Ok(right.value(slot-left.len())?),
-                                    },
-                                })?;
-                                if joined.is_some(){return Ok(joined);}
-                            }
-                        })))
-                    };
-                    let result=run(&mut IndexNestedLoop::new(child,lookup));
-                    result
-                });
-            }
-            PhysicalNode::IndexNestedLoopJoin(join) => {
-                return join_rows(join, &pipeline, reader, control, memory, run);
-            }
-            PhysicalNode::Sort { input, keys } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Sort::new(child, keys, &check, memory), run)
-                });
-            }
-            PhysicalNode::Distinct { input, keys } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Distinct::new(child, keys, memory), run)
-                });
-            }
-            PhysicalNode::Aggregate { input, keys, expressions } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Aggregate::new(child, keys, expressions, &check, memory), run)
-                });
-            }
-            PhysicalNode::RowNumber { input, partition, output } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut RowNumber::new(child, partition, *output, memory), run)
-                });
-            }
-            PhysicalNode::Limit { input, count: 0 } => {
-                validate_tables(input, reader)?;
-                return run(&mut Scan(|| Ok(None)));
-            }
-            PhysicalNode::Limit { input, count } => {
-                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Limit::new(child, *count), run)
-                });
-            }
+                })
+            })
+        }
+        PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, run),
+        PhysicalNode::IndexNestedLoopJoin(join) => {
+            join_rows(join, inputs, reader, control, eval, memory, run)
+        }
+        PhysicalNode::Sort { input, input_layout, keys } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                let mut sort = Sort::new(keys, input_layout, &check, memory)?;
+                run(&mut |max| sort.next_batch(child, max))
+            })
+        }
+        PhysicalNode::Distinct { input, input_layout, keys } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                crate::groups::distinct(child, keys, input_layout, memory, run)
+            })
+        }
+        PhysicalNode::Aggregate {
+            input,
+            input_layout,
+            keys,
+            expressions,
+        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+            crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
+        }),
+        PhysicalNode::RowNumber {
+            input,
+            input_layout,
+            partition,
+            output,
+        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+            crate::groups::row_number(child, partition, input_layout, *output, memory, run)
+        }),
+        PhysicalNode::Limit { input, count: 0 } => {
+            validate_tables(input, reader)?;
+            run(&mut |_| Ok(None))
+        }
+        PhysicalNode::Limit { input, count } => {
+            let mut remaining = *count;
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| limited(child, &mut remaining, max))
+            })
         }
     }
 }
 
-// LIMIT 0 preserves table validation without opening a cursor or a worker.
+// LIMIT 0 validates tables without opening a cursor or worker.
 fn validate_tables<R: StatementReader>(
-    mut node: &PhysicalNode<R::Table, R::Index>, reader: &R,
+    mut node: &PhysicalNode<R::Table, R::Index>,
+    reader: &R,
 ) -> Result<(), R::Error> {
     while let Some(input) = node.unary_input() {
         node = input;
     }
     match node {
-        PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
-        | PhysicalNode::OneRow | PhysicalNode::Values { .. } => {}
+        PhysicalNode::Scan {
+            access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_),
+            ..
+        }
+        | PhysicalNode::OneRow
+        | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;
-        }
-        PhysicalNode::NestedLoop { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
-            validate_tables(outer, reader)?;
-            reader.prepare(inner)?;
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             validate_tables(&join.outer, reader)?;
             reader.prepare(&join.inner.table)?;
+        }
+        PhysicalNode::NestedLoop { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+            validate_tables(outer, reader)?;
+            reader.prepare(inner)?;
         }
         _ => unreachable!("unary inputs have been traversed"),
     }
     Ok(())
 }
 
+fn index_rows<'a, R: IndexReader>(
+    reader: &'a R,
+    table: &'a R::Storage,
+    index: &'a R::Probe,
+    key: &ScalarValue,
+    control: ExecContext<'a>,
+) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
+    control.check()?;
+    let mut keys = reader.lookup(table, index, key)?;
+    let layout = R::layout(table);
+    Ok(Scan(move || loop {
+        control.check()?;
+        let Some(key) = keys.next().transpose()? else {
+            return Ok(None);
+        };
+        let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
+        if let Some(base) = point.advance()? {
+            return Ok(Some(base.into_row_values(layout).map_err(Error::from)?));
+        };
+    }))
+}
+
 fn scan<R: StatementReader>(
     table: &R::Table,
     access: &ScanAccess<R::Index>,
-    pipeline: &RowPipeline<'_>,
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let params = inputs.parameters;
     control.check()?;
-    let prepare = || match pipeline.input_slots() {
-        Some(slots) => reader.prepare_selected(table, &slots),
+    let prepare = || match inputs.scan_slots {
+        Some(slots) => reader.prepare_selected(table, slots),
         None => reader.prepare(table),
     };
-    let storage;
     match access {
         ScanAccess::Fulltext(search) => {
             let source = reader.fulltext(table, search)?;
-            let mut scan = FulltextScan::new(source, control)?;
-            retrieval_rows(&mut scan, pipeline, run)
+            retrieval_rows(FulltextScan::new(source, control)?, run)
         }
         ScanAccess::Ann(search) => {
             let (candidates, source) = reader.ann(table, search)?;
-            let mut scan = AnnScan::new(candidates, source, control);
-            retrieval_rows(&mut scan, pipeline, run)
+            retrieval_rows(AnnScan::new(candidates, source, control), run)
         }
         ScanAccess::Table(PrimaryScan::Serial(selection)) => {
-            storage = prepare()?;
-            let Some(selection) = crate::access::resolve(*selection, pipeline.parameters)? else {
-                return run(&mut Scan(|| Ok(None)));
+            let storage = prepare()?;
+            let Some(selection) = crate::access::resolve(*selection, params)? else {
+                return run(&mut |_| Ok(None));
             };
+            let layout = R::layout(&storage);
             let mut cursor = None;
-            run(&mut Scan(|| {
-                let cursor = match &mut cursor {
-                    Some(cursor) => cursor,
-                    None => cursor.insert(reader.scan(&storage, selection)?),
-                };
-                loop {
+            send_rows(
+                Scan(|| {
                     control.check()?;
-                    let Some(row) = cursor.advance()? else {
-                        return Ok(None);
+                    let cursor = match &mut cursor {
+                        Some(cursor) => cursor,
+                        None => cursor.insert(reader.scan(&storage, selection)?),
                     };
-                    if let Some(row) = pipeline.borrowed(&row)? {
-                        return Ok(Some(row));
-                    }
-                }
-            }))
+                    cursor
+                        .advance()?
+                        .map(|row| row.into_row_values(layout).map_err(Error::from))
+                        .transpose()
+                        .map_err(R::Error::from)
+                }),
+                run,
+            )
         }
         ScanAccess::Secondary { index, key } => {
-            storage = prepare()?;
+            let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
-            let mut source = index_rows(reader, &storage, &probe, key, control, |row| {
-                pipeline.borrowed(row).map_err(R::Error::from)
-            })?;
-            run(&mut source)
+            let source = index_rows(reader, &storage, &probe, key, control)?;
+            send_rows(source, run)
         }
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
-            storage = reader.prepare(table)?;
-            let snapshot = reader.snapshot(&storage)?;
+            let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);
+            let snapshot = reader.snapshot(&storage)?;
             with_partitions(
                 partitions.iter().cloned(),
                 |range, cancelled| {
@@ -531,79 +466,55 @@ fn scan<R: StatementReader>(
                             return Ok(None);
                         }
                         control.check()?;
-                        let Some(row) = cursor.advance()? else {
-                            return Ok(None);
-                        };
-                        Ok(Some(
-                            OwnedRow::materialize(layout, &row).map_err(scalar::Error::from)?,
-                        ))
+                        cursor
+                            .advance()?
+                            .map(|row| row.into_row_values(layout).map_err(Error::from))
+                            .transpose()
+                            .map_err(R::Error::from)
                     }))
                 },
                 R::worker_unavailable,
-                |input| {
-                    run(&mut FilterProject {
-                        input,
-                        evaluate: |row: OwnedRow<'_>| {
-                            if pipeline.steps.is_empty() {
-                                return Ok(Some(row.into_values()));
-                            }
-                            pipeline.borrowed(&row).map_err(R::Error::from)
-                        },
-                    })
-                },
+                |rows| send_rows(rows, run),
             )
         }
     }
 }
 
-fn retrieval_rows<E: From<scalar::Error>>(
-    input: &mut dyn BatchSource<Row = Value, Error = E>,
-    pipeline: &RowPipeline<'_>,
+fn retrieval_rows<E>(
+    mut source: impl BatchSource<Row = ScalarValue, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    run(&mut FilterProject {
-        input,
-        evaluate: |value: Value| {
-            pipeline.evaluate(RowValues::Borrowed {
-                width: 1,
-                get: &|slot| (slot == 0).then(|| value.as_ref()).ok_or(scalar::Error::MissingInput),
-            }).map_err(E::from)
-        },
-    })
+    run(&mut |max| Ok(source.next_batch(max)?.map(|batch| {
+        batch.into_iter().map(|value| vec![value]).collect()
+    })))
 }
 
 fn join_rows<R: StatementReader>(
     join: &IndexNestedLoopJoin<R::Table, R::Index>,
-    pipeline: &RowPipeline<'_>,
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
+    eval: EvalContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(&join.outer, pipeline.parameters, reader, control, pipeline.eval, memory, &mut |outer| {
-        let inner = reader.prepare(&join.inner.table)?;
-        let inner = &inner;
-        let index = reader.prepare_index(inner, &join.inner.index)?;
-        let probe = |row: Vec<Value>| {
-            let key = row.get(join.outer_slot.0).ok_or_else(R::invalid_row)?;
-            if key.is_null() {
-                return Ok(None);
-            }
-            let key = key.clone();
-            let mut reservation = memory.reserve();
-            reservation.grow(row_bytes(&row))?;
-            index_rows(reader, inner, &index, &key, control, move |base| {
-                let _hold = &reservation;
-                let width = row.len() + base.layout().len();
-                pipeline.evaluate(RowValues::Borrowed {
-                    width,
-                    get: &|slot| match row.get(slot) {
-                        Some(value) => Ok(value.as_ref()),
-                        None => Ok(base.value(slot - row.len())?),
-                    },
-                }).map_err(R::Error::from)
-            }).map(Some)
-        };
-        run(&mut IndexNestedLoop::new(outer, probe))
-    })
+    instantiate(
+        &join.outer,
+        inputs,
+        reader,
+        control,
+        eval,
+        memory,
+        &mut |outer| {
+            let inner = reader.prepare(&join.inner.table)?;
+            let index = reader.prepare_index(&inner, &join.inner.index)?;
+            crate::nested_loop::join(
+                outer,
+                Some(join.outer_slot),
+                |key| index_rows(reader, &inner, &index, key.ok_or_else(R::invalid_row)?, control),
+                memory,
+                run,
+            )
+        },
+    )
 }

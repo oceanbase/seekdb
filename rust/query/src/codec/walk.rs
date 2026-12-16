@@ -20,8 +20,6 @@ impl<C: Catalog> Context<'_, C> {
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
         if q.lock.is_some()
             || q.output_target.is_some()
-            || q.approximate.is_some()
-            || q.ann.is_some()
             || !q.hints.items.is_empty()
             || q.hints.enable_hidden_rowid
             || !q.hints.name.is_empty()
@@ -188,18 +186,18 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Call {
                 function,
                 operands,
-                result,
+                return_type,
                 ..
             } => {
                 match *function {
                     Function::Procedure(proc) => {
                         self.catalog.check_procedure(proc).map_err(Error::Catalog)?;
-                        let routine = sql_types::postgres::routines::routine(proc.oid)
+                        let routine = ::sql_types::postgres::routines::routine(proc.oid)
                             .ok_or(Error::InvalidDefinition)?;
                         if routine.args.len() != operands.len()
-                            || routine.result.oid() != result.oid
-                            || operands.iter().zip(routine.args).any(|(v, ty)| {
-                                v.logical_type().is_some_and(|arg| arg.oid != ty.oid())
+                            || routine.result != return_type.oid()
+                            || operands.iter().zip(routine.args).any(|(operand, &oid)| {
+                                operand.sql_type().is_some_and(|arg| arg.oid() != oid)
                             })
                         {
                             return Err(Error::InvalidDefinition);
@@ -271,7 +269,6 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Null
             | Expr::Boolean(_)
             | Expr::Literal(_)
-            | Expr::TemporalLiteral(_)
             | Expr::SignedInteger { .. }
             | Expr::UnsignedInteger { .. } => Ok(()),
             Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => Ok(()),

@@ -8,6 +8,9 @@ publish = false
 thiserror = { workspace = true }
 error = { workspace = true }
 catalog-types = { workspace = true }
-row-data = { workspace = true }
+values = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
+
+[dev-dependencies]
+charset = { workspace = true }

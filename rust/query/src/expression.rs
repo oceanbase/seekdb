@@ -14,17 +14,14 @@
 
 use std::borrow::Cow;
 
-use sql_types::cast::CastTarget;
-use sql_types::expression::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
+use ::sql_types::cast::{CastSyntax, CastTarget};
+use ::sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
 };
-use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
-use sql_types::{
-    IntegerType::{Signed, Unsigned},
-    IntegerWidth::{Bits32, Bits64, Bits8},
-    CollationCoercibility, DecimalType, FractionalSecondsPrecision, SqlType, TextCollation,
-};
+use ::sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
+use ::sql_types::{Oid, SqlType};
+use charset::TextCollation;
 
 use super::{Literal, Var, ColumnRef};
 
@@ -32,15 +29,6 @@ use super::{Literal, Var, ColumnRef};
 pub enum Expr {
     Null,
     Literal(Box<Literal>),
-    TemporalLiteral(BoundTemporalLiteral),
-    #[serde(skip)]
-    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
-    #[serde(skip)]
-    FromUnixTime { seconds: Box<Self>, precision: FractionalSecondsPrecision },
-    #[serde(skip)]
-    UnixTimestamp { local: Option<Box<Self>>, decimal: Option<DecimalType> },
-    #[serde(skip)]
-    DateUnit(Vec<u8>),
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -54,7 +42,9 @@ pub enum Expr {
     #[serde(skip)]
     InsertSelectColumn {
         index: usize,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
         inserted_value: bool,
     },
     OuterColumn {
@@ -64,13 +54,16 @@ pub enum Expr {
     OuterOutput {
         levels: usize,
         index: super::OutputOrdinal,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
     },
     Subquery {
-        logical_type: Option<sql_types::postgres::TypeRef>,
         index: usize,
         width: usize,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
         set: bool,
     },
     Quantified {
@@ -89,97 +82,116 @@ pub enum Expr {
     },
     Arithmetic(Box<Arithmetic>),
     Negate(Box<Expr>),
-    #[serde(skip)]
-    LambdaParameter(usize),
-    #[serde(skip)]
-    ArrayLambda {
-        function: LambdaFunction,
-        operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
-    },
     Numeric {
         function: NumericFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     Round {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     Truncate {
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     Power {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     Logarithm {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     StringEdit {
         function: StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        length: i32,
     },
     #[serde(skip)]
     Trim {
         function: TrimFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        length: i32,
     },
     StringLength {
         kind: StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     #[serde(skip)]
     StringInteger {
         function: StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        precision: i16,
     },
     #[serde(skip)]
     JsonDocument {
         function: JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
-        returning_collation: u16,
+        output: CastOutput,
     },
     CaseConversion {
         uppercase: bool,
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        length: i32,
     },
     Concat {
         syntax: ConcatSyntax<Box<[u8]>>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        length: i32,
     },
     IfNull {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
     },
     Coalesce {
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
     },
     #[serde(skip)]
     MatchAgainst {
@@ -195,45 +207,26 @@ pub enum Expr {
     },
     #[serde(skip)]
     MatchScore,
-    #[serde(skip)]
-    MapCall {
-        function: MapFunction,
-        operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
-    },
-    #[serde(skip)]
-    ArrayCall {
-        function: ArrayFunction,
-        operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
-    },
-    #[serde(skip)]
-    VectorCall {
-        function: VectorFunction,
-        operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
-    },
     Bitwise {
         operator: BitwiseOperator,
         operands: Box<[Expr]>,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
     },
     Call {
         function: crate::Function,
         operands: Box<[Expr]>,
-        result: sql_types::postgres::TypeRef,
-        ty: ColumnType,
+        return_type: SqlType,
+        nullable: bool,
     },
     #[serde(skip)]
     Cast {
         value: Box<Expr>,
-        target: CastTarget,
         output: CastOutput,
     },
     Collate {
         value: Box<Expr>,
-        collation: u16,
-        ty: Option<ColumnType>,
+        target: CollationTarget,
     },
     Case(Box<CaseExpr>),
     Aggregate(Box<Aggregate>),
@@ -242,7 +235,9 @@ pub enum Expr {
     Row(Vec<Expr>),
     OutputRef {
         index: super::OutputOrdinal,
-        ty: Option<ColumnType>,
+        return_type: Option<SqlType>,
+        nullable: bool,
+        display_width: catalog_types::ColumnWidth,
     },
 }
 
@@ -266,7 +261,7 @@ pub enum BitwiseOperator {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
-    pub logical_type: Option<sql_types::postgres::TypeRef>,
+    pub sql_type: Option<SqlType>,
     pub expression: Expr,
     pub source_name: Cow<'sql, [u8]>,
     pub original_name: Option<Cow<'sql, [u8]>>,
@@ -278,8 +273,17 @@ pub struct TargetEntry<'sql> {
 }
 
 impl TargetEntry<'_> {
+    pub fn reference(&self, index: super::OutputOrdinal) -> Expr {
+        Expr::OutputRef {
+            index,
+            return_type: self.sql_type.clone().or_else(|| self.expression.operand_type().cloned()),
+            nullable: self.expression.nullable(),
+            display_width: self.expression.width(),
+        }
+    }
+
     pub fn source_relation(&self) -> Option<super::RelationIndex> {
-        match self.expression {
+        match &self.expression {
             Expr::Column(ColumnRef::Column(column)) => Some(column.relation),
             _ => None,
         }
@@ -289,7 +293,6 @@ impl TargetEntry<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AggregateFunction {
     Count,
-    ArrayAgg,
     Sum,
     Avg,
     Min,
@@ -311,7 +314,9 @@ pub struct Aggregate {
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
-    pub ty: Option<ColumnType>,
+    pub return_type: Option<SqlType>,
+    pub nullable: bool,
+    pub display_width: catalog_types::ColumnWidth,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -330,38 +335,9 @@ pub struct Arithmetic {
     pub left: Expr,
     pub right: Expr,
     /// File-driven SET arithmetic gets its operand types during execution setup.
-    pub ty: Option<ColumnType>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrayFunction {
-    Construct,
-    Length,
-    Cardinality,
-    Sum,
-    Average,
-    Min,
-    Max,
-    Contains,
-    Membership,
-    ElementAt,
-    Position,
-    ToString,
-    Concat,
-    Distinct,
-    Compact,
-    Sort,
-    Slice,
-    Append,
-    Prepend,
-    Remove,
-    Overlaps,
-    ContainsAll,
-    Difference,
-    Range,
-    Union,
-    Intersect,
-    Except,
+    pub return_type: Option<SqlType>,
+    pub nullable: bool,
+    pub precision: i16,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -369,64 +345,21 @@ pub struct CaseExpr {
     pub operand: Option<Expr>,
     pub arms: Vec<[Expr; 2]>,
     pub otherwise: Expr,
-    pub ty: Option<ColumnType>,
+    pub return_type: Option<SqlType>,
+    pub nullable: bool,
+    pub display_width: catalog_types::ColumnWidth,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LambdaFunction {
-    Map,
-    Filter,
-    First,
-    SortBy,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapFunction {
-    Construct,
-    Keys,
-    Values,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorFunction {
-    L1Distance,
-    L2Distance,
-    L2Squared,
-    CosineDistance,
-    InnerProduct,
-    NegativeInnerProduct,
-    L2Similarity,
-    CosineSimilarity,
-    InnerProductSimilarity,
-    Distance,
-    Similarity,
-    Dimensions,
-    Norm,
-}
-
-/// Result information available on the bound tree before physical lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExprType {
-    Resolved { ty: SqlType, nullable: bool },
-    Parameter { expected: Option<SqlType> },
-    Unresolved,
-    Unrepresentable,
-}
-
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum BoundParameter {
     Prepare {
         index: usize,
-        expected: Option<SqlType>,
-        logical_type: Option<sql_types::postgres::TypeRef>,
+        sql_type: Option<SqlType>,
     },
-    Value { index: usize, ty: ParameterType },
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum ParameterType {
-    Null,
-    Scalar(ColumnType),
+    Value {
+        index: usize,
+        parameter_type: SqlType,
+    },
 }
 
 pub struct ProjectionTemplate {
@@ -438,7 +371,7 @@ pub struct ProjectionTemplate {
     pub null_literal: bool,
 }
 
-pub use sql_types::postgres::Comparison;
+pub use ::sql_types::postgres::Comparison;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonType {
@@ -509,33 +442,25 @@ pub enum Predicate {
     Truth(Expr),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CollationTarget {
+    Known(SqlType),
+    /// File variables do not have an input declaration until import.
+    Deferred(charset::TextCollation),
+}
+
+#[derive(Clone, PartialEq)]
 pub enum CastOutput {
-    Known(ColumnType),
-    Deferred { collation: u16 },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum TemporalKind {
-    Date,
-    Time,
-    DateTime,
-    MysqlDate,
-    MysqlDateTime,
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum TemporalLiteralValue {
-    Encoded(i64),
-    ZeroDate,
-    Invalid(Box<[u8]>),
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BoundTemporalLiteral {
-    pub kind: TemporalKind,
-    pub value: TemporalLiteralValue,
-    pub scale: i16,
+    Known {
+        target: CastTarget,
+        return_type: SqlType,
+        nullable: bool,
+        width: catalog_types::ColumnWidth,
+    },
+    Deferred {
+        syntax: CastSyntax,
+        collation: Option<TextCollation>,
+    },
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -578,7 +503,9 @@ pub struct Window {
     pub function: WindowFunction,
     pub arguments: Vec<Expr>,
     pub distinct: bool,
-    pub ty: Option<ColumnType>,
+    pub return_type: Option<SqlType>,
+    pub nullable: bool,
+    pub display_width: catalog_types::ColumnWidth,
     pub specification: WindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
@@ -614,80 +541,15 @@ pub struct BoundIntervalUnit {
 }
 
 impl CastOutput {
-    pub fn collation(self) -> u16 {
+    pub fn collation(&self) -> Option<TextCollation> {
         match self {
-            Self::Known(ty) => ty.collation,
-            Self::Deferred { collation } => collation,
-        }
-    }
-
-    pub fn scalar_type(self) -> Option<ColumnType> {
-        match self {
-            Self::Known(ty) => Some(ty),
-            Self::Deferred { .. } => None,
-        }
-    }
-}
-
-impl TemporalKind {
-}
-
-impl BoundTemporalLiteral {
-    pub fn zero_date(scalar: ScalarType) -> Option<Self> {
-        let kind = match scalar {
-            ScalarType::Date => TemporalKind::Date,
-            ScalarType::DateTime => TemporalKind::DateTime,
-            ScalarType::MysqlDate => TemporalKind::MysqlDate,
-            ScalarType::MysqlDateTime => TemporalKind::MysqlDateTime,
-            _ => return None,
-        };
-        Some(Self {
-            kind,
-            value: TemporalLiteralValue::ZeroDate,
-            scale: 0,
-        })
-    }
-
-    pub fn string_length(&self) -> i32 {
-        let length = match self.kind {
-            TemporalKind::Date | TemporalKind::MysqlDate => return 10,
-            TemporalKind::DateTime | TemporalKind::MysqlDateTime => 19,
-            TemporalKind::Time => {
-                let value = match self.value {
-                    TemporalLiteralValue::Encoded(value) => value,
-                    _ => 0,
-                };
-                let extra_hour_digit = value.unsigned_abs() >= 100 * 60 * 60 * 1_000_000;
-                8 + i32::from(value < 0) + i32::from(extra_hour_digit)
-            }
-        };
-        length + i32::from(self.scale) + i32::from(self.scale > 0)
-    }
-
-    pub fn ty(&self) -> ColumnType {
-        ColumnType {
-            scalar: match self.kind {
-                TemporalKind::Date => ScalarType::Date,
-                TemporalKind::Time => ScalarType::Time,
-                TemporalKind::DateTime => ScalarType::DateTime,
-                TemporalKind::MysqlDate => ScalarType::MysqlDate,
-                TemporalKind::MysqlDateTime => ScalarType::MysqlDateTime,
-            },
-            nullable: false,
-            precision: -1,
-            scale: self.scale,
-            length: -1,
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
+            Self::Known { return_type, .. } => return_type.collation(),
+            Self::Deferred { collation, .. } => *collation,
         }
     }
 }
 
 impl Window {
-    pub fn ty(&self) -> Option<ColumnType> {
-        self.ty
-    }
-
     pub fn expressions(&self) -> impl Iterator<Item = &Expr> {
         self.arguments
             .iter()
@@ -712,14 +574,59 @@ impl ConcatSyntax<&str> {
     }
 }
 
-fn result_text_coercibility<'a>(values: impl Iterator<Item = &'a Expr>) -> CollationCoercibility {
-    values.filter(|value| value.scalar_type().is_some_and(|ty| {
-        matches!(ty.scalar, ScalarType::Varchar | ScalarType::Character)
-    })).map(Expr::collation_coercibility)
-        .min().unwrap_or(CollationCoercibility::Implicit)
+/// Priority of an operand's collation when an expression combines text.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
+#[repr(u8)]
+pub enum CollationCoercibility {
+    Explicit = 0,
+    None = 1,
+    Implicit = 2,
+    SystemConstant = 3,
+    Coercible = 4,
+    Numeric = 5,
+    Ignorable = 6,
+    Invalid = 7,
+}
+
+impl TryFrom<u8> for CollationCoercibility {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => Self::Explicit,
+            1 => Self::None,
+            2 => Self::Implicit,
+            3 => Self::SystemConstant,
+            4 => Self::Coercible,
+            5 => Self::Numeric,
+            6 => Self::Ignorable,
+            7 => Self::Invalid,
+            _ => return Err(()),
+        })
+    }
+}
+
+fn result_text_coercibility<'a>(
+    values: impl Iterator<Item = &'a Expr>,
+) -> CollationCoercibility {
+    values
+        .filter(|value| {
+            value
+                .operand_type()
+                .is_some_and(|column_type| column_type.is_varchar() || column_type.is_char())
+        })
+        .map(Expr::collation_coercibility)
+        .min()
+        .unwrap_or(CollationCoercibility::Implicit)
 }
 
 impl Expr {
+    pub fn is_null_literal(&self) -> bool {
+        matches!(self, Self::Null)
+            || matches!(self, Self::Parameter(BoundParameter::Value { parameter_type, .. })
+                if *parameter_type == SqlType::NULL)
+    }
+
     pub fn collation_coercibility(&self) -> CollationCoercibility {
         use CollationCoercibility::{Coercible, Explicit, Implicit};
         match self {
@@ -727,7 +634,10 @@ impl Expr {
             Self::Literal(_) => Coercible,
             Self::Concat { operands, .. } => result_text_coercibility(operands.iter()),
             Self::Case(case) => result_text_coercibility(
-                case.arms.iter().map(|arm| &arm[1]).chain(std::iter::once(&case.otherwise)),
+                case.arms
+                    .iter()
+                    .map(|arm| &arm[1])
+                    .chain(std::iter::once(&case.otherwise)),
             ),
             _ => Implicit,
         }
@@ -775,16 +685,10 @@ impl Expr {
             | Self::StringEdit { operands, .. }
             | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. }
-            | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. }
-            | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. }
-            | Self::VectorCall { operands, .. } => operands.iter().any(Self::uses_parameter),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
-            | Self::FromUnixTime { seconds: value, .. } => {
+            | Self::NullIf { operands, .. } => operands.iter().any(Self::uses_parameter),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => {
                 value.uses_parameter()
             }
-            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(Self::uses_parameter),
             Self::Aggregate(aggregate) => aggregate
                 .arguments
                 .iter()
@@ -797,161 +701,226 @@ impl Expr {
         }
     }
 
-    pub fn result_type(&self) -> ExprType {
-        use ExprType::{Parameter, Resolved, Unresolved};
-        match self {
-            Self::Null | Self::Parameter(BoundParameter::Value { ty: ParameterType::Null, .. }) => {
-                Resolved { ty: SqlType::Null, nullable: true }
+    /// Return the declaration of an already resolved scalar. Use
+    /// try_return_type during binding, including for row-valued expressions.
+    pub fn return_type(&self) -> &SqlType {
+        self.try_return_type().expect("resolved scalar")
+    }
+
+    /// SQL NULL has a declaration. Only an unresolved result, an unbound
+    /// parameter or a non-scalar expression lacks one.
+    pub fn try_return_type(&self) -> Option<&SqlType> {
+        static NULL: SqlType = SqlType::NULL;
+        static BOOL: SqlType = Oid::BOOL.sql_type();
+        static I32: SqlType = Oid::INT4.sql_type();
+        static I64: SqlType = Oid::INT8.sql_type();
+        static NUMERIC: SqlType = Oid::NUMERIC.sql_type();
+        static F64: SqlType = Oid::FLOAT8.sql_type();
+        Some(match self {
+            Self::Null => &NULL,
+            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
+            Self::Parameter(BoundParameter::Prepare { sql_type, .. }) => sql_type.as_ref()?,
+            Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
+            Self::Boolean(_) | Self::Predicate(_) => &BOOL,
+            Self::Column(value) | Self::OuterColumn { value, .. } => {
+                &value.descriptor().sql_type
             }
-            Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
+            Self::InsertedValue(column) => &column.column_type.sql_type,
+            Self::DefaultColumn(column) => column.try_return_type()?,
+            Self::SignedInteger { value, .. } if i32::try_from(*value).is_ok() => &I32,
+            Self::SignedInteger { .. } => &I64,
+            // Integer tokens outside BIGINT use PostgreSQL NUMERIC.
+            Self::UnsignedInteger { .. } => &NUMERIC,
             Self::Negate(operand) => match operand.as_ref() {
-                Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => {
-                    operand.result_type()
-                }
-                _ => Resolved {
-                    ty: SqlType::Integer(Signed(Bits64)),
-                    nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
-                },
+                Self::UnsignedInteger { value, .. } if *value == i64::MIN.unsigned_abs() => &I64,
+                _ => operand
+                    .try_return_type()
+                    .filter(|input| input.is_numeric())
+                    .unwrap_or(&I64),
             },
-            Self::Numeric { function: NumericFunction::Abs, operands, .. }
-            | Self::Round { operands, .. }
-                if matches!(operands.first(), Some(Self::Null)) =>
-            {
-                Resolved { ty: SqlType::Null, nullable: true }
+            Self::Collate {
+                target: CollationTarget::Known(declaration),
+                ..
+            } => declaration,
+            Self::Collate {
+                target: CollationTarget::Deferred(_),
+                ..
+            } => return None,
+            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => &F64,
+            Self::Cast {
+                output: CastOutput::Known { return_type, .. },
+                ..
             }
-            Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
-                if matches!(operands.as_ref(), [input]
-                    if matches!(input.result_type(), Resolved { ty: SqlType::Null, .. })) =>
-            {
-                Resolved { ty: SqlType::Null, nullable: true }
+            | Self::JsonDocument {
+                output: CastOutput::Known { return_type, .. },
+                ..
+            } => return_type,
+            Self::Cast {
+                output: CastOutput::Deferred { .. },
+                ..
             }
-            Self::Case(case) if case.ty.is_none() && matches!(case.otherwise, Self::Null)
-                && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) =>
-            {
-                Resolved { ty: SqlType::Null, nullable: true }
+            | Self::JsonDocument {
+                output: CastOutput::Deferred { .. },
+                ..
+            } => return None,
+            Self::Literal(literal) => &literal.return_type,
+            Self::Call { return_type, .. } => return_type,
+            Self::InsertSelectColumn { return_type, .. }
+            | Self::OuterOutput { return_type, .. }
+            | Self::Subquery { return_type, .. }
+            | Self::Numeric { return_type, .. }
+            | Self::Round { return_type, .. }
+            | Self::Truncate { return_type, .. }
+            | Self::Power { return_type, .. }
+            | Self::Logarithm { return_type, .. }
+            | Self::StringEdit { return_type, .. }
+            | Self::Trim { return_type, .. }
+            | Self::StringLength { return_type, .. }
+            | Self::StringInteger { return_type, .. }
+            | Self::CaseConversion { return_type, .. }
+            | Self::Concat { return_type, .. }
+            | Self::IfNull { return_type, .. }
+            | Self::Coalesce { return_type, .. }
+            | Self::NullIf { return_type, .. }
+            | Self::Bitwise { return_type, .. }
+            | Self::OutputRef { return_type, .. } => return_type.as_ref()?,
+            Self::Arithmetic(arithmetic) => arithmetic.return_type.as_ref()?,
+            Self::Case(case) => case.return_type.as_ref()?,
+            Self::Aggregate(aggregate) => aggregate.return_type.as_ref()?,
+            Self::Window(window) => window.return_type.as_ref()?,
+        })
+    }
+
+    /// Build a slot only after its type is known. A prepared parameter
+    /// can reserve a nullable slot before it has a concrete value.
+    pub fn projection_column(&self) -> Option<::sql_types::ColumnDesc> {
+        let declaration = self.try_return_type()?;
+        Some(::sql_types::ColumnDesc::new(
+            declaration.clone(),
+            self.nullable(),
+        ))
+    }
+
+    pub fn nullable(&self) -> bool {
+        match self {
+            Self::Call { nullable, .. } => *nullable,
+            Self::Column(value) | Self::OuterColumn { value, .. } => value.descriptor().nullable,
+            Self::InsertedValue(value) => value.column_type.nullable,
+            Self::DefaultColumn(value) | Self::Negate(value) => value.nullable(),
+            Self::SignedInteger { .. }
+            | Self::UnsignedInteger { .. }
+            | Self::Literal(_)
+            | Self::Boolean(_) => false,
+            Self::Parameter(BoundParameter::Value { parameter_type, .. }) => {
+                parameter_type.is_null()
             }
-            _ => {
-                let Some(ty) = self.scalar_type() else {
-                    return Unresolved;
-                };
-                let coercibility = self.collation_coercibility();
-                match ty.sql_type(coercibility) {
-                    Some(sql_type) => Resolved { ty: sql_type, nullable: ty.nullable },
-                    None => ExprType::Unrepresentable,
-                }
+            Self::Predicate(p) => p.nullable(),
+            Self::Cast {
+                output: CastOutput::Known { nullable, .. },
+                ..
             }
+            | Self::JsonDocument {
+                output: CastOutput::Known { nullable, .. },
+                ..
+            } => *nullable,
+            Self::InsertSelectColumn { nullable, .. }
+            | Self::OuterOutput { nullable, .. }
+            | Self::Subquery { nullable, .. }
+            | Self::Numeric { nullable, .. }
+            | Self::Round { nullable, .. }
+            | Self::Truncate { nullable, .. }
+            | Self::Power { nullable, .. }
+            | Self::Logarithm { nullable, .. }
+            | Self::StringEdit { nullable, .. }
+            | Self::Trim { nullable, .. }
+            | Self::StringLength { nullable, .. }
+            | Self::StringInteger { nullable, .. }
+            | Self::CaseConversion { nullable, .. }
+            | Self::Concat { nullable, .. }
+            | Self::IfNull { nullable, .. }
+            | Self::Coalesce { nullable, .. }
+            | Self::NullIf { nullable, .. }
+            | Self::Bitwise { nullable, .. }
+            | Self::OutputRef { nullable, .. } => *nullable,
+            Self::Arithmetic(arithmetic) => arithmetic.nullable,
+            Self::Case(case) => case.nullable,
+            Self::Aggregate(aggregate) => aggregate.nullable,
+            Self::Window(window) => window.nullable,
+            _ => true,
         }
     }
 
-    pub fn scalar_type(&self) -> Option<ColumnType> {
-        let (scalar, length, precision) = match self {
-            Self::DefaultColumn(column) => return column.scalar_type(),
-            Self::InsertedValue(column) => return Some(column.ty),
-            Self::InsertSelectColumn { ty, .. } => return *ty,
-            Self::Column(value) | Self::OuterColumn { value, .. } => {
-                let ty = value.ty();
-                return (ty.scalar != ScalarType::Untyped).then_some(ty);
-            }
-            Self::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(ty),
-                ..
-            }) => return Some(*ty),
+    pub fn width(&self) -> catalog_types::ColumnWidth {
+        use catalog_types::ColumnWidth;
+        match self {
+            Self::Column(column) | Self::OuterColumn { value: column, .. } => column.width(),
+            Self::InsertedValue(column) => column.width,
+            Self::DefaultColumn(column) => column.width(),
+            Self::Literal(literal) => ColumnWidth::Length(literal.bytes.len() as i32),
             Self::SignedInteger {
                 length, precision, ..
-            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
-            Self::UnsignedInteger {
-                length, precision, ..
-            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
-            Self::Arithmetic(expression) => return expression.ty,
-            Self::Call { ty, .. } => return Some(*ty),
-            Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Collate { ty, .. } => return *ty,
-            Self::Numeric { ty, .. }
-            | Self::Round { ty, .. }
-            | Self::IfNull { ty, .. }
-            | Self::Coalesce { ty, .. }
-            | Self::Truncate { ty, .. }
-            | Self::Power { ty, .. }
-            | Self::Logarithm { ty, .. }
-            | Self::JsonDocument { ty, .. }
-            | Self::NullIf { ty, .. }
-            | Self::Concat { ty, .. }
-            | Self::CaseConversion { ty, .. }
-            | Self::StringLength { ty, .. }
-            | Self::StringInteger { ty, .. }
-            | Self::Trim { ty, .. }
-            | Self::StringEdit { ty, .. } => return *ty,
-            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
-                return Some(ColumnType {
-                    scalar: ScalarType::Float64,
-                    nullable: true,
-                    precision: -1,
-                    scale: -1,
-                    length: -1,
-                    length_in_characters: false,
-                    collation: BINARY_COLLATION,
-                })
             }
-            Self::MapCall { ty, .. }
-            | Self::ArrayCall { ty, .. }
-            | Self::ArrayLambda { ty, .. }
-            | Self::VectorCall { ty, .. } => return *ty,
-            Self::Bitwise { ty, .. } => return *ty,
-            Self::Case(case) => return case.ty,
-            Self::Literal(literal) => return Some(literal.ty),
-            Self::TemporalLiteral(literal) => return Some(literal.ty()),
-            Self::StatementTimestamp { utc, precision } => return Some(ColumnType {
-                scalar: ScalarType::DateTime,
-                nullable: !utc,
-                precision: -1,
-                scale: i16::from(precision.digits()),
-                length: -1,
-                length_in_characters: false,
-                collation: BINARY_COLLATION,
-            }),
-            Self::FromUnixTime { precision, .. } => return Some(ColumnType {
-                scalar: ScalarType::DateTime,
-                nullable: true,
-                precision: -1,
-                scale: i16::from(precision.digits()),
-                length: -1,
-                length_in_characters: false,
-                collation: BINARY_COLLATION,
-            }),
-            Self::UnixTimestamp { local, decimal } => return Some(ColumnType {
-                scalar: if decimal.is_some() { ScalarType::Decimal } else { ScalarType::Integer(Signed(Bits64)) },
-                nullable: true,
-                precision: decimal.map_or(if local.is_some() { 12 } else { 20 }, |ty| i16::from(ty.precision())),
-                scale: decimal.map_or(0, |ty| i16::from(ty.scale())),
-                length: -1,
-                length_in_characters: false,
-                collation: BINARY_COLLATION,
-            }),
-            Self::Aggregate(aggregate) => return aggregate.ty,
-            Self::Window(window) => return window.ty(),
-            Self::OutputRef { ty, .. }
-            | Self::OuterOutput { ty, .. }
-            | Self::Subquery { ty, .. } => return *ty,
-            Self::Predicate(predicate) => return Some(predicate.ty()),
-            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
-            Self::Null
-            | Self::Negate(_)
-            | Self::DateUnit(_)
-            | Self::UserVariable(_)
-            | Self::Parameter(_)
-            | Self::Row(_)
-            | Self::Quantified { .. }
-            | Self::LambdaParameter(_) => return None,
-        };
-        Some(ColumnType {
-            scalar,
-            nullable: false,
-            precision,
-            scale: 0,
-            length: i32::from(length),
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        })
+            | Self::UnsignedInteger {
+                length, precision, ..
+            } => ColumnWidth::Numeric {
+                precision: *precision,
+                length: i32::from(*length),
+            },
+            Self::Cast {
+                output: CastOutput::Known { width, .. },
+                ..
+            }
+            | Self::JsonDocument {
+                output: CastOutput::Known { width, .. },
+                ..
+            } => *width,
+            Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
+            Self::Case(case) => case.display_width,
+            Self::Window(window) => window.display_width,
+            Self::Aggregate(aggregate) => aggregate.display_width,
+            Self::Arithmetic(arithmetic) => {
+                ColumnWidth::declared(arithmetic.precision, arithmetic.precision.into())
+            }
+            Self::Numeric { precision, .. }
+            | Self::Round { precision, .. }
+            | Self::Truncate { precision, .. }
+            | Self::Power { precision, .. }
+            | Self::Logarithm { precision, .. }
+            | Self::StringLength { precision, .. }
+            | Self::StringInteger { precision, .. } => {
+                ColumnWidth::declared(*precision, (*precision).into())
+            }
+            Self::StringEdit { length, .. }
+            | Self::Trim { length, .. }
+            | Self::CaseConversion { length, .. }
+            | Self::Concat { length, .. } => ColumnWidth::Length(*length),
+            Self::InsertSelectColumn { display_width, .. }
+            | Self::OuterOutput { display_width, .. }
+            | Self::Subquery { display_width, .. }
+            | Self::IfNull { display_width, .. }
+            | Self::Coalesce { display_width, .. }
+            | Self::NullIf { display_width, .. }
+            | Self::OutputRef { display_width, .. } => *display_width,
+            _ => ColumnWidth::Default,
+        }
+    }
+
+    /// Types eligible for implicit coercion. A bare NULL contributes no
+    /// constraint. Unary minus is handled by rules that support signed input.
+    pub fn operand_type(&self) -> Option<&SqlType> {
+        if matches!(self, Self::Negate(_)) {
+            return None;
+        }
+        self.try_return_type()
+            .filter(|declaration| !declaration.is_null())
+    }
+
+    pub fn precision(&self) -> i16 {
+        self.width().precision(self.return_type())
+    }
+
+    pub fn length(&self) -> i32 {
+        self.width().length(self.return_type())
     }
 }
 
@@ -982,21 +951,11 @@ impl Predicate {
         self.any_operand(Expr::uses_parameter)
     }
 
-    pub fn ty(&self) -> ColumnType {
+    pub fn nullable(&self) -> bool {
         if let Self::Like([subject, pattern, _]) = self {
-            return ColumnType {
-                scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
-                nullable: [subject, pattern]
-                    .iter()
-                    .any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
-                precision: 1,
-                scale: 0,
-                length: 1,
-                length_in_characters: false,
-                collation: 63,
-            };
+            return subject.nullable() || pattern.nullable();
         }
-        let nullable = !matches!(
+        !matches!(
             self,
             Self::NullTest { .. }
                 | Self::AutoIncrementNullTest {
@@ -1008,17 +967,7 @@ impl Predicate {
                     operator: Comparison::NullSafeEq,
                     ..
                 }
-        ) && self
-            .any_operand(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
-        ColumnType {
-            scalar: ScalarType::Integer(Signed(Bits32)),
-            nullable,
-            precision: 1,
-            scale: 0,
-            length: 1,
-            length_in_characters: false,
-            collation: 63,
-        }
+        ) && self.any_operand(Expr::nullable)
     }
 }
 

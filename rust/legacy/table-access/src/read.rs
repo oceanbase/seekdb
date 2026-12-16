@@ -160,9 +160,9 @@ impl ProjectedRow<'_> {
         let Some(bytes) = self.bytes(index)? else {
             return Ok(false);
         };
-        let collation = sql_types::TextCollation::from_sql_name(self.0[index].collation.as_bytes())
+        let collation = charset::TextCollation::from_catalog_name(self.0[index].collation.as_bytes())
             .ok_or(Error::Unsupported)?;
-        Ok(sql_types::collation::compare(collation, bytes, literal).is_eq())
+        Ok(collation.compare(bytes, literal).is_eq())
     }
 
     pub fn bytes(&self, index: usize) -> Result<Option<&[u8]>> {

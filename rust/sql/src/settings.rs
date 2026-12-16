@@ -15,7 +15,7 @@
 //! Session inputs that affect parsing and binding.
 
 use binding::BindingContext;
-use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
+use charset::TextCollation;
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,13 +97,7 @@ impl SqlMode {
     pub fn assignment_mode(self) -> scalar::AssignmentMode {
         scalar::AssignmentMode {
             strict: self.has(21) || self.has(22),
-            reject_zero_dates: self.has(24),
-            truncate_fraction: self.has(33),
         }
-    }
-
-    fn no_unsigned_subtraction(self) -> bool {
-        self.has(6)
     }
 
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
@@ -123,37 +117,29 @@ impl SqlMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompileSettings {
     pub sql_mode: SqlMode,
-    pub client_charset: CharacterSet,
-    /// A missing character collation means a binary connection.
-    pub connection_collation: Option<TextCollation>,
+    pub connection_collation: TextCollation,
 }
 
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
-            sql_mode: SqlMode::default(), client_charset: CharacterSet::Utf8mb4,
-            connection_collation: CharacterSet::Utf8mb4.default_collation(),
+            sql_mode: SqlMode::default(),
+            connection_collation: TextCollation::DEFAULT,
         }
     }
 }
 
 impl CompileSettings {
     pub fn same_plan_inputs(self, previous: Self) -> bool {
-        self.client_charset == previous.client_charset
-            && self.connection_collation == previous.connection_collation
+        self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
-            && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
     }
 
     pub(crate) fn binding(self, schema: &[u8], parallel: bool) -> BindingContext<'_> {
         let mut context = BindingContext::for_session(schema, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
-        context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
-        context.connection_collation = self.connection_collation.map_or(BINARY_COLLATION, TextCollation::catalog_id);
+        context.connection_collation = self.connection_collation;
         context.cast_default_collation = context.connection_collation;
-        context.utf8_connection = self.connection_collation.is_some();
-        context.binary_client = self.client_charset == CharacterSet::Binary;
-        context.temporal_converter = Some(&crate::temporal::NativeTemporalLiterals);
         context
     }
 }

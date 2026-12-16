@@ -17,7 +17,6 @@ mod overload;
 mod aggregate;
 mod statement;
 mod arithmetic;
-mod array;
 mod case;
 mod constraint;
 pub mod catalog;
@@ -28,10 +27,8 @@ mod delete;
 mod grouping;
 pub mod index_expression;
 mod insert;
-mod lambda;
 mod load;
 mod load_source;
-mod map;
 mod lock;
 mod namespace;
 mod options;
@@ -47,12 +44,10 @@ mod schema_expression;
 mod set;
 mod sources;
 mod tail;
-mod temporal;
 mod type_rules;
-pub use sql_types::column as types;
+pub mod types;
 mod update;
 mod values;
-mod vector;
 mod view;
 mod weight_string;
 mod window;
@@ -67,20 +62,17 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, TableName};
+use catalog::{CatalogSnapshot, Column, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{CommonTableExpr, CommonTableRef};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
-pub use temporal::{
-    BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
-};
 
 pub use aggregate::{Aggregate, AggregateFunction};
-pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use arithmetic::{decimal_calculation, Arithmetic, ArithmeticOperator};
 pub use case::CaseExpr;
 pub use grouping::{BindingWarning, Grouping};
-pub use insert::{BoundInsert, BoundInsertSource, DecimalTarget, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
     bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
@@ -89,14 +81,11 @@ pub use load::{
 pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
-pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, OutputTarget};
+pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
-pub use vector::{
-    VectorQueryOptionError, VectorQueryOptions, approximate_query_has_valid_shape, bind_vector_query_options,
-};
 use namespace::Namespace;
 pub use parameters::{
-    BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
+    BoundParameter, ParameterFacts, ParameterLookup, ProjectionTemplate,
 };
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
@@ -106,16 +95,12 @@ pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
-    BitwiseOperator, Query, RangeTableEntry, RelationRef, ValuesColumn,
+    Query, RangeTableEntry, RelationRef, ValuesColumn,
     ConcatSyntax, TargetEntry, Source, Sources,
 };
 pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
 pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
-pub use array::ArrayFunction;
-pub use lambda::LambdaFunction;
-pub use map::MapFunction;
-pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use window::{WindowSpec, Window, WindowFunction};
@@ -134,14 +119,10 @@ pub struct BindingContext<'a> {
     pub(crate) native_parallel_hint: bool,
     catalog_types: bool,
     defer_predicate_rewrite: bool,
-    pub decimal_literals: bool,
-    pub mysql_dates: bool,
     pub sql_auto_is_null: bool,
-    pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub view_definitions: Option<&'a ViewDefinitions>,
     pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
-    pub no_unsigned_subtraction: bool,
     pub no_backslash_escapes: bool,
     pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
@@ -161,21 +142,17 @@ pub struct BindingContext<'a> {
     pub(crate) default_column_scope: scalar::DefaultColumnScope<'a>,
     pub allow_into: bool,
     pub(crate) into_restriction: IntoRestriction,
-    pub(crate) into_variables: output::IntoVariables,
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
-    pub(crate) system_view: bool,
     /// The caller has installed the hidden-rowid option for this generated query.
     pub hidden_rowid_visible: bool,
     pub allow_stored_rowid_hint: bool,
     /// The resolved target of the enclosing CREATE VIEW, including during stored view expansion.
     pub creating_view: Option<TableName<'a>>,
     pub values_target: &'a [ValuesTargetColumn<'a>],
-    pub connection_collation: u16,
-    pub cast_default_collation: u16,
-    pub utf8_connection: bool,
-    pub binary_client: bool,
+    pub connection_collation: charset::TextCollation,
+    pub cast_default_collation: charset::TextCollation,
     pub(crate) max_allowed_packet: Option<i64>,
 }
 
@@ -191,6 +168,16 @@ impl<'a> BindingContext<'a> {
         }
     }
 
+    fn projection_type(self, expression: &Expr) -> Option<::sql_types::SqlType> {
+        if self.catalog_types {
+            expression.sql_type().or_else(|| {
+                set::is_null_output(expression).then(|| ::sql_types::Oid::TEXT.sql_type())
+            })
+        } else {
+            expression.projection_column().map(|column| column.sql_type)
+        }
+    }
+
     pub fn for_session(default_schema: &'a [u8], native_parallel_hint: bool) -> Self {
         Self { default_schema, native_parallel_hint, ..Self::default() }
     }
@@ -202,14 +189,10 @@ impl Default for BindingContext<'_> {
             native_parallel_hint: false,
             catalog_types: false,
             defer_predicate_rewrite: false,
-            decimal_literals: false,
-            mysql_dates: false,
             sql_auto_is_null: false,
-            temporal_converter: None,
             view_definitions: None,
             infer_decimal_integer: false,
             min_integer_precision: 0,
-            no_unsigned_subtraction: false,
             no_backslash_escapes: false,
             div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
@@ -229,18 +212,14 @@ impl Default for BindingContext<'_> {
             default_column_scope: scalar::DefaultColumnScope::Disabled,
             allow_into: true,
             into_restriction: IntoRestriction::None,
-            into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
-            system_view: false,
             hidden_rowid_visible: false,
             allow_stored_rowid_hint: false,
             creating_view: None,
             values_target: &[],
-            connection_collation: 45,
-            cast_default_collation: 45,
-            utf8_connection: true,
-            binary_client: false,
+            connection_collation: charset::TextCollation::DEFAULT,
+            cast_default_collation: charset::TextCollation::DEFAULT,
             max_allowed_packet: None,
         }
     }
@@ -318,15 +297,15 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             return None;
         }
     }
-    let limit = match query.limit() {
-        None => None,
-        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
-            .integer),
-        _ => return None,
-    };
-    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+    if query.is_approximate() {
         return None;
+    }
+    if let Some(limit) = query.limit() {
+        if limit.offset.is_some() {
+            return None;
+        }
+        limit.count.literal()
+            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
     }
     Some((parallel, timeout))
 }
@@ -351,34 +330,18 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     }
     for column in &mut bound.projection {
-        if matches!(column.expression, Expr::Parameter(_)) {
-            if let (Some(builtins), Expr::Parameter(BoundParameter::Prepare { index, logical_type:None, .. }))
-                = (catalog.builtins(), &column.expression)
-            {
-                builtins.infer_parameter(*index, sql_types::postgres::Builtin::Text)?;
+        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type }) = &mut column.expression {
+            if sql_type.is_none() {
+                // A bare output contributes text at its own use site. A later
+                // cast to another type must report the conflicting inference.
+                let text = ::sql_types::Oid::TEXT.sql_type();
+                if let Some(builtins) = catalog.builtins() {
+                    builtins.infer_parameter(*index, &text)?;
+                }
+                *sql_type = Some(text);
             }
-            type_rules::bind_projection_parameter(&mut column.expression);
-            column.logical_type = column.expression.logical_type();
+            column.sql_type = sql_type.clone();
         }
-        if column.logical_type.is_none() && (matches!(column.expression,
-            Expr::OutputRef { ty: None, .. }
-        ) || matches!(column.expression.result_type(),
-            query::ExprType::Resolved { ty: sql_types::SqlType::Null, .. }
-        )) {
-            column.logical_type = Some(sql_types::postgres::Builtin::Text.type_ref());
-        }
-    }
-    if bound.approximate.is_some() {
-        bound.ann = match vector::bind_native_ann(&bound) {
-            Ok(order) => Some(order),
-            Err(vector::AnnBindingError::Unsupported) => return Ok(None),
-            Err(vector::AnnBindingError::InvalidArgument) => {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    "invalid argument",
-                ).into());
-            }
-        };
     }
     Ok(Some(bound))
 }
@@ -473,7 +436,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
         Some(error)
     };
-    if !vector::approximate_query_has_valid_shape(query) {
+    if query.is_approximate() {
         return Ok(None);
     }
     let subqueries = RefCell::new(Vec::new());
@@ -484,9 +447,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     if let Some(set) = query.set_query() {
         if let Some(error) = placement_error {
-            return Err(error);
-        }
-        if let Some(error) = output_target.as_ref().and_then(output::variable_error) {
             return Err(error);
         }
         // Set statements validate the file target before resolving their branches.
@@ -570,7 +530,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
         {
             expressions.push(ProjectionInput::ExistsStar);
-        } else if let Some(operand) = OperandInput::read(node, context) {
+        } else if let Some(operand) = OperandInput::read_projection(node, context, 0) {
             if !has_sources && parent.is_none() && operand.references_column() {
                 return Ok(None);
             }
@@ -615,7 +575,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         set_output: false,
         duplicate_key: None,
         query: Some(query_scope),
-        lambda: None,
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
@@ -631,7 +590,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(TargetEntry {
-                    logical_type: Some(sql_types::postgres::Builtin::Int4.type_ref()),
+                    sql_type: Some(::sql_types::Oid::INT4.sql_type()),
                     expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,
@@ -705,7 +664,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                             row.columns
                                 .iter()
                                 .filter(|column| column.visible)
-                                .map(|column| star_column(&column.name, column.star_value)),
+                                .map(|column| star_column(&column.name, column.star_value.clone())),
                         );
                         continue;
                     }
@@ -748,6 +707,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 continue;
             }
         };
+        if matches!(expression, Expr::Row(_)) {
+            return Err(sql_error::unsupported());
+        }
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)
@@ -772,7 +734,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.alias
         };
         projection.push(TargetEntry {
-            logical_type: expression.logical_type(),
+            sql_type: context.projection_type(&expression),
             expression,
             source_name: Cow::Borrowed(names.expression),
             original_name: column_name.map(Cow::Borrowed),
@@ -832,10 +794,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
-    let approximate = query.is_approximate().then(|| vector::BoundApproximate {
-        sort: vector::classify_bound_approximate_sort(&order, &projection),
-        options: vector::bind_vector_query_options(query),
-    });
     Ok(Some(Query {
         options,
         hints,
@@ -851,8 +809,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         warnings: warnings.into_inner(),
         order,
         limit,
-        approximate,
-        ann: None,
         subqueries: subqueries.into_inner(),
         common_tables,
         set: None,
@@ -861,7 +817,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
 
 fn star_column(name: &[u8], value: ColumnRef) -> TargetEntry<'static> {
     TargetEntry {
-        logical_type: value.logical_type(),
+        sql_type: Some(value.descriptor().sql_type.clone()),
         expression: Expr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
         original_name: Some(Cow::Owned(name.to_vec())),
@@ -884,16 +840,16 @@ struct ScopedTable<'sql> {
 
 impl ScopedTable<'_> {
     fn column_ref(&self, column: &Column) -> Var {
-        let mut ty = column.ty;
-        ty.nullable |= self.null_extended;
+        let mut column_type = column.column_type.clone();
+        column_type.nullable |= self.null_extended;
         Var {
-            logical_type: column.logical_type,
             relation: self.id,
             identity: match self.relation {
                 RangeTableEntry::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),
                 _ => ColumnIdentity::Output(OutputOrdinal(column.id as usize)),
             },
-            ty,
+            column_type,
+            width: column.width,
             generated: column.generated,
         }
     }

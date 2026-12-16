@@ -120,12 +120,13 @@ impl Session {
                     })
                     .map_err(|_| sql_error::unsupported())?
                     .ok_or_else(sql_error::unsupported)?;
-                let sql_types::IntegerType::Signed(width) = ty.ty else {
-                    return Err(sql_error::unsupported());
-                };
-                let kind = match syntax.name {
-                    parser::TypeName::Boolean => ColumnKind::Boolean,
-                    _ => ColumnKind::Signed(width),
+                let sql_type = syntax
+                    .integer_sql_type()
+                    .ok_or_else(sql_error::unsupported)?;
+                let kind = if sql_type == sql_types::Oid::BOOL.sql_type() {
+                    ColumnKind::Boolean
+                } else {
+                    ColumnKind::Signed(ty.integer_type)
                 };
                 let previous = column.definition.data_type;
                 if previous == kind {
@@ -141,9 +142,7 @@ impl Session {
                 column.lifetime.added = 0;
                 column.definition.storage.original_default.clear();
                 column.definition.storage.has_original_default = false;
-                let size = sql_types::column::integer_display_precision(
-                    sql_types::IntegerType::Signed(width),
-                ) as u32;
+                let size = catalog_types::integer_display_precision(width) as u32;
                 column.definition.change_type(kind, size);
                 schema.generation = generation;
                 RowCodec::validate_columns(&schema)?;
@@ -237,13 +236,13 @@ mod tests {
     use std::sync::Arc;
 
     use crate::session::tests::Instance;
-    use row_data::Value;
+    use values::ScalarValue;
     use variables::instance::Config;
 
     use super::Session;
     use crate::session::tests::database;
 
-    fn query(session: &mut Session, sql: &str) -> Vec<Vec<Value>> {
+    fn query(session: &mut Session, sql: &str) -> Vec<Vec<ScalarValue>> {
         let mut rows = Vec::new();
         session
             .query(sql.as_bytes(), None, false, |_, batch| {
@@ -413,9 +412,9 @@ mod tests {
         assert_eq!(
             query(&mut session, "SELECT id, score FROM events ORDER BY id"),
             [
-                vec![Value::Signed(1), Value::Signed(7)],
-                vec![Value::Signed(2), Value::Signed(9)],
-                vec![Value::Signed(3), Value::Signed(13)],
+                vec![ScalarValue::bigint(1), ScalarValue::bigint(7)],
+                vec![ScalarValue::bigint(2), ScalarValue::bigint(9)],
+                vec![ScalarValue::bigint(3), ScalarValue::bigint(13)],
             ]
         );
         instance.engine().checkpoint().unwrap();

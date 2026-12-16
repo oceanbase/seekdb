@@ -17,13 +17,15 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
+use sql_types::postgres::routines::{CallName, Coercion, Routine};
+use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
 #[derive(Clone, Copy)]
 pub(crate) enum Parameters<'a> {
     Simple,
-    Prepared(&'a [Option<sql_types::postgres::TypeRef>]),
+    Prepared(&'a [Option<SqlType>]),
 }
 
 pub(crate) struct Snapshot<'a, F> {
@@ -31,7 +33,7 @@ pub(crate) struct Snapshot<'a, F> {
     lookup: RefCell<F>,
     // Set once per unknown parameter during Parse. Later occurrences
     // bind against the first use, even across projections and predicates.
-    inferred: RefCell<std::collections::BTreeMap<usize, Builtin>>,
+    inferred: RefCell<std::collections::BTreeMap<usize, SqlType>>,
     parameters: Parameters<'a>,
 }
 
@@ -50,14 +52,9 @@ impl<'a, F> Snapshot<'a, F> {
     }
 }
 
-use sql_types::postgres::{
-    routines::{CallName, Coercion, Routine},
-    Builtin,
-};
-
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
-    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()> {
-        if *self.inferred.borrow_mut().entry(slot).or_insert(ty) != ty {
+    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
+        if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::AMBIGUOUS_PARAMETER,
                 format!("inconsistent types deduced for parameter ${}", slot + 1),
@@ -75,43 +72,43 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
     }
 
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>> {
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
     }
 
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>> {
+    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
+    }
+
+    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .procedure_oids(name)?)
     }
 
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>> {
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .builtin_type(name)?)
     }
 
-    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .cast(from, to)?)
     }
 
-    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)> {
+    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
             .type_preference(ty)?)
     }
 
-    fn candidates(
-        &self,
-        name: CallName<'_>,
-        args: &[Option<Builtin>],
-    ) -> error::Result<Vec<Routine>> {
+    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(self
             .resolver
             .ok_or(::catalog::Error::InvalidCatalog)?
@@ -133,9 +130,9 @@ where
 
     fn resolve_comparison(
         &self,
-        operator: sql_types::postgres::Comparison,
-        operands: [sql_types::postgres::Builtin; 2],
-    ) -> error::Result<sql_types::postgres::Comparison> {
+        operator: ::sql_types::postgres::Comparison,
+        operands: [Oid; 2],
+    ) -> error::Result<::sql_types::postgres::Comparison> {
         match self.resolver {
             Some(resolver) => Ok(resolver.comparison(operator, operands)?),
             #[cfg(test)]
@@ -143,31 +140,6 @@ where
             #[cfg(not(test))]
             None => Err(::catalog::Error::InvalidCatalog.into()),
         }
-    }
-
-    fn charset_collation(&self, name: &[u8]) -> Option<u16> {
-        use sql_types::{column::BINARY_COLLATION, CharacterSet, TextCollation};
-
-        let charset = CharacterSet::from_sql_name(name)?;
-        Some(
-            charset
-                .default_collation()
-                .map_or(BINARY_COLLATION, TextCollation::catalog_id),
-        )
-    }
-
-    fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
-        use sql_types::{column::BINARY_COLLATION, TextCollation};
-
-        if source_collation == BINARY_COLLATION {
-            return name
-                .eq_ignore_ascii_case(b"binary")
-                .then_some(BINARY_COLLATION);
-        }
-
-        // The native text collations currently described by the SQL type system all use utf8mb4.
-        TextCollation::from_catalog_id(source_collation)?;
-        TextCollation::from_sql_name(name).map(TextCollation::catalog_id)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
@@ -183,9 +155,9 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
             Parameters::Prepared(types) => ParameterLookup::Prepare(
                 types
                     .get(index)
-                    .copied()
+                    .cloned()
                     .flatten()
-                    .or_else(|| self.inferred.borrow().get(&index).map(|ty| ty.type_ref())),
+                    .or_else(|| self.inferred.borrow().get(&index).cloned()),
             ),
         }
     }

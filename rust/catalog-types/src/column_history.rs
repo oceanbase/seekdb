@@ -17,65 +17,71 @@
 pub enum ColumnKind {
     Boolean,
     Signed(sql_types::IntegerWidth),
+    Float4,
     Varbinary,
-    Utf8mb4,
-    Utf8mb4Char,
+    Varchar(charset::TextCollation),
+    Char(charset::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(sql_types::LobKind),
-    Blob(sql_types::LobKind),
+    Text(sql_types::LobSize, charset::TextCollation),
+    Blob(sql_types::LobSize),
     Other,
 }
 
 impl ColumnKind {
-    /// Canonical SQL declarations accepted by native CREATE and ALTER.
-    pub fn declared_type(self, size: u32) -> Option<sql_types::postgres::TypeRef> {
-        use sql_types::postgres::Builtin;
-        let builtin = match self {
-            Self::Boolean => Builtin::Bool,
-            Self::Signed(width) => Builtin::integer(sql_types::IntegerType::Signed(width)),
-            Self::Varbinary | Self::Blob(_) => Builtin::Bytea,
-            Self::Utf8mb4 => Builtin::Varchar,
-            Self::Utf8mb4Char => Builtin::Bpchar,
-            Self::Text(_) => Builtin::Text,
-            _ => return None,
-        };
-        builtin.declared(size)
+    /// Combine the column storage constraints with its SQL type identity.
+    pub fn declared_type(self, size: u32) -> Option<::sql_types::SqlType> {
+        use ::sql_types::{SqlType, Oid};
+        match self {
+            Self::Boolean => Some(Oid::BOOL.sql_type()),
+            Self::Signed(width) => SqlType::integer(width),
+            Self::Float4 => Some(Oid::FLOAT4.sql_type()),
+            Self::Varbinary => Some(SqlType::varbinary(size)),
+            Self::Blob(tier) => Some(SqlType::blob(tier)),
+            Self::Varchar(_) => Oid::VARCHAR.declared(size),
+            Self::Char(_) => Oid::BPCHAR.declared(size),
+            Self::Text(tier, rule) => {
+                SqlType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
+            }
+            _ => None,
+        }
     }
 
     pub fn supports_native_index_key(self) -> bool {
-        matches!(self, Self::Boolean | Self::Signed(_) | Self::Varbinary | Self::Utf8mb4 | Self::Utf8mb4Char)
+        match self {
+            Self::Boolean => true,
+            Self::Signed(width) => sql_types::SqlType::integer(width).is_some(),
+            _ => false,
+        }
     }
 }
 
 pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
-    if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
+    if let Some(width) = catalog_integer_type(column_type).filter(|id| id.is_signed_integer()) {
         return ColumnKind::Signed(width);
     }
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
-        (22, 45) => ColumnKind::Utf8mb4,
-        (23, 45) => ColumnKind::Utf8mb4Char,
+        // Historical numeric text rules do not identify the C ordering.
+        (22 | 23, _) => ColumnKind::Other,
         (18, 63) => ColumnKind::Timestamp,
         (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> {
-    use sql_types::{IntegerType::*, IntegerWidth::*};
-
+pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerWidth> {
     Some(match physical_id {
-        1 => Signed(Bits8),
-        2 => Signed(Bits16),
-        3 => Signed(Bits24),
-        4 => Signed(Bits32),
-        5 => Signed(Bits64),
-        6 => Unsigned(Bits8),
-        7 => Unsigned(Bits16),
-        8 => Unsigned(Bits24),
-        9 => Unsigned(Bits32),
-        10 => Unsigned(Bits64),
+        1 => sql_types::IntegerWidth::I8,
+        2 => sql_types::IntegerWidth::I16,
+        3 => sql_types::IntegerWidth::I24,
+        4 => sql_types::IntegerWidth::I32,
+        5 => sql_types::IntegerWidth::I64,
+        6 => sql_types::IntegerWidth::U8,
+        7 => sql_types::IntegerWidth::U16,
+        8 => sql_types::IntegerWidth::U24,
+        9 => sql_types::IntegerWidth::U32,
+        10 => sql_types::IntegerWidth::U64,
         _ => return None,
     })
 }
@@ -84,7 +90,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> 
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
-    pub logical_type: Option<sql_types::postgres::TypeRef>,
+    pub sql_type: Option<::sql_types::SqlType>,
     pub data_type: ColumnKind,
     pub size: u32,
     pub key_position: i64,
@@ -114,7 +120,7 @@ pub struct ColumnStorage {
 
 impl ColumnDefinition {
     pub fn change_type(&mut self, kind: ColumnKind, size: u32) {
-        self.logical_type = kind.declared_type(size);
+        self.sql_type = kind.declared_type(size);
         self.data_type = kind;
         self.size = size;
     }
@@ -130,7 +136,7 @@ impl ColumnDefinition {
         Self {
             id,
             name,
-            logical_type: data_type.declared_type(size),
+            sql_type: data_type.declared_type(size),
             data_type,
             size,
             key_position,
@@ -154,5 +160,22 @@ impl ColumnDefinition {
                 current_default: Vec::new(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_legacy_rules_never_become_c_index_keys() {
+        for rule in [45, 46, 224] {
+            assert!(column_kind(22, rule) == ColumnKind::Other);
+            assert!(column_kind(23, rule) == ColumnKind::Other);
+        }
+        assert!(column_kind(22, 63) == ColumnKind::Varbinary);
+        assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
+        assert!(!ColumnKind::Varbinary.supports_native_index_key());
+        assert!(ColumnKind::Signed(sql_types::IntegerWidth::I64).supports_native_index_key());
     }
 }

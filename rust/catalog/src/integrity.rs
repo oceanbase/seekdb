@@ -106,7 +106,7 @@ impl Reader<'_> {
             ensure(matches!(c.relkind.as_str(), "r" | "v") && c.reltype >= first)?;
             let relation = Address::relation(c.oid);
             ensure(edges.remove(&edge(relation, Address::namespace(c.relnamespace), Normal)))?;
-            ensure(edges.remove(&edge(Address::row_type(c.reltype), relation, Internal)))?;
+            ensure(edges.remove(&edge(Address::type_definition(c.reltype), relation, Internal)))?;
             if c.relkind == "v" {
                 views += 1;
                 ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
@@ -159,13 +159,23 @@ impl Reader<'_> {
         }
         ensure(attributes == self.all::<Attribute>()?.len())?;
         ensure(views == self.all::<Rewrite>()?.len())?;
-        for ty in self.all::<Type>()?.into_iter().filter(|t| t.oid >= first) {
-            ensure(
-                classes
-                    .get(&ty.typrelid)
-                    .is_some_and(|c| c.row_type() == ty),
-            )?;
+        let mut enum_members = 0;
+        for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {
+            if ty.typtype == "c" {
+                ensure(classes.get(&ty.typrelid).is_some_and(|c| c.row_type() == ty))?;
+                continue;
+            }
+            ensure(edges.remove(&edge(
+                Address::type_definition(ty.oid),
+                Address::namespace(ty.typnamespace),
+                Normal,
+            )))?;
+            let declaration = self.resolver().resolve_type(ty.oid, -1, ty.typcollation)?;
+            if let Some(members) = declaration.enum_members() {
+                enum_members += members.entries().len();
+            }
         }
+        ensure(enum_members == self.all::<EnumMember>()?.len())?;
         for d in self.all::<DefaultExpr>()? {
             ensure(
                 defaults.remove(&(d.adrelid, d.adnum))

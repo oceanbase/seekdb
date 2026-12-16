@@ -17,16 +17,15 @@ use std::sync::LazyLock;
 
 use crate::rows::Access;
 
-use catalog_types::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
+use catalog_types::{Column, ColumnWidth, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
 };
 use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
+use values::{Row, RowAccess, ScalarValue};
+use sql_types::{ColumnDesc, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::postgres::Builtin;
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 use variables::{instance::Configuration, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
@@ -69,17 +68,14 @@ impl Relation {
         }
     }
 
-    fn field_type(self, slot: usize) -> (Builtin, ColumnType) {
-        let (builtin, width) = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => (Builtin::Bool, IntegerWidth::Bits8),
-            b"sourceline" | b"seqno" => (Builtin::Int4, IntegerWidth::Bits32),
-            b"setting" | b"error" if self == Self::FileSettings => return (Builtin::Text, text_type(true)),
-            _ => return (Builtin::Text, text_type(false)),
+    fn field_type(self, slot: usize) -> ColumnDesc {
+        let ty = match self.fields()[slot] {
+            b"pending_restart" | b"applied" => Oid::BOOL.sql_type(),
+            b"sourceline" | b"seqno" => Oid::INT4.sql_type(),
+            _ => Oid::TEXT.sql_type(),
         };
-        (builtin, ColumnType {
-            scalar: ScalarType::Integer(IntegerType::Signed(width)),
-            ..text_type(false)
-        })
+        let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
+        ColumnDesc::new(ty, nullable)
     }
 
     fn layout(self) -> &'static RowLayout {
@@ -102,38 +98,17 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
         .find(|relation| source.name == relation.name())
 }
 
-fn text_type(nullable: bool) -> ColumnType {
-    ColumnType {
-        scalar: ScalarType::Varchar,
-        nullable,
-        precision: 0,
-        scale: 0,
-        length: 256,
-        length_in_characters: true,
-        collation: 45,
-    }
+pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
+    ScalarValue::text(value.as_ref().into(), charset::TextCollation::C)
+        .expect("system strings are UTF-8")
 }
 
-pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
-    let SqlType::Varchar(kind) = text_type(false)
-        .sql_type(CollationCoercibility::Implicit)
-        .unwrap()
-    else {
-        unreachable!();
-    };
-    Value::Text(value.as_ref().into(), kind.text)
-}
-
-pub(crate) fn column(name: &[u8], ty: Builtin) -> SelectColumn {
+pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
-        logical_type: Some(ty.type_ref()),
         display_length: None,
         computed: true,
         primary_key: false,
-        descriptor: ColumnDesc {
-            ty: ty.value_type(),
-            nullable: false,
-        },
+        descriptor: ColumnDesc::new(ty.sql_type(), false),
         schema: Vec::new(),
         table: Vec::new(),
         original_table: Vec::new(),
@@ -156,7 +131,7 @@ pub(crate) fn select_plan(
     })
 }
 
-pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) -> Vec<Vec<Value>> {
+pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) -> Vec<Vec<ScalarValue>> {
     let snapshot = config.snapshot();
     Key::all()
         .map(|key| {
@@ -177,13 +152,13 @@ pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) ->
                 text(key.context()),
                 text(key.vartype()),
                 text(session.source(key, &snapshot)),
-                Value::Signed(i64::from(snapshot.pending_restart(key))),
+                ScalarValue::bigint(i64::from(snapshot.pending_restart(key))),
             ]
         })
         .collect()
 }
 
-pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec<Value>>> {
+pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec<ScalarValue>>> {
     let (path, entries) = config.file_settings()?;
     let path = path.to_string_lossy();
     Ok(entries
@@ -192,12 +167,12 @@ pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec
         .map(|(index, entry)| {
             vec![
                 text(path.as_bytes()),
-                Value::Signed(entry.line as i64),
-                Value::Signed(index as i64 + 1),
+                ScalarValue::bigint(entry.line as i64),
+                ScalarValue::bigint(index as i64 + 1),
                 text(entry.name),
-                entry.setting.map_or(Value::Null, text),
-                Value::Signed(i64::from(entry.applied)),
-                entry.error.map_or(Value::Null, text),
+                entry.setting.map_or(ScalarValue::NULL, text),
+                ScalarValue::bigint(i64::from(entry.applied)),
+                entry.error.map_or(ScalarValue::NULL, text),
             ]
         })
         .collect())
@@ -207,9 +182,9 @@ pub(crate) fn select(
     access: &Access<'_>,
     query: QuerySource<'_>,
     relation: Relation,
-    rows: Vec<Vec<Value>>,
+    rows: Vec<Vec<ScalarValue>>,
     types: crate::catalog::Parameters<'_>,
-    parameters: &[Value],
+    parameters: &[ScalarValue],
 ) -> error::Result<QueryRows> {
     let plan = select_plan(access, query, relation, types)?;
     let view = View { relation, rows };
@@ -231,7 +206,7 @@ pub(crate) fn select(
 
 struct View {
     relation: Relation,
-    rows: Vec<Vec<Value>>,
+    rows: Vec<Vec<ScalarValue>>,
 }
 
 impl ReadCatalog for View {
@@ -251,16 +226,16 @@ impl ReadCatalog for View {
             .iter()
             .enumerate()
             .map(|(slot, name)| {
-                let (builtin, ty) = self.relation.field_type(slot);
+                let ty = self.relation.field_type(slot);
                 Column {
-                    logical_type: Some(builtin.type_ref()),
                     id: slot as u64,
                     name: name.to_vec(),
                     visibility: ColumnVisibility::Visible,
                     not_null_for_read: !ty.nullable,
                     auto_increment: false,
                     generated: false,
-                    ty,
+                    column_type: ty,
+                    width: ColumnWidth::Default,
                 }
             })
             .collect();
@@ -276,7 +251,6 @@ impl ReadCatalog for View {
             },
             slots: (0..fields.len() as u64).collect(),
             primary_key: None,
-            ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
         })
@@ -304,17 +278,17 @@ impl ReadCatalog for View {
 }
 
 struct ViewCursor<'a> {
-    rows: std::slice::Iter<'a, Vec<Value>>,
+    rows: std::slice::Iter<'a, Vec<ScalarValue>>,
     layout: &'static RowLayout,
 }
 
 impl Cursor for ViewCursor<'_> {
     type Error = error::Error;
 
-    fn advance(&mut self) -> error::Result<Option<impl Row + '_>> {
+    fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         self.rows
             .next()
-            .map(|row| OwnedRow::new(self.layout, row.clone()).map_err(|_| sql_error::invalid_row()))
+            .map(|row| Row::new(self.layout, row.clone()).map_err(|_| sql_error::invalid_row()))
             .transpose()
     }
 }
@@ -322,13 +296,7 @@ impl Cursor for ViewCursor<'_> {
 fn row_layout(relation: Relation) -> RowLayout {
     RowLayout::new(
         (0..relation.fields().len())
-            .map(|slot| {
-                let (_, column) = relation.field_type(slot);
-                ColumnDesc {
-                    ty: column.sql_type(CollationCoercibility::Implicit).unwrap(),
-                    nullable: column.nullable,
-                }
-            })
+            .map(|slot| relation.field_type(slot))
             .collect(),
     )
 }
@@ -344,6 +312,10 @@ impl ScanReader for View {
         = ViewCursor<'a>
     where
         Self: 'a;
+
+    fn layout(relation: &Relation) -> &RowLayout {
+        relation.layout()
+    }
 
     fn prepare(&self, relation: &Relation) -> error::Result<Relation> {
         Ok(*relation)
@@ -372,7 +344,7 @@ impl IndexReader for View {
         Err(sql_error::unsupported())
     }
 
-    fn lookup(&self, _: &Relation, _: &Self::Probe, _: &Value)
+    fn lookup(&self, _: &Relation, _: &Self::Probe, _: &ScalarValue)
         -> error::Result<impl Iterator<Item = error::Result<i64>> + use<>> {
         Err::<std::iter::Empty<_>, _>(sql_error::unsupported())
     }
@@ -401,13 +373,30 @@ impl FulltextReader for View {
 impl PartitionedReader for View {
     fn worker_unavailable() -> error::Error { sql_error::unsupported() }
 
-    fn layout(relation: &Relation) -> &RowLayout {
-        relation.layout()
-    }
     fn snapshot<'a>(
         &'a self,
         _: &'a Relation,
     ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
         Err::<NoIndex, _>(sql_error::unsupported())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_columns_keep_declared_types_independent_of_payloads() {
+        let layout = Relation::FileSettings.layout();
+        let setting = layout.column(4).unwrap();
+        assert!(setting.nullable);
+        assert_eq!(setting.sql_type, Oid::TEXT.sql_type());
+        assert_eq!(layout.column(1).unwrap().sql_type, Oid::INT4.sql_type());
+        assert_eq!(layout.column(5).unwrap().sql_type, Oid::BOOL.sql_type());
+        let setting_layout = RowLayout::new(vec![setting.clone()]);
+        for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
+            let row = Row::new(&setting_layout, vec![value.clone()]).unwrap();
+            assert_eq!(row.value(0, &setting.sql_type).unwrap().into_owned(), value);
+        }
     }
 }

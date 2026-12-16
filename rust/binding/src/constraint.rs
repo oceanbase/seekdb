@@ -15,7 +15,6 @@
 use crate::{
     BindingCatalog, RangeTableEntry, RelationRef, ColumnScope, ConcatSyntax, Expr, BindingContext, RelationIndex,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
-    types::ScalarType,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,35 +127,49 @@ fn is_text_expression(expression: &Expr) -> bool {
 
 fn is_integer_expression(expression: &Expr) -> bool {
     match expression {
-        Expr::Null | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => true,
-        Expr::Column(_) => expression.scalar_type()
-            .is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))),
-        Expr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
-            && is_integer_expression(&arithmetic.right),
+        Expr::Null | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => {
+            true
+        }
+        Expr::Column(_) => expression
+            .operand_type()
+            .is_some_and(|column_type| column_type.is_integer()),
+        Expr::Arithmetic(arithmetic) => {
+            is_integer_expression(&arithmetic.left) && is_integer_expression(&arithmetic.right)
+        }
         _ => false,
     }
 }
 
 fn supported_operand(expression: &Expr) -> bool {
     match expression {
-        Expr::Null | Expr::Boolean(_)
-        | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => true,
-        Expr::Column(_) => expression.scalar_type()
-            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))) || is_text(expression),
+        Expr::Null
+        | Expr::Boolean(_)
+        | Expr::SignedInteger { .. }
+        | Expr::UnsignedInteger { .. } => true,
+        Expr::Column(_) => {
+            expression
+                .operand_type()
+                .is_some_and(|column| column.is_integer())
+                || is_text(expression)
+        }
         Expr::Literal(_) => is_text(expression),
-        Expr::StringLength { operands, .. } => operands.iter()
+        Expr::StringLength { operands, .. } => operands
+            .iter()
             .all(|operand| matches!(operand, Expr::Null) || is_text(operand)),
-        Expr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right].into_iter()
+        Expr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right]
+            .into_iter()
             .all(|operand| !is_text(operand) && supported_operand(operand)),
-        Expr::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
+        Expr::Predicate(predicate) => {
+            !predicate.any_operand(|operand| !supported_operand(operand))
+        }
         _ => false,
     }
 }
 
 fn is_text(expression: &Expr) -> bool {
-    expression.scalar_type().is_some_and(|ty| matches!(ty.scalar,
-        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
-        | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText))
+    expression
+        .operand_type()
+        .is_some_and(|column_type| column_type.is_text() || column_type.is_varbinary())
 }
 
 #[cfg(test)]

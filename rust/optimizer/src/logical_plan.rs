@@ -15,7 +15,7 @@
 //! Relational operations over bound expressions and logical column identities.
 
 use query::{
-    AnnOrder, Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
+    Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
 };
 
 pub enum SubqueryTest {
@@ -79,7 +79,6 @@ pub enum LogicalPlan<'sql> {
     Order {
         input: Box<Self>,
         keys: Vec<SortKey>,
-        approximate: Option<AnnOrder>,
     },
     Limit {
         input: Box<Self>,

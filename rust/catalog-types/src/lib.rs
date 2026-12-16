@@ -21,9 +21,11 @@ pub mod integer_defaults;
 pub mod native_table;
 pub mod revision;
 
+mod column_width;
+pub use column_width::{integer_display_precision, ColumnWidth};
+pub use sql_types::ColumnDesc;
+pub use charset::TextCollation;
 use std::num::NonZeroU64;
-
-pub use sql_types::column::ColumnType;
 pub use sql_types::postgres::Oid;
 
 #[derive(Clone, Copy)]
@@ -79,25 +81,34 @@ pub enum ColumnVisibility {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Column {
-    pub logical_type: Option<sql_types::postgres::TypeRef>,
     pub id: u64,
     pub name: Vec<u8>,
     pub visibility: ColumnVisibility,
     pub not_null_for_read: bool,
     pub auto_increment: bool,
     pub generated: bool,
-    pub ty: ColumnType,
+    pub column_type: ColumnDesc,
+    pub width: ColumnWidth,
 }
 
 pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
     if sensitive {
         name == other
     } else {
-        sql_types::collation::compare_no_pad(
-            sql_types::TextCollation::Utf8mb4GeneralCi,
-            name,
-            other,
-        )
-        .is_eq()
+        name.eq_ignore_ascii_case(other)
+    }
+}
+
+#[cfg(test)]
+mod identifier_tests {
+    use super::name_matches;
+
+    #[test]
+    fn insensitive_names_fold_only_ascii() {
+        assert!(name_matches(false, b"Items", b"items"));
+        assert!(!name_matches(true, b"Items", b"items"));
+        for (left, right) in [("É", "é"), ("e", "é"), ("ß", "SS"), ("a", "a ")] {
+            assert!(!name_matches(false, left.as_bytes(), right.as_bytes()));
+        }
     }
 }

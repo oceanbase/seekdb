@@ -77,7 +77,48 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }
     }
 
+    pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.named_type(PG_CATALOG, name)?.and_then(Oid::as_builtin))
+    }
+
     pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        self.lookup_oid(schema, |ns| self.named_type(ns, name))
+    }
+
+    fn named_type(self, ns: Oid, name: &str) -> Result<Option<Oid>> {
+        let Some(row) = self.reader.lookup::<TypeDefinition>(Oid(2704), &qualified(name, ns))?
+        else {
+            return Ok(None);
+        };
+        if row.typname != name || row.typnamespace != ns {
+            return Err(Error::InvalidCatalog);
+        }
+        row.validate(self.reader)?;
+        Ok(Some(row.oid))
+    }
+
+    pub fn collation_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        self.lookup_oid(schema, |ns| {
+            // Prefer a UTF-8 specific definition over an encoding-independent one.
+            for encoding in [6, -1] {
+                let key = collation_key(name, encoding, ns);
+                if let Some(row) = self.reader.lookup::<Collation>(Oid(3164), &key)? {
+                    if row.collname != name || row.collnamespace != ns || row.collencoding != encoding {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    row.validate()?;
+                    return Ok(Some(row.oid));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    fn lookup_oid(
+        self,
+        schema: Option<&str>,
+        lookup: impl Fn(Oid) -> Result<Option<Oid>>,
+    ) -> Result<Option<Oid>> {
         for namespace in self.path.lookup(schema.unwrap_or_default()) {
             let Some(ns) = self.reader.namespace(namespace)? else {
                 if schema.is_some() {
@@ -85,11 +126,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
                 }
                 continue;
             };
-            if let Some(row) = self
-                .reader
-                .lookup::<Type>(Oid(2704), &qualified(name, ns))?
-            {
-                return Ok(Some(row.oid));
+            if let Some(oid) = lookup(ns)? {
+                return Ok(Some(oid));
             }
         }
         Ok(None)
@@ -161,14 +199,29 @@ impl<'n> ResolvedRelation<'_, 'n> {
         if self.class.relnamespace != PG_CATALOG {
             return self.reader.open(&self.class);
         }
-        // System layouts break the bootstrap recursion through pg_attribute.
+        // Bootstrap fixes the physical codecs and private slots. Resolve the
+        // visible SQL declarations from the same snapshot as pg_class.
         let reader = self.reader;
         let d = TABLES
             .iter()
             .find(|d| d.oid == self.class.oid)
             .ok_or(Error::InvalidCatalog)?;
         let tablet = d.tablet(reader.db);
-        let schema = (d.schema)();
+        let mut schema = (d.schema)();
+        let mut attrs = reader.table_attributes(&self.class)?.into_iter();
+        for column in schema.columns.iter_mut().filter(|c| c.definition.visible) {
+            let a = attrs.next().ok_or(Error::InvalidCatalog)?;
+            if a._id != column.definition.id
+                || a.attname.as_bytes() != column.definition.name
+                || a.attisdropped != 0
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            column.definition.sql_type = Some(a.declaration(reader.resolver())?);
+        }
+        if attrs.next().is_some() {
+            return Err(Error::InvalidCatalog);
+        }
         let mut indexes = Vec::new();
         for index in d.indexes.iter().filter(|i| !i.primary || i.keys.len() > 1) {
             let key = index.keys.first().ok_or(Error::InvalidCatalog)?;
@@ -179,7 +232,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 .ok_or(Error::InvalidCatalog)?
                 .definition;
             let encoding = match column.data_type {
-                catalog_types::column_history::ColumnKind::Utf8mb4 => {
+                catalog_types::column_history::ColumnKind::Varchar(_) => {
                     row_store::IndexEncoding::NamePrefix
                 }
                 _ if index.primary => row_store::IndexEncoding::PackedColumn,
@@ -201,7 +254,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
             tablet,
             revision: NonZeroU64::MIN,
             schema,
-            varchar_collation: sql_types::TextCollation::Utf8mb4Bin,
             indexes,
         })
     }

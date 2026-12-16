@@ -14,11 +14,11 @@
 
 use parser::{
     BinaryNotation, ExternalFormatKind, FileOptionKind, FileOutputDefinition, IntoKind,
-    LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal,
-    external_format_option, file_option, load_format_option,
+    LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal, external_format_option,
+    file_option, load_format_option,
 };
 
-use crate::{BindingContext, types::{ColumnType, ScalarType}};
+use crate::BindingContext;
 
 pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Option<error::Error> {
     if nested {
@@ -30,47 +30,7 @@ pub(crate) fn into_placement_error(nested: bool, view_definition: bool) -> Optio
     }
 }
 
-pub use query::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
-
-pub(crate) fn variable_error(target: &OutputTarget<'_>) -> Option<error::Error> {
-    match target {
-        OutputTarget::InvalidVariable(IntoVariableError::Undeclared(_)) => {
-            Some(sql_error::unsupported())
-        }
-        OutputTarget::InvalidVariable(IntoVariableError::UnsupportedPrepared) => {
-            Some(sql_error::unsupported())
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn variable_projection_type(ty: ColumnType, collation: u16) -> ColumnType {
-    if !matches!(
-        ty.scalar,
-        ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
-            | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
-    ) {
-        return ty;
-    }
-    // Match the implicit temporal cast applied while materializing INTO.
-    ColumnType {
-        scalar: ScalarType::Varchar,
-        precision: -1,
-        scale: -1,
-        length: 64,
-        length_in_characters: true,
-        collation,
-        ..ty
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) enum IntoVariables {
-    #[default]
-    Procedural,
-    Text,
-    Prepared,
-}
+pub use query::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
 pub(crate) fn bind_target<'sql>(
     syntax: &'sql Node,
@@ -84,15 +44,6 @@ pub(crate) fn bind_target<'sql>(
         for variable in variables {
             if variable.kind() == NodeKind::UserVariable {
                 names.push((context.fold_identifier)(variable.as_text()));
-            } else if variable.kind() == NodeKind::Ident {
-                return match context.into_variables {
-                    IntoVariables::Procedural => None,
-                    mode => Some(Some(OutputTarget::InvalidVariable(if matches!(mode, IntoVariables::Prepared) {
-                        IntoVariableError::UnsupportedPrepared
-                    } else {
-                        IntoVariableError::Undeclared(variable.as_text())
-                    }))),
-                };
             } else {
                 return None;
             }

@@ -17,7 +17,7 @@
 
 use crate::*;
 use catalog_types::Oid;
-use sql_types::postgres::TypeRef;
+use ::sql_types::SqlType;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -32,7 +32,7 @@ pub struct Relation {
     pub schema: Vec<u8>,
     pub name: Vec<u8>,
     pub version: NonZeroU64,
-    pub attributes: BTreeMap<i16, (CatalogColumnId, TypeRef)>,
+    pub attributes: BTreeMap<i16, (CatalogColumnId, SqlType)>,
 }
 
 pub trait Catalog {
@@ -58,7 +58,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-const FORMAT: &[u8] = b"Q1\n";
+/// Q4 stores each declaration as an OID, modifiers and optional type information.
+const FORMAT: &[u8] = b"Q4\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.
@@ -199,15 +200,15 @@ impl<'a, C: Catalog> Context<'a, C> {
             (Direction::Load, ColumnIdentity::Attribute(num)) => num,
             _ => return Err(Error::InvalidDefinition),
         };
-        let &(id, ty) = columns.get(&num).ok_or(Error::InvalidDefinition)?;
-        if num <= 0 || var.logical_type != Some(ty) {
+        let (id, declaration) = columns.get(&num).ok_or(Error::InvalidDefinition)?;
+        if num <= 0 || &var.column_type.sql_type != declaration {
             return Err(Error::InvalidDefinition);
         }
         let oid = *oid;
         self.references.entry(oid).or_default().insert(num);
         var.identity = match self.direction {
             Direction::Store => ColumnIdentity::Attribute(num),
-            Direction::Load => ColumnIdentity::Catalog(id),
+            Direction::Load => ColumnIdentity::Catalog(*id),
         };
         Ok(())
     }

@@ -15,7 +15,8 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use crate::plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowLayout, Value};
+use values::{RowAccess, ScalarValue};
+use sql_types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -78,7 +79,8 @@ impl<'a> ExecContext<'a> {
 /// Advancing invalidates values borrowed from the preceding row.
 pub trait Cursor {
     type Error;
-    fn advance(&mut self) -> Result<Option<impl Row + '_>, Self::Error>;
+    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, Self::Error>;
+
 }
 
 pub trait ReadTypes {
@@ -94,6 +96,7 @@ pub trait ScanReader: ReadTypes {
     where
         Self: 'a;
 
+    fn layout(storage: &Self::Storage) -> &RowLayout;
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)
@@ -114,7 +117,7 @@ pub trait IndexReader: ScanReader {
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
     fn lookup(
-        &self, base: &Self::Storage, probe: &Self::Probe, key: &Value,
+        &self, base: &Self::Storage, probe: &Self::Probe, key: &ScalarValue,
     ) -> Result<impl Iterator<Item = Result<i64, Self::Error>> + use<Self>, Self::Error>;
 }
 
@@ -143,8 +146,6 @@ pub trait PartitionReader: Sync {
 
 pub trait PartitionedReader: ScanReader {
     fn worker_unavailable() -> Self::Error;
-
-    fn layout(storage: &Self::Storage) -> &RowLayout;
     fn snapshot<'a>(
         &'a self, table: &'a Self::Storage,
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;

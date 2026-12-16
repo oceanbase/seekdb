@@ -12,11 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Logical SQL types shared by binders and scalar execution.
-
-//! Function identities shared by binding and execution.
-
-use crate::cast::CastTarget;
+//! Function identifiers shared by SQL parsing and binding.
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NumericFunction {
@@ -126,6 +122,6 @@ pub enum JsonDocumentFunction {
     MergePatch,
     MergePreserve,
     Search,
-    Query(CastTarget),
-    Value(CastTarget),
+    Query,
+    Value,
 }

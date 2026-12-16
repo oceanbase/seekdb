@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::Snapshot;
+use charset::{CharacterSet, TextCollation};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,12 +85,24 @@ const fn validate(entries: &[Definition]) {
 
 settings! {
     Autocommit => autocommit: SessionDefault, Bool(true);
+    CharacterSetClient => character_set_client: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetConnection => character_set_connection: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetDatabase => character_set_database: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetFilesystem => character_set_filesystem: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetResults => character_set_results: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetServer => character_set_server: SessionDefault, Charset(Some(CharacterSet::Utf8mb4));
+    CharacterSetSystem => character_set_system: ReadOnly, Charset(Some(CharacterSet::Utf8mb4));
+    CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT);
+    CollationDatabase => collation_database: SessionDefault, Collation(TextCollation::DEFAULT);
+    CollationServer => collation_server: SessionDefault, Collation(TextCollation::DEFAULT);
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store"));
+    DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT);
     Ipv6 => ipv6: Restart, Bool(false);
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false };
     MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true };
+    NcharacterSetConnection => ncharacter_set_connection: SessionDefault, Charset(None);
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false };
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1);
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000);
@@ -130,6 +143,10 @@ impl Key {
         self.definition().mode == Mode::SessionDefault
     }
 
+    pub fn is_collation(self) -> bool {
+        matches!(self.definition().kind, Kind::Collation)
+    }
+
     pub fn context(self) -> &'static str {
         match self.definition().mode {
             Mode::ReadOnly => "internal",
@@ -143,7 +160,7 @@ impl Key {
         match self.definition().kind {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
-            Kind::Isolation => "enum",
+            Kind::Isolation | Kind::Collation | Kind::Charset => "enum",
             Kind::Text => "string",
         }
     }
@@ -206,6 +223,8 @@ impl Isolation {
 pub enum Value {
     Bool(bool),
     Signed(i64),
+    Charset(Option<CharacterSet>),
+    Collation(TextCollation),
     Integer(u64),
     Isolation(Isolation),
     Text(Cow<'static, str>),
@@ -214,6 +233,9 @@ pub enum Value {
 impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Charset(None) => formatter.write_str("NULL"),
+            Self::Charset(Some(charset)) => formatter.write_str(charset.sql_name()),
+            Self::Collation(rule) => formatter.write_str(rule.sql_name()),
             Self::Signed(value) => value.fmt(formatter),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
@@ -256,6 +278,8 @@ fn parse_capacity(text: &str) -> Option<u64> {
 enum Kind {
     Bool,
     Signed,
+    Charset,
+    Collation,
     Integer { min: u64, max: u64, bytes: bool },
     Isolation,
     Text,
@@ -269,6 +293,8 @@ impl Kind {
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
+            Self::Charset => Value::Charset(Some(CharacterSet::from_sql_name(text.as_bytes())?)),
+            Self::Collation => Value::Collation(TextCollation::from_sql_name(text.as_bytes())?),
             Self::Signed => Value::Signed(text.parse().ok()?),
             Self::Integer { min, max, bytes } => {
                 let value = if bytes {
@@ -403,8 +429,34 @@ impl SessionSettings {
         *value
     }
 
+    pub fn connection_collation(&self) -> TextCollation {
+        let Some(Value::Collation(rule)) = self.get(Key::CollationConnection) else {
+            unreachable!("collation_connection requires a text collation")
+        };
+        *rule
+    }
+
+    pub fn set_names(&mut self, rule: TextCollation) {
+        for key in [
+            Key::CharacterSetClient,
+            Key::CharacterSetConnection,
+            Key::CharacterSetResults,
+        ] {
+            self.overrides.set(key, Value::Charset(Some(rule.charset())));
+        }
+        self.overrides
+            .set(Key::CollationConnection, Value::Collation(rule));
+    }
+
     pub fn set(&mut self, key: Key, value: Value) {
         assert!(key.session(), "{} has no session value", key.name());
+        if let (Key::CharacterSetConnection, Value::Charset(Some(charset))) = (key, &value) {
+            // Assigning the connection character set restores its default rule.
+            self.overrides.set(
+                Key::CollationConnection,
+                Value::Collation(charset.default_collation()),
+            );
+        }
         self.overrides.set(key, value);
     }
 }
@@ -412,6 +464,50 @@ impl SessionSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charset_settings_accept_names_and_reject_numeric_collations() {
+        for key in Key::all() {
+            if !matches!(key.definition().kind, Kind::Charset | Kind::Collation) {
+                continue;
+            }
+            let default = key.default_value();
+            if *default == Value::Charset(None) {
+                assert_eq!(crate::Input::Null.parse(key).unwrap(), Value::Charset(None));
+            } else {
+                assert_eq!(key.parse(&default.to_string()).unwrap(), *default);
+            }
+            for input in [
+                "binary",
+                "63",
+                "latin1",
+                "8",
+                "45",
+                "46",
+                "224",
+                "utf8mb4_general_ci",
+                "utf8mb4_unicode_ci",
+                "utf8mb4_bin",
+                "utf8mb4_name_case",
+                "utf8_unicode_ci",
+            ] {
+                assert!(key.parse(input).is_err(), "{} accepted {input}", key.name());
+            }
+        }
+        for name in ["utf8", "utf8mb3", "UTF8MB4"] {
+            assert_eq!(
+                Key::CharacterSetClient.parse(name).unwrap(),
+                Value::Charset(Some(CharacterSet::Utf8mb4))
+            );
+        }
+        for name in ["c", "C"] {
+            assert_eq!(
+                Key::CollationConnection.parse(name).unwrap(),
+                Value::Collation(TextCollation::C)
+            );
+        }
+        assert_eq!(crate::Input::Null.parse(Key::CharacterSetResults).unwrap(), Value::Charset(None));
+    }
 
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {

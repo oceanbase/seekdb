@@ -232,17 +232,18 @@ pub(crate) fn prepare_ddl<'a>(
             }
         }
         NodeKind::CreateDatabase => {
-            let Some(DatabaseDefinitionSyntax::Create {
+            let Some(definition @ DatabaseDefinitionSyntax::Create {
                 name,
                 if_not_exists,
-                options,
+                ..
             }) = node.database_definition()
             else {
                 return Err(sql_error::unsupported());
             };
-            if !options.is_empty() {
-                return Err(sql_error::unsupported());
-            }
+            // All databases in this catalog use UTF-8 with C collation.
+            // Validate explicit declarations before the catalog edit.
+            binding::ddl::default_text_collation(definition.options())
+                .map_err(|_| sql_error::unsupported())?;
             DdlStatement::CreateDatabase {
                 name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
                 if_not_exists,
@@ -280,7 +281,7 @@ pub(crate) fn resolve_column_type(
             name: name.to_owned(),
             offset: target.span().start,
         })?;
-    if sql_types::postgres::Builtin::from_oid(oid).is_none() {
+    if !oid.is_builtin() {
         return Err(sql_error::unsupported());
     }
     Ok(())

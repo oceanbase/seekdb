@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use crate::{key, Error, IndexEncoding, RowCodec};
-use row_data::{OwnedRow, Value};
 use std::ops::Bound::{Included, Unbounded};
 use storage_row::{RowRead, ScanRange};
+use values::{Row, ScalarValue};
 
 pub fn require_non_null(codec: &RowCodec, read: &impl RowRead, column: u64) -> Result<(), Error> {
     let slot = codec
@@ -25,7 +25,7 @@ pub fn require_non_null(codec: &RowCodec, read: &impl RowRead, column: u64) -> R
         .ok_or(Error::InvalidRow)?;
     let mut rows = scan(codec, read, None, None)?;
     while let Some(row) = rows.advance()? {
-        if matches!(row.values()[slot], Value::Null) {
+        if row.values()[slot].is_null() {
             return Err(Error::NotNullViolation);
         }
     }
@@ -68,7 +68,7 @@ pub struct RowCursor<'a, I> {
 }
 
 impl<'a, I: Iterator<Item = error::Result<storage_row::ScannedRow>>> RowCursor<'a, I> {
-    pub fn advance(&mut self) -> Result<Option<OwnedRow<'a>>, Error> {
+    pub fn advance(&mut self) -> Result<Option<Row>, Error> {
         let Some((key, row)) = self.rows.next().transpose().map_err(Error::Engine)? else {
             return Ok(None);
         };
@@ -79,7 +79,7 @@ impl<'a, I: Iterator<Item = error::Result<storage_row::ScannedRow>>> RowCursor<'
 pub fn lookup(
     read: &impl RowRead,
     encoding: IndexEncoding,
-    value: &Value,
+    value: &ScalarValue,
 ) -> Result<impl Iterator<Item = Result<i64, Error>>, Error> {
     let range = |lower: &[u8], upper: &[u8]| {
         read.scan(ScanRange {
@@ -91,12 +91,14 @@ pub fn lookup(
     };
     // Probe the leading component and leave all predicates in the plan.
     // A packed clustered index carries its locator in the key itself.
-    let rows = match (encoding, value) {
-        (IndexEncoding::BigEndianPrefix, Value::Signed(n)) => {
+    let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
+    let rows = match encoding {
+        IndexEncoding::BigEndianPrefix => {
+            let n = signed()?;
             let prefix = n.to_be_bytes();
             // Prefixes sort by raw bytes. The successor of ff..ff is
             // unbounded, including when the SQL literal is signed -1.
-            let end = (*n as u64).checked_add(1).map(u64::to_be_bytes);
+            let end = (n as u64).checked_add(1).map(u64::to_be_bytes);
             read.scan(ScanRange {
                 lower: Included(&prefix),
                 upper: end
@@ -107,17 +109,18 @@ pub fn lookup(
             })
             .map_err(Error::Engine)?
         }
-        (IndexEncoding::Signed, Value::Signed(n)) => {
-            let prefix = key(*n);
+        IndexEncoding::Signed => {
+            let prefix = key(signed()?);
             let mut upper = [u8::MAX; 16];
             upper[..8].copy_from_slice(&prefix);
             range(&prefix, &upper).map_err(Error::Engine)?
         }
-        (IndexEncoding::PackedColumn, Value::Signed(n)) => {
-            let prefix = n << 16;
+        IndexEncoding::PackedColumn => {
+            let prefix = signed()? << 16;
             range(&key(prefix), &key(prefix | 0xffff)).map_err(Error::Engine)?
         }
-        (IndexEncoding::NamePrefix, Value::Text(text, _)) => {
+        IndexEncoding::NamePrefix => {
+            let text = value.as_bytes().ok().flatten().ok_or(Error::Unsupported)?;
             let mut upper = text.to_vec();
             while upper.last() == Some(&b' ') {
                 upper.pop();
@@ -125,7 +128,6 @@ pub fn lookup(
             upper.push(0xff);
             range(&upper[..upper.len() - 1], &upper).map_err(Error::Engine)?
         }
-        _ => return Err(Error::Unsupported),
     };
     Ok(rows.map(move |row| {
         let (key, row) = row.map_err(Error::Engine)?;

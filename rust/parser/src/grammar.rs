@@ -437,8 +437,13 @@ peg::parser! {
                 }
             }
             / depth(level) value:fulltext_search(level+1) { value }
-            / depth(level) start:position!() kw("row") "(" _ first:expr(level+1) "," _ rest:expr_list(level+1) ")" end:position!() _ {?
-                let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end)
+            / depth(level) start:position!() kw("row") "(" _ fields:expr_list(level+1)? ")" end:position!() _ {?
+                let fields = fields.unwrap_or_default();
+                if !mode.postgres && fields.len() < 2 {
+                    Err("at least two row fields")
+                } else {
+                    Node::new(Kind::ExprList, fields).expression(start, end)
+                }
             }
             / depth(level) start:position!() kw("exists") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::new(Kind::Exists, vec![query]).expression(start, end) }
@@ -643,7 +648,7 @@ peg::parser! {
                 }
                 / kw("convert") "(" _ value:expr(level) kw("using") !kw("default") charset:charset_name() { ("convert",vec![value,charset]) }
                 / (kw("char") / kw("character")) "(" _ args:expr_list(level) charset:(kw("using") value:charset_name() { value })? {
-                    let mut args=args;args.push(charset.unwrap_or_else(|| Node::new(Kind::CharsetName,vec![]).text("binary".into())));("char",args)
+                    let mut args=args;args.push(Node::optional(charset));("char",args)
                 }
                 / kw("trim") "(" _ args:trim_arguments(level) { ("trim",args) }
             ) ")" end:position!() _ {?
@@ -2144,10 +2149,13 @@ peg::parser! {
             = start:position!() value:(kw("on") { "ON" } / kw("binary") { "BINARY" }) { Node::new(Kind::String,vec![]).text(value.into()).at(start,start+value.len()) }
             / kw("default") !"(" { Node::new(Kind::Default,vec![]) }
         rule setting_value() -> Node = setting_keyword() / expr(0)
+        rule binary_name() -> Node = start:position!() kw("binary") {
+            Node::new(Kind::Ident,vec![]).text("binary".into()).at(start,start+6)
+        }
         rule charset_name() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
-            / start:position!() kw("binary") { Node::new(Kind::CharsetName,vec![]).text("binary".into()).at(start,start+6) }
+            / value:binary_name() { value.with_kind(Kind::CharsetName) }
             / string() / name:ident() { Node::name(name).with_kind(Kind::CharsetName) }
-        rule collation_name() -> Node = string() / name:ident() { Node::name(name) }
+        rule collation_name() -> Node = binary_name() / string() / name:ident() { Node::name(name) }
         rule assignment_name(scoped: bool) -> Name
             = (enabled(scoped) / !kw("password")) name:ident() { name }
         rule assignment_scope() -> u64 = kw("global") { 1 } / kw("session") { 2 }

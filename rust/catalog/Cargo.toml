@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+charset = { workspace = true }
 catalog-storage = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }

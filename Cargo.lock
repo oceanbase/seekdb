@@ -85,11 +85,11 @@ name = "binding"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "error",
  "json",
  "parser",
  "query",
- "sql-decimal",
  "sql-error",
  "sql-types",
  "thiserror",
@@ -160,6 +160,7 @@ version = "0.1.0"
 dependencies = [
  "catalog-storage",
  "catalog-types",
+ "charset",
  "engine",
  "error",
  "kv",
@@ -184,6 +185,7 @@ dependencies = [
 name = "catalog-types"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "serde",
  "sql-types",
 ]
@@ -224,6 +226,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "charset"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "checksum"
 version = "0.1.0"
 
@@ -251,14 +260,15 @@ name = "codegen"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "error",
  "executor",
  "optimizer",
  "query",
- "row-data",
  "scalar",
  "sql-error",
  "sql-types",
+ "values",
 ]
 
 [[package]]
@@ -424,11 +434,13 @@ name = "executor"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "error",
  "fulltext",
- "row-data",
  "scalar",
  "sql-error",
+ "sql-types",
+ "values",
 ]
 
 [[package]]
@@ -988,17 +1000,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "pl-runtime"
-version = "0.1.0"
-dependencies = [
- "parser",
- "row-data",
- "scalar",
- "sql-decimal",
- "sql-types",
-]
-
-[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1057,6 +1058,7 @@ name = "query"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "serde",
  "serde_json",
  "sql-types",
@@ -1169,23 +1171,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "row-data"
-version = "0.1.0"
-dependencies = [
- "sql-decimal",
- "sql-types",
-]
-
-[[package]]
 name = "row-format"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "error",
- "row-data",
  "sql-types",
  "storage-row",
  "thiserror",
+ "values",
 ]
 
 [[package]]
@@ -1194,9 +1189,9 @@ version = "0.1.0"
 dependencies = [
  "catalog-types",
  "error",
- "row-data",
  "row-format",
  "storage-row",
+ "values",
 ]
 
 [[package]]
@@ -1282,12 +1277,12 @@ dependencies = [
 name = "scalar"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "error",
- "row-data",
- "sql-decimal",
  "sql-error",
  "sql-types",
  "thiserror",
+ "values",
 ]
 
 [[package]]
@@ -1339,6 +1334,7 @@ version = "2.0.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "charset",
  "error",
  "futures-channel",
  "futures-util",
@@ -1349,15 +1345,14 @@ dependencies = [
  "pgwire",
  "postgres-types",
  "rand",
- "row-data",
  "socket2",
  "sql",
- "sql-decimal",
  "sql-error",
  "sql-types",
  "tempfile",
  "tokio",
  "tracing",
+ "values",
  "variables",
 ]
 
@@ -1461,6 +1456,7 @@ dependencies = [
  "binding",
  "catalog",
  "catalog-types",
+ "charset",
  "codegen",
  "ddl",
  "engine",
@@ -1473,7 +1469,6 @@ dependencies = [
  "parser",
  "query",
  "rewrite",
- "row-data",
  "row-store",
  "scalar",
  "sql-error",
@@ -1481,15 +1476,9 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+ "values",
  "variables",
  "wal",
-]
-
-[[package]]
-name = "sql-decimal"
-version = "0.1.0"
-dependencies = [
- "num-bigint",
 ]
 
 [[package]]
@@ -1504,8 +1493,8 @@ dependencies = [
 name = "sql-types"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "serde",
- "sql-decimal",
 ]
 
 [[package]]
@@ -1817,9 +1806,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "values"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "num-bigint",
+ "sql-types",
+]
+
+[[package]]
 name = "variable-types"
 version = "0.1.0"
 dependencies = [
+ "charset",
  "logger",
 ]
 

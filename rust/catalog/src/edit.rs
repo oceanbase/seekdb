@@ -32,6 +32,7 @@ mod database;
 mod indexes;
 mod publication;
 mod table;
+mod types;
 mod view;
 
 pub use create::{InlineIndex, TableDefinition};

@@ -36,7 +36,7 @@ server entry and current crate dependencies.
 | rust/path-utils | `rust/runtime/path-utils` | `path-utils` | — |
 | rust/rpc | `rust/runtime/rpc` | `rpc` | — |
 | rust/in-process | `rust/service/in-process` | `in-process` | file-io |
-| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext, fulltext-analysis, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, binding, sql-command, sql-nio, parser, scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-engine, vector-kernels, wal, xml-parser |
+| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext, fulltext-analysis, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, regex-engine, spatial-covering, binding, sql-command, sql-nio, parser, scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-engine, vector-kernels, wal, xml-parser |
 | extracted | `rust/sql` | `sql` | binding, catalog-metadata, codegen, executor, logical-plan, optimizer, parser, physical-plan, row-data, scalar, sql-types |
 | extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, binding, codegen, executor, logical-plan, optimizer, parser, scalar, sql, sql-types, table-access, table-scan, transactions |
 | rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, parser, sql-types |
@@ -52,7 +52,6 @@ server entry and current crate dependencies.
 | extracted from optimizer and binder | `rust/sql/codegen` | `codegen` | physical-plan, row-data, logical-plan, optimizer, scalar, sql-types |
 | rust/sql-parser | `rust/sql/parser` | `parser` | sql-types |
 | rust/physical-plan | `rust/sql/physical-plan` | `physical-plan` | scalar |
-| rust/pl-runtime | `rust/sql/pl-runtime` | `pl-runtime` | row-data, sql-decimal, parser, scalar |
 | rust/file-io | `rust/storage/file-io` | `file-io` | — |
 | rust/kv | `rust/storage/kv` | `kv` | file-io |
 | rust/storage-io | `rust/storage/storage-io` | `storage-io` | file-io, local |
@@ -100,11 +99,11 @@ A literal `KILL QUERY` from the same authenticated account can reach an active s
 
 Parsing reads the client character set and lexical `sql_mode` flags. The compiler supplies the current database, connection collation, and type resolution modes to `binding::BindingContext`. During execution, `executor::ExecContext` passes its `scalar::ExecControl` to the expression evaluator so both layers check the same deadline and stop signals. `SET NAMES` assigns the client, connection, and result settings together. Native SQL accepts `utf8mb4` and `binary`, including the C++ aliases `utf8` and `utf8mb3`. Each execution decodes binary-protocol text parameters with the active client setting. The result writer uses the current result character set for metadata and row encoding. Binding resolves comparison collations and sets the result collation for CONCAT and searched CASE. Physical evaluation consumes the resolved rules. Sort, grouping, and distinct compare output text using its stored collation.
 
-At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. Fixed offsets and names from the published time zone catalog take effect on the next execution, including for an existing prepared statement. A named zone contributes a snapshot of the transition rules. A write retry retains the original snapshot.
+At execution, `EvalContext` supplies the statement clock and the session time zone to SQL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. Fixed offsets and names from the published time zone catalog take effect on the next execution, including for an existing prepared statement. A named zone contributes a snapshot of the transition rules. A write retry retains the original snapshot.
 
 Numeric `FROM_UNIXTIME` converts each UTC instant independently. Typed `UNIX_TIMESTAMP` converts a local DATETIME or reads an already stored TIMESTAMP instant. Nullable DATETIME and explicitly nullable TIMESTAMP columns use the packed calendar and UTC storage representations respectively. Assignment supports canonical text and typed binary prepared values. The result writer converts stored TIMESTAMP values using the current execution's zone and retains DATETIME values in local calendar time. A strict TIMESTAMP write rejects a nonexistent local time in a daylight saving gap. A strict malformed DATETIME or TIMESTAMP assignment reports the target column and input row. The tested permissive mode stores malformed values as zero, and strict NO_ZERO_DATE rejects zero during assignment.
 
-The native warning collector retains diagnostics for `SHOW WARNINGS` and exposes the warning count on text and binary protocol completions. `CONVERT(... USING utf8mb4)` reports invalid UTF-8. Strict DML records division by zero, overlong values, integer range failures, and invalid temporal assignments in the same diagnostic state. Permissive writes clamp supported integer targets and truncate supported text and binary targets with warnings. The diagnostic identifies the assignment and input row. Earlier rows from a failed multi-row write roll back with its savepoint. PL uses the shared evaluator and receives arithmetic overflow diagnostics through its runtime handler stack. Delivery of evaluator warnings into the host PL diagnostics area remains open.
+The native warning collector retains diagnostics for `SHOW WARNINGS` and exposes the warning count on text and binary protocol completions. `CONVERT(... USING utf8mb4)` reports invalid UTF-8. Strict DML records division by zero, overlong values, integer range failures, and invalid temporal assignments in the same diagnostic state. Permissive writes clamp supported integer targets and truncate supported text and binary targets with warnings. The diagnostic identifies the assignment and input row. Earlier rows from a failed multi-row write roll back with its savepoint.
 
 The design follows DataFusion's child operators and schema-bearing pull streams, DuckDB's batch boundary, and PostgreSQL's separation of plans from execution state and cached plans. [DataFusion ExecutionPlan](https://docs.rs/datafusion/latest/datafusion/physical_plan/trait.ExecutionPlan.html) · [DuckDB execution format](https://duckdb.org/docs/current/internals/vector) · [PostgreSQL PlanState](https://github.com/postgres/postgres/blob/master/src/include/nodes/execnodes.h) · [PostgreSQL plan cache](https://github.com/postgres/postgres/blob/master/src/backend/utils/cache/plancache.c)
 
@@ -114,11 +113,11 @@ Parser projection accessors expose the expression, explicit alias and source spa
 
 | Surface | Production consumers | Ownership and migration |
 | --- | --- | --- |
-| Parsing, scanning, statement splitting and AST access | Session dispatch, binding, SQL commands, PL compiler | Parser owns syntax and source positions. |
+| Parsing, scanning, statement splitting and AST access | Session dispatch, binding, SQL commands | Parser owns syntax and source positions. |
 | SELECT output names and alias resolution | Binding and result metadata consumers | Binding owns the naming rules. Explicit alias and source text come from parser. |
-| Cast targets and type declaration constraints | Query binding, SQL commands and PL compiler | Parser exposes declaration syntax. Shared `type-rules` resolves scalar casts and integer, bit, floating and string declarations for query binding, DDL and PL. Temporal syntax also feeds embedded SQL inspection. The parser and type rules share the same precision validation in `sql-types`. |
+| Cast targets and type declaration constraints | Query binding, SQL commands | Parser exposes declaration syntax. Shared `type-rules` resolves scalar casts and integer, bit, floating and string declarations for query binding and DDL. The parser and type rules share the same precision validation in `sql-types`. |
 | Literal contexts and digest formatting | SQL command digest | Parser aligns scanned literals with the AST and identifies exclusions and signs. SQL command digest applies the subtraction mode, rewrites the text and folds `IN` lists. |
-| DDL, accounts, session commands, routines and embedded SQL | SQL command, session, PL compiler | Parser describes the written command. The owning consumer applies catalog and session policy. |
+| DDL, accounts and session commands | SQL command, session | Parser describes the written command. The owning consumer applies catalog and session policy. |
 | Fulltext, vector, JSON, hints and index shapes | Binding and native planning | Parser exposes written options and arguments. Binding resolves them. Optimizer owns execution eligibility and access selection. |
 
 ## Schema validation TODO
@@ -146,8 +145,7 @@ and aborts the victim durably.
 The parser exposes `AstExpr` views for query projections and filters. Binding
 produces `BoundExpr` and `BoundPredicate`. The optimizer uses these same bound
 types. Codegen compiles them into `scalar::PhysicalExpr` roots that own
-references to their children. Physical plans and PL instructions hold the
-roots directly. The PL CXX bridge resolves input indices during preparation.
+references to their children. Physical plans hold the roots directly.
 
 ## Batch expression evaluation
 

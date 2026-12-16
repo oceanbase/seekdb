@@ -17,10 +17,8 @@ use catalog_types::{
     column_history::{ColumnDefinition, ColumnKind},
     native_table::VersionedColumns,
 };
-use sql_types::IntegerWidth;
 use storage_row::{Encoder, Fields, Layout};
-
-use sql_types::postgres::Builtin;
+use sql_types::IntegerWidth;
 
 pub(crate) struct IndexDefinition {
     pub oid: Oid,
@@ -65,7 +63,7 @@ impl Field for i64 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::Bits64);
+    const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
     fn field_bytes(&self) -> Vec<u8> {
         self.to_le_bytes().to_vec()
     }
@@ -73,6 +71,22 @@ impl Field for i64 {
         Some(Self::from_le_bytes(bytes.try_into().ok()?))
     }
 }
+
+impl Field for f32 {
+    const KIND: ColumnKind = ColumnKind::Float4;
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+    fn field_bytes(&self) -> Vec<u8> {
+        f64::from(*self).to_le_bytes().to_vec()
+    }
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let stored = f64::from_le_bytes(bytes.try_into().ok()?);
+        let order = stored as f32;
+        (order.is_finite() && f64::from(order) == stored).then_some(order)
+    }
+}
+
 // Preserve the signed 64-bit row encoding used by the SQL row codec.
 impl Field for Oid {
     const KIND: ColumnKind = i64::KIND;
@@ -103,7 +117,7 @@ impl Field for String {
     fn heap_bytes(&self) -> usize {
         self.capacity()
     }
-    const KIND: ColumnKind = ColumnKind::Utf8mb4;
+    const KIND: ColumnKind = ColumnKind::Varchar(charset::TextCollation::C);
     fn field_bytes(&self) -> Vec<u8> {
         self.as_bytes().to_vec()
     }
@@ -124,21 +138,21 @@ impl Field for Vec<u8> {
     }
 }
 
-fn column(name: &str, kind: ColumnKind, slot: usize, logical: Option<Builtin>) -> ColumnDefinition {
+fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> ColumnDefinition {
     let mut c = ColumnDefinition::for_create(
         slot as i64 + 16,
         name.as_bytes().to_vec(),
         kind,
-        if matches!(kind, ColumnKind::Signed(_)) {
-            8
-        } else {
-            65535
+        match kind {
+            ColumnKind::Signed(_) => 8,
+            ColumnKind::Float4 => 4,
+            _ => 65535,
         },
         i64::from(slot == 0),
         false,
     );
-    c.logical_type = logical.map(Builtin::type_ref);
-    c.visible = logical.is_some();
+    c.sql_type = type_oid.map(Oid::sql_type);
+    c.visible = type_oid.is_some();
     c
 }
 
@@ -146,7 +160,7 @@ fn column(name: &str, kind: ColumnKind, slot: usize, logical: Option<Builtin>) -
 // storage and recovery, but never in name resolution or star expansion.
 macro_rules! field_type {
     (Filenode) => {
-        Some(Builtin::Oid)
+        Some(Oid::OID)
     };
     (HiddenInt) => {
         None
@@ -155,20 +169,21 @@ macro_rules! field_type {
         None
     };
     ($ty:ident) => {
-        Some(Builtin::$ty)
+        Some(Oid::$ty)
     };
 }
 
 macro_rules! stored {
     (Filenode) => { LocalTabletId };
-    (Oid) => { Oid };
-    (Regproc) => { Oid };
-    (Name) => { String };
-    (PgNodeTree) => { String };
-    (Char) => { String };
-    (Int2Vector) => { String };
-    (OidVector) => { String };
-    (Bytea) => { Vec<u8> };
+    (OID) => { Oid };
+    (REGPROC) => { Oid };
+    (FLOAT4) => { f32 };
+    (NAME) => { String };
+    (PG_NODE_TREE) => { String };
+    (CHAR) => { String };
+    (INT2_VECTOR) => { String };
+    (OID_VECTOR) => { String };
+    (BYTEA) => { Vec<u8> };
     (HiddenBytes) => { Vec<u8> };
     ($integer:ident) => { i64 };
 }
@@ -182,6 +197,20 @@ trait KeyPart {
 impl KeyPart for i64 {
     fn append_key(&self, out: &mut Vec<u8>, _: bool) {
         out.extend_from_slice(&self.to_be_bytes());
+    }
+}
+
+// pg_enum uses finite sort positions, including fractions and negatives.
+// Sort by numeric order and give both zeros one key.
+pub(crate) fn enum_order_key(position: f32) -> u32 {
+    let bits = if position == 0.0 { 0 } else { position.to_bits() };
+    let sign = 1 << 31;
+    if bits & sign == 0 { bits ^ sign } else { !bits }
+}
+
+impl KeyPart for f32 {
+    fn append_key(&self, out: &mut Vec<u8>, _: bool) {
+        out.extend_from_slice(&enum_order_key(*self).to_be_bytes());
     }
 }
 
@@ -216,8 +245,8 @@ macro_rules! relations {
     $(index $id:literal $index:ident ($($part:ident),+) $unique:literal;)*
     )+) => {
         $(
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        pub(crate) struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
         impl Record for $row {
             const DEF: Definition = Definition {
                 oid:Oid($oid), name:stringify!($name), shared:$shared,
@@ -266,7 +295,9 @@ macro_rules! relations {
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
                 let $field = <stored!($ty)>::parse(raw.ok_or_else(bad)?).ok_or_else(bad)?;)+
-                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..]))) || fields.next() != Some(None) {
+                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
+                    || fields.next_encoded_field() != Some(None)
+                {
                     return Err(bad());
                 }
                 Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })
@@ -289,9 +320,15 @@ pub(crate) fn qualified(name: &str, namespace: Oid) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn argument_vector(args: &[sql_types::postgres::Builtin]) -> String {
+pub(crate) fn collation_key(name: &str, encoding: i64, namespace: Oid) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(name.len() + 17);
+    key_parts!(bytes, name, encoding, namespace);
+    bytes
+}
+
+pub(crate) fn argument_vector(args: &[Oid]) -> String {
     args.iter()
-        .map(|arg| arg.oid().to_string())
+        .map(Oid::to_string)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -316,45 +353,45 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
 
 relations! {
     table Database pg_database 1262 true {
-        oid: Oid, datname: Name, datdba: Oid, datallowconn: Bool,
+        oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL,
     }
     primary 2672 pg_database_oid_index (oid);
     index 2671 pg_database_datname_index (datname) true;
 
     table Role pg_authid 1260 true {
-        oid: Oid, rolname: Name, rolsuper: Bool, rolcanlogin: Bool,
+        oid: OID, rolname: NAME, rolsuper: BOOL, rolcanlogin: BOOL,
     }
     primary 2677 pg_authid_oid_index (oid);
     index 2676 pg_authid_rolname_index (rolname) true;
 
     table Membership pg_auth_members 1261 true {
-        oid: Oid, roleid: Oid, member: Oid, grantor: Oid,
+        oid: OID, roleid: OID, member: OID, grantor: OID,
     }
     primary 6303 pg_auth_members_oid_index (oid);
 
     table SharedDependency pg_shdepend 1214 true {
-        _key: HiddenInt, dbid: Oid, classid: Oid, objid: Oid, refclassid: Oid, refobjid: Oid,
-        deptype: Char,
+        _key: HiddenInt, dbid: OID, classid: OID, objid: OID, refclassid: OID, refobjid: OID,
+        deptype: CHAR,
     }
 
     table Namespace pg_namespace 2615 false {
-        oid: Oid, nspname: Name, nspowner: Oid,
+        oid: OID, nspname: NAME, nspowner: OID,
     }
     primary 2685 pg_namespace_oid_index (oid);
     index 2684 pg_namespace_nspname_index (nspname) true;
 
     table Class pg_class 1259 false {
-        oid: Oid, relname: Name, relnamespace: Oid, reltype: Oid, relowner: Oid,
-        relfilenode: Filenode, relkind: Char, relnatts: Int2, relhasindex: Bool,
-        relisshared: Bool, relpersistence: Char, relispartition: Bool, relhasrules: Bool, _revision: HiddenInt,
+        oid: OID, relname: NAME, relnamespace: OID, reltype: OID, relowner: OID,
+        relfilenode: Filenode, relkind: CHAR, relnatts: INT2, relhasindex: BOOL,
+        relisshared: BOOL, relpersistence: CHAR, relispartition: BOOL, relhasrules: BOOL, _revision: HiddenInt,
         _generation: HiddenInt,
     }
     primary 2662 pg_class_oid_index (oid);
     index 2663 pg_class_relname_nsp_index (relname, relnamespace) true;
 
     table Attribute pg_attribute 1249 false {
-        _key: HiddenInt, attrelid: Oid, attname: Name, atttypid: Oid, attnum: Int2,
-        attnotnull: Bool, atthasdef: Bool, attisdropped: Bool, atttypmod: Int4, attcollation: Oid,
+        _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
+        attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, atttypmod: INT4, attcollation: OID,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
         _missing: HiddenBytes, _has_missing: HiddenInt,
@@ -362,68 +399,86 @@ relations! {
     primary 2659 pg_attribute_relid_attnum_index (attrelid, attnum);
     index 2658 pg_attribute_relid_attnam_index (attrelid, attname) true;
 
-    table Type pg_type 1247 false {
-        oid: Oid, typname: Name, typnamespace: Oid, typtype: Char, typrelid: Oid,
-        typlen: Int2, typcollation: Oid, typcategory: Char, typispreferred: Bool,
+    table TypeDefinition pg_type 1247 false {
+        oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
+        typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
     }
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
 
+    table Collation pg_collation 3456 false {
+        oid: OID, collname: NAME, collnamespace: OID, collprovider: CHAR,
+        collisdeterministic: BOOL, collencoding: INT4,
+    }
+    primary 3085 pg_collation_oid_index (oid);
+    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true;
+
+    table EnumMember pg_enum 3501 false {
+        oid: OID, enumtypid: OID, enumsortorder: FLOAT4, enumlabel: NAME,
+    }
+    primary 3502 pg_enum_oid_index (oid);
+    index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;
+    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true;
+
     table IndexEntry pg_index 2610 false {
-        indexrelid: Oid, indrelid: Oid, indisunique: Bool, indisprimary: Bool,
-        indisvalid: Bool, indkey: Int2Vector, _column: HiddenInt,
+        indexrelid: OID, indrelid: OID, indisunique: BOOL, indisprimary: BOOL,
+        indisvalid: BOOL, indkey: INT2_VECTOR, _column: HiddenInt,
     }
     primary 2679 pg_index_indexrelid_index (indexrelid);
     index 2678 pg_index_indrelid_index (indrelid) false;
 
     table Constraint pg_constraint 2606 false {
-        oid: Oid, conname: Name, connamespace: Oid, contype: Char, conrelid: Oid,
-        conindid: Oid,
+        oid: OID, conname: NAME, connamespace: OID, contype: CHAR, conrelid: OID,
+        conindid: OID,
     }
     primary 2667 pg_constraint_oid_index (oid);
     index 2665 pg_constraint_conrelid_contypid_conname_index (conrelid) false;
 
     table DefaultExpr pg_attrdef 2604 false {
-        oid: Oid, adrelid: Oid, adnum: Int2, adbin: Bytea,
+        oid: OID, adrelid: OID, adnum: INT2, adbin: BYTEA,
     }
     primary 2657 pg_attrdef_oid_index (oid);
     index 2656 pg_attrdef_adrelid_adnum_index (adrelid, adnum) true;
 
     table Rewrite pg_rewrite 2618 false {
-        oid: Oid, rulename: Name, ev_class: Oid, ev_type: Char, ev_enabled: Char,
-        is_instead: Bool, ev_qual: PgNodeTree, ev_action: PgNodeTree,
+        oid: OID, rulename: NAME, ev_class: OID, ev_type: CHAR, ev_enabled: CHAR,
+        is_instead: BOOL, ev_qual: PG_NODE_TREE, ev_action: PG_NODE_TREE,
     }
     primary 2692 pg_rewrite_oid_index (oid);
     index 2693 pg_rewrite_rel_rulename_index (ev_class, rulename) true;
 
     table Dependency pg_depend 2608 false {
-        _key: HiddenInt, classid: Oid, objid: Oid, objsubid: Int4, refclassid: Oid,
-        refobjid: Oid, refobjsubid: Int4, deptype: Char,
+        _key: HiddenInt, classid: OID, objid: OID, objsubid: INT4, refclassid: OID,
+        refobjid: OID, refobjsubid: INT4, deptype: CHAR,
     }
     index 2674 pg_depend_reference_index (refclassid, refobjid, refobjsubid) false;
     index 2673 pg_depend_depender_index (classid, objid, objsubid) false;
 
     table Proc pg_proc 1255 false {
-        oid: Oid, proname: Name, pronamespace: Oid, prorettype: Oid, pronargs: Int2,
-        proargtypes: OidVector,
+        oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
+        proargtypes: OID_VECTOR,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
 
     table Cast pg_cast 2605 false {
-        oid: Oid, castsource: Oid, casttarget: Oid, castfunc: Oid,
-        castcontext: Char, castmethod: Char,
+        oid: OID, castsource: OID, casttarget: OID, castfunc: OID,
+        castcontext: CHAR, castmethod: CHAR,
     }
     primary 2660 pg_cast_oid_index (oid);
     index 2661 pg_cast_source_target_index (castsource, casttarget) true;
 
     table Operator pg_operator 2617 false {
-        oid: Oid, oprname: Name, oprnamespace: Oid, oprleft: Oid, oprright: Oid,
-        oprresult: Oid, oprcode: Regproc,
+        oid: OID, oprname: NAME, oprnamespace: OID, oprleft: OID, oprright: OID,
+        oprresult: OID, oprcode: REGPROC,
     }
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true;
 
+}
+
+impl EnumMember {
+    pub(crate) const ORDER_INDEX: Oid = Oid(3534);
 }
 
 #[test]
@@ -438,7 +493,7 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
             let def = &column.definition;
             assert!(columns.insert(def.storage.id));
             assert_eq!(def.visible, !def.name.starts_with(b"_"));
-            assert_eq!(def.visible, def.logical_type.is_some());
+            assert_eq!(def.visible, def.sql_type.is_some());
         }
         for index in d.indexes {
             assert!((2..super::FIRST).contains(&index.oid.0));
@@ -446,7 +501,7 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
             assert!(!index.keys.is_empty());
             for key in index.keys {
                 assert!(schema.columns.iter().any(|c| {
-                    c.definition.name == key.as_bytes() && c.definition.logical_type.is_some()
+                    c.definition.name == key.as_bytes() && c.definition.sql_type.is_some()
                 }));
             }
         }

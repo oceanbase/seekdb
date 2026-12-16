@@ -25,7 +25,6 @@ mod session;
 mod settings;
 mod statement;
 mod system_view;
-mod temporal;
 mod write;
 
 #[derive(Clone)]

@@ -5,7 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-catalog-metadata = { path = "../../catalog-metadata" }
+charset = { path = "../../charset" }
+catalog-types = { path = "../../catalog-types" }
 sql-types = { path = "../../sql-types" }
 table-access = { path = "../table-access" }
 transactions = { path = "../transactions" }

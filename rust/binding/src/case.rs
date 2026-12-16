@@ -16,8 +16,9 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use crate::types::{ColumnType, ScalarType};
-use crate::{BindingCatalog, ColumnScope, Expr, Namespace, BindingContext};
+use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
+use ::sql_types::SqlType;
+use catalog_types::ColumnWidth;
 
 pub use query::CaseExpr;
 
@@ -63,7 +64,14 @@ impl BindCase for CaseExpr {
         } else {
             Expr::Null
         };
-        Ok(Some(Self { operand, arms: bound_arms, otherwise, ty: None }))
+        Ok(Some(Self {
+            operand,
+            arms: bound_arms,
+            otherwise,
+            return_type: None,
+            nullable: true,
+            display_width: catalog_types::ColumnWidth::Default,
+        }))
     }
 }
 
@@ -121,25 +129,39 @@ impl<'sql> CaseInput<'sql> {
         };
         let Some(mut bound) = CaseExpr::bind_parts(
             self.operand.as_ref(),
-            self.arms.iter().map(|[condition, value]| (condition, value)),
+            self.arms
+                .iter()
+                .map(|[condition, value]| (condition, value)),
             Some(&self.otherwise),
             bind,
-        )? else {
+        )?
+        else {
             return Ok(None);
         };
         if let Some(builtins) = catalog.builtins() {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
-            bound.ty = Some(crate::overload::common(builtins, values, "CASE")?);
+            let result = crate::overload::common(builtins, values, "CASE")?;
+            bound.return_type = Some(result.sql_type);
+            bound.nullable = result.nullable;
             return Ok(Some(Expr::Case(Box::new(bound))));
         }
         let values = bound.arms.iter().map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
-        crate::type_rules::explicit_collation(values.clone())?;
-        if let Some(ty) = result_type(values, context.connection_collation) {
-            bound.ty = ty;
-        } else if scope.lambda.is_none() {
+        let Some(result) = result_type(values) else {
             return Ok(None);
+        };
+        if let Some((declaration, width, nullable)) = result {
+            bound.nullable = nullable;
+            bound.display_width = width;
+            bound.return_type = Some(declaration);
+        } else if matches!(bound.otherwise, Expr::Null)
+            && bound
+                .arms
+                .iter()
+                .all(|[_, value]| matches!(value, Expr::Null))
+        {
+            bound.return_type = Some(SqlType::NULL);
         }
         Ok(Some(Expr::Case(Box::new(bound))))
     }
@@ -147,12 +169,8 @@ impl<'sql> CaseInput<'sql> {
 
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a Expr> + Clone,
-    connection_collation: u16,
-) -> Option<Option<ColumnType>> {
-    if let Some(ty) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
-        return Some(Some(ty));
-    }
-    let mut merged: Option<ColumnType> = None;
+) -> Option<Option<(SqlType, ColumnWidth, bool)>> {
+    let mut merged: Option<(SqlType, ColumnWidth)> = None;
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
@@ -162,27 +180,23 @@ pub(crate) fn result_type<'a>(
             nullable = true;
             continue;
         }
-        let mut ty = value.scalar_type()?;
+        let mut arm_type = value.operand_type()?.clone();
         if let Some(collation) = collation {
-            if ty.scalar == ScalarType::Varchar
-                && crate::scalar::same_utf8mb4_charset(ty.collation, collation.catalog_id())
-            {
-                ty.collation = collation.catalog_id();
+            if arm_type.is_varchar() && arm_type.collation() != Some(collation) {
+                arm_type = SqlType::varchar(arm_type.max_chars()?, collation);
             }
         }
-        let exact = ty.scalar.integer().is_some()
-            || matches!(
-                ty.scalar,
-                ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
-            );
-        if (!exact && ty.scalar != ScalarType::Varchar)
-            || merged.is_some_and(|previous| previous.scalar.is_numeric() != exact)
+        let exact = arm_type.is_integer() || arm_type.is_decimal();
+        if (!exact && !(arm_type.is_varchar() || arm_type.is_varbinary()))
+            || merged
+                .as_ref()
+                .is_some_and(|(previous, _)| previous.is_numeric() != exact)
         {
             return None;
         }
-        nullable |= ty.nullable;
+        nullable |= value.nullable();
         if exact {
-            let (digits, scale) = numeric_accuracy(ty);
+            let (digits, scale) = numeric_accuracy(&arm_type, value.width());
             if digits < 0 || scale < 0 {
                 return None;
             }
@@ -190,22 +204,19 @@ pub(crate) fn result_type<'a>(
             fractional = fractional.max(scale);
         }
         merged = if merged.is_some() {
-            merge_types(merged, Some(ty))?
+            merge_types(merged, Some((arm_type, value.width())))?
         } else {
-            Some(ty)
+            Some((arm_type, value.width()))
         };
     }
-    if let Some(ty) = &mut merged {
-        ty.nullable = nullable;
-        if ty.scalar.is_numeric() {
-            ty.scalar = promote_small_integer(ty.scalar);
-            let precision = integral.checked_add(fractional)?;
-            if ty.scalar == ScalarType::CompactDecimal && precision > 65 {
-                return None;
-            }
-            ty.precision = precision.min(65);
-            ty.scale = fractional.min(30);
-        }
+    let Some((mut declaration, mut width)) = merged else {
+        return Some(None);
+    };
+    if declaration.is_numeric() {
+        promote_small_integer(&mut declaration);
+        let precision = integral.checked_add(fractional)?.min(65);
+        declaration = crate::types::number(declaration, precision, fractional.min(30))?;
+        width = ColumnWidth::declared(precision, precision.into());
     }
-    Some(merged)
+    Some(Some((declaration, width, nullable)))
 }

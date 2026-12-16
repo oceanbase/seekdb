@@ -31,7 +31,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         || query
             .grouping
             .as_ref()
-            .is_some_and(|group| group.rollup || query.approximate.is_some())
+            .is_some_and(|group| group.rollup)
     {
         return Err(Unsupported);
     }
@@ -67,7 +67,6 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             || !query.order.is_empty()
             || query.grouping.is_some()
             || distinct
-            || query.approximate.is_some()
         {
             return Err(Unsupported);
         }
@@ -111,11 +110,10 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             input: Box::new(root),
         };
     }
-    if !query.order.is_empty() || query.ann.is_some() {
+    if !query.order.is_empty() {
         root = LogicalPlan::Order {
             input: Box::new(root),
             keys: query.order,
-            approximate: query.ann,
         };
     }
     if let Some(limit) = query.limit {
@@ -141,7 +139,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
     if child.limit.is_some() || child.grouping.is_some() || !child.having.is_empty()
-        || child.lock.is_some() || child.set.is_some() || child.ann.is_some()
+        || child.lock.is_some() || child.set.is_some()
         || !child.order.is_empty() || !child.subqueries.is_empty() || !child.common_tables.is_empty()
         || child.output_target.is_some() || child.options.calc_found_rows
     {
@@ -184,7 +182,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
 }
 
 fn singleton(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    if !query.sources.roots.is_empty() || query.ann.is_some() {
+    if !query.sources.roots.is_empty() {
         return Err(Unsupported);
     }
     optimize(query)

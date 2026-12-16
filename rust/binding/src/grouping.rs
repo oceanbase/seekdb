@@ -136,10 +136,7 @@ impl<'sql> GroupingInput<'sql> {
 }
 
 fn output(index: usize, column: &TargetEntry<'_>) -> Expr {
-    Expr::OutputRef {
-        index: crate::OutputOrdinal(index),
-        ty: column.expression.scalar_type(),
-    }
+    column.reference(crate::OutputOrdinal(index))
 }
 
 pub(crate) fn bind_column_reference(
@@ -243,17 +240,17 @@ fn matched_column(
     let [qualifier @ .., name] = path else {
         return None;
     };
-    match *value {
+    match value {
         ColumnRef::Column(reference) => {
             let table = &scope.tables[reference.relation.0];
             let column = table.columns.iter()
                 .find(|column| catalog.identifier_names_equal(&column.name, name.as_text()))?;
             (table.column_ref(column).identity == reference.identity && matches_qualifiers(qualifier, &table.relation, context))
-                .then_some(*value)
+                .then(|| value.clone())
         }
         ColumnRef::Coalesced { .. } => {
-            (bind_catalog_column(path, scope, context, ColumnScope::Having, catalog).ok() == Some(*value))
-                .then_some(*value)
+            (bind_catalog_column(path, scope, context, ColumnScope::Having, catalog).ok().as_ref() == Some(value))
+                .then(|| value.clone())
         }
     }
 }

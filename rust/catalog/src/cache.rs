@@ -37,6 +37,13 @@ impl CacheValue for Relation {
     }
 }
 
+impl CacheValue for ::sql_types::SqlType {
+    fn heap_bytes(&self) -> usize {
+        // Only named enums are cached by catalog index prefix.
+        self.named_enum_heap_bytes().unwrap_or(SLOT_BYTES)
+    }
+}
+
 // A collision can evict or invalidate an unrelated entry. Lookups always
 // compare the complete key, including the database-scoped tablet.
 pub(crate) fn slot(tablet: TabletId, key: &[u8]) -> u16 {
@@ -131,8 +138,12 @@ impl Cache {
         snapshot: &dyn View,
         name: TableName<'_>,
     ) -> Result<Option<Relation>> {
-        catalog.with_cache(self).resolver(snapshot)
-            .relation(name)?.map(|r| r.open()).transpose()
+        catalog
+            .with_cache(self)
+            .resolver(snapshot)
+            .relation(name)?
+            .map(|r| r.open())
+            .transpose()
     }
 }
 

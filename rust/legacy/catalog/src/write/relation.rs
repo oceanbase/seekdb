@@ -16,9 +16,9 @@
 
 use std::borrow::Cow;
 
-use catalog_metadata::change::{RelationDefinition, RelationRemoval};
-use catalog_metadata::column_history::ColumnKind;
-use sql_types::IntegerWidth;
+use crate::{RelationDefinition, RelationRemoval};
+use catalog_types::column_history::ColumnKind;
+
 use table_access::catalog::{
     append_ddl_operations, append_tablet_tombstones, delete_tablet_mappings,
     timestamp_micros, DdlOperation,
@@ -42,26 +42,28 @@ const ORIGINAL_VERSION: &[CatalogTable] = &[OriginalTableVersion];
 
 fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
-    const UTF8MB4_GENERAL_CI: i64 = 45;
     const VARCHAR: i64 = 22;
     const CHAR: i64 = 23;
     Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
-                IntegerWidth::Bits8 => 1,
-                IntegerWidth::Bits16 => 2,
-                IntegerWidth::Bits24 => 3,
-                IntegerWidth::Bits32 => 4,
-                IntegerWidth::Bits64 => 5,
+                sql_types::IntegerWidth::I8 => 1,
+                sql_types::IntegerWidth::I16 => 2,
+                sql_types::IntegerWidth::I24 => 3,
+                sql_types::IntegerWidth::I32 => 4,
+                sql_types::IntegerWidth::I64 => 5,
+                _ => return Err(Error::InvalidArgument),
             };
             (kind, BINARY)
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
-        ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
-        ColumnKind::Utf8mb4Char => (CHAR, UTF8MB4_GENERAL_CI),
+        ColumnKind::Varchar(rule) => (VARCHAR, super::legacy_collation_id(rule)?),
+        ColumnKind::Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
-        ColumnKind::Other => return Err(Error::InvalidArgument),
+        ColumnKind::Boolean | ColumnKind::Float4 | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+            return Err(Error::InvalidArgument);
+        }
     })
 }
 
@@ -86,12 +88,13 @@ impl StagedRelation<'_> {
 /// Write the table and column definitions before the caller creates the tablet.
 /// The publication owns the transaction and final catalog marker.
 pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
+    let collation = super::legacy_collation_id(relation.definition.collation)?;
     let name = relation.catalog_name();
-    let table_id = integer_id(relation.table_id)?;
-    let database_id = integer_id(relation.definition.database_id)?;
-    let user_id = integer_id(relation.definition.user_id)?;
-    let data_table_id = integer_id(relation.definition.base.map_or(0, |id| id.0))?;
-    let tablet_id = integer_id(relation.tablet_id)?;
+    let table_id = integer_kind(relation.table_id)?;
+    let database_id = integer_kind(relation.definition.database_id)?;
+    let user_id = integer_kind(relation.definition.user_id)?;
+    let data_table_id = integer_kind(relation.definition.base.map_or(0, |id| id.0))?;
+    let tablet_id = integer_kind(relation.tablet_id)?;
     let revision = Integer(relation.revision);
     let is_index = relation.definition.base.is_some();
     let autoincrement = relation.definition.columns.iter()
@@ -122,7 +125,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         ("def_type", one),
         ("rowkey_column_num", Integer(if is_index { 2 } else { 1 })),
         ("index_column_num", Integer(i64::from(is_index))),
-        ("max_used_column_id", Integer(integer_id(max_column_id)?)),
+        ("max_used_column_id", Integer(integer_kind(max_column_id)?)),
         ("session_id", zero),
         ("tablet_size", Integer(128 * 1024 * 1024)),
         ("pctfree", Integer(10)),
@@ -134,7 +137,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         ("index_attributes_set", zero),
         ("comment", empty),
         ("block_size", Integer(16 * 1024)),
-        ("collation_type", Integer(45)),
+        ("collation_type", Integer(collation)),
         ("data_table_id", Integer(data_table_id)),
         ("index_status", Integer(if is_index { 2 } else { 1 })),
         ("progressive_merge_num", zero),
@@ -188,10 +191,12 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let (data_type, collation) = catalog_type(column.data_type)?;
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
-            ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
-            ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
+            ColumnKind::Varbinary | ColumnKind::Varchar(_) | ColumnKind::Char(_) => i64::from(column.size),
+            ColumnKind::Boolean | ColumnKind::Float4 | ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => {
+                return Err(Error::InvalidArgument);
+            }
         };
-        let id = Integer(integer_id(column.storage.id)?);
+        let id = Integer(integer_kind(column.storage.id)?);
         let rowkey_position = column.key_position;
         let now = TimestampMicros(timestamp_micros()?);
         let mut fields = vec![
@@ -270,7 +275,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
     )
 }
 
-fn integer_id(id: u64) -> Result<i64> {
+fn integer_kind(id: u64) -> Result<i64> {
     i64::try_from(id).map_err(|_| Error::InvalidData)
 }
 

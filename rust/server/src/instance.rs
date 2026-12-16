@@ -155,6 +155,6 @@ mod tests {
             rows.extend(batch);
             Ok(())
         }).unwrap();
-        assert!(matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [row_data::Value::Signed(42)])));
+        assert_eq!(rows, [vec![values::ScalarValue::bigint(42)]]);
     }
 }

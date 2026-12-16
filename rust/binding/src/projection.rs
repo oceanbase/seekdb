@@ -80,13 +80,13 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             function: Function::Procedure(p),
             ..
         } if p.operator.is_none() => {
-            sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
+            ::sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
         }
         Expr::Call {
             function: Function::Cast,
-            result,
+            return_type,
             ..
-        } => result.builtin().map_or("?column?", |ty| ty.name()),
+        } => return_type.builtin().map_or("?column?", |ty| ty.name()),
         Expr::Call {
             function: Function::NullIf(_),
             ..
@@ -100,7 +100,6 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
         Expr::Coalesce { .. } => "coalesce",
         Expr::Aggregate(agg) => match agg.function {
             Agg::Count => "count",
-            Agg::ArrayAgg => "array_agg",
             Agg::Sum => "sum",
             Agg::Avg => "avg",
             Agg::Min => "min",

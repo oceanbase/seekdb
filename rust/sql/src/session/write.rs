@@ -15,7 +15,7 @@
 use error::transaction::Failure as TxFailure;
 use std::io;
 
-use row_data::Value;
+use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use engine::Isolation;
@@ -65,7 +65,7 @@ impl Session {
     pub(super) fn write(
         &mut self,
         write: crate::WriteSource<'_>,
-        prepared: Option<(&super::PreparedMetadata, &[Value])>,
+        prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
         self.with_statement(|access, writer, control| {
             let (types, parameters) = super::execution_parameters(prepared);
@@ -75,7 +75,13 @@ impl Session {
             }
             let table = access.resolve(&plan.table)?;
             let (_, changed) = plan
-                .execute(writer, &table, parameters, Default::default(), control)
+                .execute(
+                    writer,
+                    &table,
+                    parameters,
+                    scalar::EvalContext::default(),
+                    control,
+                )
                 .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",

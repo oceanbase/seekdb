@@ -104,8 +104,7 @@ impl BindPredicate for Predicate {
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
-            crate::scalar::text_literal(bytes.into(), context.cast_default_collation,
-                context.utf8_connection, crate::LiteralForm::Text)
+            crate::scalar::text_literal(bytes.into(), Some(context.cast_default_collation), crate::LiteralForm::Text)
         };
         let escape = if let Some(escape) = escape {
             escape
@@ -117,7 +116,9 @@ impl BindPredicate for Predicate {
                     function: parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
                     operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
-                    ty: None,
+                    return_type: None,
+                    nullable: true,
+                    length: -1,
                 };
             }
             escape
@@ -147,24 +148,10 @@ impl BindPredicate for Predicate {
             }
             _ => None,
         };
-        let zero = column.filter(|column| column.not_null_for_read)
-            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.ty.scalar));
-        let Some(zero) = zero else {
-            return if column.is_some_and(|column| column.auto_increment) {
-                Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
-            } else {
-                Self::NullTest { operand, negated }
-            };
-        };
-        // Outer joins still need the ordinary null test for null-extended rows.
-        let null = Self::NullTest { operand: operand.clone(), negated: false };
-        let equal = Self::Compare {
-            operator: Comparison::Eq, comparison_type: query::ComparisonType::Value,
-            left: operand, right: Expr::TemporalLiteral(zero),
-        };
-        Self::Logical {
-            operator: LogicalOperator::Or,
-            operands: vec![Expr::Predicate(Box::new(null)), Expr::Predicate(Box::new(equal))],
+        if column.is_some_and(|column| column.auto_increment) {
+            Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
+        } else {
+            Self::NullTest { operand, negated }
         }
     }
 
@@ -376,15 +363,13 @@ impl<'sql> PredicateInput<'sql> {
                 let mut subject = bind!(subject);
                 let mut values = Vec::with_capacity(list.len());
                 for input in list {
-                    let mut value = bind!(input);
+                    let value = bind!(input);
                     crate::type_rules::explicit_collation([&subject, &value])?;
-                    if parameters.builtins().is_none() && !bind_membership_item(&subject, &mut value) {
-                        return Ok(None);
-                    }
                     values.push(value);
                 }
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
-                let operator = if let Some(catalog) = parameters.builtins() {
+                let catalog = parameters.builtins();
+                let operator = if let Some(catalog) = catalog {
                     let op = if *negated { Comparison::Ne } else { Comparison::Eq };
                     if let [item] = values.as_mut_slice() {
                         crate::overload::comparison(catalog, op, &mut subject, item)?
@@ -393,10 +378,15 @@ impl<'sql> PredicateInput<'sql> {
                         crate::comparison::membership(parameters, *negated, &subject, &values)?
                     }
                 } else {
+                    for item in &mut values {
+                        if !bind_membership_item(&subject, item) {
+                            return Ok(None);
+                        }
+                    }
                     bind_membership_subject(&mut subject, &values);
                     crate::comparison::membership(parameters, *negated, &subject, &values)?
                 };
-                let comparison_type = membership_comparison_type(&subject, &values);
+                let Some(comparison_type) = membership_comparison_type(&subject, &values) else { return Ok(None) };
                 if context.defer_predicate_rewrite {
                     Predicate::Membership { subject, values, comparison_type, operator, negated: *negated }
                 } else {
@@ -414,7 +404,8 @@ impl<'sql> PredicateInput<'sql> {
             Self::Between([subject, lower, upper], negated) => {
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
                 crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
-                let (operators, comparison_types) = if let Some(catalog) = parameters.builtins() {
+                let catalog = parameters.builtins();
+                let (operators, comparison_types) = if let Some(catalog) = catalog {
                     let lo = crate::overload::comparison(catalog, Comparison::Ge, &mut subject, &mut lower)?;
                     let hi = crate::overload::comparison(catalog, Comparison::Le, &mut subject, &mut upper)?;
                     ([lo,hi], [crate::type_rules::comparison_type(&subject,&lower),

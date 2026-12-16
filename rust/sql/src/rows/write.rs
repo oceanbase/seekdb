@@ -15,7 +15,8 @@
 use super::scan::scan;
 use catalog::Relation;
 use executor::{ScanBounds, StatementWriter};
-use row_data::{OwnedRow, RowLayout, Value};
+use sql_types::RowLayout;
+use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
@@ -24,7 +25,7 @@ pub(crate) struct Writer<'a> {
 
 impl StatementWriter for Writer<'_> {
     type Storage = Relation;
-    type Row<'row> = OwnedRow<'row>;
+    type Row<'row> = Row;
     type Error = error::Error;
     fn layout(storage: &Relation) -> &RowLayout {
         storage.codec().layout()
@@ -55,13 +56,13 @@ impl StatementWriter for Writer<'_> {
         Ok(())
     }
 
-    fn insert(&mut self, storage: &Relation, row: &[Value]) -> error::Result<()> {
+    fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         self.rows
             .insert(storage.leaf(), row)
             .map_err(|error| crate::diagnostic::write_failure(error, storage, row))
     }
 
-    fn delete(&mut self, storage: &Relation, row: &[Value]) -> error::Result<()> {
+    fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         self.rows
             .delete(storage.leaf(), row)
             .map_err(|e| crate::diagnostic::write_failure(e, storage, row))
@@ -70,8 +71,8 @@ impl StatementWriter for Writer<'_> {
     fn update(
         &mut self,
         storage: &Relation,
-        before: &[Value],
-        after: &[Value],
+        before: &[ScalarValue],
+        after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<()> {
         self.rows

@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{system_view, QueryRows, Session, SessionCommand, Statement};
+use super::{system_view, PreparedMetadata, QueryRows, Session, SessionCommand, Statement};
 use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
-use row_data::Value;
-use sql_types::postgres::{Builtin, Procedure, SessionFunction, TypeRef};
+use values::{ScalarValue, ScalarValueView};
+use ::sql_types::postgres::{Oid, Procedure, SessionFunction};
+use ::sql_types::SqlType;
 
 fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
     system_view::column(label, procedure.result)
@@ -27,12 +28,12 @@ pub(super) fn describe(
     args: &[Node],
     label: &[u8],
     count: usize,
-) -> error::Result<(Vec<Option<TypeRef>>, Vec<SelectColumn>)> {
+) -> error::Result<(Vec<Option<SqlType>>, Vec<SelectColumn>)> {
     let mut parameters = vec![None; count];
     for (arg, ty) in args.iter().zip(procedure.args) {
         if let Some(slot) = parameter(arg) {
             *parameters.get_mut(slot).ok_or_else(sql_error::invalid_parameters)? =
-                Some(ty.type_ref());
+                Some(ty.sql_type());
         }
     }
     Ok((parameters, vec![result_column(procedure, label)]))
@@ -43,12 +44,26 @@ fn parameter(node: &Node) -> Option<usize> {
     matches!(literal.kind, LiteralKind::Placeholder).then_some(literal.integer as usize)
 }
 
-fn text_value(node: &Node, values: &[Value]) -> error::Result<String> {
+#[derive(Clone, Copy, Default)]
+struct Arguments<'a> {
+    declarations: &'a [Option<SqlType>],
+    values: &'a [ScalarValue],
+}
+
+impl<'a> Arguments<'a> {
+    fn view(self, slot: usize) -> Option<ScalarValueView<'a>> {
+        static TEXT: SqlType = Oid::TEXT.sql_type();
+        let declaration = self.declarations.get(slot)?.as_ref().unwrap_or(&TEXT);
+        self.values.get(slot)?.view(declaration).ok()
+    }
+}
+
+fn text_value(node: &Node, values: Arguments<'_>) -> error::Result<String> {
     let bytes = if let Some(index) = parameter(node) {
-        let Some(Value::Text(text, _)) = values.get(index) else {
+        let Some(ScalarValueView::Text { bytes: text, .. }) = values.view(index) else {
             return Err(error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::DATA_EXCEPTION, "data type mismatch")));
         };
-        text.as_ref()
+        text
     } else {
         let literal = node.literal().ok_or_else(sql_error::unsupported)?;
         if !matches!(literal.kind, LiteralKind::String) {
@@ -61,14 +76,14 @@ fn text_value(node: &Node, values: &[Value]) -> error::Result<String> {
         .map_err(|_| sql_error::invalid_row())
 }
 
-fn boolean(node: &Node, values: &[Value]) -> error::Result<bool> {
+fn boolean(node: &Node, values: Arguments<'_>) -> error::Result<bool> {
     if let Some(index) = parameter(node) {
-        if let Some(Value::Signed(value)) = values.get(index) {
-            return Ok(*value != 0);
+        if let Some(ScalarValueView::Signed { value, .. }) = values.view(index) {
+            return Ok(value != 0);
         }
     }
     if node.literal().is_some_and(|l| matches!(l.kind, LiteralKind::String)) {
-        return sql_types::postgres::parse_boolean(&text_value(node, values)?).ok_or_else(||
+        return ::sql_types::postgres::parse_boolean(&text_value(node, values)?).ok_or_else(||
             sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
                 "invalid input syntax for boolean").into());
     }
@@ -79,13 +94,13 @@ fn boolean(node: &Node, values: &[Value]) -> error::Result<bool> {
             sql_error::SqlState::UNDEFINED_FUNCTION, "function signature does not exist").into())
 }
 
-fn backend_id(node: &Node, values: &[Value]) -> error::Result<u32> {
+fn backend_id(node: &Node, values: Arguments<'_>) -> error::Result<u32> {
     if let Some(index) = parameter(node) {
-        return match values.get(index) {
-            Some(Value::Signed(id)) => i32::try_from(*id)
+        return match values.view(index) {
+            Some(ScalarValueView::Signed { value: id, .. }) => i32::try_from(id)
                 .map(|id| id as u32)
                 .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric value out of range"))),
-            Some(Value::Text(..)) => text_value(node, values)?
+            Some(ScalarValueView::Text { .. }) => text_value(node, values)?
                 .parse::<i32>()
                 .map(|id| id as u32)
                 .map_err(|_| error::Error::from(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"))),
@@ -180,8 +195,8 @@ impl Session {
             let Some(literal) = arg.literal() else { continue };
             if !matches!((literal.kind, *expected),
                 (LiteralKind::Null | LiteralKind::Placeholder | LiteralKind::String, _)
-                | (LiteralKind::Boolean, Builtin::Bool)
-                | (LiteralKind::Integer, Builtin::Int4))
+                | (LiteralKind::Boolean, Oid::BOOL)
+                | (LiteralKind::Integer, Oid::INT4))
             {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} does not exist for the given argument types")).into());
@@ -198,7 +213,7 @@ impl Session {
         }))
     }
 
-    fn current_setting(&self, key: &Node, values: &[Value]) -> error::Result<String> {
+    fn current_setting(&self, key: &Node, values: Arguments<'_>) -> error::Result<String> {
         let name = text_value(key, values)?;
         if name.eq_ignore_ascii_case("search_path") {
             return Ok(self.instance.environment.path_setting());
@@ -209,7 +224,7 @@ impl Session {
         Err(crate::diagnostic::unknown_variable())
     }
 
-    fn setting_expression(&self, node: &Node, values: &[Value]) -> error::Result<String> {
+    fn setting_expression(&self, node: &Node, values: Arguments<'_>) -> error::Result<String> {
         let mut pending = vec![node];
         let mut result = String::new();
         while let Some(node) = pending.pop() {
@@ -237,19 +252,23 @@ impl Session {
         procedure: &Procedure,
         args: &[Node],
         label: &[u8],
-        values: &[Value],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<QueryRows> {
+        let values = prepared.map_or_else(Arguments::default, |(metadata, values)| Arguments {
+            declarations: &metadata.parameters,
+            values,
+        });
         let value = match (procedure.function, args) {
             (SessionFunction::CurrentSetting, _) if args.iter().any(|node| {
                 node.literal().is_some_and(|l| matches!(l.kind, LiteralKind::Null))
-                    || parameter(node).is_some_and(|i| matches!(values.get(i), Some(Value::Null)))
-            }) => Value::Null,
-            (SessionFunction::BackendPid, []) => Value::Signed(self.client_id as i32 as i64),
+                    || parameter(node).is_some_and(|i| values.values.get(i).is_some_and(ScalarValue::is_null))
+            }) => ScalarValue::NULL,
+            (SessionFunction::BackendPid, []) => ScalarValue::bigint(self.client_id as i32 as i64),
             (SessionFunction::IsBlocked, [pid, candidates]) => {
                 let client = backend_id(pid, values)?;
                 let owners = backend_ids(&text_value(candidates, values)?)?;
                 let blocked = self.instance.engine().client_is_blocked_by(client, &owners);
-                Value::Signed(blocked.into())
+                ScalarValue::bigint(blocked.into())
             }
             (SessionFunction::CurrentSetting, [name]) => {
                 system_view::text(self.current_setting(name, values)?)
@@ -258,7 +277,7 @@ impl Session {
                 let missing_ok = boolean(missing_ok, values)?;
                 let name = text_value(key, values)?;
                 if missing_ok && !name.eq_ignore_ascii_case("application_name") && !name.eq_ignore_ascii_case("search_path") {
-                    Value::Null
+                    ScalarValue::NULL
                 } else {
                     system_view::text(self.current_setting(key, values)?)
                 }

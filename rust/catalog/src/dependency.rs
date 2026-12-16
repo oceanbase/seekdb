@@ -43,8 +43,8 @@ impl ObjectAddress {
     pub(crate) fn namespace(oid: Oid) -> Self {
         Self::whole(Namespace::DEF.oid, oid)
     }
-    pub(crate) fn row_type(oid: Oid) -> Self {
-        Self::whole(Type::DEF.oid, oid)
+    pub(crate) fn type_definition(oid: Oid) -> Self {
+        Self::whole(TypeDefinition::DEF.oid, oid)
     }
     pub(crate) fn default_expr(oid: Oid) -> Self {
         Self::whole(DefaultExpr::DEF.oid, oid)

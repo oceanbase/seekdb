@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use parser::BinaryOperator;
 
-use crate::types::{ColumnType, ScalarType};
-use crate::{BoundParameter, Expr, BindingContext};
+use crate::{BindingContext, BoundParameter, Expr};
+use ::sql_types::{Oid, SqlType};
 
-use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
@@ -85,7 +83,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (ScalarType::Float64, -1, -1)
+                (Oid::FLOAT8.sql_type(), -1, -1)
             }
             _ if matches!(
                 operator,
@@ -96,22 +94,16 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (ScalarType::Float64, -1, -1),
+            _ => (Oid::FLOAT8.sql_type(), -1, -1),
         };
-        let ty = ColumnType {
-            scalar,
-            nullable,
-            precision,
-            scale,
-            length: i32::from(precision),
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        };
+        let return_type = crate::types::number(scalar, precision, scale)?;
         Some(Expr::Arithmetic(Box::new(Self {
             operator,
             left,
             right,
-            ty: Some(ty),
+            nullable,
+            precision,
+            return_type: Some(return_type),
         })))
     }
 }
@@ -119,7 +111,6 @@ impl BindArithmetic for Arithmetic {
 #[derive(Clone, Copy)]
 struct ExactNumber {
     integer: bool,
-    signed: bool,
     precision: i16,
     scale: i16,
 }
@@ -129,28 +120,20 @@ fn exact_result(
     left: ExactNumber,
     right: ExactNumber,
     context: BindingContext<'_>,
-) -> Option<(ScalarType, i16, i16)> {
+) -> Option<(SqlType, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
     // PostgreSQL integer division truncates towards zero. Keep the original
     // operator in the bound expression so codegen can apply its zero policy.
     let operator = match operator {
-        Divide if left.integer && right.integer && left.signed && right.signed => IntegerDivide,
+        Divide if left.integer && right.integer => IntegerDivide,
         other => other,
     };
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
-    let signed = match operator {
-        IntegerDivide => left.signed && right.signed,
-        Modulo => left.signed,
-        Subtract if context.no_unsigned_subtraction => true,
-        _ if integer => left.signed && right.signed,
-        _ => left.signed || right.signed,
-    };
-    let scalar = match (integer, signed) {
-        (true, true) => ScalarType::Integer(Signed(Bits64)),
-        (true, false) => ScalarType::Integer(Unsigned(Bits64)),
-        (false, true) => ScalarType::Decimal,
-        (false, false) => ScalarType::UnsignedDecimal,
+    let scalar = if integer {
+        Oid::INT8.sql_type()
+    } else {
+        Oid::NUMERIC.sql_type()
     };
     let scale = match operator {
         IntegerDivide => 0,
@@ -191,7 +174,7 @@ struct ArithmeticOperand {
 
 impl ArithmeticOperand {
     fn from_expression(expression: &Expr) -> Option<Self> {
-        let Some(ty) = expression.scalar_type() else {
+        let Some(operand_type) = expression.operand_type() else {
             return Some(Self {
                 exact: None,
                 floating: false,
@@ -199,34 +182,24 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = ty.scalar.integer().map(|ty| matches!(ty, Signed(_)));
-        let exact = integer
-            .or(match ty.scalar {
-                ScalarType::Decimal | ScalarType::CompactDecimal => Some(true),
-                ScalarType::UnsignedDecimal => Some(false),
-                _ => None,
-            })
-            .map(|signed| ExactNumber {
-                integer: integer.is_some(),
-                signed,
-                precision: ty.precision,
-                scale: ty.scale,
-            });
-        let floating = matches!(
-            ty.scalar,
-            ScalarType::Float32 | ScalarType::Float64 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
-        );
-        if exact.is_some() || floating || ty.scalar == ScalarType::HexString
-            || (matches!(
-                expression,
-                Expr::Parameter(BoundParameter::Value { .. })
-            ) && matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar))
+        let integer = operand_type.is_integer();
+        let exact = (integer || operand_type.is_decimal()).then(|| ExactNumber {
+            integer,
+            precision: expression.precision(),
+            scale: operand_type.scale(),
+        });
+        let floating = operand_type.is_floating();
+        if exact.is_some()
+            || floating
+            || operand_type.is_varbinary()
+            || (matches!(expression, Expr::Parameter(BoundParameter::Value { .. }))
+                && (operand_type.is_char() || operand_type.is_varchar()))
         {
             Some(Self {
                 exact,
                 floating,
-                scale: ty.scale,
-                nullable: ty.nullable,
+                scale: operand_type.scale(),
+                nullable: expression.nullable(),
             })
         } else {
             None
@@ -259,5 +232,100 @@ impl NumericSigns for Expr {
             self = Self::Negate(Box::new(self));
         }
         self
+    }
+}
+
+/// Infer the working precision separately from the scale exposed to a parent
+/// operation. Division computes in groups of nine decimal digits.
+pub fn decimal_calculation(
+    operator: ArithmeticOperator,
+    (left, left_scale): (&::sql_types::SqlType, u8),
+    (right, right_scale): (&::sql_types::SqlType, u8),
+    increment: u8,
+) -> Option<(::sql_types::SqlType, u8)> {
+    use ::sql_types::SqlType;
+    use ArithmeticOperator::{Add, Divide, Multiply, Subtract};
+    let (lp, ls) = left.decimal_parts()?;
+    let (rp, rs) = right.decimal_parts()?;
+    if left_scale > ls || right_scale > rs || increment > SqlType::MAX_DECIMAL_SCALE {
+        return None;
+    }
+    let (precision, scale, sql_scale) = match operator {
+        Add | Subtract => {
+            let scale = ls.max(rs);
+            (
+                (lp - ls).max(rp - rs) + 1 + scale,
+                scale,
+                left_scale.max(right_scale),
+            )
+        }
+        Multiply => (lp + rp, ls + rs, left_scale + right_scale),
+        Divide => {
+            let aligned = |scale: u8| scale.div_ceil(9) * 9;
+            let scale = (aligned(left_scale) + aligned(right_scale))
+                .max(aligned(left_scale + right_scale + increment));
+            (
+                (lp - ls + rs + scale).max(1),
+                scale,
+                (left_scale + increment).min(SqlType::MAX_DECIMAL_SCALE),
+            )
+        }
+        _ => return None,
+    };
+    Some((SqlType::decimal(precision, scale).ok()?, sql_scale))
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::{decimal_calculation, ArithmeticOperator::*};
+    use ::sql_types::SqlType;
+
+    #[test]
+    fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
+        let operand = SqlType::decimal(8, 2).unwrap();
+        let x = (&operand, 2);
+        let (inner, scale) = decimal_calculation(Divide, x, x, 4).unwrap();
+        assert_eq!(scale, 6);
+        assert_eq!(inner.decimal_parts(), Some((26, 18)));
+        let (outer, sql_scale) = decimal_calculation(Divide, (&inner, scale), x, 4).unwrap();
+        assert_eq!(sql_scale, 10);
+        assert_eq!(outer.decimal_scale(), Some(18));
+        let unit = SqlType::decimal(1, 0).unwrap();
+        let (product, inherited) =
+            decimal_calculation(Multiply, (&inner, scale), (&unit, 0), 4).unwrap();
+        assert_eq!(
+            decimal_calculation(Divide, (&product, inherited), x, 4)
+                .unwrap()
+                .0
+                .decimal_scale(),
+            Some(18)
+        );
+        assert_eq!(
+            decimal_calculation(Divide, x, (&inner, scale), 4)
+                .unwrap()
+                .0
+                .decimal_precision(),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn exact_addition_reserves_a_carry_and_rejects_oversized_results() {
+        let x = SqlType::decimal(4, 4).unwrap();
+        let y = SqlType::decimal(20, 0).unwrap();
+        assert_eq!(
+            decimal_calculation(Add, (&x, 4), (&y, 0), 0)
+                .unwrap()
+                .0
+                .decimal_parts(),
+            Some((25, 4))
+        );
+        for precision in [64, 65] {
+            let x = SqlType::decimal(precision, 0).unwrap();
+            assert_eq!(
+                decimal_calculation(Add, (&x, 0), (&y, 0), 0).is_some(),
+                precision == 64
+            );
+        }
     }
 }

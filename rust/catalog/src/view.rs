@@ -71,7 +71,7 @@ impl Rewrite {
 impl Attribute {
     pub(crate) fn view_output(rel: Oid, position: usize, target: &TargetEntry<'_>) -> Result<Self> {
         let attnum = i64::from(i16::try_from(position + 1)?);
-        let ty = target.logical_type.ok_or(Error::UnsupportedView)?;
+        let ty = target.sql_type.as_ref().ok_or(Error::UnsupportedView)?;
         if ty.builtin().is_none_or(|t| t.pseudo()) {
             return Err(Error::UnsupportedView);
         }
@@ -82,9 +82,9 @@ impl Attribute {
             attrelid: rel,
             attnum,
             attname: name.into(),
-            atttypid: ty.oid,
-            atttypmod: ty.typmod.into(),
-            attcollation: ty.collation,
+            atttypid: ty.oid(),
+            atttypmod: ty.typmod().into(),
+            attcollation: ty.collation_oid(),
             attnotnull: 0,
             atthasdef: 0,
             attisdropped: 0,

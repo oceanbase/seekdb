@@ -17,7 +17,8 @@ use super::{RowStore, Session};
 use engine::{Error, StorageDirectory};
 use kv_api::Store;
 use kv::KVStore;
-use row_data::Value;
+use sql_types::{SqlType, Oid};
+use values::ScalarValue;
 use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
@@ -81,7 +82,7 @@ pub(super) fn run_in<T>(
     }
 }
 
-pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<Value>>, error::Error> {
+pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarValue>>, error::Error> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch| {
         rows.extend(batch);
@@ -108,7 +109,7 @@ fn failed_statement_does_not_publish_partial_writes() {
     run("ROLLBACK").unwrap();
     assert_eq!(
         run("SELECT id FROM t").unwrap(),
-        [vec![Value::Signed(1)]]
+        [vec![ScalarValue::bigint(1)]]
     );
 }
 
@@ -117,7 +118,7 @@ fn index_snapshot_survives_main_wal_recycling() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("etc/test.conf");
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
-    let payload = Value::Binary([0, 0xff].repeat(512 * 1024).into());
+    let payload = ScalarValue::binary([0, 0xff].repeat(512 * 1024).into());
     {
         let db = Instance::open(dir.path()).unwrap();
         let mut writer = Session::new(db.main.clone(), config.clone(), || false, 1);
@@ -131,7 +132,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         read("START TRANSACTION").unwrap();
         assert_eq!(
             read("SELECT amount FROM events WHERE id=1").unwrap(),
-            [vec![Value::Signed(10)]]
+            [vec![ScalarValue::bigint(10)]]
         );
         write("UPDATE events SET amount=11 WHERE id=1");
 
@@ -139,7 +140,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         let insert = b"INSERT INTO payloads VALUES (?, ?)";
         let prepared = writer.describe_prepared(insert, &[]).unwrap();
         for id in 1..=20 {
-            let values = [Value::Signed(id), payload.clone()];
+            let values = [ScalarValue::bigint(id), payload.clone()];
             writer
                 .query(insert, Some((&prepared, &values)), false, |_, _| Ok(()))
                 .unwrap();
@@ -149,7 +150,7 @@ fn index_snapshot_survives_main_wal_recycling() {
             "main WAL did not recycle"
         );
         let lookup = "SELECT id FROM events WHERE amount=10";
-        assert_eq!(read(lookup).unwrap(), [vec![Value::Signed(1)]]);
+        assert_eq!(read(lookup).unwrap(), [vec![ScalarValue::bigint(1)]]);
         assert!(matches!(
             read("UPDATE events SET amount=100 WHERE id=1"),
             Err(error) if engine::transaction_failure(&error) == Some(TxFailure::StaleWrite)
@@ -161,10 +162,10 @@ fn index_snapshot_survives_main_wal_recycling() {
     let mut reader = Session::new(db.main, config, || false, 3);
     assert_eq!(
         query(&mut reader, "SELECT id FROM events WHERE amount=11").unwrap(),
-        [vec![Value::Signed(1)]]
+        [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    assert!(rows == [vec![payload]]);
+    assert_eq!(rows, [vec![payload]]);
 }
 
 #[test]
@@ -183,14 +184,14 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
     let before = engine.allocate_object_id().unwrap();
     for _ in 0..3 {
         assert_eq!(query(&mut reader, "SELECT id FROM alice WHERE id=42").unwrap(),
-            [vec![Value::Signed(42)]]);
+            [vec![ScalarValue::bigint(42)]]);
     }
     assert_eq!(engine.allocate_object_id().unwrap().get(), before.get() + 1);
     query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
     let mut emitted = false;
     reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch| {
         if !batch.is_empty() {
-            assert_eq!(batch, [vec![Value::Signed(42)]]);
+            assert_eq!(batch, [vec![ScalarValue::bigint(42)]]);
             for name in ["alice", "bob"] {
                 assert!(matches!(query(&mut other, &format!("DROP TABLE {name}")),
                     Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))));
@@ -220,11 +221,27 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     assert_eq!(crate::into_diagnostic(overflow.unwrap_err()).unwrap().state,
         sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
     query(&mut session, "CREATE TABLE people(id BIGINT)").unwrap();
-    for (sql, expected) in [
-        ("SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200", 2200),
-        ("SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'", 2),
-        ("SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662", 1259),
-        ("SELECT oid FROM pg_proc WHERE proname='int4eq'", 65),
+    for (sql, expected, ty) in [
+        (
+            "SELECT relnamespace FROM pg_class WHERE relname='people' AND relnamespace=2200",
+            2200,
+            Oid::OID,
+        ),
+        (
+            "SELECT attnum FROM pg_attribute WHERE attrelid=1259 AND attname='relname'",
+            2,
+            Oid::INT2,
+        ),
+        (
+            "SELECT indrelid FROM pg_index WHERE indrelid=1259 AND indexrelid>2662",
+            1259,
+            Oid::OID,
+        ),
+        (
+            "SELECT oid FROM pg_proc WHERE proname='int4eq'",
+            65,
+            Oid::OID,
+        ),
     ] {
         let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
         let crate::Statement::Select { query: source, .. } =
@@ -232,8 +249,42 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
-        assert_eq!(query(&mut session, sql).unwrap(), [vec![Value::Signed(expected)]]);
+        assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
+        assert_eq!(query(&mut session, sql).unwrap(),
+            [vec![ScalarValue::bigint(expected)]]);
     }
+}
+
+#[test]
+fn empty_results_retain_catalog_types_and_projection_collations() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
+    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
+    query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
+    assert_eq!(original.columns[0].descriptor.sql_type, Oid::INT4.sql_type());
+    let mut empty_types = |sql: &[u8]| {
+        let mut types = Vec::new();
+        session.query(sql, None, false, |columns, batch| {
+            assert!(batch.is_empty());
+            types.extend(columns.iter().map(|column| column.descriptor.sql_type.clone()));
+            Ok(())
+        }).unwrap();
+        types
+    };
+    assert_eq!(
+        empty_types(b"SELECT * FROM pg_enum LIMIT 0"),
+        [Oid::OID, Oid::OID, Oid::FLOAT4, Oid::NAME].map(Oid::sql_type),
+    );
+    let label = Oid::VARCHAR.declared(20).unwrap();
+    assert_eq!(label.collation_oid(), Oid::DEFAULT_COLLATION);
+    let c = label.with_collation_oid(Oid::C_COLLATION).unwrap();
+    assert_eq!(
+        empty_types(br#"SELECT id, label COLLATE "C", label, c FROM labels"#),
+        [Oid::INT8.sql_type(), c.clone(), label, c],
+    );
 }
 
 #[test]
@@ -277,20 +328,20 @@ fn only_the_selected_index_must_be_readable() {
 
     assert_eq!(
         run("SELECT a FROM items WHERE id=1").unwrap(),
-        [vec![Value::Signed(2)]]
+        [vec![ScalarValue::integer(2)]]
     );
     assert_eq!(
         run("SELECT b FROM items").unwrap(),
-        [vec![Value::Signed(3)]]
+        [vec![ScalarValue::integer(3)]]
     );
     assert_eq!(
         run("SELECT b FROM items WHERE a=2").unwrap(),
-        [vec![Value::Signed(3)]]
+        [vec![ScalarValue::integer(3)]]
     );
     run("UPDATE items SET a=4 WHERE id=1").unwrap();
     assert_eq!(
         run("SELECT b FROM items WHERE a=4").unwrap(),
-        [vec![Value::Signed(3)]]
+        [vec![ScalarValue::integer(3)]]
     );
     let error = run("SELECT a FROM items WHERE b=3").unwrap_err();
     assert!(
@@ -329,13 +380,13 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     // NOT IN combines the resolved <> procedure with ALL.
     edit.replace_operator_procedure_for_test(Oid(518), Oid(147))
         .unwrap();
-    let mut check = |sql: &str, expected: &[i64]| {
+    let mut check = |sql: &str, expected: &[i32]| {
         let rows = query(&mut session, sql).unwrap_or_else(|_| panic!("{sql} failed"));
         assert_eq!(
             rows,
             expected
                 .iter()
-                .map(|&v| vec![Value::Signed(v)])
+                .map(|&v| vec![ScalarValue::integer(v)])
                 .collect::<Vec<_>>(),
             "{sql}"
         );
@@ -359,4 +410,310 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     check("ROLLBACK", &[]);
     check("SELECT id+1 FROM t ORDER BY id", &[2, 3, 4]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[3]);
+}
+
+#[test]
+fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(
+        &mut session,
+        "CREATE TABLE t(id BIGINT PRIMARY KEY,amount BIGINT,enabled BIGINT)",
+    )
+    .unwrap();
+    query(
+        &mut session,
+        "INSERT INTO t VALUES(1,10,1),(2,9223372036854775807,0),(3,NULL,1),(4,30,1)",
+    )
+    .unwrap();
+
+    let mut rows = Vec::new();
+    let statement = b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1";
+    session
+        .query(statement, None, false, |columns, batch| {
+            let expected_types = [Oid::INT8.sql_type(), Oid::INT8.sql_type(), Oid::INT4.sql_type()];
+            assert_eq!(columns.len(), expected_types.len());
+            for (column, declaration) in columns.iter().zip(&expected_types) {
+                assert_eq!(&column.descriptor.sql_type, declaration);
+            }
+            for row in &batch {
+                assert_eq!(row.len(), expected_types.len());
+                for (value, declaration) in row.iter().zip(&expected_types) {
+                    value.validate_type(declaration).unwrap();
+                }
+            }
+            rows.extend(batch);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            vec![
+                ScalarValue::bigint(1),
+                ScalarValue::bigint(20),
+                ScalarValue::integer(100)
+            ],
+            vec![
+                ScalarValue::bigint(3),
+                ScalarValue::NULL,
+                ScalarValue::integer(100)
+            ],
+            vec![
+                ScalarValue::bigint(4),
+                ScalarValue::bigint(60),
+                ScalarValue::integer(100)
+            ],
+        ]
+    );
+    let mut calls = 0;
+    session
+        .query(
+            b"SELECT id,amount FROM t WHERE enabled=9",
+            None,
+            false,
+            |columns, batch| {
+                assert_eq!(columns.len(), 2);
+                assert!(batch.is_empty());
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
+    use engine::TransactionError;
+    use sql_error::SqlState;
+    use std::io;
+
+    let wal_full = wal::Error::NoSpace(error::resource::DiskFull);
+    let error = crate::into_diagnostic(wal_full.into()).unwrap();
+    assert_eq!(error.state, SqlState::DISK_FULL);
+
+    let published = Error::CommitUnknown(Box::new(Error::Io(io::ErrorKind::StorageFull.into())));
+    let error = crate::into_diagnostic(published.into()).unwrap();
+    assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
+
+    let conflict = || TransactionError::Outcome(TxFailure::StaleWrite);
+    let nested = kv_api::Error::Backend(Box::new(conflict()));
+    let metadata: error::Error = nested.into();
+    assert_eq!(engine::transaction_failure(&metadata), None);
+    assert_eq!(crate::into_diagnostic(metadata).unwrap().state, SqlState::INTERNAL_ERROR);
+
+    let uncertain = Error::CommitUnknown(Box::new(Error::Transaction(conflict())));
+    let error = crate::into_diagnostic(uncertain.into()).unwrap();
+    assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
+
+    let private = Error::Io(io::Error::other("/private/path"));
+    let error = crate::into_diagnostic(private.into()).unwrap();
+    assert_eq!(error.state, SqlState::INTERNAL_ERROR);
+    assert!(error.log_detail().is_some_and(|cause| cause.contains("/private/path")));
+    assert!(!error.to_string().contains("/private/path"));
+    assert!(!error.message.contains("/private/path"));
+    assert!(error.detail.is_none());
+
+    let output = crate::OutputError(io::ErrorKind::BrokenPipe.into());
+    assert_eq!(crate::into_diagnostic(output.into()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn unsupported_integer_widths_cannot_replace_a_stored_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE widths (n INT)").unwrap();
+    query(&mut session, "INSERT INTO widths VALUES (256)").unwrap();
+    for ty in ["TINYINT", "MEDIUMINT", "INT UNSIGNED"] {
+        for sql in [
+            format!("CREATE TABLE invalid (v {ty})"),
+            format!("ALTER TABLE widths ADD COLUMN v {ty}"),
+            format!("ALTER TABLE widths ALTER COLUMN n TYPE {ty}"),
+        ] {
+            let error = query(&mut session, &sql).unwrap_err();
+            assert_eq!(
+                crate::into_diagnostic(error).unwrap().state,
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "{sql}"
+            );
+        }
+    }
+    assert_eq!(
+        query(&mut session, "SELECT * FROM widths").unwrap(),
+        [vec![ScalarValue::integer(256)]]
+    );
+}
+
+#[test]
+fn unregistered_temporal_types_fail_before_evaluation() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    for sql in [
+        "SELECT DATE '2026-12-09'",
+        "SELECT TIME '12:34:56'",
+        "SELECT TIMESTAMP '2026-12-09 13:45:51.123'",
+        "SELECT NULL::timestamp",
+        "SELECT CAST(NULL AS DATETIME(3))",
+        "SELECT CAST('oops' AS DATETIME)",
+        "SELECT CAST('2026-02-30' AS DATE)",
+        "SELECT CAST('00:00:00' AS TIME) LIMIT 0",
+    ] {
+        let error = query(&mut session, sql).unwrap_err();
+        assert_eq!(
+            crate::into_diagnostic(error).unwrap().state,
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "{sql}"
+        );
+    }
+    let Err(error) = session.describe_prepared(b"SELECT $1::timestamp", &[]) else {
+        panic!("unexpectedly prepared a timestamp");
+    };
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED
+    );
+}
+
+#[test]
+fn integer_conversion_observes_selection_short_circuit_and_first_error_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE TABLE inputs(id BIGINT PRIMARY KEY, n INT, s VARCHAR(20))").unwrap();
+    run("INSERT INTO inputs VALUES (1, 0, 'oops'), (2, 32768, '1')").unwrap();
+    let rows = run("SELECT n::int2 FROM inputs WHERE id = 1").unwrap();
+    assert_eq!(rows, [vec![ScalarValue::smallint(0)]]);
+    for sql in [
+        "SELECT CASE WHEN id = 2 THEN FALSE ELSE n::int2 IS NULL END FROM inputs",
+        "SELECT id = 1 AND n::int2 IS NULL FROM inputs",
+        "SELECT id = 2 OR n::int2 IS NULL FROM inputs",
+    ] {
+        assert_eq!(run(sql).unwrap().len(), 2, "{sql}");
+    }
+    // Row one fails in the second expression. Evaluating entire columns
+    // independently would incorrectly report row two's range error first.
+    let error = run("SELECT n::int2, s::int4 FROM inputs").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::INVALID_TEXT_REPRESENTATION
+    );
+}
+
+#[test]
+fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE numbers(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO numbers VALUES (1), (2)").unwrap();
+    let mut rows = Vec::new();
+    let sql = b"SELECT CASE WHEN id = 1 THEN 1.50 ELSE 2.375 END, 1.25::numeric(4,1) FROM numbers ORDER BY id";
+    session.query(sql, None, false, |columns, batch| {
+        assert_eq!(columns[1].descriptor.sql_type.decimal_parts(), Some((4, 1)));
+        rows.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, expected) in rows.iter().zip(["1.50", "2.375"]) {
+        assert_eq!(row[0].as_decimal().unwrap().unwrap().to_sql_text(), expected);
+        assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "1.3");
+    }
+}
+
+#[test]
+fn integer_sums_are_typed_before_wire_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
+    let sql = "SELECT sum(i), sum(b) FROM totals";
+    let numeric = Oid::NUMERIC.sql_type();
+    let execute = |session: &mut Session| {
+        let mut rows = Vec::new();
+        session.query(sql.as_bytes(), None, false, |columns, batch| {
+            assert_eq!(columns[0].descriptor.sql_type, Oid::INT8.sql_type());
+            assert_eq!(columns[1].descriptor.sql_type, numeric);
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        rows
+    };
+    assert_eq!(execute(&mut session), [vec![ScalarValue::NULL, ScalarValue::NULL]]);
+    query(&mut session, "INSERT INTO totals VALUES (2147483647,9223372036854775807), (1,1)").unwrap();
+    let rows = execute(&mut session);
+    let [row] = rows.as_slice() else { panic!("one aggregate row") };
+    assert_eq!(row[0], ScalarValue::bigint(2147483648));
+    assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "9223372036854775808");
+}
+
+#[test]
+fn prepared_numeric_constraints_apply_per_use_including_null_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
+    let metadata = session.describe_prepared(sql, &[]).unwrap();
+    let numeric = Oid::NUMERIC.sql_type();
+    assert_eq!(metadata.parameters, [Some(numeric.clone())]);
+    let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];
+    assert_eq!(metadata.columns.len(), expected.len());
+    for (column, ty) in metadata.columns.iter().zip(&expected) {
+        assert_eq!(&column.descriptor.sql_type, ty);
+    }
+    let value = ScalarValue::decimal_with_type(
+        &numeric, values::Decimal::from_sql_text(b"1.235").unwrap(),
+    ).unwrap();
+    for value in [value, ScalarValue::NULL] {
+        let mut rows = Vec::new();
+        session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |columns, batch| {
+            for (column, ty) in columns.iter().zip(&expected) {
+                assert_eq!(&column.descriptor.sql_type, ty);
+            }
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), expected.len());
+        for ((result, ty), text) in rows[0].iter().zip(&expected).zip(["1.24", "1.235"]) {
+            result.validate_type(ty).unwrap();
+            assert_eq!(
+                result.as_decimal().unwrap().map(|decimal| decimal.to_sql_text()),
+                (!value.is_null()).then(|| text.to_owned()),
+            );
+        }
+    }
+}
+
+#[test]
+fn routine_syntax_parses_without_preparing_the_body_for_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    for source in [
+        "CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END",
+        "CREATE FUNCTION f() RETURNS INT RETURN 1",
+        "CALL p()",
+        "DO 1",
+        "SIGNAL SQLSTATE '45000'",
+    ] {
+        crate::parse_statement(source.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
+            .unwrap_or_else(|_| panic!("failed to parse {source}"));
+        let error = crate::into_diagnostic(query(&mut session, source).unwrap_err()).unwrap();
+        assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{source}");
+    }
 }

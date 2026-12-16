@@ -659,8 +659,14 @@ impl<'a> Query<'a> {
         };
         projection.kind == Kind::ProjectList
             && self.projections().all(|item| {
-                let mut value=item.expression().as_node();
-                while let Some((operand,_,_,_)) = value.named_cast() { value=operand; }
+                let mut value = item.expression().as_node();
+                while let Some(operand) = value
+                    .named_cast()
+                    .map(|cast| cast.0)
+                    .or_else(|| value.explicit_collation().map(|collate| collate.0))
+                {
+                    value = operand;
+                }
                 crate::expression::is_literal(value)
             })
     }

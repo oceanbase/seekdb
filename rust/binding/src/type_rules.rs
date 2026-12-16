@@ -14,19 +14,14 @@
 
 //! Comparison admissibility and prepared parameter types.
 
+use ::sql_types::{postgres::Oid, SqlType};
+use charset::TextCollation;
 use query::{
-    Assignment, AssignmentValue, BoundParameter, ComparisonType, Expr, ExprType,
-    ColumnRef, same_comparison_type,
-};
-use sql_types::{
-    postgres::{Builtin, TypeRef}, CollationCoercibility, SqlCollation, SqlType, TextCollation,
-    column::{ColumnType, ScalarType, BINARY_COLLATION},
+    same_comparison_type, Assignment, AssignmentValue, BoundParameter, ColumnRef, ComparisonType,
+    CollationCoercibility, Expr,
 };
 
-pub(crate) fn bind_comparison(
-    left: &mut Expr,
-    right: &mut Expr,
-) -> Option<ComparisonType> {
+pub(crate) fn bind_comparison(left: &mut Expr, right: &mut Expr) -> Option<ComparisonType> {
     if !comparable_expressions(left, right) {
         return None;
     }
@@ -38,17 +33,14 @@ pub(crate) fn bind_comparison(
 
 pub(crate) fn explicit_collation<'a>(
     values: impl IntoIterator<Item = &'a Expr>,
-) -> error::Result<Option<sql_types::TextCollation>> {
+) -> error::Result<Option<Oid>> {
     let mut chosen = None;
     for value in values {
         if value.collation_coercibility() != CollationCoercibility::Explicit {
             continue;
         }
-        let Some(collation) = value.scalar_type()
-            .and_then(|ty| sql_types::TextCollation::from_catalog_id(ty.collation))
-        else {
-            continue;
-        };
+        let Some(ty) = value.try_return_type() else { continue };
+        let collation = ty.collation_oid();
         if let Some(previous) = chosen {
             if previous != collation {
                 return Err(crate::diagnostic::collation());
@@ -81,7 +73,7 @@ pub(crate) fn bind_range(
     }
     let subject_type = comparison_input_type(subject);
     constrain_parameter(subject, common_input_type([&*lower, &*upper]));
-    constrain_parameter(lower, subject_type);
+    constrain_parameter(lower, subject_type.clone());
     constrain_parameter(upper, subject_type);
     Some([
         comparison_type(subject, lower),
@@ -89,133 +81,105 @@ pub(crate) fn bind_range(
     ])
 }
 
-fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<(SqlType, TypeRef)> {
+fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<SqlType> {
     let mut types = inputs
         .into_iter()
         .filter(|input| !matches!(input, Expr::Null))
         .map(comparison_input_type);
     let first = types.next().flatten()?;
-    types.all(|ty| ty == Some(first)).then_some(first)
+    types.all(|ty| ty.as_ref() == Some(&first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut Expr, ty: Option<(SqlType, TypeRef)>) {
-    if let Expr::Parameter(BoundParameter::Prepare { expected, logical_type, .. }) = expression {
-        if let Some((value, inferred)) = ty {
-            *expected = Some(value);
-            logical_type.get_or_insert(inferred);
+fn constrain_parameter(expression: &mut Expr, ty: Option<SqlType>) {
+    if let Expr::Parameter(BoundParameter::Prepare { sql_type, .. }) = expression {
+        if sql_type.is_none() {
+            *sql_type = ty;
         }
     }
 }
 
-fn comparison_input_type(expression: &Expr) -> Option<(SqlType, TypeRef)> {
-    let ExprType::Resolved { ty, .. } = expression.result_type() else { return None };
-    // An untyped parameter takes the operator argument type, without
-    // the column's length modifier. varchar uses the text operators.
-    let operand = crate::comparison::operand_type(expression.logical_type()?.builtin()?);
-    Some((ty, operand.type_ref()))
+fn comparison_input_type(expression: &Expr) -> Option<SqlType> {
+    // Native HAVING aliases are output slots. Defer their parameter
+    // constraints until grouping has resolved the referenced expression.
+    if matches!(expression, Expr::OutputRef { .. } | Expr::OuterOutput { .. }) {
+        return None;
+    }
+    expression.operand_type().cloned()
 }
 
 pub(crate) fn bind_assignment(
     catalog: &impl crate::catalog::CatalogSnapshot,
     column: crate::CatalogColumnId,
-    declared_type: ColumnType,
-    logical_type: Option<TypeRef>,
+    target_type: SqlType,
     mut value: AssignmentValue,
-) -> error::Result<Option<Assignment>> {
-    let Some(target_type) = declared_type.sql_type(CollationCoercibility::Implicit) else {
-        return Ok(None);
-    };
+) -> error::Result<Assignment> {
     if let AssignmentValue::Scalar(expression) = &mut value {
-        if let (Some(catalog), Some(ty)) = (catalog.builtins(), logical_type) {
-            // The storage assignment enforces the length without the truncation
-            // that PostgreSQL permits for an explicit varchar(n) cast.
+        if let Some(catalog) = catalog.builtins() {
+            // Storage enforces the column length. An explicit varchar(n) cast
+            // would truncate input before the assignment check.
             let input = std::mem::replace(expression, Expr::Null);
-            *expression = crate::overload::coerce(catalog, input, TypeRef { typmod: -1, ..ty },
-                sql_types::postgres::routines::Coercion::Assignment)?;
+            *expression = crate::overload::coerce(
+                catalog, input, &target_type.without_typmod(),
+                ::sql_types::postgres::routines::Coercion::Assignment,
+            )?;
         } else {
-            constrain_parameter(expression, logical_type.map(|ty| (target_type, TypeRef { typmod: -1, ..ty })));
+            constrain_parameter(expression, Some(target_type.clone()));
         }
     }
-    Ok(Some(Assignment { column, target_type, value }))
-}
-
-pub(crate) fn bind_projection_parameter(expression: &mut Expr) {
-    if let Expr::Parameter(BoundParameter::Prepare { expected, logical_type, .. }) = expression {
-        let ty = logical_type.get_or_insert(Builtin::Text.type_ref());
-        *expected = ty.builtin().map(Builtin::value_type);
-    }
+    Ok(Assignment { column, target_type, value })
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
-    let ty = SqlType::Integer(sql_types::IntegerType::Signed(sql_types::IntegerWidth::Bits64));
-    constrain_parameter(expression, Some((ty, Builtin::Int8.type_ref())));
+    constrain_parameter(expression, Some(Oid::INT8.sql_type()));
 }
 
-pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
-    ColumnType {
-        scalar: ScalarType::Varchar,
-        nullable: true,
-        precision: -1,
-        scale: -1,
-        length: i32::from(u16::MAX),
-        length_in_characters: true,
+pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<SqlType> {
+    crate::types::string(
+        crate::types::StringShape::Varying,
+        i32::from(u16::MAX),
         collation,
-    }
+    )
 }
 
-pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: u16) {
-    let expected = string_parameter_type(collation).sql_type(CollationCoercibility::Coercible);
-    constrain_parameter(expression, expected.map(|ty| (ty, Builtin::Text.type_ref())));
+pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: Option<TextCollation>) {
+    constrain_parameter(expression, string_parameter_type(collation));
 }
 
+type RankedCollation = (Option<TextCollation>, Option<u8>);
+
+/// Equally strong bytes win over text. Two different text rules at equal
+/// strength conflict; they cannot silently turn the expression into bytes.
 pub(crate) fn merge_string_collation(
-    left: (u16, Option<u8>), right: (u16, Option<u8>),
-) -> Option<(u16, Option<u8>)> {
-    const UTF8MB4_BIN_COLLATION: u16 = TextCollation::Utf8mb4Bin.catalog_id();
-    let (left_id, left_rank) = left;
-    let (right_id, right_rank) = right;
-    if left_id == right_id {
-        return Some((left_id, left_rank.zip(right_rank).map(|(left, right)| left.min(right))));
+    left: RankedCollation, right: RankedCollation,
+) -> Option<RankedCollation> {
+    if left.0 == right.0 {
+        return Some((left.0, left.1.zip(right.1).map(|(l, r)| l.min(r))));
     }
-    let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
-    if !binary && !crate::scalar::same_utf8mb4_charset(left_id, right_id) {
-        return None;
+    if let (Some(a), Some(b)) = (left.0, right.0) {
+        if a.charset() != b.charset() {
+            return None; // requires an explicit conversion
+        }
     }
-    let (left_rank, right_rank) = (left_rank?, right_rank?);
-    match left_rank.cmp(&right_rank) {
+    match left.1?.cmp(&right.1?) {
         std::cmp::Ordering::Less => Some(left),
         std::cmp::Ordering::Greater => Some(right),
-        std::cmp::Ordering::Equal if left_rank == CollationCoercibility::Explicit as u8 => None,
-        std::cmp::Ordering::Equal if matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(left),
-        std::cmp::Ordering::Equal if matches!(right_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(right),
+        std::cmp::Ordering::Equal if left.0.is_none() || right.0.is_none() => Some((None, left.1)),
         std::cmp::Ordering::Equal => None,
     }
 }
 
-fn expression_text_collation(operand: &Expr) -> Option<(u16, Option<u8>)> {
-    let ty = match operand.result_type() {
-        ExprType::Resolved { ty, .. }
-        | ExprType::Parameter { expected: Some(ty) } => ty,
-        _ => return None,
-    };
-    match ty {
-        SqlType::Varchar(ty) | SqlType::Char(ty) => match ty.text.collation {
-            SqlCollation::Supported(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
-            SqlCollation::Other(_) => None,
-        },
-        _ => None,
-    }
+fn expression_text_collation(operand: &Expr) -> Option<TextCollation> {
+    operand.operand_type()?.text_collation()
 }
 
 pub(crate) fn common_text_collation<'a>(
     operands: impl IntoIterator<Item = &'a Expr>,
-) -> Option<sql_types::TextCollation> {
+) -> Option<TextCollation> {
     let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
-    let first = expression_text_collation(text.next()?)?;
-    let (id, _) = text.try_fold(first, |current, operand| {
-        merge_string_collation(current, expression_text_collation(operand)?)
-    })?;
-    sql_types::TextCollation::from_catalog_id(id)
+    let ranked = |expr: &Expr| Some((Some(expression_text_collation(expr)?),
+        Some(expr.collation_coercibility() as u8)));
+    let first = ranked(text.next()?)?;
+    text.try_fold(first, |acc, operand| merge_string_collation(acc, ranked(operand)?))?.0
 }
 
 pub(crate) fn comparison_type(left: &Expr, right: &Expr) -> ComparisonType {
@@ -225,17 +189,22 @@ pub(crate) fn comparison_type(left: &Expr, right: &Expr) -> ComparisonType {
 pub(crate) fn membership_comparison_type(
     subject: &Expr,
     values: &[Expr],
-) -> ComparisonType {
+) -> Option<ComparisonType> {
+    let all = std::iter::once(subject).chain(values)
+        .filter(|expr| !crate::set::is_null_output(expr));
+    if all.clone().next().is_some() && all.clone().all(|expr| expression_text_collation(expr).is_some()) {
+        return common_text_collation(all).map(ComparisonType::Text);
+    }
     let mut comparisons = values
         .iter()
         .filter(|value| !matches!(value, Expr::Null))
         .map(|value| comparison_type(subject, value));
     let first = comparisons.next().unwrap_or_default();
-    if comparisons.all(|comparison| comparison == first) {
+    Some(if comparisons.all(|comparison| comparison == first) {
         first
     } else {
         ComparisonType::Value
-    }
+    })
 }
 
 fn comparable_membership_operands(left: &Expr, right: &Expr) -> bool {
@@ -252,51 +221,24 @@ fn comparable_membership_operands(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-pub(crate) fn comparable_columns(left: ColumnRef, right: ColumnRef) -> bool {
-    let (left, right) = (left.ty(), right.ty());
-    same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
-}
-
-fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
-    // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: ScalarType| {
-        other.is_enum_or_set()
-            || other.is_numeric()
-            || matches!(other, ScalarType::Character | ScalarType::Varchar)
-    };
-    (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
+pub(crate) fn comparable_columns(left: &ColumnRef, right: &ColumnRef) -> bool {
+    let (left, right) = (
+        &left.descriptor().sql_type,
+        &right.descriptor().sql_type,
+    );
+    same_comparison_type(left, right)
 }
 
 fn comparable_expressions(left: &Expr, right: &Expr) -> bool {
     let compatible_text = common_text_collation([left, right]).is_some();
-    let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
+    let (Some(left), Some(right)) = (left.operand_type(), right.operand_type()) else {
         return true;
     };
+    if left.text_collation().is_some() && right.text_collation().is_some() {
+        return compatible_text;
+    }
     same_comparison_type(left, right)
-        || enum_set_comparison(left.scalar, right.scalar)
         || compatible_text
-        || (left.scalar.is_numeric() && right.scalar.is_numeric())
-        || (left.scalar == right.scalar
-            && left.collation == right.collation
-            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character))
-        || (left.scalar == right.scalar
-            && matches!(
-                left.scalar,
-                ScalarType::Time
-                    | ScalarType::DateTime
-                    | ScalarType::MysqlDateTime
-                    | ScalarType::Timestamp
-            ))
-        || (left.collation == crate::types::BINARY_COLLATION
-            && right.collation == crate::types::BINARY_COLLATION
-            && matches!(
-                (left.scalar, right.scalar),
-                (
-                    ScalarType::HexString,
-                    ScalarType::Varchar | ScalarType::Character
-                ) | (
-                    ScalarType::Varchar | ScalarType::Character,
-                    ScalarType::HexString
-                )
-            ))
+        || (left.is_numeric() && right.is_numeric())
+        || (left.binary_width().is_some() && right.binary_width().is_some())
 }

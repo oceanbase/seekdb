@@ -15,7 +15,8 @@
 //! Relation identities, bound values and the logical FROM tree.
 //! The binder supplies predicates after resolving their column and operand types.
 
-use sql_types::column::ColumnType;
+use ::sql_types::ColumnDesc;
+use catalog_types::ColumnWidth;
 
 /// Position in a query scope. Each side of a self-join has its own slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -27,7 +28,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Literal {
     pub bytes: Box<[u8]>,
-    pub ty: ColumnType,
+    pub return_type: ::sql_types::SqlType,
     pub form: LiteralForm,
 }
 
@@ -54,17 +55,17 @@ pub enum ColumnIdentity {
     Output(OutputOrdinal),
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Var {
-    pub logical_type: Option<sql_types::postgres::TypeRef>,
     pub relation: RelationIndex,
     pub identity: ColumnIdentity,
-    pub ty: ColumnType,
+    pub column_type: ::sql_types::ColumnDesc,
+    pub width: catalog_types::ColumnWidth,
     pub generated: bool,
 }
 
 impl Var {
-    pub fn catalog_id(self) -> Option<CatalogColumnId> {
+    pub fn catalog_id(&self) -> Option<CatalogColumnId> {
         match self.identity {
             ColumnIdentity::Catalog(id) => Some(id),
             ColumnIdentity::Attribute(_) | ColumnIdentity::Output(_) => None,
@@ -72,24 +73,35 @@ impl Var {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColumnRef {
     Column(Var),
-    Coalesced { index: usize, ty: ColumnType, logical_type: Option<sql_types::postgres::TypeRef> },
+    Coalesced {
+        index: usize,
+        column_type: ::sql_types::ColumnDesc,
+        width: catalog_types::ColumnWidth,
+    },
 }
 
 impl ColumnRef {
-    pub fn ty(self) -> ColumnType {
+    pub fn descriptor(&self) -> &::sql_types::ColumnDesc {
         match self {
-            Self::Column(column) => column.ty,
-            Self::Coalesced { ty, .. } => ty,
+            Self::Column(column) => &column.column_type,
+            Self::Coalesced { column_type, .. } => column_type,
+        }
+    }
+
+    pub fn width(&self) -> catalog_types::ColumnWidth {
+        match self {
+            Self::Column(column) => column.width,
+            Self::Coalesced { width, .. } => *width,
         }
     }
 
     pub fn extend_null(&mut self) {
         match self {
-            Self::Column(column) => column.ty.nullable = true,
-            Self::Coalesced { ty, .. } => ty.nullable = true,
+            Self::Column(column) => column.column_type.nullable = true,
+            Self::Coalesced { column_type, .. } => column_type.nullable = true,
         }
     }
 }
@@ -152,15 +164,16 @@ pub struct CoalescedColumn {
     pub index: usize,
     pub left: ColumnRef,
     pub right: ColumnRef,
-    pub ty: ColumnType,
+    pub column_type: ColumnDesc,
+    pub width: ColumnWidth,
 }
 
 impl CoalescedColumn {
     pub fn value(&self) -> ColumnRef {
         ColumnRef::Coalesced {
-            logical_type: crate::logical_type::common(self.left.logical_type(), self.right.logical_type()),
             index: self.index,
-            ty: self.ty,
+            column_type: self.column_type.clone(),
+            width: self.width,
         }
     }
 }
@@ -169,23 +182,20 @@ pub mod codec;
 mod select;
 pub use select::*;
 
-mod logical_type;
-pub use logical_type::common as common_result_type;
+mod sql_type;
+pub use sql_type::common as common_result_type;
 
 mod function;
 pub use function::{Function, ProcedureRef};
+pub use ::sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
+};
 
 mod expression;
 pub use expression::*;
 
-/// An ascending approximate L2 ordering over a bound vector column.
-pub struct AnnOrder {
-    pub column: Var,
-    pub vector: Box<[f32]>,
-    pub ef_search: Option<u32>,
-}
-
-pub use sql_types::query::FulltextMode;
+pub use ::sql_types::query::FulltextMode;
 
 /// One fulltext predicate satisfied by a chosen index.
 pub struct FulltextMatch {

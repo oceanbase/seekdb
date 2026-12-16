@@ -146,7 +146,7 @@ impl Access<'_> {
             .map(|(slot, column)| WriteColumn {
                 primary: slot == table.codec().primary_slot(),
                 id: column.id,
-                ty: table.codec().layout().column(slot).unwrap().ty,
+                sql_type: column.column_type.sql_type.clone(),
                 default: table
                     .codec()
                     .default_value(slot)
@@ -175,7 +175,6 @@ impl ReadCatalog for &Access<'_> {
             columns: table.metadata(),
             slots: table.codec().columns().iter().map(|c| c.id).collect(),
             primary_key: Some(table.codec().columns()[table.codec().primary_slot()].id),
-            ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
             handle: table,

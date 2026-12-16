@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{InputSlot, PhysicalExpr, RowLayout};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ pub struct FulltextSearch {
 
 pub enum ScanAccess<I> {
     Table(PrimaryScan),
-    Secondary { index: I, key: scalar::Value },
+    Secondary { index: I, key: scalar::ScalarValue },
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
 }
@@ -69,12 +69,34 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
+pub(super) struct BoundSortKey<'a> {
+    pub(super) key: SortKey,
+    pub(super) declaration: &'a SqlType,
+}
+
+impl SortKey {
+    pub(super) fn bind_all<'a>(
+        keys: &[Self],
+        layout: &'a RowLayout,
+    ) -> Result<Vec<BoundSortKey<'a>>, scalar::Error> {
+        keys.iter()
+            .map(|&key| {
+                let column = layout.column(key.slot.0).ok_or(scalar::Error::MissingInput)?;
+                Ok(BoundSortKey { key, declaration: &column.sql_type })
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
     CountAll,
     Count(InputSlot),
-    Sum { slot: InputSlot, ty: scalar::DecimalType },
+    Sum {
+        slot: InputSlot,
+        result_type: SqlType,
+    },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -91,14 +113,136 @@ pub struct IndexNestedLoopJoin<T, I> {
 }
 
 pub enum Projection {
-    Expressions { expressions: Vec<Arc<PhysicalExpr>>, memo_slots: usize },
+    Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
     /// Keep the leading output columns, discarding hidden sort keys.
-    Prefix,
+    Prefix(usize),
+}
+
+#[derive(Debug)]
+pub enum ProjectionItem {
+    Forward(InputSlot),
+    Constant(ScalarValue),
+    Compute {
+        expr: Arc<PhysicalExpr>,
+        result_type: SqlType,
+    },
+}
+
+impl Projection {
+    pub fn bind(
+        expressions: Vec<Arc<PhysicalExpr>>,
+        columns: &[ColumnDesc],
+        memo_slots: usize,
+    ) -> Result<Self, scalar::Error> {
+        if expressions.len() != columns.len() {
+            return Err(scalar::Error::InvalidRow);
+        }
+        let items = expressions
+            .into_iter()
+            .zip(columns)
+            .map(|(expr, column)| {
+                let result_type = &column.sql_type;
+                if !result_type.supports_value() {
+                    return Err(scalar::Error::TypeMismatch);
+                }
+                Ok(match expr.kind() {
+                    scalar::PhysicalExprKind::Input(slot) => {
+                        let source = expr.result_type();
+                        if !source.is_null() && source != result_type {
+                            return Err(scalar::Error::TypeMismatch);
+                        }
+                        ProjectionItem::Forward(*slot)
+                    }
+                    scalar::PhysicalExprKind::Collate { input, target } if target == result_type => {
+                        let Some(slot) = input.input_slot() else {
+                            return Ok(ProjectionItem::Compute { expr, result_type: result_type.clone() });
+                        };
+                        let source = input.result_type();
+                        if !result_type.is_text()
+                            || (!source.is_null()
+                                && (source.text_collation() != result_type.text_collation()
+                                    || source
+                                        .with_collation_oid(result_type.collation_oid())
+                                        .as_ref()
+                                        != Some(result_type)))
+                        {
+                            return Err(scalar::Error::TypeMismatch);
+                        }
+                        ProjectionItem::Forward(slot)
+                    }
+                    scalar::PhysicalExprKind::Constant(value) => {
+                        validate_projection_result(value, expr.result_type(), result_type)?;
+                        ProjectionItem::Constant(value.clone())
+                    }
+                    _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
+                })
+            })
+            .collect::<Result<_, scalar::Error>>()?;
+        Ok(Self::Expressions { items, memo_slots })
+    }
+}
+
+pub(super) fn validate_projection_result(
+    value: &ScalarValue,
+    source: &SqlType,
+    target: &SqlType,
+) -> Result<(), scalar::Error> {
+    // Aliases and size modifiers can share a payload within a SQL family.
+    // A different family or comparison rule needs an explicit expression.
+    if !value.is_null() && source != target {
+        let same_family = (source.is_integer() && target.is_integer())
+            || (source.is_decimal() && target.is_decimal())
+            || (source.is_binary_string() && target.is_binary_string())
+            || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
+        if !same_family {
+            return Err(scalar::Error::TypeMismatch);
+        }
+    }
+    value.validate_type(target)?;
+    Ok(())
 }
 
 pub struct PhysicalPlan<T, I> {
     pub root: PhysicalNode<T, I>,
     pub output: RowLayout,
+}
+
+impl<T, I> PhysicalPlan<T, I> {
+    /// Only read ahead on a streaming range scan. A limit, point lookup,
+    /// ordered diagnostic stage or blocking operator keeps control of pulls.
+    pub fn streaming_scan(&self) -> Option<&T> {
+        let mut node = &self.root;
+        loop {
+            match node {
+                PhysicalNode::Scan {
+                    table,
+                    access:
+                        ScanAccess::Table(PrimaryScan::Serial(
+                            PrimaryKeySelection::Full | PrimaryKeySelection::Range { .. },
+                        )),
+                } => return Some(table),
+                PhysicalNode::Projection { input, expressions } => {
+                    if let Projection::Expressions { items, .. } = expressions {
+                        if items
+                            .iter()
+                            .any(|item| matches!(item, ProjectionItem::Compute { .. }))
+                        {
+                            return None;
+                        }
+                    }
+                    node = input;
+                }
+                PhysicalNode::Filter { input, predicates }
+                    if predicates
+                        .iter()
+                        .all(|p| crate::projection::simple_predicate(p)) =>
+                {
+                    node = input
+                }
+                _ => return None,
+            }
+        }
+    }
 }
 
 /// The inner WHERE filters rows before the quantified comparison runs.
@@ -110,14 +254,24 @@ pub enum SubqueryTest {
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
-    ScalarSubquery { input: Box<Self> },
+    ScalarSubquery { input: Box<Self>, result_type: SqlType },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
-    Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
-    Sort { input: Box<Self>, keys: Vec<SortKey> },
-    Distinct { input: Box<Self>, keys: Vec<SortKey> },
-    Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
-    RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
+    Projection { input: Box<Self>, expressions: Projection },
+    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Aggregate {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+        expressions: Vec<AggregateExpr>,
+    },
+    RowNumber {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        partition: Vec<SortKey>,
+        output: InputSlot,
+    },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {
         outer: Box<Self>,
@@ -134,7 +288,7 @@ impl<T, I> PhysicalNode<T, I> {
         match self {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
-            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
+            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) | Self::NestedLoop { .. } | Self::SubqueryFilter { .. } => None,
         }

@@ -16,11 +16,11 @@ use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
-use catalog_types::{AnnIndex, FulltextIndex};
+use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
-use row_data::{ColumnDesc, Value};
-use sql_types::postgres::TypeRef;
+use sql_types::{ColumnDesc, SqlType};
+use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -50,26 +50,22 @@ pub(crate) struct ReadTable<T> {
     pub columns: Table,
     pub slots: Vec<u64>,
     pub primary_key: Option<u64>,
-    pub ann_indexes: Vec<AnnIndex>,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
 }
 
 impl<M> ReadTable<M> {
     fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> error::Result<ReadTable<C::Table>> {
-        let Self { handle, name, columns, slots, primary_key, ann_indexes, ordinary_columns, fulltext_columns } = self;
+        let Self { handle, name, columns, slots, primary_key, ordinary_columns, fulltext_columns } = self;
         Ok(ReadTable {
             handle: catalog.authorize_select(handle)?, name, columns, slots, primary_key,
-            ann_indexes, ordinary_columns, fulltext_columns,
+            ordinary_columns, fulltext_columns,
         })
     }
 }
 
 #[derive(Clone)]
 pub struct SelectColumn {
-    /// Present for SQL types supported by the PostgreSQL frontend. The
-    /// internal evaluator also handles values without a registered PG type.
-    pub logical_type: Option<TypeRef>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
@@ -83,7 +79,7 @@ pub struct SelectColumn {
 
 pub(crate) struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    parameter_types: BTreeMap<usize, sql_types::postgres::TypeRef>,
+    parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
@@ -103,8 +99,12 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::postgres::TypeRef>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
+    pub(crate) fn parameter_type(&self, slot: usize) -> Option<&SqlType> {
+        self.parameter_types.get(&slot)
+    }
+
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
+        (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
     pub fn explain<'a>(
@@ -113,6 +113,10 @@ impl<T, I> CompiledQuery<T, I> {
         let (table, access) = self.scan()?;
         let (access, key) = scan_explanation(access, index_name);
         Some(SelectExplanation { table, access, key })
+    }
+
+    pub(crate) fn streaming_scan(&self) -> Option<&T> {
+        self.plan.streaming_scan()
     }
 
     pub fn primary_point_table(&self) -> Option<&T> {
@@ -139,7 +143,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn execute<R>(
-        &self, parameters: &[Value], reader: &R, control: ExecContext<'_>,
+        &self, parameters: &[ScalarValue], reader: &R, control: ExecContext<'_>,
         eval: scalar::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
@@ -183,10 +187,10 @@ fn describe_node<'a, T, I>(
             Ok(())
         }
         PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
-        PhysicalNode::Projection { expressions: Projection::Expressions { expressions, .. }, .. } =>
-            write!(description, "Projection {expressions:?}"),
-        PhysicalNode::Projection { expressions: Projection::Prefix, output, .. } =>
-            write!(description, "Projection (first {} columns)", output.len()),
+        PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } =>
+            write!(description, "Projection {items:?}"),
+        PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
+            write!(description, "Projection (first {width} columns)"),
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
@@ -329,7 +333,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         let table = self.tables.remove(index);
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
-            fulltext: table.fulltext_columns, ann_indexes: table.ann_indexes,
+            fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key,
                 alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
@@ -359,21 +363,18 @@ fn make_plan<T, I>(
         let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
         let ColumnOrigin { schema, alias, table, primary_key } =
             origins.get(item.source_relation()).cloned().unwrap_or_default();
-        let catalog_id = match item.expression {
+        let catalog_id = match &item.expression {
             Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
             _ => None,
         };
         let display_length = match &item.expression {
-            Expr::Predicate(_) | Expr::UnixTimestamp { decimal: None, .. } => {
-                item.expression.scalar_type().and_then(|ty| u32::try_from(ty.precision).ok())
-            }
+            Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
             _ => None,
         };
         let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
         let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
         Ok(SelectColumn {
-            logical_type: item.logical_type,
-            descriptor: *descriptor,
+            descriptor: descriptor.clone(),
             display_length,
             computed,
             primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),

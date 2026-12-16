@@ -14,9 +14,8 @@
 
 use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
-use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
+use ::sql_types::cast::{CastSyntax, StringCastKind};
 use parser::{Node, NodeKind};
-use sql_types::IntegerType;
 
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {
     let mut cast = SchemaCastType::default();
@@ -39,30 +38,25 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         };
         let Some(target) = declaration.bind() else { return Some(Err(Error::InvalidExpression)) };
         let operation = match target {
-            CastTarget::Integer(IntegerType::Signed(_)) => Op::CastSigned,
-            CastTarget::Integer(IntegerType::Unsigned(_)) => Op::CastUnsigned,
-            CastTarget::Decimal { ty, .. } => {
-                cast.precision = i16::from(ty.precision());
-                cast.scale = i16::from(ty.scale());
+            CastSyntax::Integer(_) => Op::CastSigned,
+            CastSyntax::Decimal {
+                precision, scale, ..
+            } => {
+                cast.precision = i16::from(precision);
+                cast.scale = i16::from(scale);
                 Op::CastDecimal
             }
-            CastTarget::Float { precision } => {
+            CastSyntax::Float { precision } => {
                 cast.precision = i16::from(precision);
                 cast.scale = -1;
                 Op::CastFloat
             }
-            CastTarget::Double => { cast.precision = -1; cast.scale = -1; Op::CastDouble }
-            CastTarget::Json => Op::CastJson,
-            CastTarget::Temporal { kind, scale } => {
-                cast.scale = scale;
-                match kind {
-                    TemporalCastKind::Date => Op::CastDate,
-                    TemporalCastKind::Time => Op::CastTime,
-                    TemporalCastKind::DateTime => Op::CastDateTime,
-                    TemporalCastKind::Year => Op::CastYear,
-                }
+            CastSyntax::Double => {
+                cast.precision = -1;
+                cast.scale = -1;
+                Op::CastDouble
             }
-            CastTarget::String { length, kind } => {
+            CastSyntax::String { length, kind } => {
                 cast.length = length;
                 charset = match std::str::from_utf8(encoding) {
                     Ok(s) => s.to_owned(),
@@ -70,7 +64,6 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 };
                 match kind {
                     StringCastKind::Char => Op::CastChar,
-                    StringCastKind::Binary => Op::CastBinary,
                     StringCastKind::BinaryOperator => Op::CastVarBinary,
                 }
             }

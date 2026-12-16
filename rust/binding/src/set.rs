@@ -14,25 +14,21 @@
 
 use crate::namespace::LookupError;
 use parser::{
-    SetOperator,
     query::{Query as ParsedQuery, SetQuery},
-};
-
-use sql_types::{
-    IntegerType::{self, Signed, Unsigned},
-    IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
+    SetOperator,
 };
 
 use crate::{
-    BindingCatalog, BoundParameter, Query, ColumnType, Expr, TargetEntry,
-    ParameterType, BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
-    cte::{CteScope, bind_common_tables},
-    namespace::{Namespace, QueryScope, defer_host_group_checks},
+    bind_query_block,
+    cte::{bind_common_tables, CteScope},
+    namespace::{defer_host_group_checks, Namespace, QueryScope},
     tail::{TailInput, TailScope},
-    types::ScalarType,
+    BindingCatalog, BindingContext, Expr, Query, QueryUse, SelectOptions, Sources, TargetEntry,
 };
+use ::sql_types::{Oid, SqlType};
+use catalog_types::ColumnWidth;
 
-pub use query::{SetOperation, SetInput, SetBranch};
+pub use query::{SetBranch, SetInput, SetOperation};
 
 pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     query: ParsedQuery<'sql>,
@@ -109,12 +105,21 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 }
             }
             for (index, column) in branch.projection.iter_mut().enumerate() {
-                let Some(ty) = set_input_type(&column.expression, pull_up) else {
+                // Catalog overload resolution below considers every branch at once.
+                let input_type = if context.catalog_types {
+                    None
+                } else if let Some(ty) = set_input_type(&column.expression) {
+                    ty
+                } else {
                     return Ok(None);
                 };
                 projection.push(TargetEntry {
-                    logical_type: column.logical_type,
-                    expression: Expr::OutputRef { index: crate::OutputOrdinal(index), ty },
+                    sql_type: input_type.as_ref().map(|(ty, _)| ty.clone()),
+                    expression: set_output(
+                        index,
+                        input_type,
+                        set_nullable(&column.expression, pull_up),
+                    ),
                     source_name: column.source_name.clone(),
                     original_name: None,
                     display_name: column.display_name.clone(),
@@ -125,17 +130,23 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
         } else if projection.len() != branch.projection.len() {
             return Err(crate::diagnostic::query_width());
-        } else if !values || catalog.builtins().is_none() {
+        } else if !context.catalog_types {
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
-                let Some(ty) = set_input_type(&input.expression, pull_up)
-                    .and_then(|right| merge_types(column.expression.scalar_type(), right))
+                let left = column
+                    .expression
+                    .operand_type()
+                    .map(|declaration| (declaration.clone(), column.expression.width()));
+                let Some(merged) =
+                    set_input_type(&input.expression).and_then(|right| merge_types(left, right))
                 else {
                     return Ok(None);
                 };
-                column.logical_type = query::common_result_type(column.logical_type, input.logical_type);
-                column.expression = Expr::OutputRef { index: crate::OutputOrdinal(index), ty };
+                column.sql_type = merged.as_ref().map(|(ty, _)| ty.clone());
+                let nullable =
+                    column.expression.nullable() || set_nullable(&input.expression, pull_up);
+                column.expression = set_output(index, merged, nullable);
             }
         }
 
@@ -151,16 +162,32 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
     }
 
-    let input = if values {
-        if let Some(builtins) = catalog.builtins() {
-            let width = projection.len();
-            for (index,column) in projection.iter_mut().enumerate() {
-                let ty = crate::overload::common(builtins,
-                    value_rows.iter_mut().skip(index).step_by(width), "UNION")?;
-                column.logical_type = value_rows[index].logical_type();
-                column.expression = Expr::OutputRef { index: crate::OutputOrdinal(index), ty: Some(ty) };
-            }
+    if let Some(builtins) = catalog.builtins() {
+        let width = projection.len();
+        let construct = match set.operator {
+            SetOperator::Intersect => "INTERSECT",
+            SetOperator::Except => "EXCEPT",
+            _ => "UNION",
+        };
+        for (index, column) in projection.iter_mut().enumerate() {
+            let ty = if values {
+                crate::overload::common(
+                    builtins, value_rows.iter_mut().skip(index).step_by(width), construct,
+                )?
+            } else {
+                let expressions = branches.iter_mut()
+                    .map(|branch| &mut branch.query.projection[index].expression);
+                let ty = crate::overload::common(builtins, expressions, construct)?;
+                for branch in &mut branches {
+                    branch.query.projection[index].sql_type = Some(ty.sql_type.clone());
+                }
+                ty
+            };
+            column.sql_type = Some(ty.sql_type.clone());
+            column.expression = set_output(index, Some((ty.sql_type, ColumnWidth::Default)), ty.nullable);
         }
+    }
+    let input = if values {
         let mut generated = None;
         if let Some(sequence) = context.generated_source_sequence {
             let Some((id, name)) = crate::sources::GeneratedSourceKind::Values
@@ -244,166 +271,156 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         warnings: Vec::new(),
         order: tail.order,
         limit: tail.limit,
-        approximate: None,
-        ann: None,
         subqueries: frame.subqueries.take(),
         common_tables,
         set: Some(Box::new(set)),
     }))
 }
 
-// An absent type represents SQL NULL. An absent result requests the compatibility path.
+// Only these specific empty results contribute a NULL input to set inference.
+// A missing parameter constraint alone must never be treated as NULL.
 pub(crate) fn is_null_output(expression: &Expr) -> bool {
-    matches!(
-        expression,
-        Expr::Null
-            | Expr::IfNull { ty: None, .. }
-            | Expr::JsonDocument { ty: None, .. }
-            | Expr::Coalesce { ty: None, .. }
-            | Expr::Truncate { ty: None, .. }
-            | Expr::StringLength { kind: parser::expression::StringLengthKind::Characters, ty: None, .. }
-            | Expr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
+    expression.is_null_literal()
+        || matches!(expression, Expr::JsonDocument { .. } | Expr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.is_null()))
+        || matches!(
+            expression,
+            Expr::IfNull {
+                return_type: None,
                 ..
-            })
-            | Expr::OutputRef { ty: None, .. }
-    )
+            } | Expr::Coalesce {
+                return_type: None,
+                ..
+            } | Expr::Truncate {
+                return_type: None,
+                ..
+            } | Expr::StringLength {
+                kind: parser::expression::StringLengthKind::Characters,
+                return_type: None,
+                ..
+            } | Expr::OutputRef {
+                return_type: None,
+                ..
+            }
+        )
 }
 
-fn set_input_type(expression: &Expr, pull_up: bool) -> Option<Option<ColumnType>> {
+fn set_nullable(expression: &Expr, pull_up: bool) -> bool {
+    expression.nullable()
+        || is_null_output(expression)
+        || (!pull_up && !matches!(expression, Expr::Column(_)))
+}
+
+fn set_output(
+    index: usize,
+    output: Option<(SqlType, ColumnWidth)>,
+    nullable: bool,
+) -> Expr {
+    let (return_type, display_width) = output.unzip();
+    Expr::OutputRef {
+        index: crate::OutputOrdinal(index),
+        return_type,
+        display_width: display_width.unwrap_or_default(),
+        nullable,
+    }
+}
+
+fn set_input_type(expression: &Expr) -> Option<Option<(SqlType, ColumnWidth)>> {
     if is_null_output(expression) {
         return Some(None);
     }
-    // Keep the operand's original type for ordering inside its branch.
-    expression.scalar_type().map(|ty| {
-        let mut ty = ty.enum_set_labels();
-        ty.nullable |= !pull_up && !matches!(expression, Expr::Column(_));
-        Some(ty)
-    })
+    // Preserve the original operand for ordering inside its branch.
+    let declaration = expression.operand_type()?;
+    Some(Some((declaration.clone(), expression.width())))
+}
+
+/// Widen a compatible string bound without changing the collation or the
+/// display attributes of an unrelated type.
+pub(crate) fn widen_string(left: &mut SqlType, right: &SqlType) {
+    if ((left.is_char() && right.is_char())
+        || (left.is_varchar() && right.is_varchar())
+        || (left.is_varbinary() && right.is_varbinary()))
+        && left.collation() == right.collation()
+        && (right.max_chars() > left.max_chars() || right.binary_width() > left.binary_width())
+    {
+        *left = right.clone();
+    }
 }
 
 pub(crate) fn merge_types(
-    left: Option<ColumnType>,
-    right: Option<ColumnType>,
-) -> Option<Option<ColumnType>> {
-    if [left, right].into_iter().flatten().any(|ty| ty.scalar.is_enum_or_set()) {
-        // The caller must choose whether ENUM and SET operands become label strings.
-        return None;
-    }
-    let (mut left, right) = match (left, right) {
+    left: Option<(SqlType, ColumnWidth)>,
+    right: Option<(SqlType, ColumnWidth)>,
+) -> Option<Option<(SqlType, ColumnWidth)>> {
+    let ((left, left_width), (right, right_width)) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
-        (Some(mut ty), None) | (None, Some(mut ty)) => {
-            ty.scalar = promote_small_integer(ty.scalar);
-            ty.nullable = true;
-            return Some(Some(ty));
+        (Some((mut declaration, width)), None) | (None, Some((mut declaration, width))) => {
+            promote_small_integer(&mut declaration);
+            return Some(Some((declaration, width)));
         }
         (None, None) => return Some(None),
     };
-    left.nullable |= right.nullable;
-    if left
-        == (ColumnType {
-            nullable: left.nullable,
-            ..right
-        })
-    {
-        return Some(Some(left));
-    }
-    if let (Some(left_integer), Some(right_integer)) = (left.scalar.integer(), right.scalar.integer()) {
-        left.precision = numeric_accuracy(left).0.max(numeric_accuracy(right).0);
-        left.scalar = merge_integers(left_integer, right_integer);
-        left.length = left.length.max(right.length);
-    } else if let Some(scalar) = decimal_merge(left.scalar, right.scalar) {
-        let (left_digits, left_scale) = numeric_accuracy(left);
-        let (right_digits, right_scale) = numeric_accuracy(right);
-        left.scale = left_scale.max(right_scale).min(30);
-        left.precision = (left_digits.max(right_digits) + left.scale).min(65);
-        left.scalar = scalar;
-    } else if let Some(ty) = merge_varchar_integer(left, right) {
-        left = ty;
-    } else if left.scalar == right.scalar
-        && left.collation == right.collation
-        && left.length_in_characters == right.length_in_characters
-        && left.precision == right.precision
-        && left.scale == right.scale
-        && left.scalar == ScalarType::Varchar
-    {
-        left.length = left.length.max(right.length);
-    } else {
-        return None;
-    }
-    Some(Some(left))
-}
-
-pub(crate) fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
-    match ty.scalar.integer() {
-        Some(integer) => (ty.precision.max(crate::types::integer_display_precision(integer)), 0),
-        None => (ty.precision - ty.scale, ty.scale),
-    }
-}
-
-pub(crate) fn promote_small_integer(ty: ScalarType) -> ScalarType {
-    match ty {
-        ScalarType::Integer(Signed(Bits8 | Bits16 | Bits24)) => ScalarType::Integer(Signed(Bits32)),
-        ScalarType::Integer(Unsigned(Bits8 | Bits16 | Bits24)) => {
-            ScalarType::Integer(Unsigned(Bits32))
-        }
-        _ => ty,
-    }
-}
-
-fn decimal_merge(left: ScalarType, right: ScalarType) -> Option<ScalarType> {
-    use ScalarType::*;
-    if matches!(left, Decimal | UnsignedDecimal | CompactDecimal) {
-        match right {
-            CompactDecimal if left == CompactDecimal => Some(CompactDecimal),
-            Decimal | UnsignedDecimal | CompactDecimal => {
-                Some(if left == UnsignedDecimal && right == UnsignedDecimal {
-                    UnsignedDecimal
-                } else {
-                    Decimal
-                })
-            }
-            Integer(integer) => Some(match left {
-                UnsignedDecimal if matches!(integer, Signed(_)) => Decimal,
-                decimal => decimal,
-            }),
-            _ => None,
-        }
-    } else if left.integer().is_some() {
-        decimal_merge(right, left)
-    } else {
-        None
-    }
-}
-
-fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnType> {
-    let (mut string, integer) = if left.scalar == ScalarType::Varchar {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    if string.scalar != ScalarType::Varchar || integer.scalar.integer().is_none() {
-        return None;
-    }
-    string.length = string.length.max(i32::from(numeric_accuracy(integer).0));
-    string.nullable |= integer.nullable;
-    Some(string)
-}
-
-fn merge_integers(left: IntegerType, right: IntegerType) -> ScalarType {
-    use ScalarType::{Decimal, Integer};
     if left == right {
-        return Integer(left);
+        let width = left_width.widest(right_width, &left);
+        return Some(Some((left, width)));
     }
-    match (left, right) {
-        (Signed(Bits64), Signed(_)) | (Signed(_), Signed(Bits64)) => Integer(Signed(Bits64)),
-        (Signed(_), Signed(_)) => Integer(Signed(Bits32)),
-        (Unsigned(Bits64), Unsigned(_)) | (Unsigned(_), Unsigned(Bits64)) => Integer(Unsigned(Bits64)),
-        (Unsigned(_), Unsigned(_)) => Integer(Unsigned(Bits32)),
-        (Unsigned(Bits64), _) | (_, Unsigned(Bits64)) => Decimal,
-        (Signed(Bits64) | Unsigned(Bits32), _) | (_, Signed(Bits64) | Unsigned(Bits32)) => {
-            Integer(Signed(Bits64))
+    if left.is_integer() && right.is_integer() {
+        let precision = numeric_accuracy(&left, left_width)
+            .0
+            .max(numeric_accuracy(&right, right_width).0);
+        let merged = if left == Oid::INT8.sql_type() || right == Oid::INT8.sql_type() {
+            Oid::INT8.sql_type()
+        } else {
+            Oid::INT4.sql_type()
+        };
+        return Some(Some((
+            merged,
+            ColumnWidth::declared(precision, precision.into()),
+        )));
+    }
+    let exact = |value: &SqlType| value.is_integer() || value.decimal_parts().is_some();
+    if exact(&left) && exact(&right) {
+        let (left_digits, left_scale) = numeric_accuracy(&left, left_width);
+        let (right_digits, right_scale) = numeric_accuracy(&right, right_width);
+        let scale = left_scale.max(right_scale).min(30);
+        let precision = (left_digits.max(right_digits) + scale).min(65);
+        return Some(Some((
+            crate::types::number(Oid::NUMERIC.sql_type(), precision, scale)?,
+            ColumnWidth::Length(precision.into()),
+        )));
+    }
+    let (mut string, other, width) = if left.is_varchar() {
+        (left, right, right_width)
+    } else {
+        (right, left, left_width)
+    };
+    if string.is_varchar() && other.is_integer() {
+        let length = u32::try_from(numeric_accuracy(&other, width).0).ok()?;
+        if length > string.max_chars()? {
+            string = SqlType::varchar(length, string.collation()?);
         }
-        _ => Integer(Signed(Bits32)),
+    } else if ((string.is_varchar() && other.is_varchar())
+        || (string.is_varbinary() && other.is_varbinary()))
+        && string.collation() == other.collation()
+    {
+        widen_string(&mut string, &other);
+    } else {
+        return None;
+    }
+    Some(Some((string, ColumnWidth::Default)))
+}
+
+pub(crate) fn numeric_accuracy(declaration: &SqlType, width: ColumnWidth) -> (i16, i16) {
+    let precision = width.precision(declaration);
+    match declaration.integer_width() {
+        Some(integer) => (
+            precision.max(crate::types::integer_display_precision(integer)),
+            0,
+        ),
+        None => (precision - declaration.scale(), declaration.scale()),
+    }
+}
+
+pub(crate) fn promote_small_integer(declaration: &mut SqlType) {
+    if *declaration == Oid::INT2.sql_type() {
+        *declaration = Oid::INT4.sql_type();
     }
 }

@@ -14,26 +14,23 @@
 
 //! Choose storage access for bound predicates and join keys.
 
-mod ann;
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
-pub(super) use ann::ann_search;
 use optimizer::Unsupported;
-use catalog_types::{AnnIndex, FulltextIndex};
+use catalog_types::FulltextIndex;
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
-use row_data::Value;
+use values::ScalarValue;
 use query::{
-    BoundParameter, Var, Comparison, Expr, LiteralForm, Predicate, RelationIndex,
+    BoundParameter, Var, Comparison, Expr, Predicate, RelationIndex,
     ColumnRef,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
-use sql_types::{CollationCoercibility, TextCollation, TextType};
+#[cfg(test)]
+use charset::TextCollation;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
-    Index { storage: I, value: Value },
+    Index { storage: I, value: ScalarValue },
     ParallelScan,
-    Ann { index: AnnIndex, order: query::AnnOrder, output: u64 },
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
 
@@ -51,7 +48,7 @@ pub(super) fn read_access<I, E>(
     filter: &[Predicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
+    find_index: impl FnOnce(u64) -> Result<Option<(I, ScalarValue)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
@@ -131,34 +128,19 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
     })
 }
 
-pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
+pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        Expr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
-        Expr::Literal(literal)
-            if column.ty.scalar == ScalarType::Varchar
-                && column.ty.collation == TextCollation::Utf8mb4Bin.catalog_id()
-                && matches!(literal.form, LiteralForm::Text) =>
-        {
-            Some(Value::Text(literal.bytes.as_ref().into(), TextType::utf8mb4(
-                TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit)))
+        Expr::SignedInteger { value, .. }
+            if column.column_type.sql_type.is_signed_integer() => {
+            let value = ScalarValue::bigint(*value);
+            value.validate_type(&column.column_type.sql_type).ok()?;
+            Some(value)
         }
         Expr::Literal(literal)
-            if column.ty.scalar == ScalarType::Varchar
-                && column.ty.collation == literal.ty.collation =>
+            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
+                && matches!(literal.form, query::LiteralForm::Text) =>
         {
-            match (literal.ty.collation, literal.form) {
-                (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
-                    Some(Value::Binary(literal.bytes.as_ref().into()))
-                }
-                (UTF8MB4_GENERAL_CI, LiteralForm::Text) => Some(Value::Text(
-                    literal.bytes.as_ref().into(),
-                    TextType::utf8mb4(
-                        TextCollation::Utf8mb4GeneralCi,
-                        CollationCoercibility::Coercible,
-                    ),
-                )),
-                _ => None,
-            }
+            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
         }
         _ => None,
     })
@@ -172,25 +154,55 @@ pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Resul
         ..
     }] = conditions
     else {
-        return Err(Unsupported.into());
+        return Err(Unsupported);
     };
     let (outer_key, inner_key) = if left.relation != inner {
         (left, right)
     } else {
         (right, left)
     };
-    if outer_key.relation.0 >= inner.0
-        || inner_key.relation != inner
-        || outer_key.ty.scalar != inner_key.ty.scalar
-        || outer_key.ty.collation != inner_key.ty.collation
-    {
-        return Err(Unsupported.into());
+    if outer_key.relation.0 >= inner.0 || inner_key.relation != inner {
+        return Err(Unsupported);
     }
     let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
-    // Only the resolved equality operation permits an exact key probe.
+    // The same payload layout can serve different SQL equality rules. Leave
+    // the comparison as a filter unless an exact key probe is safe.
     match operator {
-        Comparison::Eq => Ok(Some((*outer_key, inner_column.0))),
-        Comparison::NullSafeEq => Err(Unsupported.into()),
+        Comparison::Eq if outer_key.column_type.sql_type == inner_key.column_type.sql_type =>
+            Ok(Some((outer_key.clone(), inner_column.0))),
+        Comparison::NullSafeEq => Err(Unsupported),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use query::{Literal, LiteralForm, CatalogColumnId, ColumnIdentity, ComparisonType};
+
+    #[test]
+    fn native_index_lookup_rejects_text_even_with_the_default_collation() {
+        let lookup = |rule: TextCollation| {
+            let column_type =
+                sql_types::ColumnDesc::new(sql_types::SqlType::varchar(12, rule), false);
+            let predicate = Predicate::Compare {
+                operator: Comparison::Eq,
+                comparison_type: ComparisonType::Text(rule),
+                left: Expr::Column(ColumnRef::Column(Var {
+                    relation: RelationIndex(0),
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
+                    column_type: column_type.clone(),
+                    width: catalog_types::ColumnWidth::Default,
+                    generated: false,
+                })),
+                right: Expr::Literal(Box::new(Literal {
+                    bytes: "É".as_bytes().into(),
+                    return_type: column_type.sql_type,
+                    form: LiteralForm::Text,
+                })),
+            };
+            index_search_key(&[predicate], 17)
+        };
+        assert!(lookup(TextCollation::C).is_none());
     }
 }

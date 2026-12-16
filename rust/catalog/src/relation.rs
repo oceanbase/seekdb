@@ -61,7 +61,7 @@ impl Table {
     pub fn into_descriptor(self) -> Result<Relation> {
         let base = self.write_target();
         i64::try_from(self.revision.get())?;
-        let codec = RowCodec::new(self.schema, self.varchar_collation)
+        let codec = RowCodec::new(self.schema)
             .map_err(|_| Error::InvalidCatalog)?;
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());

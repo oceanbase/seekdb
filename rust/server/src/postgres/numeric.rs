@@ -146,20 +146,31 @@ impl ToSql for Numeric {
             "{fraction:0<width$}",
             width = fraction_groups * GROUP_DIGITS
         );
-        output.put_u16(u16::try_from(whole_groups + fraction_groups)?);
-        output.put_i16(i16::try_from(whole_groups)? - 1);
-        output.put_u16(sign);
-        output.put_u16(u16::try_from(fraction.len())?);
+        // numeric_send omits leading and trailing zero groups while keeping
+        // the display scale, including inside binary record fields.
+        let mut groups = Vec::with_capacity(whole_groups + fraction_groups);
         for digits in [&whole_digits, &fraction_digits] {
-            for group in digits.as_bytes().chunks_exact(GROUP_DIGITS) {
-                output.put_u16(std::str::from_utf8(group)?.parse()?);
+            for group in digits.as_bytes().as_chunks::<GROUP_DIGITS>().0 {
+                groups.push(std::str::from_utf8(group)?.parse::<u16>()?);
             }
+        }
+        let first = groups.iter().position(|&n| n != 0).unwrap_or(groups.len());
+        let end = groups.iter().rposition(|&n| n != 0).map_or(first, |i| i + 1);
+        let weight = if first == end { 0 } else {
+            i16::try_from(whole_groups)? - i16::try_from(first)? - 1
+        };
+        output.put_u16(u16::try_from(end - first)?);
+        output.put_i16(weight);
+        output.put_u16(if first == end { POSITIVE } else { sign });
+        output.put_u16(u16::try_from(fraction.len())?);
+        for &group in &groups[first..end] {
+            output.put_u16(group);
         }
         Ok(IsNull::No)
     }
 
-    fn accepts(ty: &Type) -> bool {
-        *ty == Type::NUMERIC
+    fn accepts(pg_type: &Type) -> bool {
+        *pg_type == Type::NUMERIC
     }
 
     to_sql_checked!();

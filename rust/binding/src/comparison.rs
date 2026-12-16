@@ -16,7 +16,7 @@
 
 use query::{Expr, Comparison};
 use crate::BindingCatalog;
-use sql_types::postgres::Builtin;
+use ::sql_types::postgres::Oid;
 
 pub(crate) fn resolve(
     catalog: &impl BindingCatalog,
@@ -26,8 +26,8 @@ pub(crate) fn resolve(
 ) -> error::Result<Comparison> {
     if operator != Comparison::NullSafeEq {
         let integer = |expr: &Expr| {
-            expr.logical_type()?.builtin().filter(|ty| {
-                matches!(ty, Builtin::Int2 | Builtin::Int4 | Builtin::Int8)
+            expr.sql_type()?.builtin().filter(|ty| {
+                matches!(*ty, Oid::INT2 | Oid::INT4 | Oid::INT8)
             })
         };
         if let (Some(lhs), Some(rhs)) = (integer(left), integer(right)) {
@@ -81,7 +81,7 @@ fn resolve_inputs<'a>(
         if matches!(expr, Expr::Null) {
             continue;
         }
-        let Some(ty) = expr.logical_type().and_then(|t| t.builtin()).map(operand_type) else {
+        let Some(ty) = expr.sql_type().and_then(|t| t.builtin()).map(operand_type) else {
             return Ok(operator);
         };
         let Some(ty) = common_type(common.unwrap_or(ty), ty) else {
@@ -95,28 +95,30 @@ fn resolve_inputs<'a>(
     }
 }
 
-pub(crate) fn operand_type(ty: Builtin) -> Builtin {
+pub(crate) fn operand_type(ty: Oid) -> Oid {
     match ty {
-        Builtin::Varchar => Builtin::Text,
-        Builtin::Regproc => Builtin::Oid,
+        Oid::VARCHAR => Oid::TEXT,
+        Oid::REGPROC => Oid::OID,
         _ => ty,
     }
 }
 
-fn common_type(left: Builtin, right: Builtin) -> Option<Builtin> {
-    use Builtin::*;
+fn common_type(left: Oid, right: Oid) -> Option<Oid> {
+    let integer = |oid| matches!(oid, Oid::INT2 | Oid::INT4 | Oid::INT8);
+    let identity = |oid| matches!(oid, Oid::OID | Oid::REGPROC);
+    if identity(left) && (identity(right) || integer(right)) || integer(left) && identity(right) {
+        return Some(Oid::OID);
+    }
     Some(match (left, right) {
-        (Oid | Regproc, Oid | Regproc | Int2 | Int4 | Int8)
-        | (Int2 | Int4 | Int8, Oid | Regproc) => Oid,
-        (Bool, Bool | Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bool) => Bool,
-        (Name, Name | Text | Varchar) | (Text | Varchar, Name) => Name,
-        (Char, Char | Text | Varchar) | (Text | Varchar, Char) => Char,
-        (Int2, Int2) => Int2,
-        (Int2 | Int4, Int2 | Int4) => Int4,
-        (Int2 | Int4 | Int8, Int2 | Int4 | Int8) => Int8,
-        (Bpchar, Bpchar) => Bpchar,
-        (Text | Varchar | Bpchar, Text | Varchar | Bpchar) => Text,
-        (Bytea, Bytea) => Bytea,
+        (Oid::BOOL, ty) | (ty, Oid::BOOL) if ty == Oid::BOOL || integer(ty) => Oid::BOOL,
+        (Oid::NAME, Oid::NAME | Oid::TEXT) | (Oid::TEXT, Oid::NAME) => Oid::NAME,
+        (Oid::CHAR, Oid::CHAR | Oid::TEXT) | (Oid::TEXT, Oid::CHAR) => Oid::CHAR,
+        (Oid::INT2, Oid::INT2) => Oid::INT2,
+        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Oid::INT4,
+        (a, b) if integer(a) && integer(b) => Oid::INT8,
+        (Oid::BPCHAR, Oid::BPCHAR) => Oid::BPCHAR,
+        (Oid::TEXT | Oid::BPCHAR, Oid::TEXT | Oid::BPCHAR) => Oid::TEXT,
+        (Oid::BYTEA, Oid::BYTEA) => Oid::BYTEA,
         _ => return None,
     })
 }

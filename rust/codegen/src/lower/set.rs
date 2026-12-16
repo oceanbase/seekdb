@@ -12,32 +12,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use query::{Expr};
-use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
-use row_data::{ColumnDesc, RowLayout};
-use scalar::InputSlot;
-use sql_types::SqlType;
+use std::sync::Arc;
 
-use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
+use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
+use query::Expr;
+use scalar::InputSlot;
+use sql_types::{ColumnDesc, RowLayout, SqlType};
+
+use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
 pub(crate) fn generate_set_values<T, I>(
     query: ProjectionSpec<'_>, rows: Vec<Expr>, count: u64,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
-    let output = query.projection.iter().map(|column| match &column.expression {
-        Expr::OutputRef { ty: None, .. } => Ok(ColumnDesc { ty: SqlType::Null, nullable: true }),
-        expression => output_column(expression),
-    }).collect::<Result<Vec<_>, _>>()?;
+    let output = query
+        .projection
+        .iter()
+        .map(|column| match &column.expression {
+            Expr::OutputRef {
+                return_type: None, ..
+            } if column.sql_type.is_none() => Ok(ColumnDesc {
+                sql_type: SqlType::NULL,
+                nullable: true,
+            }),
+            _ => target_column(column),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
         return Err(LoweringError::Unsupported);
     }
     let mut lowering = Lowering::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
-            if matches!(target.ty, SqlType::Null | SqlType::Decimal(_)) {
+            super::check_projection(cell)?;
+            if target.sql_type == SqlType::NULL {
                 lowering.expression(cell)
             } else {
-                lowering.assignment(cell, target.ty)
+                lowering.assignment(cell, target.sql_type.clone())
             }
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;
@@ -54,17 +65,19 @@ pub(crate) fn generate_set_values<T, I>(
             }
         }
     }
+    let output = RowLayout::new(output);
     if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
-        root = PhysicalNode::Sort { input: Box::new(root), keys };
+        let input_layout = Arc::new(output.clone());
+        root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
         if let Some(keys) = distinct_keys {
-            root = PhysicalNode::Distinct { input: Box::new(root), keys };
+            root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
         }
     }
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }
     Ok(LoweredQuery {
-        plan: PhysicalPlan { root, output: RowLayout::new(output) }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
+        plan: PhysicalPlan { root, output }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
     })
 }

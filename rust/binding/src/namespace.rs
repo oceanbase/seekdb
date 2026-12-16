@@ -171,7 +171,6 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) set_output: bool,
     pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
-    pub(crate) lambda: Option<&'sql Node>,
 }
 
 impl<'scope, 'sql> Namespace<'scope, 'sql> {
@@ -189,7 +188,6 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             set_output: false,
             duplicate_key: None,
             query: None,
-            lambda: None,
         }
     }
 
@@ -230,14 +228,6 @@ pub(crate) fn bind_subquery<'sql>(
     let Some(frame) = scope.query else {
         return Ok(None);
     };
-    if scope.lambda.is_some_and(|lambda| {
-        parser::embedded_sql_symbols(syntax, frame.original_sql).iter().any(|symbol| {
-            symbol.node.kind() == parser::NodeKind::Column
-                && lambda.lambda_parameter(&symbol.name).is_some()
-        })
-    }) {
-        return Ok(None);
-    }
     let Some(query) = bind_query_block(
         syntax,
         frame.original_sql,
@@ -268,21 +258,20 @@ pub(crate) fn bind_subquery<'sql>(
             ).into());
         }
     }
-    let ty = (width == 1).then(|| &query.projection[0])
-        .and_then(|column| column.expression.scalar_type())
-        .map(|mut ty| {
-            ty.nullable = true;
-            ty
-        });
+    let projected = (width == 1).then(|| &query.projection[0]);
+    let return_type = projected.and_then(|column| {
+        column.sql_type.clone().or_else(|| column.expression.operand_type().cloned())
+    });
+    let display_width = projected.map_or(catalog_types::ColumnWidth::Default, |c| c.expression.width());
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
-    let logical_type = query.projection.first().filter(|_| width == 1).and_then(|c| c.logical_type);
     children.push(query);
     Ok(Some(Expr::Subquery {
-        logical_type,
         index,
         width,
-        ty,
+        nullable: true,
+        display_width,
+        return_type,
         set: usage != QueryUse::Scalar,
     }))
 }
@@ -357,13 +346,25 @@ pub(crate) fn bind_outer_column(
         }
         if let (false, [name]) = (context.catalog_types, path) {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(Expr::OutputRef { index, ty }) => {
+                OutputReference::Found(Expr::OutputRef {
+                    index,
+                    return_type,
+                    nullable,
+                    display_width,
+                }) => {
                     let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
-                        || expression.has_window(current.namespace) {
+                        || expression.has_window(current.namespace)
+                    {
                         return Ok(None);
                     }
-                    return Ok(Some(Expr::OuterOutput { levels, index, ty }));
+                    return Ok(Some(Expr::OuterOutput {
+                        levels,
+                        index,
+                        return_type,
+                        nullable,
+                        display_width,
+                    }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),
@@ -438,7 +439,7 @@ fn bind_column_matching(
                 rows.into_iter()
                     .flatten()
                     .filter(|column| names_equal(&column.name, name))
-                    .map(|column| column.value),
+                    .map(|column| column.value.clone()),
                 diagnostic,
                 location,
             );
@@ -462,20 +463,15 @@ fn bind_column_matching(
             }))
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
-                let limit = if matches!(table.relation, crate::RangeTableEntry::Unnest { .. }) {
-                    usize::MAX
-                } else {
-                    1
-                };
                 table.columns.iter()
                     .filter(move |column| names_equal(&column.name, name))
-                    .take(limit)
+                    .take(1)
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
                         if matches!(table.relation, crate::RangeTableEntry::Generator { .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                                    matches!(column.expression, Expr::Column(ColumnRef::Column(output))
+                                    matches!(&column.expression, Expr::Column(ColumnRef::Column(output))
                                         if output.relation == reference.relation && output.identity == reference.identity)
                                 }));
                             if !projected {

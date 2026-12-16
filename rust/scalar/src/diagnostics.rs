@@ -25,7 +25,7 @@ fn scientific_operand(value: f64) -> String {
 }
 
 pub fn overflow_details(error: Error) -> Option<(&'static str, String)> {
-    let (ty, operands) = match error {
+    let (type_name, operands) = match error {
         Error::Overflow {
             operation,
             left,
@@ -34,45 +34,25 @@ pub fn overflow_details(error: Error) -> Option<(&'static str, String)> {
             let operator = operation.sql_operator();
             ("BIGINT", format!("{left} {operator} {right}"))
         }
-        Error::UnsignedOverflow {
-            operation,
-            left,
-            right,
-        } => {
-            let operator = operation.sql_operator();
-            ("BIGINT UNSIGNED", format!("{left} {operator} {right}"))
-        }
-        Error::SignedSubtractOverflow { left, right } => ("BIGINT", format!("{left} - {right}")),
-        Error::MixedIntegerOverflow {
-            operation,
-            signed,
-            unsigned,
-            signed_left,
-        } => {
-            let operator = operation.sql_operator();
-            let expression = if signed_left {
-                format!("{signed} {operator} {unsigned}")
-            } else {
-                format!("{unsigned} {operator} {signed}")
-            };
-            ("BIGINT UNSIGNED", expression)
-        }
         Error::FloatingOverflow {
             operation,
             single_precision,
             left_bits,
             right_bits,
         } => {
-            let ty = match (single_precision, operation) {
+            let float_type_name = match (single_precision, operation) {
                 (false, _) => "DOUBLE",
                 (true, FloatingOperation::Div) => "BINARY_FLOAT",
                 (true, _) => "FLOAT",
             };
             let left = scientific_operand(f64::from_bits(left_bits));
             let right = scientific_operand(f64::from_bits(right_bits));
-            (ty, format!("{left} {} {right}", operation.sql_operator()))
+            (
+                float_type_name,
+                format!("{left} {} {right}", operation.sql_operator()),
+            )
         }
         _ => return None,
     };
-    Some((ty, format!("'({operands})'")))
+    Some((type_name, format!("'({operands})'")))
 }

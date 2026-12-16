@@ -159,7 +159,7 @@ impl ResidentImage {
         visit_update(before, delta, |field| {
             materialized_bytes += field.len();
             let id = u32::from_be_bytes(field[..4].try_into().unwrap());
-            let Some((base_id, old)) = fields.next().flatten() else {
+            let Some((base_id, old)) = fields.next_encoded_field().flatten() else {
                 same_layout = false;
                 return;
             };
@@ -178,7 +178,10 @@ impl ResidentImage {
         .expect("column update validated before MVCC installation");
         // An incompatible layout needs a fresh base. A mostly overwritten
         // base would otherwise keep large obsolete fields alive indefinitely.
-        if !same_layout || fields.next() != Some(None) || replaced_bytes > base.bytes.len() / 2 {
+        if !same_layout
+            || fields.next_encoded_field() != Some(None)
+            || replaced_bytes > base.bytes.len() / 2
+        {
             let bytes = crate::column_row::merge(before, delta).unwrap();
             return Self::Base(Base::new(Arc::from(bytes), retained, false));
         }

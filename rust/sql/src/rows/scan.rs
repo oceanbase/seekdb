@@ -24,7 +24,8 @@ use fulltext::{
     bm25::{CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
-use row_data::{Row, RowLayout, Value};
+use sql_types::RowLayout;
+use values::{RowAccess, ScalarValue};
 use row_store::IndexEncoding;
 use std::ops::RangeInclusive;
 
@@ -76,9 +77,10 @@ pub(crate) struct QueryCursor<'a>(crate::RowCursor<'a>);
 impl Cursor for QueryCursor<'_> {
     type Error = error::Error;
 
-    fn advance(&mut self) -> error::Result<Option<impl Row + '_>> {
+    fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         Ok(self.0.advance()?)
     }
+
 }
 
 impl ReadTypes for Access<'_> {
@@ -92,6 +94,10 @@ impl ScanReader for Access<'_> {
         = QueryCursor<'a>
     where
         Self: 'a;
+
+    fn layout(storage: &BaseRead) -> &RowLayout {
+        storage.table.codec().layout()
+    }
 
     fn prepare(&self, table: &RelationVersion) -> error::Result<BaseRead> {
         self.open_base(table, None)
@@ -138,7 +144,7 @@ impl<'tx> IndexReader for Access<'tx> {
         &self,
         base: &BaseRead,
         probe: &Probe,
-        key: &Value,
+        key: &ScalarValue,
     ) -> error::Result<impl Iterator<Item = error::Result<i64>> + use<'tx>> {
         let (read, encoding) = match probe {
             Probe::Clustered => (&base.read, IndexEncoding::PackedColumn),
@@ -173,9 +179,6 @@ impl PartitionedReader for Access<'_> {
         sql_error::unsupported()
     }
 
-    fn layout(storage: &BaseRead) -> &RowLayout {
-        storage.table.codec().layout()
-    }
     fn snapshot<'a>(
         &'a self,
         _: &'a BaseRead,
@@ -198,7 +201,7 @@ pub(crate) struct NoIndex;
 
 impl CandidateLookup for NoIndex {
     type Error = error::Error;
-    fn lookup(&mut self, _: u64) -> error::Result<Option<Value>> {
+    fn lookup(&mut self, _: u64) -> error::Result<Option<ScalarValue>> {
         Err(sql_error::unsupported())
     }
 }
@@ -225,7 +228,7 @@ impl FulltextSource for NoIndex {
     fn terms(&self) -> usize {
         0
     }
-    fn lookup_document(&mut self, _: DocId) -> error::Result<Option<Value>> {
+    fn lookup_document(&mut self, _: DocId) -> error::Result<Option<ScalarValue>> {
         Err(sql_error::unsupported())
     }
     fn rank_error(&self, _: RankError) -> error::Error {

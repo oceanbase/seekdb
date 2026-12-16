@@ -19,9 +19,9 @@ use parser::{InsertSource, Node, NodeKind};
 
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindingCatalog, BoundAssignment, RangeTableEntry, Column,
-    Var, ColumnScope, ColumnType, ColumnVisibility, Expr, Namespace, OperandInput, BindingContext,
-    RelationIndex, RelationLookup, ScopedTable, ColumnRef, bind_catalog_write_target, bind_write_target,
+    AssignmentValue, BindingCatalog, BoundAssignment, RangeTableEntry, Column, Var,
+    ColumnScope, ColumnVisibility, Expr, Namespace, OperandInput, BindingContext, RelationIndex,
+    RelationLookup, ScopedTable, ColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
@@ -73,7 +73,7 @@ struct ValuesAlias<'a> {
 const VALUES_ALIAS_RELATION: RelationIndex = RelationIndex(1);
 
 impl DuplicateKeyScope<'_, '_> {
-    pub(crate) fn is_row_alias_column(&self, column: Var) -> bool {
+    pub(crate) fn is_row_alias_column(&self, column: &Var) -> bool {
         column.relation == VALUES_ALIAS_RELATION
             && self.alias.as_ref().is_some_and(|alias| matches!(
                 column.identity, crate::ColumnIdentity::Output(crate::OutputOrdinal(index))
@@ -111,7 +111,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog,
-        accepts: impl FnOnce(Var) -> bool,
+        accepts: impl FnOnce(&Var) -> bool,
     ) -> error::Result<Option<Expr>> {
         let Some(select) = self.select else { return Ok(None) };
         let ColumnRef::Column(column) = crate::namespace::bind_catalog_column(
@@ -119,18 +119,24 @@ impl DuplicateKeyScope<'_, '_> {
         )? else {
             return Ok(None);
         };
-        if !accepts(column) {
+        if !accepts(&column) {
             return Ok(None);
         }
         let mut columns = select.columns.borrow_mut();
-        let index = columns.iter().position(|prior| *prior == column).unwrap_or_else(|| {
-            let index = columns.len();
-            columns.push(column);
-            index
-        });
+        let index = columns
+            .iter()
+            .position(|prior| *prior == column)
+            .unwrap_or_else(|| {
+                let index = columns.len();
+                columns.push(column);
+                index
+            });
+        let source = &columns[index];
         Ok(Some(Expr::InsertSelectColumn {
             index,
-            ty: (!inserted_value).then_some(column.ty),
+            nullable: inserted_value || source.column_type.nullable,
+            display_width: catalog_types::ColumnWidth::Default,
+            return_type: (!inserted_value).then(|| source.column_type.sql_type.clone()),
             inserted_value,
         }))
     }
@@ -178,10 +184,10 @@ impl DuplicateKeyScope<'_, '_> {
                         .map_or(column.name.as_slice(), Node::as_text);
                     catalog.identifier_names_equal(output_name, name)
                         .then_some(ColumnRef::Column(Var {
-                            logical_type: column.logical_type,
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
-                            ty: column.ty,
+                            column_type: column.column_type.clone(),
+                            width: catalog_types::ColumnWidth::Default,
                             generated: false,
                         }))
                 })
@@ -257,18 +263,11 @@ impl<'sql> InsertSelect<'sql> {
 }
 
 pub struct WriteColumn {
-    pub logical_type: Option<sql_types::postgres::TypeRef>,
     pub id: u64,
-    pub ty: ColumnType,
-}
-
-pub struct DecimalTarget {
-    pub id: u64,
-    pub ty: sql_decimal::DecimalType,
+    pub column_type: ::sql_types::ColumnDesc,
 }
 
 pub struct InsertRows {
-    pub decimal_targets: Vec<DecimalTarget>,
     /// Positions in the user-supplied target order, with generated columns last.
     pub column_order: Vec<usize>,
     pub rows: Vec<InsertRow>,
@@ -360,9 +359,8 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
-            logical_type: column.logical_type,
             id: column.id,
-            ty: column.ty,
+            column_type: column.column_type.clone(),
         })
         .collect();
     Ok(Some(BoundInsert {
@@ -539,24 +537,13 @@ fn bind_rows<'sql, C: BindingCatalog>(
             break;
         }
     }
-    let decimal_targets = columns.iter().filter_map(|column| {
-        if column.generated || column.ty.scalar != crate::types::ScalarType::CompactDecimal {
-            return None;
-        }
-        let ty = sql_decimal::DecimalType::new(
-            column.ty.precision.try_into().ok()?,
-            column.ty.scale.try_into().ok()?,
-        ).ok()?;
-        Some(DecimalTarget { id: column.id, ty })
-    }).collect();
-    Some(InsertRows { column_order, rows, decimal_targets })
+    Some(InsertRows { column_order, rows })
 }
 
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     use crate::predicate::PredicateInput;
     match operand {
         OperandInput::Constant(_)
-        | OperandInput::TemporalLiteral(..)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
         | OperandInput::DefaultColumn(_)
@@ -566,15 +553,11 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Call(_, _, operands) | OperandInput::Numeric(_, _, operands)
         | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
-        | OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
         | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
-        | OperandInput::CharsetFunction { values: operands, .. }
-        | OperandInput::MapCall(_, operands)
-        | OperandInput::ArrayCall(_, operands)
-        | OperandInput::VectorCall(_, _, operands) => operands
+        | OperandInput::CharsetFunction { values: operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::ArrayLambda(lambda) => lambda.operands().all(|operand| is_insert_scalar(operand, true)),
         OperandInput::NamedCast(value, ..) | OperandInput::Cast { value, .. } | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::NumericSigns(value, _) | OperandInput::WeightString(value, _) =>
             is_insert_scalar(value, allow_predicate),

@@ -15,9 +15,9 @@
 //! The catalog selects the procedure. A stored call retains the selected
 //! OIDs, while code generation uses an already resolved implementation.
 
-use sql_types::postgres::{
+use ::sql_types::postgres::{
     routines::{routine, Implementation, Routine},
-    Builtin, Comparison, Oid,
+    Comparison, Oid,
 };
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -47,7 +47,7 @@ impl Function {
             Self::Procedure(p) => p.implementation,
             Self::Cast | Self::SessionSchema => Implementation::Convert,
             Self::NullIf(op) => Implementation::NullIf(op),
-            Self::TypeOf(ty) => Implementation::TypeOfValue(Builtin::from_oid(ty)?),
+            Self::TypeOf(oid) => Implementation::TypeOfValue(oid.as_builtin()?),
         })
     }
 }

@@ -3,7 +3,8 @@ name = "sql-types"
 version = "0.1.0"
 edition = "2021"
 publish = false
+description = "Physical layouts and logical SQL declarations"
 
 [dependencies]
-serde = { workspace = true }
-sql-decimal = { workspace = true }
+charset = { workspace = true }
+serde = { workspace = true, features = ["rc"] }

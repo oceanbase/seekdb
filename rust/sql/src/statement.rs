@@ -402,8 +402,7 @@ fn variable_value(node: &Node) -> VariableValue<'_> {
     };
     match node.literal() {
         Some(literal) => match literal.kind {
-            LiteralKind::String | LiteralKind::Date | LiteralKind::Time | LiteralKind::Timestamp
-                if !negative => VariableValue::Text(literal.text),
+            LiteralKind::String if !negative => VariableValue::Text(literal.text),
             LiteralKind::Null if !negative => VariableValue::Null,
             kind => numeric_value(kind, literal.integer, literal.text, negative),
         },

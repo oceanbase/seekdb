@@ -19,35 +19,40 @@ use crate::{
     saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError, Node,
     NodeKind, TypeName, TypeSyntax,
 };
-use sql_types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
-use sql_types::declaration::{
-    FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput,
-};
-use sql_types::{FloatingWidth, IntegerType, IntegerWidth};
+use sql_types::cast::{CastDeclaration, StringCastKind};
+use sql_types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
-    pub fn integer_type(&self) -> Option<IntegerType> {
-        use IntegerWidth::*;
+    pub fn integer_type(&self) -> Option<sql_types::IntegerWidth> {
         let width = match self.name {
-            TypeName::TinyInteger | TypeName::Boolean => Bits8,
-            TypeName::SmallInteger => Bits16,
-            TypeName::MediumInteger => Bits24,
-            TypeName::Integer => Bits32,
-            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => Bits64,
+            TypeName::TinyInteger | TypeName::Boolean => 8,
+            TypeName::SmallInteger => 16,
+            TypeName::MediumInteger => 24,
+            TypeName::Integer => 32,
+            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => 64,
             _ => return None,
         };
-        Some(IntegerType::declared(
+        sql_types::IntegerWidth::from_integer_bits(
             width,
-            self.is_unsigned || self.name == TypeName::Unsigned,
-            self.zerofill,
-        ))
+            self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
+        )
+    }
+
+    /// Only a declared boolean may use the one-byte boolean representation.
+    /// Other integer declarations require a matching catalog type.
+    pub fn integer_sql_type(&self) -> Option<sql_types::SqlType> {
+        if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
+            Some(sql_types::Oid::BOOL.sql_type())
+        } else {
+            sql_types::SqlType::integer(self.integer_type()?)
+        }
     }
 
     pub fn integer_declaration(
         &self,
     ) -> Result<Option<IntegerDeclarationInput>, IntegerDeclarationError<'a>> {
-        let Some(ty) = self.integer_type() else {
+        let Some(integer_type) = self.integer_type() else {
             return Ok(None);
         };
         let mut length = self.length;
@@ -59,7 +64,7 @@ impl<'a> TypeSyntax<'a> {
             }
         }
         Ok(Some(IntegerDeclarationInput {
-            ty,
+            integer_type,
             length,
             boolean: self.name == TypeName::Boolean,
         }))
@@ -76,8 +81,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => FloatingWidth::Single,
-            TypeName::Double => FloatingWidth::Double,
+            TypeName::Float => ::sql_types::Oid::FLOAT4.sql_type(),
+            TypeName::Double => ::sql_types::Oid::FLOAT8.sql_type(),
             _ => return Ok(None),
         };
         let mut precision = self.precision;
@@ -126,11 +131,13 @@ impl<'a> TypeSyntax<'a> {
     }
 
     fn scalar_cast_declaration(&self) -> Option<(CastDeclaration, &'a [u8])> {
-        use IntegerWidth::Bits64;
-        if matches!(
-            self.name,
-            TypeName::Char | TypeName::Binary | TypeName::VarBinary
-        ) {
+        if self.is_unsigned
+            || self.zerofill
+            || (matches!(self.name, TypeName::Float | TypeName::Double) && self.has_scale)
+        {
+            return None;
+        }
+        if matches!(self.name, TypeName::Char | TypeName::VarBinary) {
             let length = match self.parameters {
                 [] => None,
                 [parameter]
@@ -156,7 +163,6 @@ impl<'a> TypeSyntax<'a> {
             };
             let kind = match self.name {
                 TypeName::Char => StringCastKind::Char,
-                TypeName::Binary => StringCastKind::Binary,
                 _ => StringCastKind::BinaryOperator,
             };
             return Some((CastDeclaration::String { length, kind }, self.charset));
@@ -168,10 +174,8 @@ impl<'a> TypeSyntax<'a> {
         {
             return None;
         }
-        let temporal = |kind, scale| CastDeclaration::Temporal { kind, scale };
         let target = match self.name {
-            TypeName::Signed => CastDeclaration::Integer(IntegerType::Signed(Bits64)),
-            TypeName::Unsigned => CastDeclaration::Integer(IntegerType::Unsigned(Bits64)),
+            TypeName::Signed => CastDeclaration::Integer(sql_types::IntegerWidth::I64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),
@@ -180,11 +184,6 @@ impl<'a> TypeSyntax<'a> {
                 precision: self.precision,
             },
             TypeName::Double => CastDeclaration::Double,
-            TypeName::Json => CastDeclaration::Json,
-            TypeName::Date => temporal(TemporalCastKind::Date, self.length),
-            TypeName::DateTime => temporal(TemporalCastKind::DateTime, self.scale),
-            TypeName::Time => temporal(TemporalCastKind::Time, self.scale),
-            TypeName::Year => temporal(TemporalCastKind::Year, self.length),
             _ => return None,
         };
         Some((target, &[]))
@@ -214,9 +213,6 @@ mod tests {
         routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,
     };
-    use sql_types::{
-        declaration::TemporalDeclarationError, FractionalSecondsPrecision, TemporalType,
-    };
 
     fn parse_declaration(source: &[u8]) -> crate::Parsed {
         parse(
@@ -244,8 +240,8 @@ mod tests {
         ] {
             let source = format!("BEGIN DECLARE v {spelling}; END");
             let parsed = parse_declaration(source.as_bytes());
-            let ty = declaration_type(&block_declarations(parsed.root())[0]);
-            let declaration = type_syntax(ty).string_declaration().unwrap().bind();
+            let type_node = declaration_type(&block_declarations(parsed.root())[0]);
+            let declaration = type_syntax(type_node).string_declaration().unwrap().bind();
             assert_eq!(
                 (
                     declaration.width,
@@ -259,46 +255,39 @@ mod tests {
     }
 
     #[test]
-    fn stored_sql_temporal_declarations_bind_logical_type_and_precision() {
-        let precision = |digits| FractionalSecondsPrecision::new(digits).unwrap();
-        for (declaration, expected) in [
-            ("DATE", Ok(Some(TemporalType::Date))),
-            ("YEAR(2)", Ok(Some(TemporalType::Year))),
-            (
-                "YEAR(18446744073709551616)",
-                Err(TemporalDeclarationError::InvalidParameter(
-                    IntegerDeclarationError::InvalidParameter(b"18446744073709551616"),
-                )),
-            ),
-            ("TIME", Ok(Some(TemporalType::Time(precision(0))))),
-            (
-                "DATETIME(6)",
-                Ok(Some(TemporalType::DateTime(precision(6)))),
-            ),
-            (
-                "TIMESTAMP(3)",
-                Ok(Some(TemporalType::Timestamp(precision(3)))),
-            ),
-            (
-                "TIME(7)",
-                Err(TemporalDeclarationError::FractionalPrecisionTooLarge(7)),
-            ),
-            ("DECIMAL(7,3)", Ok(None)),
+    fn casts_without_catalog_types_have_no_scalar_target() {
+        for target in [
+            "DATE",
+            "YEAR",
+            "DATETIME(6)",
+            "TIMESTAMP",
+            "TIME",
+            "JSON",
+            "UNSIGNED",
+            "BINARY(2)",
+            "missing_type",
         ] {
-            let source = format!("BEGIN DECLARE v {declaration}; END");
-            let parsed = parse_declaration(source.as_bytes());
-            let ty = declaration_type(&block_declarations(parsed.root())[0]);
-            let actual = crate::temporal_declaration(&type_syntax(ty))
-                .map_err(TemporalDeclarationError::InvalidParameter)
-                .and_then(|declaration| {
-                    declaration
-                        .map(|item| {
-                            item.bind()
-                                .map_err(TemporalDeclarationError::FractionalPrecisionTooLarge)
-                        })
-                        .transpose()
-                });
-            assert_eq!(actual, expected);
+            let sql = format!("SELECT CAST(1 AS {target})");
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode::default(),
+                ParseMode::Sql,
+                StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .unwrap_or_else(|_| panic!("failed to parse {sql}"));
+            let cast = parsed
+                .root()
+                .as_query()
+                .unwrap()
+                .projections()
+                .next()
+                .unwrap()
+                .expression()
+                .0;
+            assert!(cast.scalar_cast_declaration().is_none(), "{sql}");
         }
     }
 }

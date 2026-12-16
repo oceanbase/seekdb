@@ -17,17 +17,17 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use charset::TextCollation;
 use scalar::{
-    BinaryOp, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, Value,
+    BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
 };
-use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
+use sql_types::{IntegerWidth, SqlType, Oid};
 
 use query::{
-    ArithmeticOperator, Literal, BoundParameter, ComparisonType, ConcatSyntax, Expr, ExprType, LiteralForm, LogicalOperator,
-    Predicate, RelationIndex, ColumnRef,
+    ArithmeticOperator, Literal, BoundParameter,
+    ComparisonType, ConcatSyntax, Expr, LiteralForm, LogicalOperator, Predicate,
+    RelationIndex, ColumnRef, NumericFunction, StringEditFunction, StringLengthKind,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION};
-use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
 pub enum LoweringError {
@@ -54,7 +54,7 @@ pub(crate) struct Lowering<'a> {
     inputs: Vec<&'a [u64]>,
     inner_scope: bool,
     inline_width: Option<usize>,
-    parameter_types: BTreeMap<usize, sql_types::postgres::TypeRef>,
+    parameter_types: BTreeMap<usize, SqlType>,
 }
 
 impl<'a> Lowering<'a> {
@@ -90,8 +90,14 @@ impl<'a> Lowering<'a> {
             optimizer::SubqueryTest::Exists { negated } => SubqueryTest::Exists { negated: *negated },
             optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
                 let right = self.expression(right)?;
-                let comparison = self.build(PhysicalExprKind::Binary(BinaryOp::Compare(*operator),
-                    left.ok_or(LoweringError::Unsupported)?, right))?;
+                let comparison = Self::build(
+                    PhysicalExprKind::Binary(
+                        BinaryOp::Compare(*operator),
+                        left.ok_or(LoweringError::Unsupported)?,
+                        right,
+                    ),
+                    Oid::BOOL.sql_type(),
+                )?;
                 SubqueryTest::Quantified { comparison, any: *any }
             }
         };
@@ -100,60 +106,59 @@ impl<'a> Lowering<'a> {
         Ok((predicates, test))
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, sql_types::postgres::TypeRef> {
+    pub fn parameter_types(self) -> BTreeMap<usize, SqlType> {
         self.parameter_types
     }
 
-    fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        Ok(PhysicalExpr::try_new(kind)?)
+    fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
-    pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub fn expression(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        let result_type = match expression.try_return_type() {
+            Some(declaration) => {
+                super::check_declaration(declaration)?;
+                declaration.clone()
+            }
+            // The wire protocol decodes an unspecified parameter as text.
+            None if matches!(expression, Expr::Parameter(BoundParameter::Prepare { .. })) => {
+                Oid::TEXT.sql_type()
+            }
+            None => SqlType::NULL,
+        };
         let node = match expression {
-            Expr::Null => PhysicalExprKind::Constant(Value::Null),
-            Expr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
-                utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
-            },
-            Expr::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
-                seconds: self.expression(seconds)?, precision: *precision,
-            },
-            Expr::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
-                local: local.as_deref().map(|value| self.expression(value)).transpose()?,
-                decimal: *decimal,
-            },
-            Expr::TemporalLiteral(literal) if matches!(literal.kind, query::TemporalKind::DateTime) => {
-                let query::TemporalLiteralValue::Encoded(value) = literal.value else {
-                    return Err(LoweringError::Unsupported);
-                };
-                PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::DateTime(Some(value))))
-            }
-            Expr::Cast { value, target: sql_types::cast::CastTarget::Temporal { kind: sql_types::cast::TemporalCastKind::DateTime, scale }, .. } => {
-                let precision = scalar::FractionalSecondsPrecision::new(u64::try_from(*scale).map_err(|_| LoweringError::Unsupported)?)
-                    .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::CastDateTime { input: self.expression(value)?, precision }
-            }
-            Expr::Parameter(BoundParameter::Prepare { index, expected, logical_type }) => {
-                if let Some(ty) = logical_type {
-                    self.parameter_types.insert(*index, *ty);
+            Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
+            Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
+                if let Some(declaration) = sql_type {
+                    self.parameter_types.insert(*index, declaration.clone());
                 }
-                PhysicalExprKind::Parameter { slot: *index, expected: *expected }
+                PhysicalExprKind::Parameter { slot: *index }
             }
             Expr::Parameter(BoundParameter::Value { index, .. }) =>
-                PhysicalExprKind::Parameter { slot: *index, expected: None },
-            Expr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
-            Expr::SignedInteger { value, .. } => PhysicalExprKind::Constant(Value::Signed(*value)),
-            Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(Value::Unsigned(*value)),
+                PhysicalExprKind::Parameter { slot: *index },
+            Expr::Boolean(value) => PhysicalExprKind::Constant(ScalarValue::boolean(*value)),
+            Expr::SignedInteger { value, .. } => {
+                let width = result_type
+                    .integer_width()
+                    .ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::Constant(
+                    ScalarValue::signed_integer(width, *value).map_err(scalar::Error::from)?,
+                )
+            }
+            // The parser retains these digits as a u64. PostgreSQL assigns
+            // numeric to literals outside bigint range, even within arithmetic.
+            Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
+                ScalarValue::decimal(Decimal::from_integer(i128::from(*value)))
+                    .map_err(scalar::Error::from)?,
+            ),
             Expr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
-                let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
-                let value = if literal.ty.collation == BINARY_COLLATION {
-                    Value::Binary(bytes)
-                } else {
-                    let collation = TextCollation::from_catalog_id(literal.ty.collation)
-                        .ok_or(LoweringError::Unsupported)?;
-                    Value::Text(bytes, TextType::utf8mb4(collation, CollationCoercibility::Coercible))
-                };
+                let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
+                    .map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -176,20 +181,25 @@ impl<'a> Lowering<'a> {
                     .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
-            Expr::Call { function, operands, result, .. } => {
-                use sql_types::postgres::{Builtin, routines::Implementation};
+            Expr::Call { function, operands, return_type, .. } => {
+                use ::sql_types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
                     (Implementation::Arithmetic(op), [left, right]) => {
-                        let ty = result.builtin().ok_or(LoweringError::Unsupported)?;
+                        let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
                         let mut rhs = self.expression(right)?;
-                        if ty == Builtin::Float8 {
+                        if ty == Oid::FLOAT8 {
                             for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
-                                if expr.logical_type() == Some(Builtin::Float4.type_ref()) {
-                                    *slot = self.build(PhysicalExprKind::Unary {
-                                        input: slot.clone(), function: Implementation::Convert,
-                                        source: Builtin::Float4, result: *result,
-                                    })?;
+                                if expr.sql_type().and_then(|t| t.builtin())
+                                    == Some(Oid::FLOAT4)
+                                {
+                                    *slot = Self::build(
+                                        PhysicalExprKind::Unary {
+                                            input: slot.clone(), function: Implementation::Convert,
+                                            source: Oid::FLOAT4, result: return_type.clone(),
+                                        },
+                                        return_type.clone(),
+                                    )?;
                                 }
                             }
                         }
@@ -197,7 +207,7 @@ impl<'a> Lowering<'a> {
                     }
                     (Implementation::Concat, [left, right]) => PhysicalExprKind::Concat {
                         inputs: vec![self.expression(left)?,self.expression(right)?],
-                        text_type: Some(TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible)),
+                        text_type: Some(TextCollation::C),
                         max_bytes: i32::MAX as usize,
                     },
                     (Implementation::Trunc, [number, places]) =>
@@ -210,17 +220,13 @@ impl<'a> Lowering<'a> {
                         PhysicalExprKind::Binary(BinaryOp::Compare(op), self.expression(l)?, self.expression(r)?),
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?, function,
-                        source: input.logical_type().and_then(|ty| ty.builtin()).unwrap_or(Builtin::Text),
-                        result: *result,
+                        source: input.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
+                        result: return_type.clone(),
                     },
                     _ => return Err(LoweringError::Unsupported),
                 }
             }
-            Expr::Arithmetic(operation)
-                if operation.ty.is_some_and(|ty| {
-                    matches!(ty.scalar, ScalarType::Integer(IntegerType::Signed(_)))
-                }) =>
-            {
+            Expr::Arithmetic(operation) if result_type.is_signed_integer() => {
                 let operator = match operation.operator {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
@@ -234,18 +240,25 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Binary(operator, left, right)
             }
             Expr::Negate(operand) => match operand.as_ref() {
+                Expr::UnsignedInteger { value, .. } if *value == i64::MIN.unsigned_abs() => {
+                    PhysicalExprKind::Constant(ScalarValue::bigint(i64::MIN))
+                }
+                Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
+                    ScalarValue::decimal(Decimal::from_integer(-i128::from(*value)))
+                        .map_err(scalar::Error::from)?,
+                ),
                 Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                     decimal_literal(literal, true)?
                 }
                 _ => {
-                    let zero = PhysicalExpr::constant(Value::Signed(0));
+                    let zero = PhysicalExpr::constant(ScalarValue::bigint(0), Oid::INT8.sql_type());
                     let operand = self.expression(operand)?;
                     PhysicalExprKind::Binary(BinaryOp::SubSigned, zero, operand)
                 }
             },
             Expr::Numeric { function: NumericFunction::Abs, operands, .. } => {
                 let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                PhysicalExprKind::Absolute { input: self.expression(input)?, result: resolved_type(expression)? }
+                PhysicalExprKind::Absolute { input: self.expression(input)?, result: numeric_function_result(expression)? }
             }
             Expr::Round { operands, .. } => {
                 let (input, places) = match operands.as_ref() {
@@ -253,20 +266,44 @@ impl<'a> Lowering<'a> {
                     [input, places] => (input, Some(self.integer_operand(places)?)),
                     _ => return Err(LoweringError::Unsupported),
                 };
-                PhysicalExprKind::Round { input: self.expression(input)?, places, result: resolved_type(expression)? }
+                PhysicalExprKind::Round { input: self.expression(input)?, places, result: numeric_function_result(expression)? }
             }
             Expr::Collate { value, .. } => {
                 let input = self.expression(value)?;
-                match string_type(expression)?.0 {
-                    Some(target) => PhysicalExprKind::ToUtf8Text { input, target },
-                    None => PhysicalExprKind::ToBinary(input),
+                let target = resolved_type(expression)?;
+                let collation = target.text_collation().ok_or(LoweringError::Unsupported)?;
+                if value.try_return_type().and_then(SqlType::text_collation)
+                    .is_some_and(|source| source.charset() != collation.charset()) {
+                    return Err(LoweringError::Unsupported);
                 }
+                PhysicalExprKind::Collate { input, target }
+            }
+            Expr::StringEdit {
+                function:
+                    function @ (StringEditFunction::Charset | StringEditFunction::CollationName),
+                operands,
+                ..
+            } => {
+                let [arg] = operands.as_ref() else {
+                    return Err(LoweringError::Unsupported);
+                };
+                let collation = arg.try_return_type().and_then(SqlType::text_collation);
+                let name = match (collation, *function) {
+                    (None, StringEditFunction::Charset) => None,
+                    (None, _) => Some("binary"),
+                    (Some(rule), StringEditFunction::Charset) => Some(rule.charset().sql_name()),
+                    (Some(rule), _) => Some(rule.sql_name()),
+                };
+                let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
+                let label = name.map(|name| ScalarValue::text(Arc::from(name.as_bytes()), text_type))
+                    .transpose().map_err(|_| LoweringError::Unsupported)?.unwrap_or(ScalarValue::NULL);
+                PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             Expr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let input = self.expression(input)?;
                 match string_type(expression)?.0 {
-                    Some(target) => PhysicalExprKind::ConvertUtf8 { input, target },
+                    Some(target) => PhysicalExprKind::ConvertCharset { input, target },
                     None => PhysicalExprKind::ToBinary(input),
                 }
             }
@@ -296,68 +333,83 @@ impl<'a> Lowering<'a> {
             },
             Expr::Case(case) if case.operand.is_none() => {
                 let target = resolved_type(expression)?;
+                super::check_projection(&case.otherwise)?;
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
+                    super::check_projection(value)?;
                     let condition = self.expression(condition)?;
-                    let value = if matches!(target, SqlType::Null | SqlType::Decimal(_)) {
+                    let value = if target == SqlType::NULL || target.is_decimal() {
                         self.expression(value)?
-                    } else { self.assignment(value, target)? };
+                    } else {
+                        self.assignment(value, target.clone())?
+                    };
                     arms.push((condition, value));
                 }
-                let otherwise = match target {
-                    SqlType::Null => None,
-                    SqlType::Decimal(_) => Some(self.expression(&case.otherwise)?),
-                    _ => Some(self.assignment(&case.otherwise, target)?),
+                let otherwise = if target == SqlType::NULL {
+                    None
+                } else if target.is_decimal() {
+                    Some(self.expression(&case.otherwise)?)
+                } else {
+                    Some(self.assignment(&case.otherwise, target)?)
                 };
-                PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
+                PhysicalExprKind::Case {
+                    selector: None,
+                    arms,
+                    otherwise,
+                    text_type: None,
+                }
             }
             Expr::StringLength { kind, operands, .. } => {
-                let [operand] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let [operand] = operands.as_ref() else {
+                    return Err(LoweringError::Unsupported);
+                };
                 match kind {
-                    StringLengthKind::Bytes => PhysicalExprKind::ByteLength(self.expression(operand)?),
-                    StringLengthKind::Characters => PhysicalExprKind::CharacterLength(self.expression(operand)?),
+                    StringLengthKind::Bytes => {
+                        PhysicalExprKind::ByteLength(self.expression(operand)?)
+                    }
+                    StringLengthKind::Characters => {
+                        PhysicalExprKind::CharacterLength(self.expression(operand)?)
+                    }
                     StringLengthKind::Bits => return Err(LoweringError::Unsupported),
                 }
             }
             Expr::Predicate(predicate) => return self.predicate(predicate),
             _ => return Err(LoweringError::Unsupported),
         };
-        let value = self.build(node)?;
         // The evaluator shares a signed i64 implementation. Check a narrower
         // result here, before another expression can consume the wide value.
         if matches!(expression, Expr::Arithmetic(_) | Expr::Negate(_)
             | Expr::Numeric { function: NumericFunction::Abs, .. })
             || matches!(expression, Expr::Call { function, .. }
-                if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::Arithmetic(_))))
+                if matches!(function.implementation(), Some(::sql_types::postgres::routines::Implementation::Arithmetic(_))))
         {
-            use sql_types::postgres::Builtin;
-            let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
-                Some(Builtin::Int2) => IntegerWidth::Bits16,
-                Some(Builtin::Int4) => IntegerWidth::Bits32,
-                _ => return Ok(value),
-            };
-            return self.build(PhysicalExprKind::CastInteger {
-                input: value,
-                target: IntegerType::Signed(width),
-                overflow: OverflowPolicy::Error,
-            });
+            if let Some(target @ (IntegerWidth::I16 | IntegerWidth::I32)) = result_type.integer_width() {
+                let input = Self::build(node, Oid::INT8.sql_type())?;
+                return Self::build(
+                    PhysicalExprKind::CastInteger { input, target, overflow: OverflowPolicy::Error },
+                    result_type,
+                );
+            }
         }
-        Ok(value)
+        Self::build(node, result_type)
     }
 
     fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.assignment(operand, SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)))
+        self.assignment(operand, Oid::INT8.sql_type())
     }
 
     fn string_operand(
-        &mut self, operand: &Expr, target: Option<TextType>,
+        &mut self,
+        operand: &Expr,
+        target: Option<TextCollation>,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
-        let node = match target {
-            Some(target) => PhysicalExprKind::ToUtf8Text { input, target },
-            None => PhysicalExprKind::ToBinary(input),
-        };
-        self.build(node)
+        match target {
+            Some(target) => {
+                Self::build(PhysicalExprKind::ToText { input, target }, Oid::TEXT.sql_type())
+            }
+            None => Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type()),
+        }
     }
 
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -383,7 +435,6 @@ impl<'a> Lowering<'a> {
                 lower: self.expression(lower)?,
                 upper: self.expression(upper)?,
                 collations: comparison_types.map(ComparisonType::collation),
-                fixed_scales: [None, None],
                 negated: *negated,
             },
             Predicate::Membership { subject, values, comparison_type, operator, negated } => PhysicalExprKind::In {
@@ -391,7 +442,6 @@ impl<'a> Lowering<'a> {
                 input: self.expression(subject)?,
                 members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
                 collation: comparison_type.collation(),
-                fixed_scales: Vec::new(),
                 all: *negated,
             },
             Predicate::NullTest { operand, negated } => {
@@ -417,7 +467,7 @@ impl<'a> Lowering<'a> {
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(LoweringError::Unsupported),
         };
-        self.build(node)
+        Self::build(node, Oid::BOOL.sql_type())
     }
 
     pub fn assignment(
@@ -431,73 +481,88 @@ impl<'a> Lowering<'a> {
 
     pub(crate) fn constant_assignment(
         &mut self,
-        value: Value,
+        value: ScalarValue,
         target: SqlType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        let input = PhysicalExpr::constant(value);
+        let input = PhysicalExpr::constant(value, target.clone());
         self.assign_input(input, target)
     }
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if matches!(target, SqlType::Varbinary(_)) {
-            input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
+        super::check_declaration(&target)?;
+        if target.is_varbinary() {
+            input = Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type())?;
         }
-        if matches!(target, SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Varbinary(_)
-            | SqlType::Temporal(sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
-        {
-            return self.build(PhysicalExprKind::AssignSqlValue { input, target });
+        if target.is_integer() || target.is_varchar() || target.is_char() || target.is_varbinary() {
+            return Self::build(
+                PhysicalExprKind::AssignSqlValue { input, target: target.clone() },
+                target,
+            );
         }
-        let assignment = PhysicalExprKind::assignment(input, target, OverflowPolicy::Error)
+        let assignment = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error)
             .ok_or(LoweringError::Unsupported)?;
-        self.build(assignment)
+        Self::build(assignment, target)
     }
 }
 
 fn arithmetic(
-    op: sql_types::postgres::routines::Arithmetic,
-    ty: sql_types::postgres::Builtin,
+    op: ::sql_types::postgres::routines::Arithmetic,
+    ty: Oid,
 ) -> Result<BinaryOp, LoweringError> {
-    use sql_types::postgres::{Builtin, routines::Arithmetic::*};
+    use ::sql_types::postgres::routines::Arithmetic::*;
     use scalar::FloatingOperation;
     Ok(match ty {
-        Builtin::Int2 | Builtin::Int4 | Builtin::Int8 => match op {
+        Oid::INT2 | Oid::INT4 | Oid::INT8 => match op {
             Add => BinaryOp::AddSigned,
             Subtract => BinaryOp::SubSigned,
             Multiply => BinaryOp::MulSigned,
             Divide => BinaryOp::DivSigned(DivisionByZero::Error),
             Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
         },
-        Builtin::Float4 | Builtin::Float8 => BinaryOp::Floating(match op {
+        Oid::FLOAT4 | Oid::FLOAT8 => BinaryOp::Floating(match op {
             Add => FloatingOperation::Add,
             Subtract => FloatingOperation::Sub,
             Multiply => FloatingOperation::Mul,
             Divide => FloatingOperation::Div,
             Modulo => return Err(LoweringError::Unsupported),
         }, DivisionByZero::Error),
-        Builtin::Numeric => BinaryOp::Numeric(op),
+        Oid::NUMERIC => BinaryOp::Numeric(op),
         _ => return Err(LoweringError::Unsupported),
     })
 }
 
+// ABS and ROUND use exact arithmetic for these expression forms.
+fn numeric_function_result(expression: &Expr) -> Result<SqlType, LoweringError> {
+    let result = resolved_type(expression)?;
+    if result.is_integer() || result.decimal_parts().is_some() || result == SqlType::NULL {
+        Ok(result)
+    } else {
+        Err(LoweringError::Unsupported)
+    }
+}
+
 fn resolved_type(expression: &Expr) -> Result<SqlType, LoweringError> {
-    match expression.result_type() {
-        ExprType::Resolved { ty, .. } => Ok(ty),
-        _ => Err(LoweringError::Unsupported),
-    }
+    expression
+        .try_return_type()
+        .cloned()
+        .ok_or(LoweringError::Unsupported)
 }
 
-fn string_type(expression: &Expr) -> Result<(Option<TextType>, usize), LoweringError> {
+fn string_type(expression: &Expr) -> Result<(Option<TextCollation>, usize), LoweringError> {
     match resolved_type(expression)? {
-        SqlType::Char(ty) | SqlType::Varchar(ty) => Ok((Some(ty.text), ty.max_chars as usize * 4)),
-        SqlType::Varbinary(ty) | SqlType::Binary(ty) => Ok((None, ty.max_bytes as usize)),
+        t if t.max_chars().is_some() || t.binary_width().is_some() => {
+            let bytes = t.max_bytes().ok_or(LoweringError::Unsupported)?;
+            Ok((t.text_collation(), bytes as usize))
+        }
         _ => Err(LoweringError::Unsupported),
     }
 }
 
-fn decimal_literal(literal: &Literal, negative: bool) -> Result<PhysicalExprKind, LoweringError> {
-    let Some(SqlType::Decimal(ty)) = literal.ty.sql_type(CollationCoercibility::Numeric) else {
-        return Err(LoweringError::Unsupported);
-    };
+fn decimal_literal(
+    literal: &Literal,
+    negative: bool,
+) -> Result<PhysicalExprKind, LoweringError> {
+    let decimal_type = &literal.return_type;
     let signed;
     let bytes = if negative {
         signed = [b"-".as_slice(), literal.bytes.as_ref()].concat();
@@ -505,6 +570,8 @@ fn decimal_literal(literal: &Literal, negative: bool) -> Result<PhysicalExprKind
     } else {
         literal.bytes.as_ref()
     };
-    let value = Decimal::parse_literal(bytes, ty).map_err(scalar::Error::Decimal)?;
-    Ok(PhysicalExprKind::Constant(Value::Decimal(Arc::new(value))))
+    let value = Decimal::parse_literal(bytes, decimal_type).map_err(scalar::Error::Decimal)?;
+    Ok(PhysicalExprKind::Constant(
+        ScalarValue::decimal_with_type(decimal_type, value).map_err(scalar::Error::from)?,
+    ))
 }

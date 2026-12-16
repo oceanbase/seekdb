@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::storage::Records;
-use sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
+use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
 use storage_row::ScanRange;
@@ -21,7 +21,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v7";
+const FORMAT: &[u8] = b"pg-catalog-v9";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -182,7 +182,7 @@ impl ClusterCatalog {
                     .is_none_or(|layout| layout.encode() != physical.encode())
                     || reader.get::<Namespace>(c.relnamespace)?.is_none()
                     || reader.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
-                    || reader.require::<Type>(c.reltype)? != c.row_type()
+                    || reader.require::<TypeDefinition>(c.reltype)? != c.row_type()
                 {
                     return Err(Error::InvalidCatalog);
                 }
@@ -256,13 +256,13 @@ impl Writer<'_> {
 // Generate the exact same typed records for initial installation and
 // verification. This includes index attributes in key order and private fields.
 impl Seed for Writer<'_> {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
         self.insert(row)
     }
 }
 
 impl Seed for Reader<'_> {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
         if self.require::<T>(row.key())? != *row {
             return Err(Error::InvalidCatalog);
         }
@@ -291,8 +291,9 @@ impl Reader<'_> {
             || self.all::<Proc>()?.len()
                 != builtin_operators().count() + builtin_procedures().count()
             || self.all::<Cast>()?.len() != CASTS.len()
+            || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<Operator>()?.len() != builtin_operators().count()
-            || self.all::<Type>()?.iter().filter(|t| t.oid < first).count()
+            || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
                 != builtin_types().count() + TABLES.len()
         {
             return Err(Error::InvalidCatalog);
@@ -302,7 +303,7 @@ impl Reader<'_> {
 }
 
 trait Seed: Copy {
-    fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
+    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()>;
 
     fn seed(self) -> Result<()> {
         for &(oid, name) in NAMESPACES {
@@ -315,11 +316,21 @@ trait Seed: Copy {
         for ty in builtin_types() {
             self.accept(&ty)?;
         }
+        for &(oid, name, provider) in COLLATIONS {
+            self.accept(&Collation {
+                oid,
+                collname: name.into(),
+                collnamespace: Oid(11),
+                collprovider: provider.into(),
+                collisdeterministic: 1,
+                collencoding: -1,
+            })?;
+        }
         for cast in CASTS {
             self.accept(&Cast {
                 oid: cast.oid,
-                castsource: cast.source.oid(),
-                casttarget: cast.target.oid(),
+                castsource: cast.source,
+                casttarget: cast.target,
                 castfunc: cast.function,
                 castcontext: cast.context.code().into(),
                 castmethod: if cast.function == Oid::INVALID { "b" } else { "f" }.into(),
@@ -391,22 +402,28 @@ trait Seed: Copy {
     }
 }
 
-fn builtin_types() -> impl Iterator<Item = Type> {
-    sql_types::postgres::Builtin::ALL.iter().map(|ty| Type {
-        oid: ty.oid(),
-        typname: ty.name().into(),
-        typnamespace: Oid(11),
-        typtype: if ty.pseudo() { "p" } else { "b" }.into(),
-        typrelid: Oid::INVALID,
-        typlen: ty.len_bytes().into(),
-        typcollation: ty.type_ref().collation,
-        typcategory: ty.category().into(),
-        typispreferred: ty.preferred().into(),
-    })
+// This database's default is C. Both SQL identities use byte ordering.
+pub(super) const COLLATIONS: &[(Oid, &str, &str)] =
+    &[(Oid::DEFAULT_COLLATION, "default", "d"), (Oid::C_COLLATION, "C", "c")];
+
+fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
+    Oid::BUILTINS
+        .iter()
+        .map(|&oid| TypeDefinition {
+            oid,
+            typname: oid.name().into(),
+            typnamespace: Oid(11),
+            typtype: if oid.pseudo() { "p" } else { "b" }.into(),
+            typrelid: Oid::INVALID,
+            typlen: oid.len_bytes().into(),
+            typcollation: oid.default_collation(),
+            typcategory: oid.category().into(),
+            typispreferred: oid.preferred().into(),
+        })
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    sql_types::postgres::SESSION_PROCEDURES
+    ::sql_types::postgres::SESSION_PROCEDURES
         .iter()
         .map(|p| (p.oid, p.name, p.args, p.result))
         .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result)))
@@ -414,16 +431,23 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
             oid,
             proname: name.into(),
             pronamespace: Oid(11),
-            prorettype: result.oid(),
+            prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
         })
 }
 
 fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    use sql_types::postgres::{Builtin, OPERATORS};
+    use ::sql_types::postgres::OPERATORS;
     let comparisons = OPERATORS.iter().map(|op| {
-        (op.oid, op.operation.symbol(), op.proc_oid, op.function, &op.operands[..], Builtin::Bool)
+        (
+            op.oid,
+            op.operation.symbol(),
+            op.proc_oid,
+            op.function,
+            &op.operands[..],
+            Oid::BOOL,
+        )
     });
     let arithmetic = ARITHMETIC.iter().map(|(oid, op, proc)| {
         (*oid, op.symbol(), proc.oid, proc.name, proc.args, proc.result)
@@ -431,12 +455,16 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
     let concat = (Oid(654), "||", CONCAT.oid, CONCAT.name, CONCAT.args, CONCAT.result);
     let unary=UNARY.iter().map(|(oid,symbol,p)|(*oid,*symbol,p.oid,p.name,p.args,p.result));
     comparisons.chain(arithmetic).chain([concat]).chain(unary).map(|(oid, symbol, proc_oid, name, args, result)| {
-        let (left,right)=match args { [r]=>(Oid::INVALID,r.oid()), [l,r]=>(l.oid(),r.oid()), _=>unreachable!() };
+        let (left, right) = match *args {
+            [r] => (Oid::INVALID, r),
+            [l, r] => (l, r),
+            _ => unreachable!(),
+        };
         let function = Proc {
             oid: proc_oid,
             proname: name.into(),
             pronamespace: Oid(11),
-            prorettype: result.oid(),
+            prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
         };
@@ -446,7 +474,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             oprnamespace: Oid(11),
             oprleft: left,
             oprright: right,
-            oprresult: result.oid(),
+            oprresult: result,
             oprcode: proc_oid,
         };
         (function, operator)
@@ -543,7 +571,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let schema = VersionedColumns::initial(vec![ColumnDefinition::for_create(
                     16,
                     b"id".to_vec(),
-                    ColumnKind::Signed(sql_types::IntegerWidth::Bits32),
+                    ColumnKind::Signed(sql_types::IntegerWidth::I32),
                     4,
                     1,
                     false,

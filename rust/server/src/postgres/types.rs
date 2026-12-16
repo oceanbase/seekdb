@@ -11,16 +11,19 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+use ::sql_types::{SqlType, Oid};
+use charset::CharacterSet;
 use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
-use row_data::Value;
+use postgres_types::Kind;
 use sql::SelectColumn;
 use sql_error::SqlState;
-use sql_types::postgres::{Builtin, Oid, TypeRef};
-use sql_types::{CollationCoercibility, TextCollation, TextType};
+use values::{ScalarValue, ScalarValueView};
+
+const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
 use super::catalog_value::{Procedure, Regtype, Vector};
 use super::errors::error;
@@ -31,7 +34,9 @@ use super::Prepared;
 // the parser turns both an unknown OID and an inferred parameter into None.
 pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     for &oid in oids {
-        if oid != 0 && Builtin::from_oid(Oid(oid)).is_none_or(Builtin::pseudo) {
+        if oid != 0
+            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(Oid::pseudo))
+        {
             return Err(error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 format!("unsupported PostgreSQL parameter type OID {oid}"),
@@ -41,14 +46,35 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     Ok(())
 }
 
-fn wire_type(ty: Builtin) -> error::Result<Type> {
-    Type::from_oid(ty.oid().0).ok_or_else(sql_error::unsupported)
+fn wire_type(ty: Oid) -> error::Result<Type> {
+    Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
 }
 
-pub(super) fn parameter_type(ty: Option<TypeRef>) -> PgWireResult<Type> {
-    let ty = ty.unwrap_or_else(|| Builtin::Text.type_ref());
-    Type::from_oid(ty.oid.0)
-        .ok_or_else(|| super::errors::query_error(sql_error::unsupported()))
+pub(super) fn parameter_type(ty: Option<&SqlType>) -> PgWireResult<Type> {
+    let Some(ty) = ty else {
+        return Ok(Type::TEXT);
+    };
+    ty.builtin()
+        .ok_or_else(sql_error::unsupported)
+        .and_then(wire_type)
+        .map_err(super::errors::query_error)
+}
+
+fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
+    if let Some(builtin) = ty.builtin() {
+        return Ok((wire_type(builtin)?, builtin.len_bytes()));
+    }
+    if ty.is_named_enum() {
+        // RowDescription needs the database-local OID and type length.
+        let pg = Type::new(
+            String::new(),
+            ty.oid().0,
+            Kind::Enum(Vec::new()),
+            String::new(),
+        );
+        return Ok((pg, 4));
+    }
+    Err(sql_error::unsupported())
 }
 
 pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result<Vec<FieldInfo>> {
@@ -63,19 +89,19 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let ty = column.logical_type.ok_or_else(sql_error::unsupported)?;
-            let builtin = ty.builtin().ok_or_else(sql_error::unsupported)?;
+            let ty = &column.descriptor.sql_type;
+            let (data_type, len) = output_type(ty)?;
             let name =
                 String::from_utf8(column.name.clone()).map_err(|_| sql_error::invalid_row())?;
             Ok(FieldInfo::new(
                 name,
                 None,
                 None,
-                wire_type(builtin)?,
+                data_type,
                 format.format_for(index),
             )
-            .with_type_size(builtin.len_bytes())
-            .with_type_modifier(ty.typmod))
+            .with_type_size(len)
+            .with_type_modifier(ty.typmod()))
         })
         .collect()
 }
@@ -83,74 +109,85 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
 pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
-    values: Vec<Value>,
+    values: &[ScalarValue],
 ) -> error::Result<DataRow> {
     if columns.len() != values.len() {
         return Err(sql_error::invalid_row());
     }
     for (column, value) in columns.iter().zip(values) {
-        let builtin = column.logical_type.and_then(TypeRef::builtin);
-        let result = match value {
-            Value::Null => encoder.encode_field(&Option::<i64>::None),
-            Value::Signed(value) => encode_integer(encoder, builtin, value.into())?,
-            Value::Unsigned(value) => encode_integer(encoder, builtin, value.into())?,
-            Value::Float32(value) => encoder.encode_field(&Float(value)),
-            Value::Float64(value) => encoder.encode_field(&Float(value)),
-            Value::Decimal(value) if builtin == Some(Builtin::Int8) => {
-                encode_integer(encoder, Some(Builtin::Int8), value.round_to_i128_saturating())?
-            }
-            Value::Decimal(value) => encoder.encode_field(&Numeric(value.to_sql_text())),
-            Value::Text(bytes, _) => {
-                let text = std::str::from_utf8(&bytes).map_err(|_| sql_error::invalid_row())?;
-                if text.contains('\0') {
-                    return Err(sql_error::invalid_row());
-                }
-                match builtin {
-                    Some(Builtin::OidVector | Builtin::Int2Vector) => {
-                        encoder.encode_field(&Vector(text))
-                    }
-                    _ => encoder.encode_field(&text),
-                }
-            }
-            Value::Binary(bytes) => encoder.encode_field(&bytes.as_ref()),
-            _ => return Err(sql_error::unsupported()),
-        };
-        result.map_err(|_| sql_error::invalid_row())?;
+        encode_value(encoder, &column.descriptor.sql_type, value)?;
     }
     Ok(encoder.take_row())
 }
 
+fn encode_value(
+    encoder: &mut DataRowEncoder,
+    ty: &SqlType,
+    value: &ScalarValue,
+) -> error::Result<()> {
+    let oid = ty.oid();
+    let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
+    let result = match value {
+        ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
+        ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
+        ScalarValueView::Float32 { value, .. } => encoder.encode_field(&Float(value)),
+        ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
+        ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
+            encoder.encode_field(&Numeric(value.to_sql_text()))
+        }
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => {
+            let wire = collation
+                .charset()
+                .convert_to(PG_ENCODING, bytes)
+                .map_err(|_| sql_error::invalid_row())?;
+            let text = std::str::from_utf8(&wire).map_err(|_| sql_error::invalid_row())?;
+            if text.contains('\0') {
+                return Err(sql_error::invalid_row());
+            }
+            match oid {
+                Oid::OID_VECTOR | Oid::INT2_VECTOR => encoder.encode_field(&Vector(text)),
+                _ => encoder.encode_field(&text),
+            }
+        }
+        ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
+        ScalarValueView::NamedEnum { .. } => {
+            encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
+        }
+        _ => return Err(sql_error::unsupported()),
+    };
+    result.map_err(|_| sql_error::invalid_row())
+}
+
 fn encode_integer(
     encoder: &mut DataRowEncoder,
-    ty: Option<Builtin>,
-    value: i128,
+    ty: Oid,
+    value: i64,
 ) -> error::Result<PgWireResult<()>> {
     Ok(match ty {
-        Some(Builtin::Bool) => encoder.encode_field(&(value != 0)),
-        Some(Builtin::Oid) => {
+        Oid::BOOL => encoder.encode_field(&(value != 0)),
+        Oid::OID => {
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Regtype) => encoder.encode_field(&Regtype(
+        Oid::REGTYPE => encoder.encode_field(&Regtype(
             value.try_into().map_err(|_| sql_error::invalid_row())?,
         )),
-        Some(Builtin::Regproc) => encoder.encode_field(&Procedure(
+        Oid::REGPROC => encoder.encode_field(&Procedure(
             value.try_into().map_err(|_| sql_error::invalid_row())?,
         )),
-        Some(Builtin::Int2) => {
+        Oid::INT2 => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Int4) => {
+        Oid::INT4 => {
             encoder.encode_field(&i32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Some(Builtin::Int8) => {
-            encoder.encode_field(&i64::try_from(value).map_err(|_| sql_error::invalid_row())?)
-        }
-        Some(Builtin::Numeric) => encoder.encode_field(&Numeric(value.to_string())),
+        Oid::INT8 => encoder.encode_field(&value),
         _ => return Err(sql_error::invalid_row()),
     })
 }
 
-pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> {
+pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarValue>> {
     let statement = &portal.statement.statement;
     let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
@@ -161,48 +198,65 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
             "wrong number of PostgreSQL parameter values or formats",
         ));
     }
+    // Parse has already combined supplied and inferred declarations.
+    // Describe and decode each parameter with its prepared declaration.
+    let text_type = Oid::TEXT.sql_type();
     expected
         .iter()
-        .copied()
         .enumerate()
         .map(|(i, ty)| {
-            let pg_type = portal
-                .statement
-                .parameter_types
-                .get(i)
-                .and_then(Option::as_ref)
-                .cloned()
-                .map_or_else(|| parameter_type(ty), Ok)?;
+            let pg_type = parameter_type(ty.as_ref())?;
+            let ty = ty.as_ref().unwrap_or(&text_type);
             if portal.parameters[i].is_none() {
-                return Ok(Value::Null);
+                return Ok(ScalarValue::NULL);
             }
             let value = match pg_type {
                 Type::OID => portal
                     .parameter::<u32>(i, &pg_type)?
-                    .map(|n| Value::Signed(n.into())),
+                    .map(|n| ScalarValue::bigint(n.into())),
                 Type::INT2 => portal
                     .parameter::<i16>(i, &pg_type)?
-                    .map(|n| Value::Signed(n.into())),
+                    .map(ScalarValue::smallint),
                 Type::INT4 => portal
                     .parameter::<i32>(i, &pg_type)?
-                    .map(|n| Value::Signed(n.into())),
-                Type::INT8 => portal.parameter::<i64>(i, &pg_type)?.map(Value::Signed),
-                Type::FLOAT4 => portal.parameter::<f32>(i, &pg_type)?.map(Value::Float32),
-                Type::FLOAT8 => portal.parameter::<f64>(i, &pg_type)?.map(Value::Float64),
+                    .map(ScalarValue::integer),
+                Type::INT8 => portal
+                    .parameter::<i64>(i, &pg_type)?
+                    .map(ScalarValue::bigint),
+                Type::FLOAT4 => portal
+                    .parameter::<f32>(i, &pg_type)?
+                    .map(ScalarValue::float),
+                Type::FLOAT8 => portal
+                    .parameter::<f64>(i, &pg_type)?
+                    .map(ScalarValue::double),
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
-                    .map(|b| Value::Signed(i64::from(b))),
+                    .map(|b| ScalarValue::bigint(i64::from(b))),
                 Type::BYTEA => portal
                     .parameter::<Vec<u8>>(i, &pg_type)?
-                    .map(|bytes| Value::Binary(bytes.into())),
+                    .map(|bytes| ScalarValue::binary(bytes.into())),
                 Type::NAME | Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
-                    let text = TextType::utf8mb4(
-                        TextCollation::Utf8mb4Bin,
-                        CollationCoercibility::Coercible,
-                    );
+                    let text = ty.text_collation().ok_or_else(|| {
+                        error(SqlState::DATATYPE_MISMATCH, "expected a text parameter type")
+                    })?;
                     portal
                         .parameter::<String>(i, &pg_type)?
-                        .map(|s| Value::Text(s.into_bytes().into(), text))
+                        .map(|s| {
+                            let invalid = || {
+                                error(
+                                    SqlState::INVALID_TEXT_REPRESENTATION,
+                                    "invalid text parameter",
+                                )
+                            };
+                            if s.contains('\0') {
+                                return Err(invalid());
+                            }
+                            let bytes = PG_ENCODING
+                                .convert_to(text.charset(), s.as_bytes())
+                                .map_err(|_| invalid())?;
+                            Ok(ScalarValue::binary(bytes.into()))
+                        })
+                        .transpose()?
                 }
                 Type::NUMERIC => {
                     let bytes = portal.parameters[i].as_ref().unwrap();
@@ -218,14 +272,22 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     } else {
                         bytes.as_ref()
                     };
-                    Some(Value::Decimal(
-                        sql_decimal::Decimal::from_sql_text(bytes)
-                            .map_err(|_| error(
-                                SqlState::INVALID_TEXT_REPRESENTATION,
-                                "invalid numeric parameter",
-                            ))?
-                            .into(),
-                    ))
+                    Some(
+                        ScalarValue::decimal(values::Decimal::from_sql_text(bytes).map_err(
+                            |_| {
+                                error(
+                                    SqlState::INVALID_TEXT_REPRESENTATION,
+                                    "invalid numeric parameter",
+                                )
+                            },
+                        )?)
+                        .map_err(|_| {
+                            error(
+                                SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                                "numeric parameter out of range",
+                            )
+                        })?,
+                    )
                 }
                 _ => {
                     return Err(error(
@@ -234,7 +296,74 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     ))
                 }
             };
-            Ok(value.unwrap_or(Value::Null))
+            let value = value.unwrap_or(ScalarValue::NULL);
+            value.validate_type(ty).map_err(|_| {
+                error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("parameter ${} does not match its declared type", i + 1),
+                )
+            })?;
+            Ok(value)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pgwire::api::stmt::StoredStatement;
+    use pgwire::messages::extendedquery::Bind;
+
+    #[test]
+    fn named_enum_uses_its_catalog_oid_and_binary_label() {
+        let state = SqlType::named_enum(Oid(13070), [(Oid(13075), "a,b".into())]).unwrap();
+        let member = ScalarValue::named_enum(&state, Oid(13075)).unwrap();
+        let (pg, size) = output_type(&state).unwrap();
+        assert_eq!((pg.oid(), size), (13070, 4));
+        let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
+            .with_type_size(size);
+        let mut encoder = DataRowEncoder::new(vec![field].into());
+        encode_value(&mut encoder, &state, &member).unwrap();
+        assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
+
+        let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
+        assert!(output_type(&opaque).is_err());
+    }
+
+    #[test]
+    fn bind_decodes_data_and_nulls_using_prepared_declarations() {
+        assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
+        assert!(check_parameter_oids(&[Type::DATE.oid()]).is_err());
+        assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
+        assert!(check_parameter_oids(&[u32::MAX]).is_err());
+        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::sql_type);
+        let prepared = Prepared {
+            sql: "SELECT $1, $2, $3, $4".into(),
+            metadata: sql::PreparedMetadata {
+                parameters: types.iter().cloned().map(Some).collect(),
+                columns: Vec::new(),
+            },
+        };
+        let statement = StoredStatement::new(String::new(), prepared, vec![Some(Type::OID)]);
+        let bind = Bind::new(
+            None,
+            None,
+            vec![1, 1, 0, 0],
+            vec![
+                Some(u32::MAX.to_be_bytes().to_vec().into()),
+                Some(vec![1].into()),
+                Some("1.235".into()),
+                None,
+            ],
+            vec![],
+        );
+        let portal = Portal::try_new(&bind, statement.into()).unwrap();
+        let values = parameters(&portal).unwrap();
+        assert_eq!(values.len(), types.len());
+        assert!(matches!(values[3].view(&types[3]).unwrap(), ScalarValueView::Null(_)));
+        assert_eq!(values[0].as_i64().unwrap(), Some(u32::MAX.into()));
+        assert_eq!(values[1].as_i64().unwrap(), Some(1));
+        assert_eq!(values[2].as_decimal().unwrap().unwrap().to_sql_text(), "1.235");
+        assert!(values[3].is_null());
+    }
 }

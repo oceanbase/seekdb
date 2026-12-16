@@ -13,13 +13,12 @@
 // limitations under the License.
 
 //! Resolve names in constant regtype and regproc inputs on the binding snapshot.
-use super::{Expr, Builtin, Builtins, Diagnostic, LiteralForm, SqlState};
-use sql_types::postgres::Oid;
+use super::{Expr, Oid, Builtins, Diagnostic, LiteralForm, SqlState};
 
 pub(super) fn literal(
     catalog: &dyn Builtins,
     expr: &Expr,
-    to: Builtin,
+    to: Oid,
 ) -> error::Result<Option<Oid>> {
     let Expr::Literal(literal) = expr else {
         return Ok(None);
@@ -35,7 +34,7 @@ pub(super) fn literal(
     if name.parse::<i64>().is_ok() {
         return Ok(None);
     }
-    if to == Builtin::Regproc {
+    if to == Oid::REGPROC {
         let (schema, unqualified) = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
         if !catalog.builtin_namespace(schema.as_deref())? {
             return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,

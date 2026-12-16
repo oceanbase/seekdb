@@ -12,24 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::aggregate::BindAggregate;
 use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
-use crate::aggregate::BindAggregate;
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
-use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use parser::{expression::WindowSpec as ParsedWindowSpec, query::SortDirection};
+use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
-use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use crate::types::{ColumnType, ScalarType};
+use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::window_frame::{
-    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
-    FrameInput,
+    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
-use crate::{
-    BindingCatalog, SortKey, ColumnScope, Expr, Namespace, BindingContext,
-    ColumnRef,
-};
+use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
+use ::sql_types::{Oid, SqlType};
+use catalog_types::ColumnWidth;
 
 pub use query::WindowFunction;
 
@@ -79,7 +75,7 @@ pub(crate) trait WindowResultType: Sized {
         self,
         arguments: &[Expr],
         context: BindingContext<'_>,
-    ) -> Option<ColumnType>;
+    ) -> Option<(SqlType, ColumnWidth)>;
 }
 
 impl WindowResultType for WindowFunction {
@@ -87,31 +83,19 @@ impl WindowResultType for WindowFunction {
         self,
         arguments: &[Expr],
         context: BindingContext<'_>,
-    ) -> Option<ColumnType> {
-        let (scalar, precision, scale, length, nullable) = match self {
-            Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
-            Self::Ntile => (ScalarType::Integer(Signed(Bits64)), 20, 0, 20, true),
+    ) -> Option<(SqlType, ColumnWidth)> {
+        let sql_type = match self {
+            Self::PercentRank | Self::CumeDist => Oid::FLOAT8.sql_type(),
+            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => Oid::INT8.sql_type(),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
-                let mut ty = arguments.first()?.scalar_type()?;
-                ty.nullable = true;
-                return Some(ty);
+                let input = arguments.first()?;
+                return Some((input.operand_type()?.clone(), input.width()));
             }
             Self::Aggregate(function) => {
                 return aggregate::result_type(function, arguments.first(), context);
             }
-            Self::RowNumber | Self::Rank | Self::DenseRank => {
-                (ScalarType::Integer(Unsigned(Bits64)), 20, 0, 20, false)
-            }
         };
-        Some(ColumnType {
-            scalar,
-            nullable,
-            precision,
-            scale,
-            length,
-            length_in_characters: false,
-            collation: 63,
-        })
+        Some((sql_type, ColumnWidth::Default))
     }
 }
 
@@ -161,9 +145,6 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::Lag => WindowFunction::Lag,
             _ => {
                 let aggregate = AggregateInput::read(call, context, depth)?;
-                if aggregate.function == AggregateFunction::ArrayAgg {
-                    return None;
-                }
                 return Some(Self {
                     function: WindowFunction::Aggregate(aggregate.function),
                     name: call.call_name().as_bytes(),
@@ -244,7 +225,7 @@ impl<'sql> WindowInput<'sql> {
         }
         let distinct = self.quantifier == AggregateQuantifier::Distinct;
         if let WindowFunction::Aggregate(function) = self.function {
-            function.check_distinct(distinct)?;
+            function.check_supported(distinct)?;
         }
         if distinct
             && matches!(
@@ -309,21 +290,33 @@ impl<'sql> WindowInput<'sql> {
                 precision: 1,
             });
         }
-        let ty = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
+        let result = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
         {
-            let Some(ty) = offset_value_type(&arguments, context.connection_collation) else {
+            let Some(offset_type) = offset_value_type(&arguments) else {
                 return Ok(None);
             };
-            ty
+            offset_type
         } else {
             self.function.result_type(&arguments, context)
         };
+        let nullable = result.is_none()
+            || !matches!(
+                self.function,
+                WindowFunction::PercentRank
+                    | WindowFunction::CumeDist
+                    | WindowFunction::RowNumber
+                    | WindowFunction::Rank
+                    | WindowFunction::DenseRank
+            );
+        let (return_type, width) = result.unzip();
         Ok(Some(Expr::Window(Box::new(Window {
             function: self.function,
             arguments,
             distinct,
-            ty,
+            nullable,
+            display_width: width.unwrap_or_default(),
+            return_type,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
@@ -336,45 +329,31 @@ impl<'sql> WindowInput<'sql> {
 
 fn offset_value_type(
     arguments: &[Expr],
-    connection_collation: u16,
-) -> Option<Option<ColumnType>> {
+) -> Option<Option<(SqlType, ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;
     };
-    if let Some(mut ty) =
-        crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
-    {
-        ty.nullable = true;
-        return Some(Some(ty));
-    }
     let input = |value: &Expr| {
         if crate::set::is_null_output(value) {
             Some(None)
         } else {
-            value.scalar_type().map(Some)
+            Some(Some((value.operand_type()?.clone(), value.width())))
         }
     };
     let left = input(value)?;
     let right = input(default)?;
-    if left.into_iter().chain(right).any(|ty| {
-        !matches!(
-            ty.scalar,
-            ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
-        ) && ty.scalar.integer().is_none()
-    }) {
+    if left
+        .iter()
+        .chain(&right)
+        .any(|(column_type, _)| !column_type.is_decimal() && column_type.integer_width().is_none())
+    {
         return None;
     }
-    let result = crate::set::merge_types(left, right)?;
-    let Some(mut ty) = result else {
-        return Some(None);
-    };
-    ty.scalar = crate::set::promote_small_integer(ty.scalar);
-    // A compact decimal window result can exceed the set merge precision cap.
-    if ty.scalar == ScalarType::CompactDecimal && ty.precision >= 65 && left != right {
-        return None;
+    let mut result = crate::set::merge_types(left, right)?;
+    if let Some((declaration, _)) = &mut result {
+        crate::set::promote_small_integer(declaration);
     }
-    ty.nullable = true;
-    Some(Some(ty))
+    Some(result)
 }
 
 fn is_name_error(error: &error::Error) -> bool {
@@ -596,17 +575,13 @@ pub(crate) struct NamedWindow<'sql> {
 pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ColumnRef> {
     fn collect(expression: &Expr, columns: &mut Vec<ColumnRef>) {
         match expression {
-            Expr::Column(value) => columns.push(*value),
+            Expr::Column(value) => columns.push(value.clone()),
             Expr::Arithmetic(arithmetic) => {
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
             }
             Expr::Bitwise { operands, .. } | Expr::Round { operands, .. } | Expr::IfNull { operands, .. } | Expr::Coalesce { operands, .. } | Expr::NullIf { operands, .. }
-            | Expr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
-            | Expr::ArrayCall { operands, .. }
-            | Expr::MapCall { operands, .. }
-            | Expr::ArrayLambda { operands, .. }
-            | Expr::VectorCall { operands, .. } => {
+            | Expr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. } => {
                 for operand in operands {
                     collect(operand, columns);
                 }

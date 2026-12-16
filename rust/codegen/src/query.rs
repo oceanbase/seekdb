@@ -14,8 +14,8 @@
 
 //! Lower a logical query block against the statement's authorized storage handles.
 
-use query::{AnnOrder, RelationRef, FulltextMatch, RelationIndex};
-use catalog_types::{AnnIndex, FulltextIndex, name_matches};
+use query::{RelationRef, FulltextMatch, RelationIndex};
+use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
     IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
@@ -51,7 +51,6 @@ pub struct ScanTable<T> {
     pub handle: T,
     pub slots: Vec<u64>,
     pub origin: ColumnOrigin,
-    pub ann_indexes: Vec<AnnIndex>,
     pub ordinary: bool,
     pub fulltext: bool,
 }
@@ -76,14 +75,15 @@ pub trait PlanCatalog {
     ) -> Result<Option<(Self::Index, V)>, Self::Error>;
 }
 
+type GeneratedQuery<'sql, T, I> = (LoweredQuery<'sql, T, I>, ColumnOrigins);
+
 pub fn generate<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
-) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
+) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     let mut spec = ProjectionSpec::default();
     let mut count = u64::MAX;
-    let mut ann = None;
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
     if let LogicalPlan::Limit {
         input,
@@ -96,11 +96,9 @@ pub fn generate<'sql, C: PlanCatalog>(
     if let LogicalPlan::Order {
         input,
         keys,
-        approximate,
     } = node
     {
         spec.order = keys;
-        ann = approximate;
         node = *input;
     }
     if let LogicalPlan::Distinct { input } = node {
@@ -127,18 +125,18 @@ pub fn generate<'sql, C: PlanCatalog>(
         spec.filter = predicates;
         node = *input;
     }
-    if (parallel || ann.is_some()) && !matches!(node, LogicalPlan::Scan { .. }) {
+    if parallel && !matches!(node, LogicalPlan::Scan { .. }) {
         return Err(Unsupported.into());
     }
     match node {
         LogicalPlan::Scan { relation, table } => {
             let mut input = catalog.take_table(&table)?;
             let access = scan(
-                &mut spec, ann, relation, &table, &mut input, catalog, parallel,
+                &mut spec, relation, &table, &mut input, catalog, parallel,
             )?;
             let lookup_column;
             let ids = match &access {
-                AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } => {
+                AccessStrategy::Fulltext { output, .. } => {
                     lookup_column = [*output];
                     &lookup_column[..]
                 }
@@ -147,7 +145,7 @@ pub fn generate<'sql, C: PlanCatalog>(
             let lowering = Lowering::new(ids);
             let root = PhysicalNode::Scan {
                 table: input.handle,
-                access: lower::scan_access(access, count),
+                access: lower::scan_access(access),
             };
             Ok((
                 lower::project_query(spec, lowering, root, count)?,
@@ -174,54 +172,96 @@ pub fn generate<'sql, C: PlanCatalog>(
             Ok((lower::project_query(spec, lowering, root, count)?, ColumnOrigins::SingleTable(outer.origin)))
         }
         LogicalPlan::Join { .. } => {
-            if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
-            let mut inputs=Vec::new();
-            while let LogicalPlan::Join {left,right,conditions} = node {
-                let LogicalPlan::Scan{relation,table}=*right else {return Err(Unsupported.into())};
-                inputs.push((relation,table,conditions));
-                node=*left;
+            if access::match_predicate(&spec.filter).is_some() {
+                return Err(Unsupported.into());
             }
-            let LogicalPlan::Scan {table, ..}=node else {return Err(Unsupported.into())};
-            if table.index_hints.is_some() {return Err(Unsupported.into());}
-            let outer=catalog.take_table(&table)?;
-            if !outer.ordinary {return Err(Unsupported.into());}
-            catalog.require_base(&outer.handle)?;
-            let mut root=PhysicalNode::Scan{
-                table:outer.handle,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            let mut inputs = Vec::new();
+            while let LogicalPlan::Join {
+                left,
+                right,
+                conditions,
+            } = node
+            {
+                let LogicalPlan::Scan { relation, table } = *right else {
+                    return Err(Unsupported.into());
+                };
+                inputs.push((relation, table, conditions));
+                node = *left;
+            }
+            let LogicalPlan::Scan { table, .. } = node else {
+                return Err(Unsupported.into());
             };
-            let mut slots=vec![outer.slots];
-            let mut origins=vec![outer.origin];
-            for (relation,table,conditions) in inputs.into_iter().rev(){
-                if table.index_hints.is_some() {return Err(Unsupported.into());}
-                let inner=catalog.take_table(&table)?;
-                if !inner.ordinary {return Err(Unsupported.into());}
+            if table.index_hints.is_some() {
+                return Err(Unsupported.into());
+            }
+            let outer = catalog.take_table(&table)?;
+            if !outer.ordinary {
+                return Err(Unsupported.into());
+            }
+            catalog.require_base(&outer.handle)?;
+            let mut root = PhysicalNode::Scan {
+                table: outer.handle,
+                access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            };
+            let mut slots = vec![outer.slots];
+            let mut origins = vec![outer.origin];
+            for (relation, table, conditions) in inputs.into_iter().rev() {
+                if table.index_hints.is_some() {
+                    return Err(Unsupported.into());
+                }
+                let inner = catalog.take_table(&table)?;
+                if !inner.ordinary {
+                    return Err(Unsupported.into());
+                }
                 catalog.require_base(&inner.handle)?;
                 let mut probe = None;
                 let mut index_probe = None;
                 if let Some((outer_key, key)) = access::join_keys(&conditions, relation)? {
                     let pos = outer_key.relation.0;
                     let column = outer_key.catalog_id().ok_or(Unsupported)?.0;
-                    let slot = InputSlot(slots[..pos].iter().map(Vec::len).sum::<usize>()
-                        + slots[pos].iter().position(|id| *id == column).ok_or(Unsupported)?);
+                    let slot = InputSlot(
+                        slots[..pos].iter().map(Vec::len).sum::<usize>()
+                            + slots[pos]
+                                .iter()
+                                .position(|id| *id == column)
+                                .ok_or(Unsupported)?,
+                    );
                     let primary = inner.origin.primary_key.ok_or(Unsupported)?;
-                    if primary == key && matches!(outer_key.ty.scalar, sql_types::column::ScalarType::Integer(_)) {
+                    if primary == key && outer_key.column_type.sql_type.is_signed_integer() {
                         probe = Some(slot);
                     }
-                    index_probe = catalog.index(&inner.handle, primary, |_| true, |id| (id == key).then_some(slot))?;
+                    index_probe = catalog.index(
+                        &inner.handle,
+                        primary,
+                        |_| true,
+                        |id| (id == key).then_some(slot),
+                    )?;
                 }
                 root = if let Some((index, outer_slot)) = index_probe {
                     PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
-                        outer: Box::new(root), inner: IndexProbe { table: inner.handle, index }, outer_slot,
+                        outer: Box::new(root),
+                        inner: IndexProbe {
+                            table: inner.handle,
+                            index,
+                        },
+                        outer_slot,
                     })
                 } else {
-                    PhysicalNode::NestedLoop { outer: Box::new(root), inner: inner.handle, probe }
+                    PhysicalNode::NestedLoop {
+                        outer: Box::new(root),
+                        inner: inner.handle,
+                        probe,
+                    }
                 };
                 spec.filter.extend(conditions);
                 slots.push(inner.slots);
                 origins.push(inner.origin);
             }
-            let lowering=Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            Ok((lower::project_query(spec,lowering,root,count)?,ColumnOrigins::Relations(origins)))
+            let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+            Ok((
+                lower::project_query(spec, lowering, root, count)?,
+                ColumnOrigins::Relations(origins),
+            ))
         }
         LogicalPlan::OneRow => Ok((
             lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
@@ -262,7 +302,6 @@ pub fn generate<'sql, C: PlanCatalog>(
 
 fn scan<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
-    ann: Option<AnnOrder>,
     relation: RelationIndex,
     source: &RelationRef<'_>,
     input: &mut ScanTable<C::Table>,
@@ -274,19 +313,8 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     let matched = access::match_predicate(&spec.filter);
-    if (ann.is_some() || matched.is_some()) && (hint.is_some() || parallel || spec.distinct) {
+    if matched.is_some() && (hint.is_some() || parallel || spec.distinct) {
         return Err(Unsupported.into());
-    }
-    if let Some(order) = ann {
-        if !spec.filter.is_empty() {
-            return Err(Unsupported.into());
-        }
-        return Ok(access::ann_search(
-            order,
-            &spec.projection,
-            relation,
-            std::mem::take(&mut input.ann_indexes),
-        )?);
     }
     if let Some((column, search)) = matched {
         if !input.fulltext {

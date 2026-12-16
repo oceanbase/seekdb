@@ -51,12 +51,13 @@ use pgwire::messages::extendedquery::{
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
-use row_data::Value;
+use values::ScalarValue;
 use sql::RowStore;
 use sql_error::SqlState;
 use variables::instance::Config;
 
 use sql::{PreparedMetadata, Reply, Session};
+use ::sql_types::Oid;
 
 pub(crate) enum Authentication {
     Local(RowStore),
@@ -326,7 +327,7 @@ impl QueryHandler {
     fn execute(
         &self,
         sql: &str,
-        prepared: Option<(&Prepared, &[Value])>,
+        prepared: Option<(&Prepared, &[ScalarValue])>,
         database: Option<&str>,
         format: &Format,
         failed: bool,
@@ -433,11 +434,14 @@ impl QueryParser for QueryHandler {
         let database = client.metadata().get("database").map(String::as_str);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
-        let hints = supplied.iter().map(|ty| {
-            ty.as_ref().and_then(|ty| sql_types::postgres::Builtin::from_oid(
-                sql_types::postgres::Oid(ty.oid()),
-            )).map(|ty| ty.type_ref())
-        }).collect::<Vec<_>>();
+        let hints = supplied
+            .iter()
+            .map(|ty| {
+                ty.as_ref()
+                    .and_then(|ty| Oid(ty.oid()).as_builtin())
+                    .map(Oid::sql_type)
+            })
+            .collect::<Vec<_>>();
         let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;
         if supplied.len() > metadata.parameters.len() {
             return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));
@@ -450,7 +454,7 @@ impl QueryParser for QueryHandler {
             .metadata
             .parameters
             .iter()
-            .map(|ty| types::parameter_type(*ty))
+            .map(|ty| types::parameter_type(ty.as_ref()))
             .collect()
     }
 

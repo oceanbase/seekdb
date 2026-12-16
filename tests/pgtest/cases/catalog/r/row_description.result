@@ -39,6 +39,20 @@ comparison	0	0	16	1	1	-1	0
 renamed	0	0	1043	-1	5	12	0
 constant	flag	next_j	comparison	renamed
 1	t	3	t	value
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+original	0	0	20	8	4	-1	0
+doubled	0	0	20	8	4	-1	0
+repeated	0	0	20	8	4	-1	0
+v	0	0	1043	-1	5	12	0
+original	doubled	repeated	v
+NULL	NULL	NULL	Value
+3	6	3	value
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+item	0	0	1043	-1	5	12	0
+amount	0	0	1700	-1	4	589830	0
+item	amount
+Value	NULL
+value	3.00
 attname	atttypid	atttypmod	typlen
 i	21	-1	2
 j	23	-1	4

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use json::{Document, DuplicatePolicy, ParseOptions};
-use sql_decimal::Decimal;
+use values::Decimal;
 
 use crate::bridge::ffi::{BootstrapVariableRow, RuntimeVariableInputs};
 use crate::catalog::timestamp_micros;

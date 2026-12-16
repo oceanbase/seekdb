@@ -15,10 +15,11 @@
 use std::{borrow::Cow, ops::Range};
 
 use catalog_types::Column;
-use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
-use sql_types::column::ColumnType;
+use ::sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
+use ::sql_types::ColumnDesc;
+use catalog_types::ColumnWidth;
 
-use super::{AnnOrder, Limit, SortKey, Expr, TargetEntry, Predicate, Sources, ColumnRef};
+use super::{Limit, SortKey, Expr, TargetEntry, Predicate, Sources, ColumnRef};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Query<'sql> {
@@ -40,19 +41,16 @@ pub struct Query<'sql> {
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<SortKey>,
     pub limit: Option<Limit>,
-    #[serde(skip)]
-    pub approximate: Option<BoundApproximate>,
-    #[serde(skip)]
-    pub ann: Option<AnnOrder>,
     pub subqueries: Vec<Query<'sql>>,
     pub common_tables: Vec<CommonTableExpr<'sql>>,
     pub set: Option<Box<SetOperation<'sql>>>,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ValuesColumn {
     pub type_cell: usize,
-    pub ty: ColumnType,
+    pub column_type: ColumnDesc,
+    pub width: ColumnWidth,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -60,8 +58,6 @@ pub enum RangeTableEntry<'sql> {
     Values { column_types: Vec<ValuesColumn>, cells: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
     #[serde(skip)]
     Generator { argument: Expr, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
-    #[serde(skip)]
-    Unnest { #[serde(skip)] name: &'sql [u8], columns: Vec<(&'sql [u8], Expr)> },
     #[serde(skip)]
     JsonTable(BoundJsonTable<'sql>),
     Table(RelationRef<'sql>),
@@ -158,45 +154,6 @@ pub struct SetBranch<'sql> {
     pub pull_up: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct VectorQueryOptions {
-    pub ef_search: Option<i32>,
-    pub refine_k: Option<f32>,
-    pub drop_ratio_search: Option<f32>,
-    pub similarity: Option<f32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorQueryOptionError {
-    InvalidArgument,
-    Duplicate,
-    InvalidNumber,
-    RefineKOutOfRange,
-    DropRatioOutOfRange,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApproximateSortStatus {
-    Bound,
-    MultipleOrderItems,
-    UnsupportedFunction,
-    UnsupportedOperand,
-    MissingOperand,
-    MissingConstant,
-}
-
-pub struct ApproximateSort {
-    pub status: ApproximateSortStatus,
-    // Check the catalog for columns before reporting the first invalid operand.
-    pub operand_prefix: usize,
-    pub can_use_index: bool,
-}
-
-pub struct BoundApproximate {
-    pub sort: Option<ApproximateSort>,
-    pub options: Result<VectorQueryOptions, VectorQueryOptionError>,
-}
-
 pub struct Sampling {
     pub method: SampleMethod,
     pub scope: SampleScope,
@@ -269,7 +226,8 @@ pub enum JsonTableName {
 
 pub struct JsonTableColumn<'sql> {
     pub source: Range<usize>,
-    pub ty: Option<ColumnType>,
+    pub column_type: Option<ColumnDesc>,
+    pub width: ColumnWidth,
     pub id: i32,
     pub parent: i32,
     pub output: usize,
@@ -290,13 +248,6 @@ pub struct BoundJsonTable<'sql> {
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
-    InvalidVariable(IntoVariableError<'sql>),
-}
-
-#[derive(Clone, Copy)]
-pub enum IntoVariableError<'sql> {
-    Undeclared(&'sql [u8]),
-    UnsupportedPrepared,
 }
 
 pub struct FileOutput<'sql> {
@@ -405,7 +356,7 @@ impl RangeTableEntry<'_> {
     pub fn schema(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.schema,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::Unnest { .. } | Self::JsonTable(_) => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::JsonTable(_) => &[],
             Self::WorkingTable { schema, .. } => schema,
         }
     }
@@ -415,7 +366,6 @@ impl RangeTableEntry<'_> {
             Self::Table(table) | Self::View { table, .. } => table.alias.as_deref().unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias,
             Self::Generator { alias, .. } => alias,
-            Self::Unnest { name, .. } => name,
             Self::JsonTable(source) => source.name,
             Self::Values { generated, .. } => generated.as_ref().map_or(&[], |(_, name)| name.as_slice()),
             Self::CommonTable { name, alias, .. } => alias.as_deref().unwrap_or(name),

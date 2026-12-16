@@ -20,6 +20,14 @@ pub(crate) mod relation;
 use table_access::tables::live_table_version;
 use table_access::{CatalogTable, FieldValue, Result, Statement, TableLayout};
 
+/// The legacy numeric catalog has no identifier for C. Reject the write
+/// before creating any rows, including tables with an inherited default.
+fn legacy_collation_id(rule: charset::TextCollation) -> Result<i64> {
+    match rule {
+        charset::TextCollation::C => Err(table_access::Error::Unsupported),
+    }
+}
+
 /// All physical tables that store one logical row, with the base table first.
 struct CatalogRows(Vec<TableLayout>);
 

@@ -23,7 +23,7 @@ mod write;
 pub use write::{StatementWrite, WriteFailure};
 pub use mutation::{Dml, Mutation, RowData};
 pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
-pub use layout::{Column, Kind, Layout};
+pub use layout::{Column, Layout, StorageType};
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 
 const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
@@ -44,7 +44,8 @@ impl<'a> Fields<'a> {
             .then_some(Self { bytes, remaining, previous: 0 })
     }
 
-    pub fn next(&mut self) -> Option<Option<(u32, &'a [u8])>> {
+    /// Read the encoded field, including its header. Outer None signals malformed input.
+    pub fn next_encoded_field(&mut self) -> Option<Option<(u32, &'a [u8])>> {
         if self.remaining == 0 {
             return self.bytes.is_empty().then_some(None);
         }
@@ -71,13 +72,13 @@ pub fn visit_update(
         return None;
     }
     let mut updates = Fields::new(delta)?;
-    let mut change = updates.next()?;
-    while let Some((id, field)) = base.next()? {
+    let mut change = updates.next_encoded_field()?;
+    while let Some((id, field)) = base.next_encoded_field()? {
         match change {
             Some((col, _)) if col < id => return None,
             Some((col, replacement)) if col == id => {
                 emit(replacement);
-                change = updates.next()?;
+                change = updates.next_encoded_field()?;
             }
             _ => emit(field),
         }
@@ -90,7 +91,7 @@ pub fn valid_delta(delta: &[u8]) -> bool {
     if fields.remaining == 0 {
         return false;
     }
-    while let Some(Some(_)) = fields.next() {}
+    while let Some(Some(_)) = fields.next_encoded_field() {}
     fields.remaining == 0 && fields.bytes.is_empty()
 }
 
@@ -110,26 +111,26 @@ pub fn merge(before: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
 pub fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
     let mut older = Fields::new(base)?;
     let mut newer = Fields::new(updates)?;
-    let mut left = older.next()?;
-    let mut right = newer.next()?;
+    let mut left = older.next_encoded_field()?;
+    let mut right = newer.next_encoded_field()?;
     let mut row = Vec::with_capacity(base.len().max(updates.len()));
     row.extend_from_slice(base.get(..8)?);
     let mut count = 0_u32;
     while left.is_some() || right.is_some() {
         let field = match (left, right) {
             (Some((id, field)), Some((next, _))) if id < next => {
-                left = older.next()?;
+                left = older.next_encoded_field()?;
                 field
             }
             (previous, Some((id, field))) => {
                 if previous.is_some_and(|(prev, _)| prev == id) {
-                    left = older.next()?;
+                    left = older.next_encoded_field()?;
                 }
-                right = newer.next()?;
+                right = newer.next_encoded_field()?;
                 field
             }
             (Some((_, field)), None) => {
-                left = older.next()?;
+                left = older.next_encoded_field()?;
                 field
             }
             (None, None) => unreachable!("at least one column remains"),
@@ -170,7 +171,7 @@ impl<'a> ProjectedRow<'a> {
     pub fn fill_row(&mut self, row: &'a [u8]) -> Option<()> {
         let mut fields = Fields::new(row)?;
         while !self.is_complete() {
-            let Some((id, field)) = fields.next()? else { break };
+            let Some((id, field)) = fields.next_encoded_field()? else { break };
             self.fill(id, field);
         }
         Some(())
@@ -211,7 +212,7 @@ pub fn project<'a>(
     row.extend_from_slice(&0_u32.to_be_bytes());
     let mut overrides = overrides.peekable();
     let mut count = 0_u32;
-    while let Some((id, base_field)) = base.next()? {
+    while let Some((id, base_field)) = base.next_encoded_field()? {
         let field = overrides.next_if(|(column, _)| *column == id)
             .map_or(base_field, |(_, field)| field);
         row.extend_from_slice(field);

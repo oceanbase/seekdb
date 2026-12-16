@@ -14,8 +14,8 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, ParameterType, Predicate};
-use sql_types::column::{ColumnType, ScalarType};
+use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
+use ::sql_types::{SqlType, Oid};
 
 impl Predicate {
     pub fn membership(
@@ -97,40 +97,25 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
         | (
             Expr::Parameter(BoundParameter::Prepare { .. }),
             Expr::Parameter(BoundParameter::Prepare { .. }),
-        )
-        | (
-            Expr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
-                ..
-            }),
-            Expr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
-                ..
-            }),
         ) => true,
+        (
+            Expr::Parameter(BoundParameter::Value { parameter_type: left, .. }),
+            Expr::Parameter(BoundParameter::Value { parameter_type: right, .. }),
+        ) if *left == ::sql_types::SqlType::NULL && *right == ::sql_types::SqlType::NULL => true,
         (Expr::Literal(left), Expr::Literal(right)) => {
-            same_decimal_bound_type(left.ty, right.ty)
+            same_decimal_bound_type(&left.return_type, &right.return_type)
                 || (left.form == super::LiteralForm::Double
                     && right.form == super::LiteralForm::Double)
-        }
-        (Expr::TemporalLiteral(left), Expr::TemporalLiteral(right)) => {
-            left.kind == right.kind
         }
         (Expr::SignedInteger { .. }, Expr::SignedInteger { .. })
         | (Expr::UnsignedInteger { .. }, Expr::UnsignedInteger { .. })
         | (Expr::Boolean(_), Expr::Boolean(_))
         | (
-            Expr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(_),
-                ..
-            }),
-            Expr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(_),
-                ..
-            }),
+            Expr::Parameter(BoundParameter::Value { .. }),
+            Expr::Parameter(BoundParameter::Value { .. }),
         ) => left
-            .scalar_type()
-            .zip(right.scalar_type())
+            .operand_type()
+            .zip(right.operand_type())
             .is_some_and(|(left, right)| {
                 same_comparison_type(left, right) || same_decimal_bound_type(left, right)
             }),
@@ -138,20 +123,76 @@ fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-fn same_decimal_bound_type(left: ColumnType, right: ColumnType) -> bool {
-    // The decimal comparison type is independent of the scale of either constant.
-    matches!(
-        left.scalar,
-        ScalarType::Decimal | ScalarType::CompactDecimal
-    ) && left.scalar == right.scalar
-        && left.collation == right.collation
+fn same_decimal_bound_type(left: &::sql_types::SqlType, right: &::sql_types::SqlType) -> bool {
+    // Decimal comparisons do not depend on the scale of either constant.
+    left.is_decimal() && right.is_decimal()
 }
 
-pub fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
-    // Matching scalar kinds do not establish compatible ENUM or SET member lists.
-    !left.scalar.is_enum_or_set()
-        && left.scalar == right.scalar
-        && left.collation == right.collation
-        && left.scale == right.scale
-        && left.length_in_characters == right.length_in_characters
+pub fn same_comparison_type(left: &SqlType, right: &SqlType) -> bool {
+    if left == right {
+        return true;
+    }
+    // Character length and numeric precision may differ. Preserve collation,
+    // scale and the full definition of non-scalar or catalog-defined types.
+    if left.oid() != right.oid() || left.collation_oid() != right.collation_oid() {
+        return false;
+    }
+    match left.oid() {
+        Oid::VARCHAR | Oid::BPCHAR => true,
+        Oid::BYTEA => left.is_varbinary() && right.is_varbinary(),
+        Oid::NUMERIC => {
+            left.numeric_spec().map(|spec| spec.scale)
+                == right.numeric_spec().map(|spec| spec.scale)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_comparison_type;
+    use ::sql_types::{SqlType, Oid};
+
+    #[test]
+    fn comparison_uses_the_sql_domain_even_when_the_buffer_is_identical() {
+        let domains = [
+            Oid::INT2.sql_type(),
+            Oid::INT4.sql_type(),
+            Oid::INT8.sql_type(),
+            Oid::BOOL.sql_type(),
+            Oid::OID.sql_type(),
+            Oid::REGTYPE.sql_type(),
+            SqlType::numeric(18, 0).unwrap(),
+        ];
+        for left in &domains {
+            for right in &domains {
+                assert_eq!(
+                    same_comparison_type(left, right),
+                    left == right,
+                    "{left:?}, {right:?}"
+                );
+            }
+        }
+        assert!(same_comparison_type(
+            &SqlType::numeric(9, 2).unwrap(),
+            &SqlType::numeric(18, 2).unwrap()
+        ));
+        assert!(!same_comparison_type(
+            &SqlType::numeric(9, 2).unwrap(),
+            &SqlType::numeric(9, 3).unwrap()
+        ));
+        assert!(!same_comparison_type(
+            &Oid::NUMERIC.sql_type(),
+            &SqlType::numeric(9, -1).unwrap()
+        ));
+        let short = Oid::VARCHAR.declared(2).unwrap();
+        assert!(same_comparison_type(
+            &short,
+            &Oid::VARCHAR.declared(20).unwrap()
+        ));
+        assert!(!same_comparison_type(
+            &short,
+            &short.with_collation_oid(Oid::C_COLLATION).unwrap()
+        ));
+    }
 }

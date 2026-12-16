@@ -89,10 +89,10 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
     assert_eq!(restored.relations[0].visible_name(), b"a");
     assert_eq!(restored.projection[0].display_name.as_ref(), b"val");
     assert_eq!(restored.projection[1].display_name.as_ref(), b"result");
-    let Expr::Column(ColumnRef::Column(col)) = restored.projection[0].expression else {
+    let Expr::Column(ColumnRef::Column(col)) = &restored.projection[0].expression else {
         panic!()
     };
-    let Expr::Column(ColumnRef::Column(original)) = before.projection[0].expression else {
+    let Expr::Column(ColumnRef::Column(original)) = &before.projection[0].expression else {
         panic!()
     };
     let original = original.catalog_id().unwrap();
@@ -124,6 +124,47 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
         load(&instance, &bytes),
         Err(codec::Error::InvalidDefinition)
     ));
+}
+
+#[test]
+fn stored_calls_validate_decimal_declarations_before_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(&instance, b"SELECT 1::numeric(6,2)").unwrap();
+    let restored = load(&instance, &bytes).unwrap();
+    assert_eq!(
+        restored.projection[0]
+            .expression
+            .return_type()
+            .decimal_parts(),
+        Some((6, 2))
+    );
+    let encoded = String::from_utf8(bytes).unwrap();
+    assert!(encoded.starts_with("Q4\n"));
+    let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
+    for invalid in [
+        // Precision zero with scale two.
+        r#"{"oid":1700,"typmod":6,"collation":0}"#,
+        // A former type tag must not become valid by updating only the header.
+        r#"{"DateTime":{"precision":3}}"#,
+        r#""U64""#,
+    ] {
+        let damaged = encoded.replace(numeric, invalid);
+        assert_ne!(encoded, damaged);
+        assert!(
+            matches!(
+                load(&instance, damaged.as_bytes()),
+                Err(codec::Error::InvalidEncoding(_))
+            ),
+            "{invalid}"
+        );
+    }
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}"] {
+        assert!(matches!(
+            load(&instance, old),
+            Err(codec::Error::UnknownFormat)
+        ));
+    }
 }
 
 #[test]
@@ -207,7 +248,7 @@ fn stored_scopes_preserve_distinct_slots_for_one_relation() {
         let bytes = store(&instance, sql.as_bytes()).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         let tree = load(&instance, &bytes).unwrap();
         assert_eq!(tree.projection.len(), 1);
-        assert!(tree.projection[0].logical_type.is_some(), "{sql}");
+        assert!(tree.projection[0].sql_type.is_some(), "{sql}");
     }
 }
 

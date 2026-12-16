@@ -14,11 +14,7 @@
 
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
-use crate::{
-    ColumnType, Expr, BindingContext,
-    scalar::{encoding_input_width, same_utf8mb4_charset},
-    types::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI},
-};
+use crate::{scalar::encoding_input_width, BindingContext, Expr};
 
 // The weight transform consumes these flag bits in the character set runtime.
 const MAX_LEVEL: u64 = 6;
@@ -111,7 +107,7 @@ impl WeightString {
         if input.value_width() != 1 {
             return None;
         }
-        let ty = if let Some(context) = context {
+        let return_type = if let Some(context) = context {
             Some(self.result_type(&input, context.connection_collation)?)
         } else {
             None
@@ -127,49 +123,44 @@ impl WeightString {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
-            ty,
+            nullable: true,
+            length: -1,
+            return_type,
         })
     }
 
-    fn result_type(self, input: &Expr, connection_collation: u16) -> Option<ColumnType> {
-        let source = input.scalar_type();
-        let length = if let Some(length) = source.and_then(temporal_width) {
-            length
-        } else if self.result_length != 0 {
+    fn result_type(
+        self,
+        input: &Expr,
+        connection_collation: charset::TextCollation,
+    ) -> Option<::sql_types::SqlType> {
+        let length = if self.result_length != 0 {
             self.result_length
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.map_or(BINARY_COLLATION, |ty| ty.collation);
-            let bytes: u64 = if collation == BINARY_COLLATION {
-                1
-            } else if same_utf8mb4_charset(collation, UTF8MB4_GENERAL_CI) {
-                4
-            } else {
-                return None;
-            };
+            let bytes = u64::from(crate::scalar::encoding_unit_width(input)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
-        Some(ColumnType {
-            scalar: ScalarType::Varchar,
-            nullable: true,
-            precision: -1,
-            scale: -1,
-            length: i32::try_from(length).ok()?,
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        })
+        crate::types::string(
+            crate::types::StringShape::Varying,
+            i32::try_from(length).ok()?,
+            None,
+        )
     }
 }
 
-fn temporal_width(ty: ColumnType) -> Option<u64> {
-    let base = match ty.scalar {
-        ScalarType::Date | ScalarType::MysqlDate => return Some(10),
-        ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp => 19,
-        ScalarType::Time => 10,
-        _ => return None,
-    };
-    let scale = u64::try_from(ty.scale.max(0)).ok()?;
-    Some(base + if scale == 0 { 0 } else { scale + 1 })
+#[test]
+fn explicit_weight_widths_override_the_default_and_reject_overflow() {
+    use charset::TextCollation::C;
+    let source = crate::scalar::text_literal(
+        b"abcd".as_slice().into(), Some(C), crate::LiteralForm::Text,
+    ).unwrap();
+    let options = WeightString { result_length: 9, weights: 7, flags: 0, binary: 1 };
+    let width = |opts: WeightString| opts.result_type(&source, C).and_then(|t| t.binary_width());
+    assert_eq!(width(options), Some(9));
+    assert_eq!(width(WeightString { result_length: 0, ..options }), Some(7));
+    assert_eq!(width(WeightString { result_length: u64::MAX, ..options }), None);
+    assert_eq!(width(WeightString { result_length: 0, weights: u64::MAX, binary: 0, ..options }), None);
 }

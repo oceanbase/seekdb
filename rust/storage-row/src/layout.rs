@@ -16,18 +16,30 @@
 
 use crate::{Fields, Selection};
 
+#[cfg(test)]
+mod tests;
+
+/// Payload encoding shared by table rows and storage blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Kind {
-    Bytes = 1,
-    Signed64 = 2,
-    Utf8 = 3,
+pub enum StorageType {
+    I64,
+    F64,
+    Bytes,
+}
+
+// Persist the codec tags independently of the Rust enum.
+fn storage_tag(storage_type: StorageType) -> u8 {
+    match storage_type {
+        StorageType::Bytes => 1,
+        StorageType::I64 => 2,
+        StorageType::F64 => 3,
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Column {
     pub id: u32,
-    pub kind: Kind,
+    pub storage_type: StorageType,
     pub nullable: bool,
     pub added: u32,
     pub dropped: Option<u32>,
@@ -43,10 +55,9 @@ impl Column {
     fn accepts(&self, value: Option<&[u8]>) -> bool {
         match value {
             None => self.nullable,
-            Some(bytes) => match self.kind {
-                Kind::Bytes => true,
-                Kind::Signed64 => bytes.len() == 8,
-                Kind::Utf8 => std::str::from_utf8(bytes).is_ok(),
+            Some(bytes) => match self.storage_type {
+                StorageType::Bytes => true,
+                StorageType::I64 | StorageType::F64 => bytes.len() == 8,
             },
         }
     }
@@ -100,7 +111,8 @@ impl Layout {
         bytes.extend_from_slice(&(self.columns.len() as u32).to_le_bytes());
         for c in &self.columns {
             bytes.extend_from_slice(&c.id.to_le_bytes());
-            bytes.extend_from_slice(&[c.kind as u8, c.nullable as u8]);
+            let tag = storage_tag(c.storage_type);
+            bytes.extend_from_slice(&[tag, c.nullable as u8]);
             bytes.extend_from_slice(&c.added.to_le_bytes());
             bytes.extend_from_slice(&c.dropped.unwrap_or_default().to_le_bytes());
             let len = c.missing.as_ref().map_or(0, |v| v.len() as u32 + 1);
@@ -124,10 +136,10 @@ impl Layout {
         let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             let id = number(&mut bytes)?;
-            let kind = match bytes.split_off_first()? {
-                1 => Kind::Bytes,
-                2 => Kind::Signed64,
-                3 => Kind::Utf8,
+            let storage_type = match bytes.split_off_first()? {
+                1 => StorageType::Bytes,
+                2 => StorageType::I64,
+                3 => StorageType::F64,
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
@@ -143,7 +155,7 @@ impl Layout {
             };
             columns.push(Column {
                 id,
-                kind,
+                storage_type,
                 nullable,
                 added,
                 dropped,

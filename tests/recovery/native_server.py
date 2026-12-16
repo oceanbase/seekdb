@@ -171,6 +171,23 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            # Unsupported types fail during binding, even for NULL or valid input.
+            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'", "TIME '24:00:00'",
+                            "CAST(NULL AS DATETIME(3))", "CAST('2026-02-28' AS DATE)"):
+                expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
+            for text in ("not-a-date", "2000-01-01", None):
+                try:
+                    cursor.execute("SELECT CAST(%s AS DATETIME) IS NULL", (text,), prepare=True)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "0A000", error
+                else:
+                    raise AssertionError(f"accepted an unsupported DATETIME cast for {text!r}")
+            cursor.execute("SELECT 3.5 = 3.50")
+            assert cursor.fetchall() == [(1,)]
+            for binary in (False, True):
+                with client.cursor(binary=binary) as numeric:
+                    numeric.execute("SELECT 3.50, -3.50, 0.00")
+                    assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
@@ -278,6 +295,13 @@ def check_type_metadata(client):
     assert result.fetchone() == (1, True, 3, True, "value")
 
     pg = client.pgconn
+    query = b"SELECT ROW(j, NULL::numeric(9,2)) AS item FROM type_probe"
+    for result_format in (0, 1):
+        result = pg.exec_params(query, [], result_format=result_format)
+        assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
+        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
+    assert client.execute("SELECT oid FROM pg_type WHERE oid=2249").fetchone() is None
+
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
     assert prepared.status == psycopg.pq.ExecStatus.COMMAND_OK, prepared.error_message
     result = pg.describe_prepared(b"type_probe")
@@ -421,11 +445,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v7"
-    marker.write_bytes(b"pg-catalog-v6")
+    assert version == b"pg-catalog-v9"
+    marker.write_bytes(b"pg-catalog-v8")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v6"
+    assert marker.read_bytes() == b"pg-catalog-v8"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.
@@ -592,6 +616,169 @@ def run_char_defaults(binary, work):
             cursor.execute("SELECT id, c, LENGTH(c) FROM fixed_defaults WHERE id = 2", prepare=True)
             assert cursor.fetchall() == [(2, "z", 1)]
             connection.execute("DROP TABLE fixed_defaults")
+
+
+def run_text_restart(binary, work, reader=None):
+    password = secrets.token_hex(16)
+    directory = work / "text-restart"
+    log = work / "text-restart.log"
+    query = "SELECT id, s, c, b FROM texts ORDER BY id"
+    first = (1, "中😀", "好", b"\xff\x00")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BLOB)")
+            client.execute("INSERT INTO texts VALUES (1, '中😀', X'FF00')")
+            client.execute("ALTER TABLE texts ADD COLUMN c CHAR(3) DEFAULT '好 '")
+            expect_error(client, "INSERT INTO texts(id,s) VALUES (2,'x'), (3,'中😀é')", "22001")
+    # Verify the pre-ALTER row, then write a new row and force crash recovery.
+    with server(reader or binary, directory, password, log) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute(query, binary=True).fetchall() == [first]
+            client.execute("INSERT INTO texts(id,s) VALUES (2,'é ')")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute(query, binary=True).fetchall() == [first, (2, "é ", "好", None)]
+
+
+def run_utf8_collations(binary, work):
+    help_text = subprocess.check_output([binary, "--help"], stderr=subprocess.STDOUT, text=True, timeout=10)
+    assert "--port" in help_text and "character-set" not in help_text and "collation" not in help_text
+    for option in ("--character-set-client=utf8mb4", "--collation_connection=C"):
+        result = subprocess.run([binary, option, "--help"], capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and "usage:" in result.stderr, result
+
+    password = secrets.token_hex(16)
+    directory = work / "collations"
+    log = work / "collations.log"
+    with server(binary, directory, password, log) as port:
+        with closing(connect(port, password)) as first, closing(connect(port, password)) as second:
+            settings = ("SELECT @@character_set_client, @@character_set_connection, "
+                        "@@character_set_results, @@character_set_filesystem, @@collation_connection")
+            defaults = ("utf8mb4", "utf8mb4", "utf8mb4", "utf8mb4", "C")
+            assert first.execute(settings).fetchone() == defaults
+            assert first.execute("SELECT @@collation_database, @@collation_server, "
+                                 "@@default_collation_for_utf8mb4, @@ncharacter_set_connection").fetchone() == (
+                "C", "C", "C", None,
+            )
+            first.execute("SET character_set_results = NULL")
+            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
+            for name in ("utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci", "utf8mb4_name_case",
+                         "utf8_general_ci", "utf8_bin", "utf8_unicode_ci", "utf8mb3_bin",
+                         "utf8mb3_general_ci", "utf8mb3_unicode_ci", "binary"):
+                expect_error(first, f"SET NAMES utf8 COLLATE {name}", "0A000")
+                expect_error(first, f"SET collation_connection = '{name}'", "22023")
+                expect_error(first, f"SELECT 'a' COLLATE {name}", "0A000")
+                expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "0A000")
+                expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "0A000")
+            for number in (45, 46, 224, 63):
+                expect_error(first, f"SET collation_connection = {number}", "22023")
+                expect_error(first, f"SET GLOBAL collation_server = {number}", "22023")
+                expect_error(first, f"SET character_set_connection = {number}", "22023")
+            # A failed SET NAMES must not reset the previous NULL result charset.
+            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
+            assert second.execute(settings).fetchone() == defaults
+            first.execute("SET NAMES utf8mb4 COLLATE C")
+            assert first.execute(settings).fetchone() == defaults
+            first.execute("SET character_set_connection = 'utf8'")
+            first.execute("SET collation_connection = 'C'")
+            first.execute("SET collation_connection = DEFAULT")
+            first.execute("SET GLOBAL collation_server = 'C'")
+            first.execute("SET NAMES utf8mb3 COLLATE C")
+            for statement in [
+                "SET character_set_client = 63",
+                "SET character_set_connection = 'binary'",
+                "SET character_set_results = 63",
+                "SET character_set_filesystem = 63",
+                "SET collation_connection = 63",
+                "SET GLOBAL character_set_server = 63",
+            ]:
+                expect_error(first, statement, "22023")
+            assert first.execute(settings).fetchone() == defaults
+            for statement in [
+                "SET NAMES binary",
+                "SELECT _binary'x'",
+                "SELECT _binary X'FF'",
+                "SELECT CONVERT('a' USING binary)",
+                "CREATE DATABASE bad CHARACTER SET binary",
+                "CREATE TABLE bad(id INT PRIMARY KEY) CHARACTER SET binary",
+                "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
+            ]:
+                expect_error(first, statement, "0A000")
+            assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
+                "C", 0,
+            )
+            first.execute("CREATE DATABASE words CHARACTER SET utf8 COLLATE C")
+            # The qualifier in a two-part name is now a schema. Open the
+            # target database explicitly to exercise its own catalog.
+            with closing(connect(port, password, "words")) as words:
+                words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
+                words.execute("INSERT INTO raw_bytes VALUES (1, X'FF00'), (2, X'FF0020')")
+                words.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, "
+                              "name VARCHAR(12), code VARCHAR(4) COLLATE C)")
+                words.execute("INSERT INTO items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
+                words.execute("CREATE TABLE labels(id INT PRIMARY KEY) COLLATE C")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password, "words")) as client:
+            raw = client.execute("SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = X'FF00'")
+            assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
+            rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
+            assert rows.fetchall() == []
+            assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
+            assert client.execute("SELECT @@collation_server").fetchone() == ("C",)
+            assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "0A000")
+            client.execute("ALTER TABLE labels ADD COLUMN code VARCHAR(4)")
+            client.execute("ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE C")
+            client.execute("INSERT INTO labels VALUES (1, 'A', 'straße'), (2, 'a', 'STRASSE')")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password, "words")) as client:
+            assert client.execute("SELECT id FROM labels WHERE code = 'a'").fetchall() == [(2,)]
+            assert client.execute("SELECT id * 2 FROM labels WHERE name = 'strasse' ORDER BY id").fetchall() == []
+            assert client.execute("SELECT id * 2 FROM labels WHERE name = 'STRASSE'").fetchall() == [(4,)]
+            assert client.execute("SELECT CHARSET(code), COLLATION(code), COLLATION(name) FROM labels WHERE id=1").fetchone() == (
+                "utf8mb4", "C", "C",
+            )
+
+
+def run_c_ordering(binary, work):
+    ordered = ["A", "Z", "a", "a ", "e\u0301", "é", "中", "😀"]
+    password = secrets.token_hex(16)
+    with server(binary, work / "c-order", password, work / "c-order.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute("SELECT 'A' < 'a', 'A' COLLATE \"C\" < 'a', 'a' = 'a ', "
+                                  "'e\u0301' = 'é', 'e' < 'é'").fetchone() == (1, 1, 0, 0, 1)
+            client.execute("CREATE TABLE samples(id BIGINT PRIMARY KEY, s VARCHAR(32))")
+            values = ",".join(f"({i},'{s}')" for i, s in enumerate(ordered[::-1] * 2))
+            client.execute("INSERT INTO samples VALUES " + values + ",(16,NULL)")
+            expect_error(client, "CREATE INDEX invalid_key ON samples(s)", "0A000")
+            expected = [(None,)] + [(s,) for s in ordered for _ in range(2)]
+            for suffix in ("", " COLLATE C", ' COLLATE "C"'):
+                assert client.execute("SELECT s FROM samples ORDER BY s" + suffix).fetchall() == expected
+            assert client.execute("SELECT DISTINCT s FROM samples ORDER BY s").fetchall() == expected[::2]
+            assert client.execute("SELECT s, count(*) FROM samples GROUP BY s ORDER BY s").fetchall() == (
+                [(None, 1)] + [(s, 2) for s in ordered]
+            )
+            assert client.execute("SELECT s, ROW_NUMBER() OVER (PARTITION BY s ORDER BY id) "
+                                  "FROM samples ORDER BY s,id").fetchall() == (
+                [(None, 1)] + [(s, n) for s in ordered for n in (1, 2)]
+            )
+            assert client.execute("SELECT s FROM samples WHERE s IN ('a', 'A') ORDER BY s").fetchall() == [
+                ("A",), ("A",), ("a",), ("a",)
+            ]
+            assert client.execute("SELECT CHAR_LENGTH(s) FROM samples WHERE s = '猫'").fetchall() == []
+            assert client.execute("SELECT CHAR_LENGTH(%s)", ("中😀",), prepare=True).fetchone() == (2,)
+            expect_error(client, "SELECT CONVERT(X'410042' USING utf8)", "22000")
+            for s in ordered + [None]:
+                result = client.execute("SELECT s FROM samples WHERE s=%s", (s,), prepare=True)
+                assert result.fetchall() == ([] if s is None else [(s,), (s,)])
+            client.execute("CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) BINARY)")
+            client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
+            assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
+                (1, 0, "C"), (0, 1, "C"), (0, 1, "C"),
+            ]
 
 
 def run_prepared_rewrite(binary, work):
@@ -787,6 +974,9 @@ def main():
         run_prepared_path(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
+        run_text_restart(binary, Path(directory))
+        run_utf8_collations(binary, Path(directory))
+        run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
     print("Native PostgreSQL login, streamed LOBs, catalog identity, "
           "row lock waits, prepared statements and concurrent writes passed")

@@ -80,7 +80,7 @@ impl Definition {
         }
     }
 
-    fn secondary(&self, db: DatabaseId, oid: Oid) -> Result<TabletId> {
+    pub(crate) fn secondary(&self, db: DatabaseId, oid: Oid) -> Result<TabletId> {
         let index = self
             .indexes
             .iter()
@@ -270,10 +270,14 @@ impl Writer<'_> {
         let tablet = T::DEF.tablet(self.read.db);
         let mut slots = vec![crate::cache::slot(tablet, &pk)];
         for (index, k) in old.iter().chain(&new) {
-            slots.push(crate::cache::slot(
-                T::DEF.secondary(self.read.db, *index)?,
-                k,
-            ));
+            let secondary = T::DEF.secondary(self.read.db, *index)?;
+            slots.push(crate::cache::slot(secondary, k));
+            if *index == EnumMember::ORDER_INDEX {
+                // The complete member table is cached by the enumtypid
+                // prefix. A rename affects it even if the order key stays.
+                let prefix = k.get(..size_of::<i64>()).ok_or(Error::InvalidCatalog)?;
+                slots.push(crate::cache::slot(secondary, prefix));
+            }
         }
         self.tx.invalidate(&slots)?;
         for (index, k) in old.iter().filter(|x| !new.contains(x)) {

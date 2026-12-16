@@ -12,21 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use catalog_types::{Column, ColumnType, ColumnVisibility, RelationLookup, Table, TableName, View};
+pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use sql_types::postgres::{Builtin, routines::{CallName, Coercion, Routine}};
+use ::sql_types::postgres::{Oid, routines::{CallName, Coercion, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
-    fn infer_parameter(&self, slot: usize, ty: Builtin) -> error::Result<()>;
+    fn infer_parameter(&self, slot: usize, ty: &::sql_types::SqlType) -> error::Result<()>;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>>;
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Builtin>>;
-    fn cast(&self, from: Builtin, to: Builtin) -> error::Result<Option<Coercion>>;
-    fn preference(&self, ty: Builtin) -> error::Result<(u8, bool)>;
-    fn candidates(&self, name: CallName<'_>, args: &[Option<Builtin>]) -> error::Result<Vec<Routine>>;
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
+    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>>;
+    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
+    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>>;
 }
 
 pub trait CatalogSnapshot {
@@ -34,7 +35,9 @@ pub trait CatalogSnapshot {
 
     /// Return the operation selected by the implementing procedure.
     fn resolve_comparison(
-        &self, operator: crate::Comparison, operands: [sql_types::postgres::Builtin; 2],
+        &self,
+        operator: crate::Comparison,
+        operands: [Oid; 2],
     ) -> error::Result<crate::Comparison>;
 
     /// Returns one lookup in source order for each name.
@@ -62,12 +65,8 @@ pub trait CatalogSnapshot {
         left.eq_ignore_ascii_case(right)
     }
 
-    fn charset_collation(&self, _name: &[u8]) -> Option<u16> {
-        None
-    }
-
-    fn explicit_collation(&self, _name: &[u8], _source_collation: u16) -> Option<u16> {
-        None
+    fn charset_collation(&self, name: &[u8]) -> Option<charset::TextCollation> {
+        Some(charset::CharacterSet::from_sql_name(name)?.default_collation())
     }
 
     fn fold_partition_name(&self, name: &[u8]) -> Vec<u8> {
@@ -77,10 +76,5 @@ pub trait CatalogSnapshot {
     /// Resolves the named partition to physical leaf IDs from this catalog snapshot.
     fn read_partition_ids(&self, _table: catalog_types::Oid, _name: &[u8]) -> Option<Vec<u64>> {
         None
-    }
-
-    /// Checks the persistent function namespace after column lookup has failed.
-    fn has_stored_function(&self, _schema: &[u8], _name: &[u8]) -> bool {
-        false
     }
 }

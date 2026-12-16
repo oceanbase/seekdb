@@ -13,7 +13,8 @@
 // limitations under the License.
 
 pub use sql_types::expression::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
 };
 
 use crate::ast::{
@@ -24,6 +25,13 @@ use crate::ast::{
 };
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
+
+/// CHAR can omit USING to construct bytes. CONVERT always names an encoding.
+pub struct CharsetFunction<'a> {
+    pub function: StringEditFunction,
+    pub values: &'a [Node],
+    pub charset: Option<&'a [u8]>,
+}
 
 /// A borrowed expression in the parsed SQL syntax tree.
 #[derive(Clone, Copy)]
@@ -519,7 +527,7 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn charset_function(&self) -> Option<(StringEditFunction, &[Node], &Node)> {
+    pub fn charset_function(&self) -> Option<CharsetFunction<'_>> {
         let (name, arguments) = self.unqualified_function()?;
         let (charset, values) = arguments.split_last()?;
         let function = if name.eq_ignore_ascii_case("char") && !values.is_empty() {
@@ -529,10 +537,15 @@ impl Node {
         } else {
             return None;
         };
-        Some((function, values, charset))
+        let charset = if charset.kind == Kind::Missing && function == StringEditFunction::CharacterCodes {
+            None
+        } else {
+            Some(charset.function_charset()?)
+        };
+        Some(CharsetFunction { function, values, charset })
     }
 
-    pub fn function_charset(&self) -> Option<&[u8]> {
+    fn function_charset(&self) -> Option<&[u8]> {
         if !matches!(self.kind, Kind::CharsetName | Kind::String) {
             return None;
         }
@@ -854,7 +867,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "date" | "time" | "year" | "json")
+            "signed" | "unsigned" | "binary" | "datetime" | "timestamp" | "date" | "time" | "year" | "json")
         {
             return None;
         }
@@ -880,13 +893,10 @@ impl Node {
         (target.kind == Kind::CastType).then(|| (cast_argument(node), type_syntax(target)))
     }
 
-    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
-        use sql_types::{IntegerType, IntegerWidth::Bits64};
-
+    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerWidth)> {
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
-            TypeName::Signed => IntegerType::Signed(Bits64),
-            TypeName::Unsigned => IntegerType::Unsigned(Bits64),
+            TypeName::Signed => sql_types::IntegerWidth::I64,
             _ => return None,
         };
         Some((argument, integer))
@@ -895,15 +905,6 @@ impl Node {
     pub(crate) fn decimal_cast_argument(&self) -> Option<&Node> {
         let (argument, target) = self.cast_parts()?;
         (target.name == TypeName::Decimal).then_some(argument)
-    }
-
-    pub fn temporal_cast_syntax(&self) -> Option<(&Node, sql_types::TemporalDeclaration)> {
-        let (argument, target) = self.cast_parts()?;
-        if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {
-            return None;
-        }
-        let declaration = crate::temporal_declaration(&target).ok().flatten()?;
-        Some((argument, declaration))
     }
 }
 
@@ -998,6 +999,8 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "geometry" => TypeName::Geometry,
             "signed" => TypeName::Signed,
             "unsigned" => TypeName::Unsigned,
+            // A PostgreSQL cast may refer to an arbitrary catalog name.
+            _ if target.kind == Kind::CastType => TypeName::Named,
             _ => unreachable!(),
         },
     };

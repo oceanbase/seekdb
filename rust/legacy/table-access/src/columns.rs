@@ -14,7 +14,7 @@
 
 //! Read column history through the catalog transaction and select visible definitions.
 
-pub use catalog_metadata::column_history::{ColumnDefinition, ColumnStorage};
+pub use catalog_types::column_history::{ColumnDefinition, ColumnStorage};
 use crate::{CatalogTable, Error, ProjectedRow};
 
 pub enum ColumnHistoryError {
@@ -88,7 +88,7 @@ pub fn columns(
         Ok(history)
     })
     .map_err(ColumnHistoryError::Storage)?;
-    let latest = catalog_metadata::revision::latest_rows(version, history, |row| (row.id, row.version))
+    let latest = catalog_types::revision::latest_rows(version, history, |row| (row.id, row.version))
         .map_err(|_| ColumnHistoryError::InvalidRevision)?;
     if latest.is_empty() {
         return Err(ColumnHistoryError::Missing);
@@ -104,7 +104,7 @@ fn decode_definition(
     row: &ProjectedRow<'_>,
 ) -> crate::Result<ColumnDefinition> {
     let name = row.bytes(3)?.ok_or(Error::Unexpected)?.to_vec();
-    let data_type = catalog_metadata::column_history::column_kind(integer(row, 4)?, integer(row, 5)?);
+    let data_type = catalog_types::column_history::column_kind(integer(row, 4)?, integer(row, 5)?);
     let size = integer(row, 6)?.max(0) as u32;
     let key_position = integer(row, 7)?;
     let nullable = integer(row, 8)? != 0;
@@ -128,6 +128,7 @@ fn decode_definition(
     let not_null = flags & NOT_NULL != 0;
 
     Ok(ColumnDefinition {
+        sql_type: data_type.declared_type(size),
         id,
         name,
         data_type,

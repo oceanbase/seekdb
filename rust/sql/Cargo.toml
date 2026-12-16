@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+charset = { workspace = true }
 kv-api = { workspace = true }
 query = { workspace = true }
 thiserror = { workspace = true }
@@ -21,7 +22,7 @@ catalog = { workspace = true }
 optimizer = { workspace = true }
 parser = { workspace = true }
 rewrite = { workspace = true }
-row-data = { workspace = true }
+values = { workspace = true }
 scalar = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }
