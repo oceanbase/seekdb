@@ -28,7 +28,8 @@ fn identifier(text: &str, mode: SqlMode) -> String {
 pub enum BlockStatement {
     Declare { name: String, schema: Option<String>, ty: String, row_type: bool, initial: Option<Vec<u8>> },
     RowCount(String),
-    Exception { body: Vec<BlockStatement>, handler: Vec<BlockStatement> },
+    Exception { body: Vec<BlockStatement>, condition: Option<String>, handler: Vec<BlockStatement> },
+    StackedConstraint(String),
     Rethrow,
     Perform(Vec<u8>),
     Read { name: String, query: Vec<u8> },
@@ -39,7 +40,7 @@ pub enum BlockStatement {
     Continue,
     ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
-    Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>> },
+    Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility(Vec<u8>),
     Execute(Vec<u8>),
     ExecuteInto { query: Vec<u8>, name: String },
@@ -2924,11 +2925,12 @@ peg::parser! {
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
         rule block_body(level: usize) -> Vec<BlockStatement>
             = body:(value:block_statement(level) ";" _ { value })* { body }
-        rule handler(level: usize) -> Vec<BlockStatement>
-            = kw("exception") kw("when") kw("others") kw("then") body:block_body(level+1) { body }
+        rule handler(level: usize) -> (Option<String>, Vec<BlockStatement>)
+            = kw("exception") kw("when") condition:(kw("others") { None } / name:ident() { Some(name.text) })
+              kw("then") body:block_body(level+1) { (condition, body) }
         rule block_statement(level: usize) -> BlockStatement
             = depth(level) kw("begin") body:block_body(level+1) handler:handler(level+1) kw("end") {
-                BlockStatement::Exception { body, handler }
+                BlockStatement::Exception { body, condition:handler.0, handler:handler.1 }
             }
             / kw("raise") &";" { BlockStatement::Rethrow }
             / depth(level) kw("if") condition:$(expr(level+1)) kw("then")
@@ -2961,6 +2963,9 @@ peg::parser! {
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }
+            / kw("get") kw("stacked") kw("diagnostics") name:ident() (":=" / "=") _ kw("constraint_name") {
+                BlockStatement::StackedConstraint(name.text)
+            }
             / kw("get") kw("current")? kw("diagnostics") name:ident() (":=" / "=") _ kw("row_count") {
                 BlockStatement::RowCount(name.text)
             }
@@ -2975,8 +2980,10 @@ peg::parser! {
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })
-              message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })* {
-                BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
+              message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })*
+              options:(kw("using") pairs:((name:(kw("errcode") { "errcode" } / kw("constraint") { "constraint" })
+                  ("=" / ":=") _ value:$(expr(level+1)) { (name.to_owned(), [b"SELECT ".as_slice(),value].concat()) }) ++ ("," _)) { pairs })? {
+                BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments, options:options.unwrap_or_default() }
             }
             / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
                 BlockStatement::SelectInto {
@@ -3000,8 +3007,8 @@ peg::parser! {
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {
                 let mut result = declarations.unwrap_or_default();
-                if let Some(handler) = handler {
-                    result.push(BlockStatement::Exception { body, handler });
+                if let Some((condition, handler)) = handler {
+                    result.push(BlockStatement::Exception { body, condition, handler });
                 } else {
                     result.extend(body);
                 }

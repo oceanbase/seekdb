@@ -28,6 +28,17 @@ macro_rules! sql_states {
                 self.0
             }
 
+            /// Resolve registered PostgreSQL condition names and SQLSTATE literals.
+            pub fn from_condition(value: &str) -> Option<Self> {
+                match value {
+                    $($code => Some(Self::$name),)+
+                    _ => match value.to_ascii_uppercase().as_str() {
+                        $(stringify!($name) => Some(Self::$name),)+
+                        _ => None,
+                    },
+                }
+            }
+
             #[deny(unreachable_patterns)]
             pub fn condition(code: &str) -> Option<&'static str> {
                 match code {
@@ -110,6 +121,7 @@ sql_states! {
     STATEMENT_COMPLETION_UNKNOWN => "40003";
     DEADLOCK_DETECTED => "40P01";
     INSUFFICIENT_PRIVILEGE => "42501";
+    STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER => "0Z002";
     RAISE_EXCEPTION => "P0001";
     INVALID_COLUMN_REFERENCE => "42P10";
     SYNTAX_ERROR => "42601";

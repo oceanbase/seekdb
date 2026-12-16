@@ -154,6 +154,11 @@ impl BlockRows {
     }
 }
 
+fn exception_state(name: &str) -> error::Result<sql_error::SqlState> {
+    sql_error::SqlState::from_condition(name).ok_or_else(|| sql_error::Diagnostic::error(
+        sql_error::SqlState::UNDEFINED_OBJECT, format!("unrecognized exception condition \"{name}\"")).into())
+}
+
 struct Variable {
     ty: Oid,
     value: Datum,
@@ -839,7 +844,15 @@ impl Session {
                 BlockStatement::Rethrow => {
                     return Err(caught.cloned().ok_or_else(sql_error::syntax)?.into());
                 }
-                BlockStatement::Exception { body, handler } => {
+                BlockStatement::StackedConstraint(name) => {
+                    let report = caught.ok_or_else(|| sql_error::Diagnostic::error(
+                        sql_error::SqlState::STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER,
+                        "GET STACKED DIAGNOSTICS cannot be used outside an exception handler"))?;
+                    frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?
+                        .assign(Datum::Text(report.constraint.clone().unwrap_or_default()))?;
+                }
+                BlockStatement::Exception { body, condition, handler } => {
+                    let expected = condition.as_deref().map(exception_state).transpose()?;
                     // Local variables survive a failed subtransaction. Writes,
                     // deferred checks and transactional settings do not.
                     let mut outer = frame.checks.as_mut().map(std::mem::take);
@@ -859,7 +872,8 @@ impl Session {
                             *settings = previous;
                             let report = crate::diagnostic::into_diagnostic(error)?;
                             use sql_error::SqlState;
-                            if matches!(report.state, SqlState::QUERY_CANCELED | SqlState::INTERNAL_ERROR
+                            if expected.is_some_and(|state| state != report.state)
+                                || matches!(report.state, SqlState::QUERY_CANCELED | SqlState::INTERNAL_ERROR
                                 | SqlState::DEADLOCK_DETECTED | SqlState::SERIALIZATION_FAILURE)
                                 || report.severity == sql_error::Severity::Fatal {
                                 return Err(report.into());
@@ -1041,7 +1055,7 @@ impl Session {
                         .ok_or_else(sql_error::syntax)?
                         .assign(value)?;
                 }
-                BlockStatement::Raise { exception, format, arguments } => {
+                BlockStatement::Raise { exception, format, arguments, options } => {
                     let mut chars = std::str::from_utf8(format)?.chars().peekable();
                     let mut args = arguments.into_iter();
                     let mut text = String::new();
@@ -1064,10 +1078,26 @@ impl Session {
                     if args.next().is_some() {
                         return Err(sql_error::syntax());
                     }
-                    if *exception {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::RAISE_EXCEPTION, text).into());
+                    let mut state = None;
+                    let mut constraint = None;
+                    for (key, expr) in options {
+                        let Datum::Text(value) = self.block_query(&access, expr, frame, control)? else {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                "RAISE statement option cannot be null").into());
+                        };
+                        match key.as_str() {
+                            "errcode" if state.is_none() => state = Some(exception_state(&value)?),
+                            "constraint" if constraint.is_none() => constraint = Some(value),
+                            _ => return Err(sql_error::syntax()),
+                        }
                     }
-                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
+                    if *exception {
+                        let mut report = sql_error::Diagnostic::error(
+                            state.unwrap_or(sql_error::SqlState::RAISE_EXCEPTION), text);
+                        report.constraint = constraint;
+                        return Err(report.into());
+                    }
+                    notices.push((state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION), text));
                 }
                 BlockStatement::ReturnVoid => return Ok(Some(Datum::Void)),
                 BlockStatement::ReturnRow { old } => {
