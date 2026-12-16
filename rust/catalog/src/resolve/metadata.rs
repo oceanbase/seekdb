@@ -26,7 +26,7 @@ impl Resolver<'_, '_> {
         Ok(match class {
             c if c == Class::DEF.oid && sub != 0 => {
                 let Ok(number) = i16::try_from(sub) else { return Ok(None) };
-                let key = (i64::from(id) << 16) | i64::from(number as u16);
+                let key = Attribute::key_for(id, number);
                 read.get::<Attribute>(key)?.and_then(|a| a.attacl)
             }
             c if c == Class::DEF.oid => read.get::<Class>(id)?.and_then(|r| r.relacl),

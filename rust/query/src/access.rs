@@ -120,7 +120,7 @@ impl<'sql> Query<'sql> {
     /// eliminate them. Each stored view starts its own authorization scope.
     pub fn visit_selected_columns(
         &self,
-        mut visit: impl FnMut(Option<Oid>, Oid, u64) -> bool,
+        mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
         self.visit_scope(None, &mut Vec::new(), &mut visit)
     }
@@ -128,15 +128,17 @@ impl<'sql> Query<'sql> {
     fn visit_scope<'q>(
         &'q self,
         via: Option<Oid>,
-        levels: &mut Vec<&'q Self>,
-        visit: &mut impl FnMut(Option<Oid>, Oid, u64) -> bool,
+        levels: &mut Vec<(&'q Self, Vec<bool>)>,
+        visit: &mut impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
-        levels.push(self);
+        // References in correlated subqueries can mark an outer alias.
+        // An OID alone cannot distinguish the two inputs of a self join.
+        levels.push((self, vec![false; self.relations.len()]));
         let mut column = |col: &ColumnRef, depth: usize| {
             let ColumnRef::Column(var) = col else {
                 return false;
             };
-            let Some(scope) = levels.iter().rev().nth(depth) else {
+            let Some((scope, used)) = levels.iter_mut().rev().nth(depth) else {
                 return true;
             };
             let Some(entry) = scope.relations.get(var.relation.0) else {
@@ -144,7 +146,8 @@ impl<'sql> Query<'sql> {
             };
             match entry {
                 RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
-                    var.catalog_id().is_none_or(|id| visit(via, table.id, id.0))
+                    used[var.relation.0] = true;
+                    var.catalog_id().is_none_or(|id| visit(via, table.id, Some(id.0)))
                 }
                 _ => false,
             }
@@ -160,8 +163,14 @@ impl<'sql> Query<'sql> {
                 Some(id) => child.visit_scope(Some(id), &mut Vec::new(), visit),
                 None => child.visit_scope(via, levels, visit),
             });
-        levels.pop();
-        stop
+        let (_, used) = levels.pop().expect("current query scope");
+        stop || self.relations.iter().zip(used).any(|(entry, referenced)| {
+            !referenced && match entry {
+                RangeTableEntry::Table(t) | RangeTableEntry::View { table: t, .. } =>
+                    visit(via, t.id, None),
+                _ => false,
+            }
+        })
     }
 
     fn any_root(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {

@@ -16,6 +16,20 @@
 //! adds nothing to the rights already held on the table.
 use super::*;
 
+impl Attribute {
+    // pg_shdepend can refer to grants on system columns. Keep ordinary
+    // dependency addresses restricted to user columns.
+    fn grant_address(&self) -> Result<ObjectAddress, Error> {
+        if Self::is_system_number(self.attnum) {
+            return Ok(ObjectAddress {
+                sub_id: self.attnum.try_into()?,
+                ..ObjectAddress::relation(self.attrelid)
+            });
+        }
+        ObjectAddress::column(self.attrelid, self.attnum)
+    }
+}
+
 impl Acl {
     fn column(owner: String, attr: &Attribute) -> Result<Self, Error> {
         match &attr.attacl {
@@ -33,6 +47,7 @@ impl Acl {
 /// privileges do not require scanning or materializing column grants.
 pub struct ColumnAccess {
     table: Privileges,
+    any_user_column: Privileges,
     columns: BTreeMap<u64, Privileges>,
     kind: &'static str,
     name: String,
@@ -43,6 +58,15 @@ impl ColumnAccess {
         self.table
             .union(self.columns.get(&id).copied().unwrap_or_default())
             .contains(right)
+    }
+
+    /// A scan without explicit references needs SELECT on a user column.
+    pub fn require_select(&self, id: Option<u64>) -> Result<(), Error> {
+        match id {
+            Some(id) => self.require(id, Privileges::SELECT),
+            None if self.any_user_column.contains(Privileges::SELECT) => Ok(()),
+            None => Err(Error::RelationPermission(self.kind, self.name.clone())),
+        }
     }
 
     pub fn require(&self, id: u64, right: Privileges) -> Result<(), Error> {
@@ -82,7 +106,7 @@ impl Reader<'_> {
         let mut any = table;
         if matches!(class.relkind.as_str(), "r" | "p" | "v") && class.oid >= Oid(FIRST) {
             let mut roles: Option<Vec<Oid>> = None;
-            for attr in self.attributes(class.oid)? {
+            for attr in self.all_attributes(class.oid)? {
                 if attr.attisdropped != 0 || attr.attacl.is_none() {
                     continue;
                 }
@@ -91,13 +115,20 @@ impl Reader<'_> {
                     None => roles.insert(self.inherited_roles(actor)?),
                 };
                 let (rights, _) = self.attribute_grants(&attr, inherited)?;
-                any = any.union(rights);
-                columns.insert(attr._id.try_into()?, rights);
+                let id = if attr.attnum < 0 {
+                    attr.attnum as u64
+                } else {
+                    any = any.union(rights);
+                    attr._id.try_into()?
+                };
+                columns.insert(id, rights);
             }
         }
-        // SELECT 1 and DEFAULT VALUES need the privilege on any column.
-        // Each actual reference is then checked against its own column.
-        if !any.contains(mode) {
+        // A system-only grant can satisfy an explicit SELECT reference.
+        // DEFAULT VALUES still needs INSERT on at least one user column.
+        if !any.contains(mode)
+            && !(mode == Privileges::SELECT && columns.values().any(|p| p.contains(mode)))
+        {
             return Err(class.permission_denied());
         }
         let kind = if class.relkind == "v" {
@@ -107,6 +138,7 @@ impl Reader<'_> {
         };
         Ok(Some(ColumnAccess {
             table,
+            any_user_column: any,
             columns,
             kind,
             name: class.relname.clone(),
@@ -175,6 +207,7 @@ impl Reader<'_> {
         };
         for attr in candidates
             .iter()
+            .filter(|a| column.is_some() || a.attnum > 0)
             .filter(|a| a.attisdropped == 0 && a.attacl.is_some())
         {
             let (rights, grantable) = self.attribute_grants(attr, &inherited)?;
@@ -203,7 +236,7 @@ impl Reader<'_> {
             return Err(Error::InvalidCatalog);
         }
         let mut roles = self.column_acl_roles(class, attr)?;
-        let address = ObjectAddress::column(class.oid, attr.attnum)?;
+        let address = attr.grant_address()?;
         for edge in self.acl_edges(Oid(self.db.0), address)? {
             if !roles.remove(&edge.refobjid) {
                 return Err(Error::InvalidCatalog);
@@ -242,7 +275,7 @@ impl CatalogEdit<'_> {
         if columns.is_empty() && revoke.is_empty() {
             return Ok(allowed || modes.is_empty());
         }
-        let attrs = read.attributes(class.oid)?;
+        let attrs = read.all_attributes(class.oid)?;
         let mut requested = BTreeMap::<i64, Privileges>::new();
         for &(name, rights) in columns {
             AclKind::validate_for("column", Privileges::COLUMN, rights)?;
@@ -282,7 +315,7 @@ impl Writer<'_> {
         if text == before.attacl {
             return Ok(());
         }
-        let address = ObjectAddress::column(before.attrelid, before.attnum)?;
+        let address = before.grant_address()?;
         self.sync_grant_edges(self.read.db, address, before.attacl.is_some(), acl)?;
         let mut next = before.clone();
         next.attacl = text;
@@ -291,7 +324,7 @@ impl Writer<'_> {
 
     pub(in crate::edit) fn remove_column_acl(self, attr: &Attribute) -> Result<(), Error> {
         if attr.attacl.is_some() {
-            let object = ObjectAddress::column(attr.attrelid, attr.attnum)?;
+            let object = attr.grant_address()?;
             for edge in self.read.acl_edges(Oid(self.read.db.0), object)? {
                 self.remove(&edge)?;
             }
@@ -304,7 +337,7 @@ impl Writer<'_> {
         class: &Class,
         owner: Oid,
     ) -> Result<(), Error> {
-        for attr in self.read.attributes(class.oid)? {
+        for attr in self.read.all_attributes(class.oid)? {
             if attr.attacl.is_some() {
                 let mut acl =
                     Acl::column(self.read.require::<Role>(class.relowner)?.rolname, &attr)?;

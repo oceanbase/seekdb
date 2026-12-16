@@ -270,7 +270,7 @@ impl Reader<'_> {
             let column = if edge.objsubid == 0 {
                 String::new()
             } else {
-                let attr = local.require::<Attribute>((i64::from(class.oid) << 16) | edge.objsubid)?;
+                let attr = local.require::<Attribute>(Attribute::key_for(class.oid, edge.objsubid.try_into()?))?;
                 format!("column {} of ", attr.attname)
             };
             format!(

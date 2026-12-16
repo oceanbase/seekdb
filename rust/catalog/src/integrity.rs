@@ -66,7 +66,8 @@ impl Reader<'_> {
         for edge in owners {
             if edge.objsubid != 0 {
                 ensure(edge.classid == Class::DEF.oid && edge.deptype == "a"
-                    && edge.dbid != Oid::INVALID && (1..=32767).contains(&edge.objsubid))?;
+                    && edge.dbid != Oid::INVALID && ((1..=32767).contains(&edge.objsubid)
+                        || Attribute::is_system_number(edge.objsubid)))?;
             }
             if edge.dbid == Oid::INVALID {
                 ensure(edge.classid == Database::DEF.oid && edge.deptype == "a"
@@ -81,7 +82,7 @@ impl Reader<'_> {
                 let roles = match edge.classid {
                     id if id == Class::DEF.oid && edge.objsubid != 0 => {
                         let class = local.require::<Class>(edge.objid)?;
-                        let attr = local.require::<Attribute>((i64::from(edge.objid) << 16) | edge.objsubid)?;
+                        let attr = local.require::<Attribute>(Attribute::key_for(edge.objid, edge.objsubid.try_into()?))?;
                         local.column_acl_roles(&class, &attr)?
                     }
                     id if id == Class::DEF.oid => local.acl_roles(&local.require::<Class>(edge.objid)?)?,
@@ -284,10 +285,13 @@ impl Reader<'_> {
         let first = Oid(FIRST);
         for c in classes.values() {
             attributes += usize::try_from(c.relnatts)?;
-            for attr in c.system_attributes() {
+            for mut attr in c.system_attributes() {
                 attributes += 1;
                 if c.oid >= first {
-                    ensure(self.require::<Attribute>(attr._key)? == attr)?;
+                    let stored = self.require::<Attribute>(attr._key)?;
+                    attr.attacl.clone_from(&stored.attacl);
+                    ensure(stored == attr)?;
+                    self.verify_column_grants(c, &stored)?;
                 }
             }
             ensure(c.relhasrules == i64::from(c.relkind == "v"))?;

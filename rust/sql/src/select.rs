@@ -60,7 +60,7 @@ impl ColumnChecks {
         let mut denied = None;
         let stopped = query.visit_selected_columns(|via, oid, id| {
             if let Some(access) = self.0.get(&(via, oid)) {
-                denied = access.require(id, sql_types::postgres::acl::Privileges::SELECT).err();
+                denied = access.require_select(id).err();
             }
             denied.is_some()
         });

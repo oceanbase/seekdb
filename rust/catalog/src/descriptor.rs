@@ -126,9 +126,17 @@ impl Class {
 }
 
 impl Attribute {
+    pub(crate) fn key_for(rel: Oid, num: i16) -> i64 {
+        (i64::from(rel) << 16) | i64::from(num as u16)
+    }
+
+    pub(crate) fn is_system_number(num: i64) -> bool {
+        SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+    }
+
     pub(crate) fn catalog_column(rel: Oid, num: i16, name: &str, ty: Oid) -> Self {
         Attribute {
-            _key: (i64::from(rel) << 16) | i64::from(num as u16),
+            _key: Self::key_for(rel, num),
             attrelid: rel,
             attname: name.into(),
             attnum: num.into(),
