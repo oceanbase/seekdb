@@ -737,7 +737,9 @@ impl Calls<'_> {
                 for element in array.elements {
                     let value = match element {
                         None => ScalarValue::NULL,
-                        Some(v) if matches!(ty.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::OID)) =>
+                        Some(v) if ty.array_element() == Some(Oid::UUID) =>
+                            scalar::postgres_input(v, Oid::UUID, -1)?,
+                        Some(v) if matches!(ty.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
                         Some(v) => system_view::text(v),
                     };

@@ -286,7 +286,13 @@ impl ToSql for ArrayField {
                 Oid::FLOAT8 => { out.put_i32(8); out.put_f64(value.parse()?); }
                 Oid::INT2 => { out.put_i32(2); out.put_i16(value.parse()?); }
                 Oid::INT4 => { out.put_i32(4); out.put_i32(value.parse()?); }
-                Oid::OID | Oid::REGCLASS => { out.put_i32(4); out.put_u32(value.parse()?); }
+                Oid::INT8 => { out.put_i32(8); out.put_i64(value.parse()?); }
+                Oid::UUID => {
+                    let id = sql_types::postgres::parse_uuid(value.as_bytes()).ok_or("invalid UUID")?;
+                    out.put_i32(16);
+                    out.put_slice(id.as_bytes());
+                }
+                Oid::OID => { out.put_i32(4); out.put_u32(value.parse()?); }
                 Oid::CHAR => { out.put_i32(1); out.put_u8(value.as_bytes().first().copied().unwrap_or(0)); }
                 Oid::TEXT | Oid::NAME => {
                     out.put_i32(value.len().try_into()?);

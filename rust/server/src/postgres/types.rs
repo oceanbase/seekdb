@@ -46,6 +46,47 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     Ok(())
 }
 
+fn array_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<ScalarValue> {
+    use fallible_iterator::FallibleIterator;
+    if format == FieldFormat::Text {
+        let raw = std::str::from_utf8(bytes)
+            .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in array"))?;
+        return scalar::postgres_input(raw.to_owned(), ty, -1)
+            .map_err(|e| super::errors::query_error(e.into()));
+    }
+    let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary array");
+    let input = postgres_protocol::types::array_from_sql(bytes).map_err(|_| invalid())?;
+    let element = ty.array_element().ok_or_else(invalid)?;
+    if element.0 != input.element_type() {
+        return Err(invalid());
+    }
+    let mut dimensions = input.dimensions();
+    let lower = dimensions.next().map_err(|_| invalid())?.map_or(1, |dim| dim.lower_bound);
+    if dimensions.next().map_err(|_| invalid())?.is_some() {
+        return Err(error(SqlState::FEATURE_NOT_SUPPORTED, "multidimensional arrays are not supported"));
+    }
+    let mut values = input.values();
+    let mut elements = Vec::new();
+    while let Some(item) = values.next().map_err(|_| invalid())? {
+        let text = match item {
+            None => None,
+            Some(data) => Some(match element {
+                Oid::UUID => sql_types::postgres::Uuid::from_slice(data).map_err(|_| invalid())?.to_string(),
+                Oid::INT8 => i64::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
+                Oid::INT4 => i32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
+                Oid::INT2 => i16::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
+                Oid::OID => u32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
+                Oid::TEXT => std::str::from_utf8(data).map_err(|_| invalid())?.to_owned(),
+                _ => return Err(invalid()),
+            }),
+        };
+        elements.push(text);
+    }
+    let array = sql_types::postgres::Array { lower, elements };
+    Ok(ScalarValue::text(array.to_string().into_bytes().into(), charset::TextCollation::C)
+        .map_err(|_| invalid())?)
+}
+
 fn wire_type(ty: Oid) -> error::Result<Type> {
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
 }
@@ -300,6 +341,11 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 return Ok(ScalarValue::NULL);
             };
             let value = match pg_type {
+                Type::UUID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
+                | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(
+                    Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
+                    portal.parameter_format.format_for(i),
+                )?),
                 Type::JSON | Type::JSONB => {
                     let mut raw = portal.parameters[i].as_deref().unwrap();
                     if pg_type == Type::JSONB && portal.parameter_format.format_for(i) == FieldFormat::Binary {

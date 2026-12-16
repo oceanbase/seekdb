@@ -162,8 +162,8 @@ types! {
     NAME_ARRAY = 1003, "_name", -1;
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
-    TEXT_ARRAY = 1009, "_text", -1;
-    INT8_ARRAY = 1016, "_int8", -1, catalog_only;
+    INT8_ARRAY = 1016, "_int8", -1;
+    UUID_ARRAY = 2951, "_uuid", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
     OID_ARRAY = 1028, "_oid", -1;
@@ -368,8 +368,7 @@ impl Oid {
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INT8_ARRAY => "bigint[]",
-            Self::TIME => "time without time zone",
-            Self::TIME_WITH_TIME_ZONE => "time with time zone",
+            Self::UUID_ARRAY => "uuid[]",
             Self::INET_ARRAY => "inet[]",
             Self::CIDR_ARRAY => "cidr[]",
             Self::FLOAT4_ARRAY => "real[]",
@@ -401,9 +400,9 @@ impl Oid {
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
             | Self::OID_VECTOR
-            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
-            | Self::INT2_ARRAY | Self::INT8_ARRAY
-            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
+            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
+            | Self::INT2_ARRAY
+            | Self::OID_ARRAY
             | Self::CHAR_ARRAY
             | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

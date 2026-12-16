@@ -197,6 +197,8 @@ fn convert(
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY
         | Oid::INT4_ARRAY
+        | Oid::INT8_ARRAY
+        | Oid::UUID_ARRAY
         | Oid::CHAR_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
@@ -974,27 +976,79 @@ pub fn assign_array(
             elements: Vec::new(),
         },
     };
-    let mut lower = i64::from(array.lower);
-    let mut upper = lower + array.elements.len() as i64 - 1;
-    let mut edits = Vec::new();
-    for change in changes {
-        let (index, value) = change?;
-        let index = index.as_i64()?.ok_or_else(|| {
-            Error::Function(Box::new(Diagnostic::error(
-                SqlState::NULL_VALUE_NOT_ALLOWED,
-                "array subscript in assignment must not be null",
-            )))
-        })?;
-        if upper < lower {
-            (lower, upper) = (index, index);
-        } else {
-            lower = lower.min(index);
-            upper = upper.max(index);
+    let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
+    let values = array.elements;
+    match (op, right.as_i64().ok().flatten(), right.as_bytes().ok().flatten()) {
+        (ArrayElement(_), Some(index), _) => {
+            let Some(offset) =
+                index.checked_sub(i64::from(array.lower)).and_then(|n| usize::try_from(n).ok())
+            else {
+                return Ok(ScalarValue::NULL);
+            };
+            let Some(Some(value)) = values.get(offset) else { return Ok(ScalarValue::NULL) };
+            match ty.array_element() {
+                Some(Oid::FLOAT4) => Ok(ScalarValue::float(value.parse().map_err(|_| Error::InvalidText)?)),
+                Some(Oid::FLOAT8) => Ok(ScalarValue::double(value.parse().map_err(|_| Error::InvalidText)?)),
+                Some(Oid::UUID) => input(value.clone(), Oid::UUID, -1),
+                Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID) => {
+                    Ok(ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?))
+                }
+                _ => Ok(text(value.clone())),
+            }
         }
-        let text = (!value.is_null())
-            .then(|| render(&value, element))
-            .transpose()?;
-        edits.push((index, text));
+        (ArrayPredicate(_, predicate), _, Some(rhs)) => {
+            use sql_types::postgres::routines::ArrayPredicate::*;
+            let rhs = std::str::from_utf8(rhs).map_err(|_| Error::InvalidText)?;
+            let other = Array::parse(rhs, ty).ok_or(Error::InvalidText)?.elements;
+            let (haystack, needles) = match predicate {
+                ContainedBy => (other, values),
+                Contains | Overlap => (values, other),
+            };
+            // NULL never compares equal, including to another NULL.
+            let set: std::collections::HashSet<_> = haystack.into_iter().flatten().collect();
+            let found = match predicate {
+                Overlap => needles.iter().flatten().any(|item| set.contains(item)),
+                Contains | ContainedBy => {
+                    needles.iter().all(|item| item.as_ref().is_some_and(|value| set.contains(value)))
+                }
+            };
+            Ok(ScalarValue::bigint(found.into()))
+        }
+        (ArrayConcat(_), _, Some(rhs)) => {
+            let rhs = std::str::from_utf8(rhs).map_err(|_| Error::InvalidText)?;
+            let mut result = Array::parse(rhs, ty).ok_or(Error::InvalidText)?;
+            if !values.is_empty() {
+                result.lower = array.lower;
+                result.elements.splice(0..0, values);
+            }
+            Ok(text(result.to_string()))
+        }
+        (ArrayMember(_), _, _) => {
+            if values.is_empty() {
+                return Ok(ScalarValue::bigint(0));
+            }
+            if right.is_null() {
+                return Ok(ScalarValue::NULL);
+            }
+            let needle = render(right, ty.array_element().ok_or(Error::InvalidProgram)?)?;
+            if values.iter().flatten().any(|item| item == &needle) {
+                Ok(ScalarValue::bigint(1))
+            } else if values.iter().any(Option::is_none) {
+                Ok(ScalarValue::NULL)
+            } else {
+                Ok(ScalarValue::bigint(0))
+            }
+        }
+        (ArrayUpper(_), Some(1), _) if !values.is_empty() => {
+            Ok(ScalarValue::bigint(i64::from(array.lower) + values.len() as i64 - 1))
+        }
+        (ArrayLength(_), Some(1), _) if !values.is_empty() => Ok(ScalarValue::bigint(values.len() as i64)),
+        (ArrayLength(_) | ArrayUpper(_), _, _) => Ok(ScalarValue::NULL),
+        (ArrayToString(_), _, Some(separator)) => {
+            let separator = std::str::from_utf8(separator).map_err(|_| Error::InvalidText)?;
+            Ok(text(values.into_iter().flatten().collect::<Vec<_>>().join(separator)))
+        }
+        _ => Err(Error::TypeMismatch),
     }
     // The PostgreSQL array limit is MaxAllocSize divided by sizeof(Datum).
     const MAX_ITEMS: i64 = ((1 << 30) - 1) / 8;
