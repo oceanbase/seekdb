@@ -18,15 +18,11 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
-pub(crate) enum AfterRow {
-    Insert(Vec<ScalarValue>),
-    Delete(Vec<ScalarValue>),
-    Update { old: Vec<ScalarValue>, new: Vec<ScalarValue>, assigned: Vec<u64> },
-}
-
-fn needs_after_row(table: &Relation, event: catalog::TriggerEvent) -> bool {
-    table.row_triggers(event).any(|trigger|
-        !trigger.before() && matches!(trigger.program, catalog::TriggerProgram::Block(_)))
+pub(crate) struct AfterRow {
+    old: Option<Vec<ScalarValue>>,
+    new: Option<Vec<ScalarValue>>,
+    // Positions in this statement's immutable row trigger descriptor.
+    triggers: Vec<usize>,
 }
 
 pub(crate) struct Writer<'a> {
@@ -68,26 +64,46 @@ pub(crate) struct TransitionReport {
 }
 
 impl Writer<'_> {
-    // BEFORE INSERT runs before conflict arbitration. Its result is also
-    // the EXCLUDED image for DO UPDATE.
-    // Enqueue only successful writes. Every callback sees all changes
-    // from this statement, including rows written later in a batch.
-    pub(crate) fn fire_after_rows(&mut self, table: &Relation) -> error::Result<()> {
-        for event in self.after_rows.drain(..) {
-            let (old, new, assigned): (_, _, &[u64]) = match &event {
-                AfterRow::Insert(row) => (None, Some(row.as_slice()), &[]),
-                AfterRow::Delete(row) => (Some(row.as_slice()), None, &[]),
-                AfterRow::Update { old, new, assigned } => (Some(old.as_slice()), Some(new.as_slice()), assigned),
-            };
-            self.session.row_blocks(self.tx, table, false, old, new, assigned, &mut self.trigger_checks)?;
+    // PostgreSQL evaluates WHEN on the final row image immediately,
+    // but invokes matching AFTER functions only at statement end.
+    fn queue_after_row(
+        &mut self, table: &Relation, event: catalog::TriggerEvent,
+        old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>, assigned: &[u64],
+    ) -> error::Result<()> {
+        let mut triggers = Vec::new();
+        for (index, trigger) in table.row_triggers(event).enumerate() {
+            if trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
+                continue;
+            }
+            if old.is_some() && new.is_some() && !trigger.columns.is_empty()
+                && !trigger.columns.iter().any(|id| assigned.contains(id)) {
+                continue;
+            }
+            if let Some(condition) = &trigger.condition {
+                if !self.session.after_row_condition(self.tx, table, old, new, condition)? { continue; }
+            }
+            triggers.push(index);
+        }
+        if !triggers.is_empty() {
+            self.after_rows.push(AfterRow { old: old.map(<[_]>::to_vec), new: new.map(<[_]>::to_vec), triggers });
         }
         Ok(())
     }
 
+    pub(crate) fn fire_after_rows(&mut self, table: &Relation) -> error::Result<()> {
+        for row in self.after_rows.drain(..) {
+            self.session.row_blocks(self.tx, table, Some(&row.triggers), row.old.as_deref(),
+                row.new.as_deref(), &[], &mut self.trigger_checks)?;
+        }
+        Ok(())
+    }
+
+    // BEFORE INSERT runs before conflict arbitration. Its result is also
+    // the EXCLUDED image for DO UPDATE.
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        self.session.row_blocks(self.tx, table, true, None, Some(row), &[], &mut self.trigger_checks)
+        self.session.row_blocks(self.tx, table, None, None, Some(row), &[], &mut self.trigger_checks)
     }
 
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -131,9 +147,7 @@ impl Writer<'_> {
         }
         let image = storage.parent_values(row)?;
         self.references.record(None, Some(&image))?;
-        if needs_after_row(target, catalog::TriggerEvent::Insert) {
-            self.after_rows.push(AfterRow::Insert(image.to_vec()));
-        }
+        self.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(image.into_owned()));
         }
@@ -359,7 +373,7 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.session.row_blocks(self.tx, storage, true, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
+        if self.session.row_blocks(self.tx, storage, None, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
             return Ok(false);
         }
         self.capture_old(row)?;
@@ -370,9 +384,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.references.record(Some(row), None)?;
         self.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
-        if needs_after_row(target, catalog::TriggerEvent::Delete) {
-            self.after_rows.push(AfterRow::Delete(row.to_vec()));
-        }
+        self.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(row.to_vec()));
         }
@@ -386,7 +398,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.session.row_blocks(self.tx, storage, true, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
+        let Some(candidate) = self.session.row_blocks(self.tx, storage, None, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and
@@ -451,10 +463,9 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
         self.capture_old(old)?;
-        if needs_after_row(storage, catalog::TriggerEvent::Update) {
-            self.after_rows.push(AfterRow::Update {
-                old: old.to_vec(), new: dest.parent_values(after)?.into_owned(), assigned: target_columns.to_vec(),
-            });
+        if storage.row_triggers(catalog::TriggerEvent::Update).any(|trigger| !trigger.before()) {
+            self.queue_after_row(storage, catalog::TriggerEvent::Update, Some(old),
+                Some(&dest.parent_values(after)?), target_columns)?;
         }
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(dest.parent_values(after)?.into_owned()));

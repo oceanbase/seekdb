@@ -134,7 +134,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let program = proc.trigger_program_for(event)?;
-        if condition.is_some() && (event & 3 != 3 || !matches!(program, crate::TriggerProgram::Block(_))) {
+        if condition.is_some() && (event & 1 == 0 || !matches!(program, crate::TriggerProgram::Block(_))) {
             return Err(Error::UnsupportedConstraint);
         }
         match program {

@@ -1,0 +1,7 @@
+op	id	tick
+INSERT	1	3
+INSERT	2	4
+op	id	tick
+INSERT	1	3
+INSERT	2	4
+UPDATE	1	5

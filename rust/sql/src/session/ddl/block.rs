@@ -639,10 +639,19 @@ impl Session {
         Ok(matches)
     }
 
+    pub(crate) fn after_row_condition(
+        &self, tx: &engine::Transaction, table: &catalog::Relation,
+        old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>, condition: &str,
+    ) -> error::Result<bool> {
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+        self.row_condition(tx, condition, &Self::row_records(resolver, table, old, new)?, false)
+    }
+
     /// BEFORE may rewrite or cancel the operation. AFTER runs against
     /// captured images at statement end and ignores the returned value.
     pub(crate) fn row_blocks<'a>(
-        &self, tx: &engine::Transaction, table: &catalog::Relation, before: bool,
+        &self, tx: &engine::Transaction, table: &catalog::Relation, queued: Option<&[usize]>,
         old: Option<&'a [ScalarValue]>, new: Option<&'a [ScalarValue]>, assigned: &[u64],
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
@@ -655,8 +664,12 @@ impl Session {
             (None, None) => return Err(sql_error::invalid_row()),
         };
         let mut candidate = Cow::Borrowed(input);
-        for trigger in table.row_triggers(event).filter(|trigger| trigger.before() == before) {
-            if old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
+        let before = queued.is_none();
+        for (index, trigger) in table.row_triggers(event).enumerate() {
+            if let Some(queued) = queued {
+                if queued.binary_search(&index).is_err() { continue; }
+            } else if !trigger.before() { continue; }
+            if before && old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
             }
             let TriggerProgram::Block(source) = &trigger.program else {
@@ -671,7 +684,7 @@ impl Session {
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
             let mut variables = Self::row_records(resolver, table, old, new.map(|_| candidate.as_ref()))?;
-            if let Some(condition) = &trigger.condition {
+            if let Some(condition) = trigger.condition.as_ref().filter(|_| before) {
                 if !self.row_condition(tx, condition, &variables, false)? { continue; }
             }
             let mut define = |name: String, text: &str| {
