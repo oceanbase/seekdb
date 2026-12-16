@@ -28,6 +28,7 @@ postgres-types = "0.2"
 rand = "0.10"
 socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "time"] }
+tikv-jemallocator = { version = "0.7", optional = true }
 sql = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
@@ -38,4 +39,5 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 
 [features]
+jemalloc = ["dep:tikv-jemallocator"]
 catalog-test = ["sql/catalog-test"]
