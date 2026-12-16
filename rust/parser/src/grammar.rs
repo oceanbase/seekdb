@@ -1201,6 +1201,9 @@ peg::parser! {
                 / kw("inner") { Kind::InnerJoin })? kw("join") relation:relation(level) {
                 (kind.unwrap_or(Kind::InnerJoin),relation,Node::new(Kind::NaturalJoin,vec![]))
             }
+            / enabled(mode.postgres) kw("cross") kw("join") relation:relation(level+1) {
+                (Kind::InnerJoin, relation, Node::missing())
+            }
             / kind:(kw("straight_join") { Kind::StraightJoin }
                 / kind:((kw("left") kw("outer")?) { Kind::LeftJoin }
                     / (kw("right") kw("outer")?) { Kind::RightJoin } / (kw("full") kw("outer")?) { Kind::FullJoin }
