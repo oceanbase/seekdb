@@ -64,8 +64,10 @@ func (r *interpreter) checkError(expect errorList, format resultFormat, err erro
 		return err
 	}
 	state := "00000"
+	r.vars["pg_error_detail"] = ""
 	if pg != nil {
 		state = pg.Code
+		r.vars["pg_error_detail"] = pg.Detail
 	}
 	r.vars["sqlstate"], r.vars["mysql_sqlstate"] = state, state
 	r.vars["mysql_errno"], r.vars["mysql_errname"] = "0", ""
