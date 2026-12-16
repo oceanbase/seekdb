@@ -6,3 +6,4 @@ test: sequence
 test: alter_table
 test: truncate
 test: create_schema
+test: dependency
