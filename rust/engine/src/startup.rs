@@ -132,6 +132,7 @@ impl StorageEngine {
         let recovery = replay(&tablets, &stream, checkpoint)?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::transaction)?;
+        engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(Self {
             engine: Arc::new(engine),

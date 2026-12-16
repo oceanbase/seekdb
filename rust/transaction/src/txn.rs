@@ -39,7 +39,7 @@ use parallel::{BranchRead, ParallelScope};
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    num::NonZeroU64,
+    num::{NonZeroU64, NonZeroUsize},
     ops::{Bound, Bound::{Excluded, Included, Unbounded}, Deref},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockWriteGuard, Weak,
@@ -2730,6 +2730,8 @@ pub struct Engine {
     wal: Stream,
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
+    resident_pressure: AtomicUsize,
+    resident_bytes: Arc<AtomicUsize>,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
     deadlines: Arc<DeadlineQueue>,
@@ -3200,6 +3202,17 @@ impl Engine {
     ) -> Result<Vec<Option<crate::FrozenMemtable>>> {
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
+        // Sustained writes could otherwise make every sampling attempt miss
+        // the gap between reservations. Drain only the currently busy tablets,
+        // then take a fresh WAL and visibility cut for the whole group.
+        let drains = state.rows.drain_writers(inputs);
+        if !drains.is_empty() {
+            drop(state);
+            let deadline = Instant::now() + Duration::from_millis(5);
+            for drain in &drains { drain.wait_until(deadline); }
+            state = self.reader.state.write().unwrap();
+            state.running()?;
+        }
         let position = self.applied_wal_boundary(0)?;
         if state.latest_version > position.prev_scn {
             // A visible commit beyond the prefix could hide earlier pending redo.
@@ -3282,6 +3295,34 @@ impl Engine {
         Ok(frozen)
     }
 
+    /// Use the storage owner's background writeback watermark for foreground
+    /// pacing. Standalone transaction runtimes have no background flusher.
+    pub fn set_resident_pressure(&self, bytes: NonZeroUsize) {
+        self.resident_pressure.store(bytes.get(), Ordering::Relaxed);
+    }
+
+    fn pace_write(&self, tablet: TabletId) -> Result<()> {
+        const STOP_MULTIPLE: usize = 8;
+        let watermark = self.resident_pressure.load(Ordering::Relaxed);
+        let pressure = || {
+            let bytes = self.resident_bytes.load(Ordering::Relaxed);
+            if bytes < watermark || self.reader.state.read().unwrap().rows.tablets.frozen_count(tablet) < 2 {
+                return 0;
+            }
+            bytes / watermark
+        };
+        let multiple = pressure();
+        if multiple == 0 { return Ok(()); }
+        // No transaction, row or publisher latch is held here. A snapshot
+        // owned by this very client may prevent reclamation. Bound the wait
+        // and reject before reserving a key rather than waiting indefinitely.
+        thread::sleep(Duration::from_micros(1 << (6 + multiple.min(STOP_MULTIPLE) / 2)));
+        if multiple >= STOP_MULTIPLE && pressure() >= STOP_MULTIPLE {
+            return Err(Error::Exhausted);
+        }
+        Ok(())
+    }
+
     /// Bound private redo within the instance's existing memory budget.
     pub fn set_memory_budget(&self, bytes: usize) {
         self.redo_buffer_budget.store((bytes / 256).min(MAX_REDO_BUFFER_BUDGET), Ordering::Relaxed);
@@ -3290,7 +3331,9 @@ impl Engine {
     pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
         let (deferred, receiver) = mpsc::sync_channel(1024);
         let deadlines = Arc::new(DeadlineQueue::default());
+        let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
+            resident_bytes,
             publisher: Arc::new(CommitPublisher {
                 reader: reader.clone(),
                 deadlines: Arc::clone(&deadlines),
@@ -3303,6 +3346,7 @@ impl Engine {
             wal,
             append_lifetime: Arc::default(),
             redo_buffer_budget: AtomicUsize::new(MAX_REDO_BUFFER_BUDGET),
+            resident_pressure: AtomicUsize::new(usize::MAX),
             reserve_ids: Mutex::new(()),
             checkpoint_generation: AtomicU64::new(0),
             deadlines,
@@ -3942,6 +3986,7 @@ impl Engine {
         if tx.read_only {
             return Err(TxFailure::ReadOnly.into());
         }
+        self.pace_write(tablet)?;
         let _operation = self.lock_write_operation(tx, parallel)?;
         let (part, first, through, statement_version, buffered) = {
             let state = self.reader.state.read().unwrap();
@@ -4051,7 +4096,8 @@ impl Engine {
                 Ok(chains) => chains,
                 Err(index) => {
                     drop(state);
-                    drop(index.write().unwrap());
+                    if index.draining() { index.wait_for_admission(); }
+                    else { drop(index.write().unwrap()); }
                     self.check_deadline_locked(tx)?;
                     continue;
                 }

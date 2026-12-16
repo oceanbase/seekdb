@@ -994,3 +994,29 @@ fn buffered_writer_spans_physical_cuts_without_advancing_redo_coverage() {
     let bytes = values.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect::<Vec<_>>();
     assert_eq!(bytes, [b"buffered".as_slice(), b"durable", b"end"]);
 }
+
+#[test]
+fn a_stalled_tablet_bounds_writes_without_blocking_rollback_or_other_tablets() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let other = create(&db);
+    test_support::set_resident_pressure(&db, NonZeroUsize::MIN);
+    put(&db, id, b"a");
+    let snapshot = db.snapshot(None).unwrap();
+    let old = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"b");
+    flush(&db, id);
+    let writer = begin(&db);
+    let error = db.write(&writer, id, Mutation::put(b"k", b"rejected")).unwrap_err();
+    assert_eq!(error.to_string(), "tablet transaction failure: transaction resources exhausted");
+    db.abort(&writer).unwrap();
+    put(&db, other, b"ok");
+    assert_eq!(latest(&db, other).unwrap(), b"ok");
+    assert_eq!(latest(&db, id).unwrap(), b"b");
+    drop((old, snapshot));
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    put(&db, id, b"resumed");
+    assert_eq!(latest(&db, id).unwrap(), b"resumed");
+}

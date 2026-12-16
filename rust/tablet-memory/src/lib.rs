@@ -20,7 +20,7 @@ use std::{
     ops::{Bound, Deref, RangeBounds},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, OnceLock, RwLock, RwLockReadGuard,
+        Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard,
     },
 };
 
@@ -32,6 +32,9 @@ pub struct MemTable<C> {
     writers: AtomicUsize,
     exports: AtomicUsize,
     decided_through: OnceLock<u64>,
+    drains: AtomicUsize,
+    changed: Condvar,
+    wait: Mutex<()>,
 }
 
 impl<C> Deref for MemTable<C> {
@@ -46,7 +49,54 @@ pub struct WritePin<C>(Arc<MemTable<C>>);
 
 impl<C> Drop for WritePin<C> {
     fn drop(&mut self) {
-        self.0.writers.fetch_sub(1, Ordering::Release);
+        if self.0.writers.fetch_sub(1, Ordering::AcqRel) == 1 && self.0.draining() {
+            self.0.notify();
+        }
+    }
+}
+
+/// Close admission while in-flight batches publish or cancel. Acquired under
+/// the caller's exclusive state latch. Neither side waits under that latch.
+pub struct Drain<C>(Arc<MemTable<C>>);
+
+impl<C> Drain<C> {
+    pub fn wait_until(&self, deadline: std::time::Instant) {
+        let timeout = deadline.saturating_duration_since(std::time::Instant::now());
+        drop(
+            self.0
+                .changed
+                .wait_timeout_while(self.0.wait.lock().unwrap(), timeout, |_| {
+                    self.0.writers.load(Ordering::Acquire) != 0
+                })
+                .unwrap(),
+        );
+    }
+}
+
+impl<C> Drop for Drain<C> {
+    fn drop(&mut self) {
+        if self.0.drains.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.notify();
+        }
+    }
+}
+
+impl<C> MemTable<C> {
+    pub fn draining(&self) -> bool {
+        self.drains.load(Ordering::Acquire) != 0
+    }
+
+    fn notify(&self) {
+        let _guard = self.wait.lock().unwrap();
+        self.changed.notify_all();
+    }
+
+    pub fn wait_for_admission(&self) {
+        drop(
+            self.changed
+                .wait_while(self.wait.lock().unwrap(), |_| self.draining())
+                .unwrap(),
+        );
     }
 }
 
@@ -76,6 +126,14 @@ impl<C> Tablet<C> {
 
     pub fn unpublished(&self) -> Read<'_, C> {
         Read::new(self.frozen.iter().chain(std::iter::once(&self.active)))
+    }
+
+    pub fn drain(&self) -> Option<Drain<C>> {
+        if !self.writing() {
+            return None;
+        }
+        self.active.drains.fetch_add(1, Ordering::Release);
+        Some(Drain(self.active.clone()))
     }
 
     pub fn write_pin(&self) -> WritePin<C> {

@@ -789,6 +789,11 @@ impl Rows {
         Ok(())
     }
 
+    pub(crate) fn drain_writers(&self, inputs: &[(TabletId, u64)]) -> Vec<tablet_memory::Drain<VersionChain>> {
+        let tablets = self.tablets.0.read().unwrap();
+        inputs.iter().filter_map(|(id, _)| tablets.get(id)?.drain()).collect()
+    }
+
     pub(crate) fn freeze(&mut self, tablet: TabletId, decided: Option<u64>) -> Result<Option<TabletExport>> {
         let mut tablets = self.tablets.0.write().unwrap();
         let Some(table) = tablets.get_mut(&tablet) else { return Ok(None) };
@@ -885,6 +890,7 @@ impl Rows {
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let tablets = self.tablets.0.read().unwrap();
         let index = tablets[&tablet].active();
+        if index.draining() { return Err(index.clone()); }
         let frozen = tablets[&tablet].older().cloned().collect();
         let mut rows = match index.try_write() {
             Ok(rows) => rows,

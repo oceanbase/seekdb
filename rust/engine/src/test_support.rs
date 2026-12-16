@@ -184,3 +184,7 @@ pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
 pub fn resident_bytes(db: &StorageEngine) -> usize {
     db.engine.reader().retained_row_bytes()
 }
+
+pub fn set_resident_pressure(db: &StorageEngine, bytes: NonZeroUsize) {
+    db.engine.set_resident_pressure(bytes);
+}
