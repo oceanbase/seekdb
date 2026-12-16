@@ -363,7 +363,7 @@ pub(super) fn numeric(
         return Err(Error::DivisionByZero);
     }
     let target = match op {
-        Add | Subtract | Multiply => SqlType::NUMERIC,
+        Add | Subtract | Multiply => Oid::NUMERIC.sql_type(),
         Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of

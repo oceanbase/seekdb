@@ -19,7 +19,7 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::{BindingContext, ColumnScope, Expr, Namespace, SortKey};
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 use catalog_types::ColumnWidth;
 
 pub use query::AggregateFunction;
@@ -189,7 +189,7 @@ pub(crate) fn result_type(
 ) -> Option<(SqlType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     if function == Count {
-        return Some((SqlType::I64, ColumnWidth::declared(20, 20)));
+        return Some((Oid::INT8.sql_type(), ColumnWidth::declared(20, 20)));
     }
     let argument = argument?;
     if context.catalog_types {
@@ -198,23 +198,23 @@ pub(crate) fn result_type(
         let result = match function {
             Min | Max => source,
             Sum | Avg => match source.builtin()? {
-                Oid::INT2 | Oid::INT4 if function == Sum => SqlType::I64,
-                Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC => SqlType::NUMERIC,
-                Oid::FLOAT4 if function == Sum => SqlType::F32,
-                Oid::FLOAT4 | Oid::FLOAT8 => SqlType::F64,
+                Oid::INT2 | Oid::INT4 if function == Sum => Oid::INT8.sql_type(),
+                Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC => Oid::NUMERIC.sql_type(),
+                Oid::FLOAT4 if function == Sum => Oid::FLOAT4.sql_type(),
+                Oid::FLOAT4 | Oid::FLOAT8 => Oid::FLOAT8.sql_type(),
                 _ => return None,
             },
-            _ => return Some((SqlType::F64, ColumnWidth::Default)),
+            _ => return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default)),
         };
         return Some((result, ColumnWidth::Default));
     }
     if function.is_statistical() {
-        return Some((SqlType::F64, ColumnWidth::Default));
+        return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
     }
     let declaration = match argument.operand_type() {
         Some(argument_type) => argument_type,
         None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
-            return Some((SqlType::F64, ColumnWidth::Default));
+            return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
         }
         None => return None,
     };
@@ -241,7 +241,7 @@ fn numeric_result(
 ) -> Option<(SqlType, ColumnWidth)> {
     let increment = if average { div_precision_increment } else { 0 };
     if input.is_floating() || input.text_collation().is_some() || input.is_binary_string() {
-        return Some((SqlType::F64, ColumnWidth::Default));
+        return Some((Oid::FLOAT8.sql_type(), ColumnWidth::Default));
     }
     let precision = if average {
         input_precision.saturating_add(increment)
@@ -253,7 +253,7 @@ fn numeric_result(
     };
     let scale = input.scale().max(0).saturating_add(increment).min(30);
     Some((
-        crate::types::number(SqlType::NUMERIC, precision, scale)?,
+        crate::types::number(Oid::NUMERIC.sql_type(), precision, scale)?,
         ColumnWidth::Length(precision.into()),
     ))
 }

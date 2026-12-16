@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::Oid;
 use super::*;
 use ::sql_types::IntegerWidth;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
@@ -375,7 +376,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         .unwrap()
         .open()?;
     let columns = relation.codec().columns();
-    assert_eq!(columns[0].column_type.logical_type, SqlType::I16);
+    assert_eq!(columns[0].column_type.logical_type, Oid::INT2.sql_type());
     assert_eq!(columns[1].column_type.logical_type, label);
     let raw = &columns[2].column_type.logical_type;
     let note = &columns[3].column_type.logical_type;

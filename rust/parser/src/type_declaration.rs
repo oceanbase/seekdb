@@ -43,7 +43,7 @@ impl<'a> TypeSyntax<'a> {
     /// Other integer declarations require a matching catalog type.
     pub fn integer_logical_type(&self) -> Option<sql_types::SqlType> {
         if self.name == TypeName::Boolean && !self.is_unsigned && !self.zerofill {
-            Some(sql_types::SqlType::BOOL)
+            Some(sql_types::Oid::BOOL.sql_type())
         } else {
             sql_types::SqlType::integer(self.integer_type()?)
         }
@@ -81,8 +81,8 @@ impl<'a> TypeSyntax<'a> {
         &self,
     ) -> Result<Option<FloatingDeclaration>, IntegerDeclarationError<'a>> {
         let width = match self.name {
-            TypeName::Float => ::sql_types::SqlType::F32,
-            TypeName::Double => ::sql_types::SqlType::F64,
+            TypeName::Float => ::sql_types::Oid::FLOAT4.sql_type(),
+            TypeName::Double => ::sql_types::Oid::FLOAT8.sql_type(),
             _ => return Ok(None),
         };
         let mut precision = self.precision;

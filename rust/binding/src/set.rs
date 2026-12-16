@@ -25,7 +25,7 @@ use crate::{
     tail::{TailInput, TailScope},
     BindingCatalog, BindingContext, Expr, Query, QueryUse, SelectOptions, Sources, TargetEntry,
 };
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 use catalog_types::ColumnWidth;
 
 pub use query::{SetBranch, SetInput, SetOperation};
@@ -366,10 +366,10 @@ pub(crate) fn merge_types(
         let precision = numeric_accuracy(&left, left_width)
             .0
             .max(numeric_accuracy(&right, right_width).0);
-        let merged = if left == SqlType::I64 || right == SqlType::I64 {
-            SqlType::I64
+        let merged = if left == Oid::INT8.sql_type() || right == Oid::INT8.sql_type() {
+            Oid::INT8.sql_type()
         } else {
-            SqlType::I32
+            Oid::INT4.sql_type()
         };
         return Some(Some((
             merged,
@@ -383,7 +383,7 @@ pub(crate) fn merge_types(
         let scale = left_scale.max(right_scale).min(30);
         let precision = (left_digits.max(right_digits) + scale).min(65);
         return Some(Some((
-            crate::types::number(SqlType::NUMERIC, precision, scale)?,
+            crate::types::number(Oid::NUMERIC.sql_type(), precision, scale)?,
             ColumnWidth::Length(precision.into()),
         )));
     }
@@ -420,7 +420,7 @@ pub(crate) fn numeric_accuracy(declaration: &SqlType, width: ColumnWidth) -> (i1
 }
 
 pub(crate) fn promote_small_integer(declaration: &mut SqlType) {
-    if *declaration == SqlType::I16 {
-        *declaration = SqlType::I32;
+    if *declaration == Oid::INT2.sql_type() {
+        *declaration = Oid::INT4.sql_type();
     }
 }

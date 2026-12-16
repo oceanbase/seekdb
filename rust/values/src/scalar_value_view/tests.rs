@@ -14,6 +14,7 @@
 
 use super::*;
 use charset::TextCollation;
+use sql_types::Oid;
 use std::sync::Arc;
 
 #[test]
@@ -82,12 +83,12 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 fn truth_preserves_boolean_identity_and_rejects_other_i8_values() {
     for truth in [Truth::True, Truth::False, Truth::Unknown] {
         let value = ScalarValue::from(truth);
-        assert_eq!(value.to_logical_type(), SqlType::BOOL);
+        assert_eq!(value.to_logical_type(), Oid::BOOL.sql_type());
         assert_eq!(value.truth(), Ok(truth));
     }
     for n in [-1, 2, 127] {
         assert_eq!(
-            ScalarValueView::signed_with_type(&SqlType::BOOL, n),
+            ScalarValueView::signed_with_type(&Oid::BOOL.sql_type(), n),
             Err(Error::TypeMismatch)
         );
     }

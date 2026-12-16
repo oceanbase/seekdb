@@ -1445,7 +1445,7 @@ impl PhysicalExpr {
                 value => Ok(ScalarValue::double(value.to_double()?)),
             },
             PhysicalExprKind::ToFloat { input, overflow } => {
-                assign_floating(child(input)?, &SqlType::F32, *overflow)
+                assign_floating(child(input)?, &Oid::FLOAT4.sql_type(), *overflow)
             }
             PhysicalExprKind::AssignFloating {
                 input,

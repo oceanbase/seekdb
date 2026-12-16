@@ -87,7 +87,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         else {
             panic!("expected ROUND expression");
         };
-        assert_eq!(column_type, &::sql_types::SqlType::F64);
+        assert_eq!(column_type, &::sql_types::Oid::FLOAT8.sql_type());
         assert_eq!((*precision, column_type.typmod()), (25, -1));
     }
 }
@@ -265,7 +265,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     assert!(binary.text_collation().is_none());
     let decimal = SqlType::decimal(14, 3).unwrap();
     let mut columns = vec![
-        SqlType::I64,
+        Oid::INT8.sql_type(),
         decimal,
         SqlType::blob(::sql_types::LobSize::Normal),
     ];
@@ -1362,7 +1362,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: ::sql_types::ColumnDesc::new(::sql_types::SqlType::I32, true),
+                    column_type: ::sql_types::ColumnDesc::new(::sql_types::Oid::INT4.sql_type(), true),
                     width: catalog_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
@@ -1372,7 +1372,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: ::sql_types::ColumnDesc::new(::sql_types::SqlType::I64, false),
+                    column_type: ::sql_types::ColumnDesc::new(::sql_types::Oid::INT8.sql_type(), false),
                     width: catalog_types::ColumnWidth::declared(20, 8),
                 },
             ],
@@ -2298,7 +2298,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: Expr::Null,
                 negated: false
             },
-        ] if expected == &::sql_types::SqlType::I32
+        ] if expected == &::sql_types::Oid::INT4.sql_type()
     ));
 }
 
@@ -2326,7 +2326,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
                     logical_type: Some(expected),
-                }) if *index == slot && expected == &::sql_types::SqlType::I32
+                }) if *index == slot && expected == &::sql_types::Oid::INT4.sql_type()
             ));
         }
     }
@@ -3095,10 +3095,10 @@ fn keeps_row_width_for_compared_subquery_results() {
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
     use ::sql_types::SqlType;
     let prepared = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(SqlType::I32),
+        logical_type: Some(Oid::INT4.sql_type()),
         index: 0,
     });
-    assert_eq!(prepared.try_return_type(), Some(&SqlType::I32));
+    assert_eq!(prepared.try_return_type(), Some(&Oid::INT4.sql_type()));
     assert!(prepared.nullable());
     let tuple = Expr::Row(vec![Expr::Null, Expr::Boolean(true)]);
     assert!(tuple.try_return_type().is_none());
@@ -3112,7 +3112,7 @@ fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
         assert_eq!(at(index).return_type(), &SqlType::NULL);
         assert!(at(index).nullable());
     }
-    assert_eq!(at(2).return_type(), &SqlType::I32);
+    assert_eq!(at(2).return_type(), &Oid::INT4.sql_type());
     assert_eq!(at(3).return_type(), at(4).return_type());
     assert_eq!((at(3).length(), at(4).length()), (3, 1));
 }
@@ -3125,7 +3125,7 @@ fn identical_predicate_types_have_distinct_nullability() {
         .unwrap()
         .unwrap();
     for (field, nullable) in query.projection.iter().zip([true, false, false]) {
-        assert_eq!(field.expression.return_type(), &::sql_types::SqlType::BOOL);
+        assert_eq!(field.expression.return_type(), &::sql_types::Oid::BOOL.sql_type());
         assert_eq!(field.expression.nullable(), nullable);
     }
 }
@@ -3218,11 +3218,11 @@ fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
     use ::sql_types::{ColumnDesc, SqlType};
     let prepare = |logical_type| Expr::Parameter(BoundParameter::Prepare { logical_type, index: 0 });
     assert!(prepare(None).projection_column().is_none());
-    let parameter = prepare(Some(SqlType::I32));
-    assert_eq!(parameter.try_return_type(), Some(&SqlType::I32));
+    let parameter = prepare(Some(Oid::INT4.sql_type()));
+    assert_eq!(parameter.try_return_type(), Some(&Oid::INT4.sql_type()));
     assert_eq!(
         parameter.projection_column(),
-        Some(ColumnDesc::new(SqlType::I32, true))
+        Some(ColumnDesc::new(Oid::INT4.sql_type(), true))
     );
     assert_eq!(
         Expr::Null.projection_column(),

@@ -130,7 +130,7 @@ pub(crate) fn bind_assignment(
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
-    constrain_parameter(expression, Some(SqlType::I64));
+    constrain_parameter(expression, Some(Oid::INT8.sql_type()));
 }
 
 pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<SqlType> {

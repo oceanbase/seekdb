@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::Oid;
 use super::*;
 use charset::TextCollation;
 use std::mem::size_of;
@@ -94,15 +95,15 @@ fn precision_and_scale_select_registered_types() {
     assert_eq!(logical_type.decimal_parts(), Some((38, 10)));
     assert_ne!(logical_type, SqlType::declare_decimal(38, 9).unwrap());
     assert_eq!(
-        SqlType::declare_floating(SqlType::F32, 24, None),
-        Ok(SqlType::F32)
+        SqlType::declare_floating(Oid::FLOAT4.sql_type(), 24, None),
+        Ok(Oid::FLOAT4.sql_type())
     );
     assert_eq!(
-        SqlType::declare_floating(SqlType::F32, 25, None),
-        Ok(SqlType::F64)
+        SqlType::declare_floating(Oid::FLOAT4.sql_type(), 25, None),
+        Ok(Oid::FLOAT8.sql_type())
     );
-    assert!(SqlType::declare_floating(SqlType::F32, 54, None).is_err());
-    assert!(SqlType::declare_floating(SqlType::F64, 9, Some(2)).is_err());
+    assert!(SqlType::declare_floating(Oid::FLOAT4.sql_type(), 54, None).is_err());
+    assert!(SqlType::declare_floating(Oid::FLOAT8.sql_type(), 9, Some(2)).is_err());
 }
 
 #[test]
@@ -162,15 +163,15 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
     fn declarations() -> [SqlType; 21] {
         [
             T::NULL,
-            T::BOOL,
-            T::I16,
-            T::I32,
-            T::I64,
+            Oid::BOOL.sql_type(),
+            Oid::INT2.sql_type(),
+            Oid::INT4.sql_type(),
+            Oid::INT8.sql_type(),
             T::decimal(12, 2).unwrap(),
-            T::F32,
-            T::F64,
-            T::TEXT,
-            T::BYTEA,
+            Oid::FLOAT4.sql_type(),
+            Oid::FLOAT8.sql_type(),
+            Oid::TEXT.sql_type(),
+            Oid::BYTEA.sql_type(),
             T::char(20, TEXT),
             T::varchar(20, TEXT),
             T::varbinary(20),
@@ -247,8 +248,8 @@ fn builtin_identity_does_not_depend_on_the_execution_carrier() {
     let regtype = Oid::REGTYPE.sql_type();
     assert_ne!(oid, regtype);
     assert_eq!(oid.integer_width(), regtype.integer_width());
-    assert_eq!(SqlType::I64.oid(), Oid(20));
-    assert_eq!(SqlType::BOOL.oid(), Oid(16));
+    assert_eq!(Oid::INT8.sql_type().oid(), Oid(20));
+    assert_eq!(Oid::BOOL.sql_type().oid(), Oid(16));
     assert_eq!(SqlType::NULL.oid(), Oid::INVALID);
     assert!(SqlType::NULL.builtin().is_none());
     assert!(Oid(u32::MAX).declared(0).is_none());
@@ -321,7 +322,7 @@ fn varchar_collation_is_local_to_each_use() {
         Oid::INVALID
     );
     assert!(label.with_collation_oid(Oid(999)).is_none());
-    assert!(SqlType::I32.with_collation_oid(Oid(950)).is_none());
+    assert!(Oid::INT4.sql_type().with_collation_oid(Oid(950)).is_none());
     for width in [0, 10_485_761, u32::MAX] {
         assert!(Oid::VARCHAR.declared(width).is_none());
     }
@@ -371,7 +372,7 @@ fn enum_cache_charge_includes_the_definition_and_label_bytes() {
     assert!(bytes > short.enum_members().unwrap().heap_bytes());
     assert_eq!(short.clone().named_enum_heap_bytes(), Some(bytes));
     assert_eq!(make("中文").named_enum_heap_bytes(), Some(bytes + 5));
-    assert_eq!(SqlType::I64.named_enum_heap_bytes(), None);
+    assert_eq!(Oid::INT8.sql_type().named_enum_heap_bytes(), None);
     assert_eq!(SqlType::opaque(Oid(40000), -1, Oid::INVALID).unwrap().named_enum_heap_bytes(), None);
 }
 

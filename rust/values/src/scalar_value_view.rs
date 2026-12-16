@@ -54,7 +54,7 @@ impl ByteFormat {
 /// Only checked constructors can create a constrained payload.
 /// ```compile_fail,E0639
 /// use values::ScalarValueView;
-/// let invalid = ScalarValueView::Signed { value: 0, declaration: &sql_types::SqlType::I32 };
+/// let invalid = ScalarValueView::Signed { value: 0, declaration: &sql_types::Oid::INT4.sql_type() };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarValueView<'a> {
@@ -120,9 +120,9 @@ impl<'a> ScalarValueView<'a> {
     }
 
     pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
-        static INT2: SqlType = SqlType::I16;
-        static INT4: SqlType = SqlType::I32;
-        static INT8: SqlType = SqlType::I64;
+        static INT2: SqlType = Oid::INT2.sql_type();
+        static INT4: SqlType = Oid::INT4.sql_type();
+        static INT8: SqlType = Oid::INT8.sql_type();
         let declaration = match width {
             IntegerWidth::I16 => &INT2,
             IntegerWidth::I32 => &INT4,
@@ -246,8 +246,8 @@ impl<'a> ScalarValueView<'a> {
             }
             | Self::Decimal { declaration: t, .. }
             | Self::NamedEnum { declaration: t, .. } => t.clone(),
-            Self::Float32 { .. } => SqlType::F32,
-            Self::Float64 { .. } => SqlType::F64,
+            Self::Float32 { .. } => Oid::FLOAT4.sql_type(),
+            Self::Float64 { .. } => Oid::FLOAT8.sql_type(),
             Self::Text {
                 format,
                 collation,
@@ -455,7 +455,7 @@ impl From<Truth> for ScalarValue {
         match truth {
             Truth::False => Self::boolean(false),
             Truth::True => Self::boolean(true),
-            Truth::Unknown => Self::null(SqlType::BOOL),
+            Truth::Unknown => Self::null(Oid::BOOL.sql_type()),
         }
     }
 }

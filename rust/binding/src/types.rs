@@ -14,7 +14,7 @@
 
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 pub use ::sql_types::ColumnDesc;
 use ::sql_types::LobSize;
 pub use catalog_types::{integer_display_precision, ColumnWidth};
@@ -24,7 +24,7 @@ pub(crate) const NATIONAL_CHARSET: charset::CharacterSet = charset::CharacterSet
 
 pub(crate) fn number(base: SqlType, precision: i16, scale: i16) -> Option<SqlType> {
     if base.is_decimal() && scale == -1 {
-        Some(SqlType::NUMERIC)
+        Some(Oid::NUMERIC.sql_type())
     } else if base.is_decimal() {
         SqlType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok()
     } else {

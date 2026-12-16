@@ -384,7 +384,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.assignment(operand, SqlType::I64)
+        self.assignment(operand, Oid::INT8.sql_type())
     }
 
     fn string_operand(

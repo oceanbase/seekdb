@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::Oid;
 use super::*;
 
 type Node = PhysicalExprKind<usize>;
@@ -72,7 +73,7 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
     let cast = PhysicalExpr::try_new(PhysicalExprKind::Unary {
         function: Implementation::Convert,
         source: Oid::REGTYPE,
-        result: SqlType::TEXT,
+        result: Oid::TEXT.sql_type(),
         input: PhysicalExpr::input(InputSlot(0)),
     })
     .unwrap();
@@ -85,7 +86,7 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
             .with_type(&Oid::REGTYPE.sql_type())
             .unwrap();
         let text = cast.evaluate(&[value]).unwrap();
-        assert_eq!(text.to_logical_type(), SqlType::TEXT);
+        assert_eq!(text.to_logical_type(), Oid::TEXT.sql_type());
         assert_eq!(text.as_bytes().unwrap(), Some(expected.as_bytes()));
     }
 }
@@ -93,7 +94,7 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
 #[test]
 fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
     use sql_types::postgres::routines::{Arithmetic, Implementation};
-    let numeric = SqlType::NUMERIC;
+    let numeric = Oid::NUMERIC.sql_type();
     let number = |text: &str| {
         ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
     };
@@ -120,7 +121,7 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
 #[test]
 fn postgres_character_casts_apply_width_in_characters_and_preserve_collation() {
     use sql_types::postgres::routines::Implementation;
-    let source = ScalarValue::from_bytes(&SqlType::TEXT, "海星a".as_bytes()).unwrap();
+    let source = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), "海星a".as_bytes()).unwrap();
     for (ty, width, expected) in [
         (Oid::VARCHAR, 2, "海星"),
         (Oid::BPCHAR, 4, "海星a "),
@@ -148,10 +149,10 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         expr.evaluate(&[])
     };
     assert_eq!(
-        absolute(ScalarValue::bigint(-3), SqlType::I32),
+        absolute(ScalarValue::bigint(-3), Oid::INT4.sql_type()),
         Ok(ScalarValue::integer(3))
     );
-    for target in [SqlType::BOOL, Oid::OID.sql_type()] {
+    for target in [Oid::BOOL.sql_type(), Oid::OID.sql_type()] {
         assert_eq!(
             absolute(ScalarValue::bigint(-3), target),
             Err(Error::TypeMismatch)
@@ -226,10 +227,10 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
     for (root, expected) in [
         (4, Ok(ScalarValue::boolean(false))),
         (5, Ok(ScalarValue::boolean(true))),
-        (6, Ok(ScalarValue::null(SqlType::BOOL))),
-        (7, Ok(ScalarValue::null(SqlType::BOOL))),
+        (6, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
+        (7, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
         (8, Err(Error::DivisionByZero)),
-        (9, Ok(ScalarValue::null(SqlType::BOOL))),
+        (9, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
         (10, Ok(ScalarValue::boolean(true))),
         (11, Ok(ScalarValue::bigint(0))),
         (12, Ok(ScalarValue::bigint(1))),
@@ -524,7 +525,7 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     );
     assert_eq!(
         program[2].evaluate(&[ScalarValue::NULL]),
-        Ok(ScalarValue::null(SqlType::I16))
+        Ok(ScalarValue::null(Oid::INT2.sql_type()))
     );
 }
 
@@ -542,7 +543,7 @@ fn unregistered_integer_widths_cannot_reuse_a_registered_type() {
     // only a boolean payload.
     let program = prepare_expressions(vec![
         Node::Input(InputSlot(0)),
-        Node::assignment(0, &SqlType::BOOL, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &Oid::BOOL.sql_type(), OverflowPolicy::Error).unwrap(),
     ])
     .unwrap();
     let assign = |value| program[1].evaluate(&[value]);
@@ -608,8 +609,8 @@ fn decimal_structure_preserves_scale_and_sql_compares_magnitudes() {
 fn real_assignment_uses_the_binary_width_without_decimal_rounding() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, &SqlType::F32, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, &SqlType::F32, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Clamp).unwrap(),
     ])
     .unwrap();
     assert_eq!(
@@ -628,8 +629,8 @@ fn real_assignment_uses_the_binary_width_without_decimal_rounding() {
 
 #[test]
 fn real_integer_assignment_rounds_before_checking_the_destination() {
-    let signed = SqlType::I64;
-    let small = SqlType::I16;
+    let signed = Oid::INT8.sql_type();
+    let small = Oid::INT2.sql_type();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &signed, OverflowPolicy::Error).unwrap(),
@@ -837,6 +838,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
 
 mod rows {
     use super::{prepare_expressions, Node};
+    use sql_types::Oid;
     use std::cell::Cell;
 
     use crate::{BinaryOp};
@@ -866,7 +868,7 @@ mod rows {
     fn bound_input_reads_only_referenced_slots() {
         let layout = RowLayout::new(vec![
             ColumnDesc {
-                logical_type: SqlType::I16,
+                logical_type: Oid::INT2.sql_type(),
                 nullable: true,
             },
             ColumnDesc {

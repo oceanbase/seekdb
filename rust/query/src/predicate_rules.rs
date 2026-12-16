@@ -156,10 +156,10 @@ mod tests {
     #[test]
     fn comparison_uses_the_sql_domain_even_when_the_buffer_is_identical() {
         let domains = [
-            SqlType::I16,
-            SqlType::I32,
-            SqlType::I64,
-            SqlType::BOOL,
+            Oid::INT2.sql_type(),
+            Oid::INT4.sql_type(),
+            Oid::INT8.sql_type(),
+            Oid::BOOL.sql_type(),
             Oid::OID.sql_type(),
             Oid::REGTYPE.sql_type(),
             SqlType::numeric(18, 0).unwrap(),
@@ -182,7 +182,7 @@ mod tests {
             &SqlType::numeric(9, 3).unwrap()
         ));
         assert!(!same_comparison_type(
-            &SqlType::NUMERIC,
+            &Oid::NUMERIC.sql_type(),
             &SqlType::numeric(9, -1).unwrap()
         ));
         let short = Oid::VARCHAR.declared(2).unwrap();

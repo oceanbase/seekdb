@@ -19,7 +19,7 @@ use crate::arithmetic::BindArithmetic;
 use std::borrow::Cow;
 
 use ::sql_types::cast::{CastSyntax, CastTarget, StringCastKind};
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 use charset::TextCollation;
 use parser::expression::ScalarFunction;
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
@@ -928,7 +928,7 @@ impl<'sql> OperandInput<'sql> {
                                 abs_type(&values[0])
                             }
                             NumericFunction::Sign => sign_type(&values[0]),
-                            NumericFunction::Pi => numeric_result(SqlType::F64, 8, 6, true),
+                            NumericFunction::Pi => numeric_result(Oid::FLOAT8.sql_type(), 8, 6, true),
                             NumericFunction::Ceil
                             | NumericFunction::Ceiling
                             | NumericFunction::Floor => ceil_floor_type(&values[0]),
@@ -1299,13 +1299,13 @@ impl<'sql> OperandInput<'sql> {
                     } => decimal_cast_type(precision, scale),
                     CastSyntax::Float { precision } => {
                         let logical_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
-                            SqlType::F32
+                            Oid::FLOAT4.sql_type()
                         } else {
-                            SqlType::F64
+                            Oid::FLOAT8.sql_type()
                         };
                         (logical_type, ColumnWidth::declared(precision.into(), 0))
                     }
-                    CastSyntax::Double => (SqlType::F64, ColumnWidth::Default),
+                    CastSyntax::Double => (Oid::FLOAT8.sql_type(), ColumnWidth::Default),
                     CastSyntax::String { length, .. } => {
                         let (id, length) = if length > 0 {
                             string_cast_type(length, collation)
@@ -1506,7 +1506,7 @@ fn string_length_type(
         characters || input.nullable()
     };
     let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some(Some((SqlType::I64, precision, nullable)))
+    Some(Some((Oid::INT8.sql_type(), precision, nullable)))
 }
 
 pub(crate) fn json_query_options(node: &parser::Node) -> [u64; 10] {
@@ -1732,9 +1732,9 @@ pub(crate) fn json_returning(
             )
         }
         CastSyntax::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS => {
-            (SqlType::F32, ColumnWidth::Default)
+            (Oid::FLOAT4.sql_type(), ColumnWidth::Default)
         }
-        CastSyntax::Float { .. } | CastSyntax::Double => (SqlType::F64, ColumnWidth::Default),
+        CastSyntax::Float { .. } | CastSyntax::Double => (Oid::FLOAT8.sql_type(), ColumnWidth::Default),
     };
     Some(Expr::JsonDocument {
         function,
@@ -1763,7 +1763,7 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::StorageFree => {
             let precision = crate::types::integer_display_precision(IntegerWidth::I64);
             (
-                SqlType::I32,
+                Oid::INT4.sql_type(),
                 ColumnWidth::declared(precision, precision.into()),
             )
         }
@@ -1774,7 +1774,7 @@ pub(crate) fn json_document(
         JsonDocumentFunction::Contains
         | JsonDocumentFunction::ContainsPath
         | JsonDocumentFunction::Overlaps
-        | JsonDocumentFunction::MemberOf => (SqlType::I32, ColumnWidth::declared(1, 1)),
+        | JsonDocumentFunction::MemberOf => (Oid::INT4.sql_type(), ColumnWidth::declared(1, 1)),
         JsonDocumentFunction::Unquote
         | JsonDocumentFunction::Pretty
         | JsonDocumentFunction::Quote => (
@@ -1808,7 +1808,7 @@ fn string_integer_type(
     if function == StringIntegerFunction::Coercibility {
         known_collation_input(&operands[0])?;
         let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-        return Some((SqlType::I64, precision, true));
+        return Some((Oid::INT8.sql_type(), precision, true));
     }
     if matches!(function, StringIntegerFunction::Ascii | StringIntegerFunction::Ord) {
         let input = &operands[0];
@@ -1846,7 +1846,7 @@ fn string_integer_type(
                 None => current,
             });
         }
-        return Some((SqlType::I64, 3, true));
+        return Some((Oid::INT8.sql_type(), 3, true));
     }
     let first = &operands[0];
     let second = &operands[1];
@@ -1861,7 +1861,7 @@ fn string_integer_type(
         return None;
     }
     let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some((SqlType::I64, precision, nullable))
+    Some((Oid::INT8.sql_type(), precision, nullable))
 }
 
 pub(crate) fn character_code_precision(is_ord: bool) -> i16 {
@@ -2727,7 +2727,7 @@ fn coalesce_type(operands: &[Expr]) -> Option<Option<(SqlType, ColumnWidth, bool
         if !has_real || !unknown_scale {
             return None;
         }
-        (SqlType::F64, ColumnWidth::Default, true)
+        (Oid::FLOAT8.sql_type(), ColumnWidth::Default, true)
     };
     let nullable = operands.iter().all(Expr::nullable);
     Some(Some((declaration, width, nullable)))
@@ -2747,7 +2747,7 @@ fn ifnull_type(operands: &[Expr]) -> Option<Option<(SqlType, ColumnWidth, bool)>
             let result = if declaration.is_signed_integer()
                 && declaration.integer_bits() != Some(64)
             {
-                SqlType::I64
+                Oid::INT8.sql_type()
             } else if declaration.is_text_lob() && declaration.lob_size() != Some(LobSize::Long) {
                 SqlType::text(LobSize::Long, declaration.collation()?)
             } else if declaration.is_char() {
@@ -2785,15 +2785,15 @@ fn ifnull_type(operands: &[Expr]) -> Option<Option<(SqlType, ColumnWidth, bool)>
         || (right.is_decimal() && left.is_integer())
     {
         (
-            SqlType::NUMERIC,
+            Oid::NUMERIC.sql_type(),
             if left.is_decimal() { first } else { second },
         )
     } else if (left.is_f64() && (right.is_f64() || right.is_integer()))
         || (right.is_f64() && left.is_integer())
     {
-        (SqlType::F64, if left.is_f64() { first } else { second })
+        (Oid::FLOAT8.sql_type(), if left.is_f64() { first } else { second })
     } else if left.is_f32() && right.is_f32() {
-        (SqlType::F32, first)
+        (Oid::FLOAT4.sql_type(), first)
     } else {
         return None;
     };
@@ -2825,7 +2825,7 @@ fn numeric_result(
 }
 
 fn double_result_type(nullable: bool) -> (SqlType, i16, bool) {
-    (SqlType::F64, -1, nullable)
+    (Oid::FLOAT8.sql_type(), -1, nullable)
 }
 
 pub(crate) fn logarithm(
@@ -2839,7 +2839,7 @@ pub(crate) fn logarithm(
             Expr::Literal(Box::new(crate::Literal {
                 bytes: b"2.718281828459045e0".as_slice().into(),
                 form: LiteralForm::Double,
-                return_type: SqlType::F64,
+                return_type: Oid::FLOAT8.sql_type(),
             })),
         );
     }
@@ -2853,7 +2853,7 @@ pub(crate) fn logarithm(
         operands: operands.into_boxed_slice(),
         nullable: nullable.unwrap_or(true),
         precision: -1,
-        return_type: nullable.map(|_| SqlType::F64),
+        return_type: nullable.map(|_| Oid::FLOAT8.sql_type()),
     }
 }
 
@@ -2863,12 +2863,12 @@ fn abs_type(input: &Expr) -> Option<(SqlType, i16, bool)> {
     }
     let source = exact_numeric_input_type(input)?;
     let id = match source {
-        _ if source.is_signed_integer() => SqlType::I64,
-        _ if source.is_floating() || source.is_text() => SqlType::F64,
-        _ if source.is_decimal() => SqlType::NUMERIC,
+        _ if source.is_signed_integer() => Oid::INT8.sql_type(),
+        _ if source.is_floating() || source.is_text() => Oid::FLOAT8.sql_type(),
+        _ if source.is_decimal() => Oid::NUMERIC.sql_type(),
         _ => return None,
     };
-    let precision = if id == SqlType::F64 && source.scale() != -1 {
+    let precision = if id == Oid::FLOAT8.sql_type() && source.scale() != -1 {
         if (0..=30).contains(&source.scale()) {
             17 + source.scale()
         } else {
@@ -2894,7 +2894,7 @@ fn sign_type(mut input: &Expr) -> Option<(SqlType, i16, bool)> {
         input.nullable()
     };
     let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some((SqlType::I64, precision, nullable))
+    Some((Oid::INT8.sql_type(), precision, nullable))
 }
 
 fn ceil_floor_type(input: &Expr) -> Option<(SqlType, i16, bool)> {
@@ -2917,9 +2917,9 @@ fn ceil_floor_type(input: &Expr) -> Option<(SqlType, i16, bool)> {
             if (declaration.scale() > 0 && precision - declaration.scale() <= 17)
                 || (declaration.scale() == 0 && precision <= 18)
             {
-                SqlType::I64
+                Oid::INT8.sql_type()
             } else {
-                SqlType::NUMERIC
+                Oid::NUMERIC.sql_type()
             }
         }
         _ => declaration,
@@ -2959,9 +2959,9 @@ fn truncate_type(operands: &[Expr]) -> Option<Option<(SqlType, i16, bool)>> {
         _ => return None,
     };
     let scalar = match source {
-        _ if source.is_decimal() => SqlType::NUMERIC,
-        _ if source.is_signed_integer() && scale.is_some() => SqlType::I64,
-        _ => SqlType::F64,
+        _ if source.is_decimal() => Oid::NUMERIC.sql_type(),
+        _ if source.is_signed_integer() && scale.is_some() => Oid::INT8.sql_type(),
+        _ => Oid::FLOAT8.sql_type(),
     };
     let (precision, scale) = match (&scalar, scale) {
         (_, Some(-1)) => (
@@ -2988,7 +2988,7 @@ fn truncate_type(operands: &[Expr]) -> Option<Option<(SqlType, i16, bool)>> {
 }
 
 fn exact_numeric_input_type(input: &Expr) -> Option<&SqlType> {
-    static I64: SqlType = SqlType::I64;
+    static I64: SqlType = Oid::INT8.sql_type();
     match input {
         Expr::Parameter(BoundParameter::Prepare { .. }) => Some(&I64),
         Expr::Negate(value) => value.operand_type(),
@@ -3007,10 +3007,10 @@ fn round_type(operands: &[Expr]) -> Option<(SqlType, i16, bool)> {
     let input = operands.first()?;
     let input_type = exact_numeric_input_type(input);
     let scalar = match input_type {
-        Some(id) if id.is_signed_integer() => SqlType::I64,
-        Some(input) if input.is_decimal() => SqlType::NUMERIC,
-        Some(_) => SqlType::F64,
-        None if matches!(input, Expr::Null) => SqlType::F64,
+        Some(id) if id.is_signed_integer() => Oid::INT8.sql_type(),
+        Some(input) if input.is_decimal() => Oid::NUMERIC.sql_type(),
+        Some(_) => Oid::FLOAT8.sql_type(),
+        None if matches!(input, Expr::Null) => Oid::FLOAT8.sql_type(),
         None => return None,
     };
     let scale_input = operands.get(1);
@@ -3287,7 +3287,7 @@ pub(crate) fn numeric_literal(
         return Some(Expr::Literal(Box::new(crate::Literal {
             form: LiteralForm::Double,
             bytes: text.into(),
-            return_type: SqlType::F64,
+            return_type: Oid::FLOAT8.sql_type(),
         })));
     }
     let precision = integral_literal_precision(

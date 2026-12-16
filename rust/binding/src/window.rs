@@ -24,7 +24,7 @@ use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
 use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 use catalog_types::ColumnWidth;
 
 pub use query::WindowFunction;
@@ -85,8 +85,8 @@ impl WindowResultType for WindowFunction {
         context: BindingContext<'_>,
     ) -> Option<(SqlType, ColumnWidth)> {
         let logical_type = match self {
-            Self::PercentRank | Self::CumeDist => SqlType::F64,
-            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => SqlType::I64,
+            Self::PercentRank | Self::CumeDist => Oid::FLOAT8.sql_type(),
+            Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => Oid::INT8.sql_type(),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let input = arguments.first()?;
                 return Some((input.operand_type()?.clone(), input.width()));

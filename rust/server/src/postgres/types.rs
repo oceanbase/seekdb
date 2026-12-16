@@ -199,7 +199,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
     }
     // Parse has already combined supplied and inferred declarations.
     // Use the same declaration for ParameterDescription, NULL and data.
-    let text_type = SqlType::TEXT;
+    let text_type = Oid::TEXT.sql_type();
     expected
         .iter()
         .enumerate()

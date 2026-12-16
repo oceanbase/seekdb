@@ -15,7 +15,7 @@
 use parser::BinaryOperator;
 
 use crate::{BindingContext, BoundParameter, Expr};
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
@@ -83,7 +83,7 @@ impl BindArithmetic for Arithmetic {
                 && (rhs.exact.is_some() || rhs.floating)
                 && (lhs.scale == -1 || rhs.scale == -1) =>
             {
-                (SqlType::F64, -1, -1)
+                (Oid::FLOAT8.sql_type(), -1, -1)
             }
             _ if matches!(
                 operator,
@@ -94,7 +94,7 @@ impl BindArithmetic for Arithmetic {
             {
                 return None
             }
-            _ => (SqlType::F64, -1, -1),
+            _ => (Oid::FLOAT8.sql_type(), -1, -1),
         };
         let return_type = crate::types::number(scalar, precision, scale)?;
         Some(Expr::Arithmetic(Box::new(Self {
@@ -131,9 +131,9 @@ fn exact_result(
     let integer =
         operator == IntegerDivide || (operator != Divide && left.integer && right.integer);
     let scalar = if integer {
-        SqlType::I64
+        Oid::INT8.sql_type()
     } else {
-        SqlType::NUMERIC
+        Oid::NUMERIC.sql_type()
     };
     let scale = match operator {
         IntegerDivide => 0,

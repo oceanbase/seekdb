@@ -24,7 +24,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use values::{Row, RowAccess, ScalarValue};
-use sql_types::{ColumnDesc, SqlType, Oid, RowLayout};
+use sql_types::{ColumnDesc, Oid, RowLayout};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use variables::{instance::Config, Key, SessionSettings, Value as Setting};
 
@@ -70,9 +70,9 @@ impl Relation {
 
     fn field_type(self, slot: usize) -> ColumnDesc {
         let ty = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => SqlType::BOOL,
-            b"sourceline" | b"seqno" => SqlType::I32,
-            _ => SqlType::TEXT,
+            b"pending_restart" | b"applied" => Oid::BOOL.sql_type(),
+            b"sourceline" | b"seqno" => Oid::INT4.sql_type(),
+            _ => Oid::TEXT.sql_type(),
         };
         let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
         ColumnDesc::new(ty, nullable)
@@ -389,9 +389,9 @@ mod tests {
         let layout = Relation::FileSettings.layout();
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
-        assert_eq!(setting.logical_type, SqlType::TEXT);
-        assert_eq!(layout.column(1).unwrap().logical_type, SqlType::I32);
-        assert_eq!(layout.column(5).unwrap().logical_type, SqlType::BOOL);
+        assert_eq!(setting.logical_type, Oid::TEXT.sql_type());
+        assert_eq!(layout.column(1).unwrap().logical_type, Oid::INT4.sql_type());
+        assert_eq!(layout.column(5).unwrap().logical_type, Oid::BOOL.sql_type());
         let setting_layout = RowLayout::new(vec![setting.clone()]);
         for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
             let row = Row::new(&setting_layout, vec![value]).unwrap();

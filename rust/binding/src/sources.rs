@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::Oid;
 use crate::namespace::LookupError;
 use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
@@ -626,7 +627,7 @@ impl<'sql> SourceInput<'sql> {
                             not_null_for_read: false,
                             auto_increment: false,
                             column_type: ::sql_types::ColumnDesc::new(
-                                ::sql_types::SqlType::I64,
+                                ::sql_types::Oid::INT8.sql_type(),
                                 true,
                             ),
                             width: catalog_types::ColumnWidth::declared(20, 0),
@@ -1010,10 +1011,10 @@ fn json_table_column_type(
     kind: parser::JsonColumnKind,
     node: &Node,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
-    use ::sql_types::{IntegerWidth, SqlType};
+    use ::sql_types::IntegerWidth;
     let (logical_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
         (
-            SqlType::I64,
+            Oid::INT8.sql_type(),
             crate::types::integer_display_precision(IntegerWidth::I32),
         )
     } else {

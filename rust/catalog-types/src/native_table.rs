@@ -174,7 +174,7 @@ mod tests {
             assert!(decode_kind(width.bits()).is_err());
         }
         let boolean = decode_kind(encode_kind(ColumnKind::Boolean).unwrap()).unwrap();
-        assert_eq!(boolean.declared_type(0), Some(SqlType::BOOL));
+        assert_eq!(boolean.declared_type(0), Some(Oid::BOOL.sql_type()));
     }
 
     #[test]

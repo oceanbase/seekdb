@@ -23,7 +23,7 @@ use executor::plan::{
     AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
-use sql_types::{ColumnDesc, RowLayout};
+use sql_types::{ColumnDesc, Oid, RowLayout};
 use query::{
     AggregateFunction, Expr, SortKey, Predicate, TargetEntry, WindowFunction,
 };
@@ -152,7 +152,7 @@ pub(super) fn project_query<'sql, T, I>(
                     }
                     (AggregateFunction::Sum, [argument])
                         if output_column(argument)?.logical_type.is_integer()
-                            && (descriptor.logical_type == SqlType::I64
+                            && (descriptor.logical_type == Oid::INT8.sql_type()
                                 || descriptor.logical_type.is_decimal()) =>
                     {
                         aggregates.push(AggregateExpr::Sum {
@@ -333,6 +333,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {
+    use sql_types::Oid;
     use query::{Var, Comparison, Expr, Predicate, RelationIndex, ColumnRef};
 
     use values::ScalarValue;
@@ -345,7 +346,7 @@ mod tests {
         use sql_types::SqlType;
         use values::decimal::{Decimal, DecimalError};
 
-        let parameter = SqlType::NUMERIC;
+        let parameter = Oid::NUMERIC.sql_type();
         let cast = |return_type| Expr::Call {
             function: Function::Cast,
             operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
@@ -397,11 +398,11 @@ mod tests {
         use sql_types::{Oid, SqlType};
 
         let targets = [
-            SqlType::BOOL,
+            Oid::BOOL.sql_type(),
             Oid::OID.sql_type(),
             Oid::VARCHAR.declared(20).unwrap(),
             SqlType::numeric(9, 2).unwrap(),
-            SqlType::NUMERIC,
+            Oid::NUMERIC.sql_type(),
         ];
         let projection = targets
             .iter()
@@ -422,7 +423,6 @@ mod tests {
 
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
-        use sql_types::SqlType;
         let eval = |expr| {
             let value = Lowering::new(&[])
                 .expression(&expr)
@@ -458,7 +458,7 @@ mod tests {
             (negate(unsigned(boundary + 1)), "-9223372036854775809"),
         ] {
             let result = eval(expr);
-            assert_eq!(result.to_logical_type(), SqlType::NUMERIC);
+            assert_eq!(result.to_logical_type(), Oid::NUMERIC.sql_type());
             assert_eq!(
                 result.as_decimal().unwrap().unwrap().to_sql_text(),
                 expected
@@ -470,7 +470,6 @@ mod tests {
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
         use executor::plan::{PhysicalNode, Projection, ProjectionItem};
-        use sql_types::SqlType;
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -478,7 +477,7 @@ mod tests {
             precision: 20,
         };
         let spec = ProjectionSpec {
-            projection: vec![target(number.clone(), SqlType::NUMERIC)],
+            projection: vec![target(number.clone(), Oid::NUMERIC.sql_type())],
             group_keys: vec![query::SortKey {
                 expression: number,
                 descending: false,
@@ -510,7 +509,7 @@ mod tests {
             result.to_logical_type(),
             plan.output.column(0).unwrap().logical_type
         );
-        assert_eq!(result.to_logical_type(), SqlType::NUMERIC);
+        assert_eq!(result.to_logical_type(), Oid::NUMERIC.sql_type());
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()

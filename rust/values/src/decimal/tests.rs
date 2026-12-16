@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use sql_types::Oid;
 
 #[test]
 fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
@@ -144,8 +145,8 @@ fn column_truncation_is_reported_independently_of_range_failure() {
 #[test]
 fn decimal_operations_require_decimal_targets() {
     let x = Decimal::from_integer(12);
-    assert_eq!(x.cast(&SqlType::I32), Err(DecimalError::InvalidType));
-    assert_eq!(x.add(&x, &SqlType::I32), Err(DecimalError::InvalidType));
+    assert_eq!(x.cast(&Oid::INT4.sql_type()), Err(DecimalError::InvalidType));
+    assert_eq!(x.add(&x, &Oid::INT4.sql_type()), Err(DecimalError::InvalidType));
 }
 
 #[test]

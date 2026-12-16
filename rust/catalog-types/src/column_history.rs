@@ -33,9 +33,9 @@ impl ColumnKind {
     pub fn declared_type(self, size: u32) -> Option<::sql_types::SqlType> {
         use ::sql_types::{SqlType, Oid};
         match self {
-            Self::Boolean => Some(SqlType::BOOL),
+            Self::Boolean => Some(Oid::BOOL.sql_type()),
             Self::Signed(width) => SqlType::integer(width),
-            Self::Float4 => Some(SqlType::F32),
+            Self::Float4 => Some(Oid::FLOAT4.sql_type()),
             Self::Varbinary => Some(SqlType::varbinary(size)),
             Self::Blob(tier) => Some(SqlType::blob(tier)),
             Self::Varchar(_) => Oid::VARCHAR.declared(size),

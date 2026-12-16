@@ -93,16 +93,16 @@ impl ScalarValue {
         Self(Repr::Null(declaration))
     }
     pub const fn smallint(n: i16) -> Self {
-        Self(Repr::Signed(SqlType::I16, n as i64))
+        Self(Repr::Signed(const { Oid::INT2.sql_type() }, n as i64))
     }
     pub const fn integer(n: i32) -> Self {
-        Self(Repr::Signed(SqlType::I32, n as i64))
+        Self(Repr::Signed(const { Oid::INT4.sql_type() }, n as i64))
     }
     pub const fn bigint(n: i64) -> Self {
-        Self(Repr::Signed(SqlType::I64, n))
+        Self(Repr::Signed(const { Oid::INT8.sql_type() }, n))
     }
     pub const fn boolean(value: bool) -> Self {
-        Self(Repr::Signed(SqlType::BOOL, value as i64))
+        Self(Repr::Signed(const { Oid::BOOL.sql_type() }, value as i64))
     }
     pub const fn float(n: f32) -> Self {
         Self(Repr::Float32(n))
@@ -121,7 +121,7 @@ impl ScalarValue {
 
     /// A scalar without a narrower bound, e.g. an exact intermediate.
     pub fn decimal(value: Decimal) -> Result<Self, Error> {
-        Self::decimal_with_type(&SqlType::NUMERIC, value)
+        Self::decimal_with_type(&Oid::NUMERIC.sql_type(), value)
     }
 
     pub fn decimal_with_type(declaration: &SqlType, value: Decimal) -> Result<Self, Error> {
@@ -392,8 +392,8 @@ impl ScalarValueView<'_> {
     #[inline]
     pub(crate) fn matches_declaration(self, t: &SqlType) -> bool {
         match self {
-            Self::Float32 { .. } => t == &SqlType::F32,
-            Self::Float64 { .. } => t == &SqlType::F64,
+            Self::Float32 { .. } => t == &Oid::FLOAT4.sql_type(),
+            Self::Float64 { .. } => t == &Oid::FLOAT8.sql_type(),
             Self::Null(d)
             | Self::Signed { declaration: d, .. }
             | Self::Decimal { declaration: d, .. }
@@ -544,8 +544,8 @@ impl ScalarValue {
             ScalarValueView::Signed { value, .. } => {
                 Ok(ScalarValueView::signed_with_type(target, value)?.into_owned())
             }
-            ScalarValueView::Float32 { .. } if target == &SqlType::F32 => Ok(self),
-            ScalarValueView::Float64 { .. } if target == &SqlType::F64 => Ok(self),
+            ScalarValueView::Float32 { .. } if target == &Oid::FLOAT4.sql_type() => Ok(self),
+            ScalarValueView::Float64 { .. } if target == &Oid::FLOAT8.sql_type() => Ok(self),
             ScalarValueView::Decimal { declaration, .. } if target.is_decimal() => {
                 if declaration == target {
                     return Ok(self);

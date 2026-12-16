@@ -18,9 +18,9 @@ use sql_types::Oid;
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let value = ScalarValue::bigint(-7);
-    assert_eq!(value.to_logical_type(), SqlType::I64);
+    assert_eq!(value.to_logical_type(), Oid::INT8.sql_type());
     assert_eq!(value.as_i64(), Ok(Some(-7)));
-    let null = ScalarValue::null(SqlType::I64);
+    let null = ScalarValue::null(Oid::INT8.sql_type());
     assert_eq!(null.to_logical_type(), value.to_logical_type());
     assert_eq!(null.as_i64(), Ok(None));
     #[cfg(target_pointer_width = "64")]
@@ -190,12 +190,12 @@ fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
         );
     }
     for declaration in [
-        SqlType::TEXT,
+        Oid::TEXT.sql_type(),
         Oid::NAME.sql_type(),
         Oid::VARCHAR.sql_type(),
         Oid::BPCHAR.declared(20).unwrap(),
         Oid::VARCHAR.declared(20).unwrap(),
-        SqlType::BYTEA,
+        Oid::BYTEA.sql_type(),
     ] {
         for bytes in [b"A".as_slice(), "A中🙂 repeated".as_bytes()] {
             let value = ScalarValue::from_bytes(&declaration, bytes).unwrap();

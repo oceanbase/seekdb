@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::Oid;
 use super::*;
 use scalar::{ColumnDesc, InputSlot, IntegerOperation, SqlType};
 
@@ -27,7 +28,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            logical_type: SqlType::I64,
+            logical_type: Oid::INT8.sql_type(),
             nullable: true,
         }],
         0,
@@ -43,7 +44,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
         Oid,
     };
 
-    let numeric = SqlType::NUMERIC;
+    let numeric = Oid::NUMERIC.sql_type();
     let total = SqlType::numeric(10, 2).unwrap();
     let number = |text: &str| {
         ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
@@ -175,14 +176,14 @@ fn multiply_reports_first_overflow_and_keeps_typed_nulls() {
         );
         let nullable = vec![
             vec![ScalarValue::bigint(-3)],
-            vec![ScalarValue::null(SqlType::I64)],
+            vec![ScalarValue::null(Oid::INT8.sql_type())],
         ];
         assert_eq!(
             p.apply(nullable, &[], Default::default())
                 .unwrap(),
             [
                 vec![ScalarValue::bigint(-6)],
-                vec![ScalarValue::null(scalar::SqlType::I64)]
+                vec![ScalarValue::null(Oid::INT8.sql_type())]
             ]
         );
     }
@@ -193,7 +194,7 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
     let input = [
         vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
         vec![ScalarValue::bigint(2), ScalarValue::bigint(i64::MAX)],
-        vec![ScalarValue::bigint(3), ScalarValue::null(SqlType::I64)],
+        vec![ScalarValue::bigint(3), ScalarValue::null(Oid::INT8.sql_type())],
         vec![ScalarValue::bigint(4), ScalarValue::bigint(30)],
     ];
     let total = PhysicalExpr::try_new(PhysicalExprKind::Binary(
@@ -209,7 +210,7 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
             PhysicalExpr::constant(ScalarValue::bigint(100)),
         ],
         &[false, true, false].map(|nullable| ColumnDesc {
-            logical_type: SqlType::I64,
+            logical_type: Oid::INT8.sql_type(),
             nullable,
         }),
         0,
@@ -243,9 +244,9 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
 fn forwarded_values_keep_their_bound_type() {
     let input = PhysicalExpr::input(InputSlot(0));
     let projection =
-        Projection::bind(vec![input], &[ColumnDesc::new(SqlType::I64, true)], 0).unwrap();
+        Projection::bind(vec![input], &[ColumnDesc::new(Oid::INT8.sql_type(), true)], 0).unwrap();
     let project = Project::new(&projection);
-    for value in [ScalarValue::integer(5), ScalarValue::null(SqlType::I32)] {
+    for value in [ScalarValue::integer(5), ScalarValue::null(Oid::INT4.sql_type())] {
         assert_eq!(
             project.apply(vec![vec![value]], &[], Default::default()),
             Err(Error::TypeMismatch)
@@ -255,6 +256,6 @@ fn forwarded_values_keep_their_bound_type() {
         project
             .apply(vec![vec![ScalarValue::NULL]], &[], Default::default())
             .unwrap(),
-        [vec![ScalarValue::null(SqlType::I64)]]
+        [vec![ScalarValue::null(Oid::INT8.sql_type())]]
     );
 }

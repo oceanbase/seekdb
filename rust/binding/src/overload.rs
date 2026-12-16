@@ -182,7 +182,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
     };
     let oid = catalog.collation_oid(name)?.ok_or_else(sql_error::unsupported)?;
     if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
-        value = coerce(catalog, value, &SqlType::TEXT, Coercion::Implicit)?;
+        value = coerce(catalog, value, &Oid::TEXT.sql_type(), Coercion::Implicit)?;
     }
     let target = value.logical_type().and_then(|ty| ty.with_collation_oid(oid))
         .ok_or_else(|| Diagnostic::error(
@@ -508,7 +508,7 @@ fn bind(
             Some(schema) => Expr::Literal(Box::new(query::Literal {
                 bytes: schema.as_bytes().into(),
                 form: LiteralForm::Text,
-                return_type: SqlType::TEXT,
+                return_type: Oid::TEXT.sql_type(),
             })),
             None => Expr::Null,
         };

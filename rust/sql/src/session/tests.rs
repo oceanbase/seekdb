@@ -263,7 +263,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
     let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
-    assert_eq!(original.columns[0].descriptor.logical_type, SqlType::I32);
+    assert_eq!(original.columns[0].descriptor.logical_type, Oid::INT4.sql_type());
     let mut empty_types = |sql: &[u8]| {
         let mut types = Vec::new();
         session.query(sql, None, false, |columns, batch| {
@@ -282,7 +282,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     let c = label.with_collation_oid(Oid::C_COLLATION).unwrap();
     assert_eq!(
         empty_types(br#"SELECT id, label COLLATE "C", label, c FROM labels"#),
-        [SqlType::I64, c.clone(), label, c],
+        [Oid::INT8.sql_type(), c.clone(), label, c],
     );
 }
 
@@ -432,7 +432,7 @@ fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
     let statement = b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1";
     session
         .query(statement, None, false, |columns, batch| {
-            let expected_types = [SqlType::I64, SqlType::I64, SqlType::I32];
+            let expected_types = [Oid::INT8.sql_type(), Oid::INT8.sql_type(), Oid::INT4.sql_type()];
             assert_eq!(columns.len(), expected_types.len());
             for (column, declaration) in columns.iter().zip(&expected_types) {
                 assert_eq!(&column.descriptor.logical_type, declaration);
@@ -457,7 +457,7 @@ fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
             ],
             vec![
                 ScalarValue::bigint(3),
-                ScalarValue::null(SqlType::I64),
+                ScalarValue::null(Oid::INT8.sql_type()),
                 ScalarValue::integer(100)
             ],
             vec![
@@ -635,11 +635,11 @@ fn integer_sums_are_typed_before_wire_encoding() {
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
     let sql = "SELECT sum(i), sum(b) FROM totals";
-    let numeric = SqlType::NUMERIC;
+    let numeric = Oid::NUMERIC.sql_type();
     assert_eq!(
         query(&mut session, sql).unwrap(),
         [vec![
-            ScalarValue::null(SqlType::I64),
+            ScalarValue::null(Oid::INT8.sql_type()),
             ScalarValue::null(numeric.clone())
         ]],
     );
@@ -659,7 +659,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
     let metadata = session.describe_prepared(sql, &[]).unwrap();
-    let numeric = SqlType::NUMERIC;
+    let numeric = Oid::NUMERIC.sql_type();
     assert_eq!(metadata.parameters, [Some(numeric.clone())]);
     let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];
     assert_eq!(metadata.columns.len(), expected.len());

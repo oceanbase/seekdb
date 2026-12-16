@@ -164,7 +164,7 @@ fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
             .unwrap()
         })
         .collect();
-    let columns = vec![ColumnDesc::new(SqlType::BOOL, false); 2];
+    let columns = vec![ColumnDesc::new(Oid::BOOL.sql_type(), false); 2];
     let Projection::Expressions { items, .. } = share_projection(comparisons, columns).unwrap()
     else {
         panic!("expected scalar expressions")

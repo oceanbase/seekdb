@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use ::sql_types::cast::{CastSyntax, CastTarget};
 use ::sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use ::sql_types::SqlType;
+use ::sql_types::{Oid, SqlType};
 use charset::TextCollation;
 
 use super::function::{
@@ -711,11 +711,11 @@ impl Expr {
     /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&SqlType> {
         static NULL: SqlType = SqlType::NULL;
-        static BOOL: SqlType = SqlType::BOOL;
-        static I32: SqlType = SqlType::I32;
-        static I64: SqlType = SqlType::I64;
-        static NUMERIC: SqlType = SqlType::NUMERIC;
-        static F64: SqlType = SqlType::F64;
+        static BOOL: SqlType = Oid::BOOL.sql_type();
+        static I32: SqlType = Oid::INT4.sql_type();
+        static I64: SqlType = Oid::INT8.sql_type();
+        static NUMERIC: SqlType = Oid::NUMERIC.sql_type();
+        static F64: SqlType = Oid::FLOAT8.sql_type();
         Some(match self {
             Self::Null => &NULL,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,

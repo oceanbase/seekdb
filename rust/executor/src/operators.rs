@@ -278,6 +278,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod budget_tests {
+    use sql_types::Oid;
     use super::*;
     use scalar::{InputSlot, SqlType, TextCollation};
     use values::ScalarValue;
@@ -327,7 +328,7 @@ mod budget_tests {
         let mut rows = Vec::new();
         for n in (0..64).rev() {
             let mut row = vec![ScalarValue::bigint(n); 8];
-            row[2] = ScalarValue::null(SqlType::I64);
+            row[2] = ScalarValue::null(Oid::INT8.sql_type());
             rows.push(row);
         }
         // Previous limit for 64 eight-column rows, including their sort headers.
@@ -400,7 +401,8 @@ mod budget_tests {
 
 #[test]
 fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
-    use scalar::{InputSlot, SqlType};
+    use scalar::InputSlot;
+    use sql_types::Oid;
     use values::ScalarValue;
 
     let keys = [
@@ -422,7 +424,7 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
         let b = (ordinal % 3 != 0).then_some(ordinal % 11);
         expected.push((std::cmp::Reverse(a), b, ordinal));
         let value = |n: Option<i64>| {
-            n.map_or_else(|| ScalarValue::null(SqlType::I64), ScalarValue::bigint)
+            n.map_or_else(|| ScalarValue::null(Oid::INT8.sql_type()), ScalarValue::bigint)
         };
         rows.push(vec![value(a), value(b)]);
     }

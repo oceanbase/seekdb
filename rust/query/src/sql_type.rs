@@ -39,10 +39,10 @@ impl Expr {
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::DefaultColumn(expr) => expr.logical_type(),
             Self::Literal(literal) => Some(match literal.form {
-                LiteralForm::Text => SqlType::TEXT,
-                LiteralForm::Hex => SqlType::BYTEA,
-                LiteralForm::Decimal => SqlType::NUMERIC,
-                LiteralForm::Double => SqlType::F64,
+                LiteralForm::Text => Oid::TEXT.sql_type(),
+                LiteralForm::Hex => Oid::BYTEA.sql_type(),
+                LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
+                LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),
             Self::Arithmetic(expr) => common(expr.left.logical_type(), expr.right.logical_type()),
             Self::Negate(value) if matches!(**value, Self::UnsignedInteger { .. }) => {
@@ -55,9 +55,9 @@ impl Expr {
                 ..
             }
             | Self::Coalesce { operands, .. } => operands.first()?.logical_type(),
-            Self::Round { .. } => Some(SqlType::NUMERIC),
-            Self::StringLength { .. } => Some(SqlType::I32),
-            Self::StringEdit { .. } | Self::Concat { .. } => Some(SqlType::TEXT),
+            Self::Round { .. } => Some(Oid::NUMERIC.sql_type()),
+            Self::StringLength { .. } => Some(Oid::INT4.sql_type()),
+            Self::StringEdit { .. } | Self::Concat { .. } => Some(Oid::TEXT.sql_type()),
             Self::Case(case) => {
                 let mut result = case.otherwise.logical_type();
                 for [_, value] in &case.arms {
@@ -89,16 +89,16 @@ pub fn common(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> 
         }
     }
     match pair {
-        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Some(SqlType::I32),
+        (Oid::INT2 | Oid::INT4, Oid::INT2 | Oid::INT4) => Some(Oid::INT4.sql_type()),
         (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8) => {
-            Some(SqlType::I64)
+            Some(Oid::INT8.sql_type())
         }
         (
             Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC,
             Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC,
-        ) => Some(SqlType::NUMERIC),
+        ) => Some(Oid::NUMERIC.sql_type()),
         (Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR, Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR) => {
-            Some(SqlType::TEXT)
+            Some(Oid::TEXT.sql_type())
         }
         _ => None,
     }
@@ -163,7 +163,7 @@ mod tests {
     fn stored_declarations_use_flat_oid_fields_and_validate_before_use() {
         for (declaration, json) in [
             (SqlType::NULL, r#"{"oid":0,"typmod":-1,"collation":0}"#),
-            (SqlType::I64, r#"{"oid":20,"typmod":-1,"collation":0}"#),
+            (Oid::INT8.sql_type(), r#"{"oid":20,"typmod":-1,"collation":0}"#),
             (
                 SqlType::numeric(9, 2).unwrap(),
                 r#"{"oid":1700,"typmod":589830,"collation":0}"#,
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn stored_bounds_and_extension_parameters_round_trip_without_narrowing() {
-        let collation = SqlType::TEXT.collation().unwrap();
+        let collation = Oid::TEXT.sql_type().collation().unwrap();
         for declaration in [
             SqlType::char(0, collation),
             SqlType::varchar(u32::MAX, collation),
@@ -253,7 +253,7 @@ mod tests {
         );
         assert_eq!(
             common(Some(first), Some(second)),
-            Some(SqlType::NUMERIC)
+            Some(Oid::NUMERIC.sql_type())
         );
     }
 }

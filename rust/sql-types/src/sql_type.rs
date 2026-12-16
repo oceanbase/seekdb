@@ -45,15 +45,6 @@ impl SqlType {
 
     /// Untyped NULL has no pg_type entry. Typed nulls carry their actual type.
     pub const NULL: Self = Self(Repr::catalog(Oid::INVALID, -1, Oid::INVALID));
-    pub const BOOL: Self = Oid::BOOL.sql_type();
-    pub const NUMERIC: Self = Oid::NUMERIC.sql_type();
-    pub const I16: Self = Oid::INT2.sql_type();
-    pub const I32: Self = Oid::INT4.sql_type();
-    pub const I64: Self = Oid::INT8.sql_type();
-    pub const F32: Self = Oid::FLOAT4.sql_type();
-    pub const F64: Self = Oid::FLOAT8.sql_type();
-    pub const TEXT: Self = Oid::TEXT.sql_type();
-    pub const BYTEA: Self = Oid::BYTEA.sql_type();
 
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
@@ -74,9 +65,9 @@ impl SqlType {
 
     pub const fn integer(width: IntegerWidth) -> Option<Self> {
         match width {
-            IntegerWidth::I16 => Some(Self::I16),
-            IntegerWidth::I32 => Some(Self::I32),
-            IntegerWidth::I64 => Some(Self::I64),
+            IntegerWidth::I16 => Some(Oid::INT2.sql_type()),
+            IntegerWidth::I32 => Some(Oid::INT4.sql_type()),
+            IntegerWidth::I64 => Some(Oid::INT8.sql_type()),
             _ => None,
         }
     }
@@ -223,7 +214,7 @@ impl SqlType {
             return Err(FloatingDeclarationError::BinaryPrecision);
         }
         Ok(if base.is_f32() && precision > 24 {
-            Self::F64
+            Oid::FLOAT8.sql_type()
         } else {
             base
         })

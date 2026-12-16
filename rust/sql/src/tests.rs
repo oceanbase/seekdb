@@ -26,7 +26,7 @@ use executor::{
 };
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use executor::plan::{AnnSearch, FulltextSearch};
-use sql_types::{ColumnDesc, RowLayout};
+use sql_types::{Oid, ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
 use sql_types::SqlType;
 
@@ -88,7 +88,7 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: ColumnDesc::new(SqlType::I32, false),
+                    column_type: ColumnDesc::new(Oid::INT4.sql_type(), false),
                     width: catalog_types::ColumnWidth::Default,
                 }],
             },
@@ -153,7 +153,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            logical_type: SqlType::I32,
+            logical_type: Oid::INT4.sql_type(),
             nullable: false,
         }]))
     }
@@ -345,7 +345,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let ordered = compile(
         b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec(),
     );
-    let key_type = SqlType::I32;
+    let key_type = Oid::INT4.sql_type();
     assert_eq!(
         ordered.parameter_types(2),
         [Some(key_type.clone()), Some(key_type)]
@@ -568,10 +568,10 @@ fn membership_uses_three_valued_logic_for_lists() {
                 batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![
                     ScalarValue::boolean(true),
-                    ScalarValue::null(SqlType::BOOL),
+                    ScalarValue::null(Oid::BOOL.sql_type()),
                     ScalarValue::boolean(false),
                     ScalarValue::boolean(true),
-                    ScalarValue::null(SqlType::BOOL),
+                    ScalarValue::null(Oid::BOOL.sql_type()),
                     ScalarValue::boolean(false),
                     ScalarValue::boolean(true),
                 ]])
@@ -603,7 +603,7 @@ fn searched_case_converts_only_the_selected_result() {
                 batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
                 [vec![
                     ScalarValue::bigint(7),
-                    ScalarValue::null(SqlType::I32)
+                    ScalarValue::null(Oid::INT4.sql_type())
                 ]]
             );
             Ok(())
@@ -765,7 +765,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
     );
     assert_eq!(
         run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(),
-        Some(vec![vec![ScalarValue::null(SqlType::I32)]])
+        Some(vec![vec![ScalarValue::null(Oid::INT4.sql_type())]])
     );
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true)
@@ -825,7 +825,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
         [
             vec![ScalarValue::integer(7)],
             vec![ScalarValue::integer(7)],
-            vec![ScalarValue::null(SqlType::I32)],
+            vec![ScalarValue::null(Oid::INT4.sql_type())],
         ]
     );
     assert_eq!(
@@ -885,7 +885,7 @@ fn composed_projections_evaluate_the_child_output() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
-        logical_type: SqlType::I64,
+        logical_type: Oid::INT8.sql_type(),
         nullable: false,
     }]);
     let project = |input, expression| PhysicalNode::Projection {
@@ -939,7 +939,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
     let text = TextCollation::C;
     let int = ColumnDesc {
-        logical_type: SqlType::I64,
+        logical_type: Oid::INT8.sql_type(),
         nullable: false,
     };
     let string = ColumnDesc {
@@ -1140,7 +1140,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
-    let bigint = SqlType::I64;
+    let bigint = Oid::INT8.sql_type();
     let mut values = Vec::new();
     plan.execute(
         &[],
@@ -1180,7 +1180,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
             ScalarValue::bigint(4),
             ScalarValue::bigint(6),
             ScalarValue::bigint(4),
-            ScalarValue::null(SqlType::I64),
+            ScalarValue::null(Oid::INT8.sql_type()),
             ScalarValue::NULL,
         ]]
     );
@@ -1198,7 +1198,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let logical_type = SqlType::BOOL;
+    let logical_type = Oid::BOOL.sql_type();
     let expected = [false, false, false, true].map(|nullable| ColumnDesc {
         logical_type: logical_type.clone(),
         nullable,
@@ -1226,7 +1226,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
             ScalarValue::boolean(true),
             ScalarValue::boolean(false),
             ScalarValue::boolean(false),
-            ScalarValue::null(SqlType::BOOL)
+            ScalarValue::null(Oid::BOOL.sql_type())
         ]]
     );
 }

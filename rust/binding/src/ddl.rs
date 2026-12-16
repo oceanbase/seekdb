@@ -18,7 +18,7 @@ use parser::{
     ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
     NodeKind, TypeName,
 };
-use ::sql_types::{declaration::IntegerDeclarationInput, SqlType};
+use ::sql_types::{declaration::IntegerDeclarationInput, Oid};
 use charset::TextCollation;
 use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
@@ -241,7 +241,7 @@ fn bind_column_definitions<'a>(
                 let ty = syntax
                     .integer_logical_type()
                     .ok_or(ColumnError::Unsupported)?;
-                let kind = if ty == SqlType::BOOL {
+                let kind = if ty == Oid::BOOL.sql_type() {
                     ColumnKind::Boolean
                 } else {
                     ColumnKind::Signed(integer.integer_type)

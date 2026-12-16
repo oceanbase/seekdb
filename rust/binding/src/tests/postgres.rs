@@ -322,10 +322,10 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
     assert_eq!(
         types,
         [
-            SqlType::I64,
-            SqlType::I64,
-            SqlType::BOOL,
-            SqlType::NUMERIC
+            Oid::INT8.sql_type(),
+            Oid::INT8.sql_type(),
+            Oid::BOOL.sql_type(),
+            Oid::NUMERIC.sql_type()
         ]
     );
 }
