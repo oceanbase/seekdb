@@ -28,7 +28,7 @@ postgres-types = "0.2"
 rand = "0.10"
 socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "time"] }
-tikv-jemallocator = { version = "0.7", optional = true, features = ["background_threads"] }
+tikv-jemallocator = { version = "0.7", optional = true }
 sql = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
@@ -38,6 +38,11 @@ sql-types = { workspace = true }
 tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 
+# jemalloc cannot start purge threads on Apple, Windows or musl targets.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_env = "musl")))'.dependencies]
+tikv-jemallocator = { version = "0.7", optional = true, features = ["background_threads"] }
+
 [features]
+default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
 catalog-test = ["sql/catalog-test"]
