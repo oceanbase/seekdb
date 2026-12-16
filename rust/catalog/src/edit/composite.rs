@@ -74,7 +74,7 @@ impl CatalogEdit<'_> {
             }
             let ty = self.bound_type(oid)?;
             if ty.typacl.is_some() && !reader.has_acl(&ty, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())? {
-                return Err(Error::RelationPermission("type", ty.typname));
+                return Err(Error::RelationPermission("type", reader.resolver().format_type(oid, None)?));
             }
             if matches!(ty.typtype.as_str(), "d" | "e") {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
