@@ -4546,6 +4546,24 @@ impl Engine {
         Ok(())
     }
 
+    /// Only the creating transaction can see an unpublished tablet. Return
+    /// its most recent matching effect, respecting statement/savepoint undo.
+    pub fn pending_tablet_effect(
+        &self, tx: &Transaction, tablet: TabletId, kind: log::EffectKind,
+    ) -> Result<Option<Option<Vec<u8>>>> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let state = self.reader.state.read().unwrap();
+        let entry = &state.transactions[&tx.id];
+        if !entry.creates_tablet(tablet) {
+            return Ok(None);
+        }
+        let id = tablet.0.to_be_bytes();
+        let latest = entry.workspace().effects.iter().flat_map(|batch| batch.iter())
+            .filter(|effect| effect.kind == kind && effect.payload.starts_with(&id)).last();
+        Ok(Some(latest.map(|effect| effect.payload[8..].to_vec())))
+    }
+
     /// Inspect reservations on a root created by this transaction without
     /// consuming a value or staging another effect.
     pub fn pending_sequence_bound(

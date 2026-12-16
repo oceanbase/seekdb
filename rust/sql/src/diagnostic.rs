@@ -286,6 +286,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Alter statistics on table column instead.".into());
                 return Ok(report);
             }
+            Catalog::SequenceValue { .. } => Some(SqlState::NUMERIC_VALUE_OUT_OF_RANGE),
             Catalog::SequenceLimit { .. } => Some(SqlState::SEQUENCE_GENERATOR_LIMIT_EXCEEDED),
             Catalog::GeneratedReference(_) | Catalog::GeneratedPartitionKey => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::GeneratedDependency | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),

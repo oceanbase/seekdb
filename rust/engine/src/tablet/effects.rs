@@ -26,6 +26,8 @@ pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffec
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
 pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
 
+pub(super) const SET_POSITION: EffectKind = EffectKind::External(ExternalEffectId::new(11).unwrap());
+
 impl TabletStore {
     /// Install the same operation on a live durable commit or during WAL replay.
     pub(crate) fn install_tablet_effect<T: AsRef<[u8]>>(
@@ -39,6 +41,7 @@ impl TabletStore {
         match effect.kind {
             STAGE_BACKFILL => self.apply_backfill_record(payload, version),
             FINISH_BACKFILL => self.apply_backfill_finish(payload, version, lsn, source_rows),
+            SET_POSITION => self.apply_position(payload),
             RESERVE_SEQUENCE => self.apply_sequence_reservation(payload),
             _ => Err(Error::InvalidExport),
         }

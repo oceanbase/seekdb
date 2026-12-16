@@ -709,7 +709,7 @@ relations! {
 
     table Sequence pg_sequence 2224 false {
         seqrelid: OID, seqtypid: OID, seqstart: INT8, seqincrement: INT8, seqmax: INT8,
-        seqmin: INT8, seqcache: INT8, seqcycle: BOOL, _first: HiddenInt, _reset_count: HiddenInt,
+        seqmin: INT8, seqcache: INT8, seqcycle: BOOL, _first: HiddenInt, _reset_called: HiddenInt,
     }
     primary 5002 pg_sequence_seqrelid_index (seqrelid);
 

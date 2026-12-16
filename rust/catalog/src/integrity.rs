@@ -257,7 +257,7 @@ impl Reader<'_> {
                     _ => return Err(Error::InvalidCatalog),
                 };
                 ensure(sequences.remove(&c.oid) && sequence.seqcache > 0
-                    && (c.relpersistence == "u" || sequence._reset_count == 0)
+                    && (sequence._reset_called == 0 || (c.relpersistence == "u" && sequence._reset_called == 1))
                     && sequence.specification().valid(catalog_types::column_history::ColumnKind::Signed(width))
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;

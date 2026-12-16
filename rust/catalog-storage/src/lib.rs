@@ -69,9 +69,18 @@ pub struct LockSnapshot {
     pub objects: Vec<RelationLock>,
 }
 
+/// A sequence's last reserved value. The revision advances even on a backward
+/// setval, so concurrent reservations can detect an intervening reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequencePosition {
+    pub revision: NonZeroU64,
+    pub value: i64,
+    pub called: bool,
+}
+
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
-    fn sequence_allocations(&self, tablet: TabletId) -> error::Result<u64>;
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
@@ -88,9 +97,13 @@ pub trait View: Sync {
 
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
 pub trait Edit {
+    fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    /// Install the next revision only if the preceding one is still current.
+    fn update_sequence(&self, tablet: TabletId, next: SequencePosition) -> error::Result<bool>;
     fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
     fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
     fn reserve(

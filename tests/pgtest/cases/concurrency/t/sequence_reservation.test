@@ -1,0 +1,15 @@
+--disable_query_log
+--connect peer
+--switch default
+CREATE SEQUENCE shared_counter CACHE 4;
+CREATE TABLE tickets (id bigint PRIMARY KEY);
+--send
+INSERT INTO tickets SELECT nextval('shared_counter') FROM generate_series(1,32);
+--switch peer
+INSERT INTO tickets SELECT nextval('shared_counter') FROM generate_series(1,32);
+--switch default
+--reap
+SELECT count(*) AS n, min(id) AS first_id, max(id) AS last_id FROM tickets;
+SELECT nextval('shared_counter');
+DROP TABLE tickets;
+DROP SEQUENCE shared_counter;

@@ -17,12 +17,50 @@ use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
-use transaction::{Engine, StorageEffect, TabletId};
+use catalog_storage::SequencePosition;
+use transaction::{Engine, StorageEffect, TabletId, Transaction};
+use super::effects::SET_POSITION;
 
 use super::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
 
-pub(crate) fn next_sequence(snapshot: &crate::kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
+/// Table row IDs and SQL sequences use distinct encodings. Only an SQL
+/// sequence can move its value backwards or be marked uncalled.
+pub(super) enum Counter {
+    RowIds(u64),
+    Position(SequencePosition),
+}
+
+impl Counter {
+    pub(super) fn read(snapshot: &crate::kv::Snapshot, tablet: TabletId) -> Result<Self, Error> {
+        match snapshot.get(&Key::Sequence.for_tablet(tablet))? {
+            None => Ok(Self::RowIds(1)),
+            Some(bytes) if bytes.len() == 8 => Ok(Self::RowIds(decode_sequence(&bytes)?)),
+            Some(bytes) => Ok(Self::Position(decode_position(&bytes)?)),
+        }
+    }
+}
+
+pub(super) fn encode_position(position: SequencePosition) -> [u8; 17] {
+    let mut bytes = [0; 17];
+    bytes[..8].copy_from_slice(&position.revision.get().to_be_bytes());
+    bytes[8..16].copy_from_slice(&position.value.to_be_bytes());
+    bytes[16] = u8::from(position.called);
+    bytes
+}
+
+pub(super) fn decode_position(bytes: &[u8]) -> Result<SequencePosition, Error> {
+    if bytes.len() != 17 || bytes[16] > 1 {
+        return Err(Error::Corrupt);
+    }
+    Ok(SequencePosition {
+        revision: NonZeroU64::new(u64::from_be_bytes(bytes[..8].try_into().unwrap())).ok_or(Error::Corrupt)?,
+        value: i64::from_be_bytes(bytes[8..16].try_into().unwrap()),
+        called: bytes[16] != 0,
+    })
+}
+
+fn next_sequence(snapshot: &crate::kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
     snapshot.get(&Key::Sequence.for_tablet(tablet))?
         .map_or(Ok(1), |bytes| decode_sequence(&bytes))
 }
@@ -33,6 +71,73 @@ fn decode_sequence(bytes: &[u8]) -> Result<u64, Error> {
 }
 
 impl TabletStore {
+    pub(crate) fn sequence_position(&self, tablet: TabletId) -> Result<Option<SequencePosition>, Error> {
+        let snapshot = self.store.snapshot()?;
+        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_none() {
+            return Err(Error::UnregisteredTablet(tablet));
+        }
+        snapshot.get(&Key::Sequence.for_tablet(tablet))?.map(|bytes| decode_position(&bytes)).transpose()
+    }
+
+    fn private_position(
+        engine: &Engine, tx: &Transaction, tablet: TabletId,
+    ) -> Result<Option<SequencePosition>, Error> {
+        engine.pending_tablet_effect(tx, tablet, SET_POSITION).map_err(Error::transaction)?
+            .ok_or(Error::UnregisteredTablet(tablet))?
+            .map(|bytes| decode_position(&bytes)).transpose()
+    }
+
+    pub(crate) fn transaction_position(
+        &self, engine: &Engine, tx: &Transaction, tablet: TabletId,
+    ) -> Result<Option<SequencePosition>, Error> {
+        match self.sequence_position(tablet) {
+            Err(Error::UnregisteredTablet(_)) => Self::private_position(engine, tx, tablet),
+            result => result,
+        }
+    }
+
+    pub(crate) fn update_sequence(
+        &self, engine: &Arc<Engine>, tx: &Transaction, tablet: TabletId,
+        next: SequencePosition, deadline: Option<Instant>,
+    ) -> Result<bool, Error> {
+        let _reservation = self.lock_sequence(tablet)?;
+        let (current, private) = match self.sequence_position(tablet) {
+            Err(Error::UnregisteredTablet(_)) => (Self::private_position(engine, tx, tablet)?, true),
+            result => (result?, false),
+        };
+        if current.map_or(0, |p| p.revision.get()) != next.revision.get() - 1 {
+            return Ok(false);
+        }
+        let mut payload = [0; 25];
+        payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
+        payload[8..].copy_from_slice(&encode_position(next));
+        let effect = StorageEffect { kind: SET_POSITION, payload: &payload[..] };
+        // A published sequence survives caller rollback. A new root must
+        // become durable together with CREATE or transactional RESTART.
+        if private {
+            engine.stage_storage_effect(tx, effect).map_err(Error::transaction)?;
+        } else {
+            self.commit_storage_effect(engine, deadline, effect)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn apply_position(&self, payload: &[u8]) -> Result<(), Error> {
+        let payload: &[u8; 25] = payload.try_into().map_err(|_| Error::InvalidExport)?;
+        let tablet = TabletId(decode_sequence(&payload[..8])?);
+        let next = decode_position(&payload[8..])?;
+        self.tables.update_metadata(|write| {
+            if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+                let key = Key::Sequence.for_tablet(tablet);
+                let current = write.get(&key)?.map(|bytes| decode_position(&bytes)).transpose()?;
+                if current.is_none_or(|p| next.revision > p.revision) {
+                    write.put(&key, &payload[8..])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn sequence_upper_bound(&self, tablet: TabletId) -> Result<u64, Error> {
         let snapshot = self.store.snapshot()?;
         if snapshot.get(&Key::Root.for_tablet(tablet))?.is_none() {

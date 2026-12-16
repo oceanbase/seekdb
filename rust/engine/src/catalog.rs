@@ -22,11 +22,12 @@ use catalog_storage::{Bootstrap, Edit, NewIndex, SchemaChange, View};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::ops::{Bound::Unbounded, Range};
+use catalog_storage::SequencePosition;
 use storage_row::{Layout, RowRead, ScannedRow, StatementWrite};
 
 impl View for Snapshot {
-    fn sequence_allocations(&self, tablet: TabletId) -> error::Result<u64> {
-        Ok(self.tablets.sequence_upper_bound(tablet)? - 1)
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
+        Ok(self.tablets.sequence_position(tablet)?)
     }
 
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64> {
@@ -203,6 +204,9 @@ impl<'a> CatalogTransaction<'a> {
 }
 
 impl Edit for CatalogTransaction<'_> {
+    fn is_read_only(&self) -> bool {
+        self.tx.is_read_only()
+    }
     fn view(&self) -> error::Result<Box<dyn View>> {
         Ok(Box::new(self.engine.catalog_snapshot(self.tx)?))
     }
@@ -211,6 +215,12 @@ impl Edit for CatalogTransaction<'_> {
     }
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()> {
         Ok(self.change_record(tablet, mutation)?)
+    }
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
+        Ok(self.engine.tablets.transaction_position(&self.engine.engine, &self.tx.0, tablet)?)
+    }
+    fn update_sequence(&self, tablet: TabletId, next: SequencePosition) -> error::Result<bool> {
+        Ok(self.engine.tablets.update_sequence(&self.engine.engine, &self.tx.0, tablet, next, self.tx.deadline())?)
     }
     fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64> {
         Ok(self.engine.allocated_row_ids(self.tx, tablet)?)

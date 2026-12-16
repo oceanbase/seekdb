@@ -22,9 +22,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         change: catalog::SequenceReplacement,
     ) -> error::Result<()> {
         self.storage.stage_roots(&[change.replacement])?;
-        if let Some(count) = std::num::NonZeroU64::new(change.allocated) {
-            self.storage
-                .reserve_row_ids(change.replacement, count)?;
+        if let Some(value) = change.last_value {
+            let initial = catalog_storage::SequencePosition {
+                revision: std::num::NonZeroU64::MIN,
+                value,
+                called: true,
+            };
+            if !self.storage.update_sequence(change.replacement, initial)? {
+                return Err(catalog::Error::InvalidCatalog.into());
+            }
         }
         self.retire(&[change.previous])
     }

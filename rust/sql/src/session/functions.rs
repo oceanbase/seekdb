@@ -443,6 +443,24 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
             }
+            (SetValue, [id, value, flags @ ..]) => {
+                let oid = oid_arg(id)?;
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let edit = self.access.instance.engine().catalog_transaction(tx);
+                let sequence = self.access.instance.catalog()?.sequence(&edit, oid)?;
+                if tx.is_read_only() && !sequence.is_temporary() {
+                    return Err(Diagnostic::error(SqlState::READ_ONLY_SQL_TRANSACTION,
+                        "cannot execute setval() in a read-only transaction").into());
+                }
+                let value = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let called = match flags {
+                    [] => true,
+                    [flag] => flag.as_i64().map_err(scalar::Error::from)? == Some(1),
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                self.session.sequences.borrow_mut().set(&sequence, &edit, value, called)?;
+                Ok(ScalarValue::bigint(value))
+            }
             (CurrentValue, [id]) => {
                 let oid = oid_arg(id)?;
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;

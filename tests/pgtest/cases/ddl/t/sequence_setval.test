@@ -1,0 +1,47 @@
+--disable_query_log
+--connect observer
+--switch default
+CREATE SEQUENCE s MINVALUE 1 MAXVALUE 50 INCREMENT 2 CACHE 3;
+CREATE SEQUENCE other_seq START 31;
+SELECT setval('s', 10, false);
+--error 55000
+SELECT currval('s');
+SELECT nextval('s');
+SELECT last_value FROM pg_sequences WHERE sequencename = 's';
+--switch observer
+SELECT nextval('s');
+--switch default
+SELECT setval('s', 3, false);
+SELECT currval('s'), lastval();
+SELECT last_value IS NULL AS uncalled FROM pg_sequences WHERE sequencename = 's';
+--switch observer
+SELECT nextval('s');
+--switch default
+SELECT nextval('s');
+SELECT nextval('other_seq');
+BEGIN;
+SELECT setval('s', 24);
+ROLLBACK;
+SELECT currval('s'), lastval();
+--error 22003
+SELECT setval('s', 51);
+SELECT nextval('s');
+BEGIN;
+ALTER SEQUENCE s RESTART;
+SELECT setval('s', 20, false);
+SELECT nextval('s');
+ROLLBACK;
+SELECT nextval('s');
+CREATE TEMP SEQUENCE tmp;
+BEGIN READ ONLY;
+SELECT setval('tmp', 44);
+SELECT nextval('tmp');
+--error 25006
+SELECT setval('s', 1);
+ROLLBACK;
+BEGIN READ ONLY;
+SELECT currval('s');
+--error 25006
+SELECT nextval('s');
+ROLLBACK;
+DROP SEQUENCE s, other_seq;

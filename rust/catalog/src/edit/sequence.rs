@@ -19,7 +19,7 @@ use catalog_types::column_history::SequenceOptions;
 pub struct SequenceReplacement {
     pub previous: TabletId,
     pub replacement: TabletId,
-    pub allocated: u64,
+    pub last_value: Option<i64>,
 }
 
 impl CatalogEdit<'_> {
@@ -97,13 +97,9 @@ impl CatalogEdit<'_> {
         let mut called = false;
         if changes.restart.is_none() {
             let root = class.root(w.read.db)?;
-            let allocated = self.tx.allocated_row_ids(root)?;
-            if allocated != 0 {
-                // Anchor the new counter at the last value produced using the old
-                // increment. The next call advances using the new increment.
-                let counter = crate::SequenceCounter::new(class.oid, class.relname.clone(), root, old);
-                old.first = counter.last_value(allocated)?.ok_or(Error::InvalidCatalog)?;
-                called = true;
+            if let Some(position) = self.tx.sequence_position(root)? {
+                old.first = position.value;
+                called = position.called;
             }
         }
         let options = changes.apply(ColumnKind::Signed(width), Some((ColumnKind::Signed(old_width), old)))
@@ -117,7 +113,7 @@ impl CatalogEdit<'_> {
             seqcycle: options.cycle.into(),
             seqcache: options.cache,
             _first: options.first,
-            _reset_count: i64::from(called && class.relpersistence == "u"),
+            _reset_called: i64::from(called && class.relpersistence == "u"),
             ..before.clone()
         };
         if after != before {
@@ -125,7 +121,7 @@ impl CatalogEdit<'_> {
         }
         let table = owner.map(|owner| self.publish_table_revision(&owner, &owner.relpersistence)).transpose()?;
         let persistence = class.relpersistence.clone();
-        let replacement = self.replace_counter(class, &persistence, u64::from(called))?;
+        let replacement = self.replace_counter(class, &persistence, called.then_some(options.first))?;
         Ok(PersistenceChange { table, sequences: vec![replacement] })
     }
 
@@ -170,23 +166,18 @@ impl CatalogEdit<'_> {
 
     fn copy_counter(&self, class: Class, persistence: &str) -> Result<SequenceReplacement, Error> {
         let w = self.writer();
-        let allocated = self.tx.allocated_row_ids(class.root(w.read.db)?)?;
+        let position = self.tx.sequence_position(class.root(w.read.db)?)?;
         let before = w.read.require::<Sequence>(class.oid)?;
-        // Preserve the full unsigned allocation count in the hidden
-        // 64-bit field, including counters that have already cycled.
-        let count = if persistence == "u" {
-            allocated as i64
-        } else {
-            0
+        let last_value = position.filter(|p| p.called).map(|p| p.value);
+        let after = Sequence {
+            _first: position.map_or(before._first, |p| p.value),
+            _reset_called: i64::from(persistence == "u" && last_value.is_some()),
+            ..before.clone()
         };
-        if before._reset_count != count {
-            let after = Sequence {
-                _reset_count: count,
-                ..before.clone()
-            };
+        if before != after {
             w.change(Some(&before), Some(&after))?;
         }
-        self.replace_counter(class, persistence, allocated)
+        self.replace_counter(class, persistence, last_value)
     }
 
     pub(super) fn lock_owned_sequences(
@@ -212,16 +203,16 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         targets.sequences.drain(..).map(|class| {
             let before = w.read.require::<Sequence>(class.oid)?;
-            if before._first != before.seqstart || before._reset_count != 0 {
+            if before._first != before.seqstart || before._reset_called != 0 {
                 let after = Sequence {
                     _first: before.seqstart,
-                    _reset_count: 0,
+                    _reset_called: 0,
                     ..before.clone()
                 };
                 w.change(Some(&before), Some(&after))?;
             }
             let persistence = class.relpersistence.clone();
-            self.replace_counter(class, &persistence, 0)
+            self.replace_counter(class, &persistence, None)
         }).collect()
     }
 
@@ -234,14 +225,14 @@ impl CatalogEdit<'_> {
             return Err(Error::InvalidCatalog);
         }
         let seq = self.writer().read.require::<Sequence>(class.oid)?;
-        self.replace_counter(class, "u", seq._reset_count as u64)
+        self.replace_counter(class, "u", (seq._reset_called != 0).then_some(seq._first))
     }
 
     fn replace_counter(
         &self,
         class: Class,
         persistence: &str,
-        allocated: u64,
+        last_value: Option<i64>,
     ) -> Result<SequenceReplacement, Error> {
         let w = self.writer();
         let previous = class.root(w.read.db)?;
@@ -254,7 +245,7 @@ impl CatalogEdit<'_> {
         Ok(SequenceReplacement {
             previous,
             replacement,
-            allocated,
+            last_value,
         })
     }
 
@@ -309,7 +300,7 @@ impl CatalogEdit<'_> {
                 after.seqmax = next.options.max;
                 after._first = next.options.first;
                 if replacement.is_some() {
-                    after._reset_count = 0;
+                    after._reset_called = 0;
                 }
                 if before != after {
                     w.change(Some(&before), Some(&after))?;
@@ -382,7 +373,7 @@ impl CatalogEdit<'_> {
             )?;
             created.push((
                 def.storage.id,
-                crate::SequenceCounter::new(oid, name, tablet, identity.options),
+                crate::SequenceCounter::new(oid, name, tablet, identity.options, table.relpersistence == "t"),
             ));
             w.record_dependency(
                 ObjectAddress::relation(oid),
@@ -536,7 +527,7 @@ impl Writer<'_> {
             seqtypid: ty,
             seqstart: options.start,
             _first: options.first,
-            _reset_count: 0,
+            _reset_called: 0,
             seqincrement: options.increment,
             seqmin: options.min,
             seqmax: options.max,

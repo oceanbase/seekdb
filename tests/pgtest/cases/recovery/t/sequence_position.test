@@ -1,0 +1,22 @@
+--disable_query_log
+BEGIN;
+CREATE SEQUENCE descending_seq START 10 INCREMENT -3 MINVALUE -20 MAXVALUE 10 CYCLE;
+SELECT setval('descending_seq', -16);
+SELECT nextval('descending_seq');
+COMMIT;
+CREATE TABLE t (id bigint GENERATED ALWAYS AS IDENTITY);
+SELECT setval('t_id_seq', 99);
+BEGIN;
+SELECT setval('t_id_seq', 17, false);
+ROLLBACK;
+--kill
+--start
+SELECT nextval('descending_seq');
+INSERT INTO t DEFAULT VALUES;
+SELECT id FROM t;
+SELECT setval('descending_seq', -9, false);
+ALTER SEQUENCE descending_seq INCREMENT -2;
+SELECT nextval('descending_seq');
+SELECT nextval('descending_seq');
+DROP TABLE t;
+DROP SEQUENCE descending_seq;

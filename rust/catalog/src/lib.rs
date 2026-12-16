@@ -265,6 +265,8 @@ pub enum Error {
     GeneratedPartitionKey,
     #[error("cannot alter type of a column used by a generated column")]
     GeneratedDependency,
+    #[error(r#"setval: value {value} is out of bounds for sequence "{name}" ({min}..{max})"#)]
+    SequenceValue { name: String, value: i64, min: i64, max: i64 },
     #[error("nextval: reached {bound} value of sequence \"{name}\" ({limit})")]
     SequenceLimit { name: String, bound: &'static str, limit: i64 },
     #[error("indexes on virtual generated columns are not supported")]

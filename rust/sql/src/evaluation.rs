@@ -34,9 +34,6 @@ impl Access<'_> {
         let failure = Cell::new(None);
         let next = |oid: Oid| -> error::Result<i64> {
             let tx = self.owner.ok_or_else(sql_error::invalid_row)?;
-            if tx.is_read_only() {
-                return Err(error::transaction::Failure::ReadOnly.into());
-            }
             let mut counters = counters.borrow_mut();
             let counter = match counters.entry(oid) {
                 std::collections::btree_map::Entry::Occupied(counter) => counter.into_mut(),
@@ -44,6 +41,10 @@ impl Access<'_> {
                     entry.insert(self.instance.catalog()?.sequence(&self.instance.engine().catalog_transaction(tx), oid)?)
                 }
             };
+            if tx.is_read_only() && !counter.is_temporary() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
+                    "cannot execute nextval() in a read-only transaction").into());
+            }
             Ok(sequences.borrow_mut().next(counter, &self.instance.engine().catalog_transaction(tx))?)
         };
         let report = |error| {

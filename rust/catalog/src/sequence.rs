@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use catalog_storage::{Edit, SequencePosition};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind, Identity, SequenceOptions};
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 use sql_types::{postgres::Oid, IntegerWidth};
@@ -150,7 +151,7 @@ impl Reader<'_> {
         Ok(SequenceCounter::new(
             class.oid, class.relname.clone(),
             class.root(self.db)?,
-            identity.options,
+            identity.options, class.relpersistence == "t",
         ))
     }
 }
@@ -159,7 +160,11 @@ impl DatabaseCatalog<'_> {
     /// Lock by OID before looking up the physical counter. RESTART can
     /// replace the root without changing the identity of the sequence.
     pub fn sequence(self, tx: &dyn catalog_storage::Edit, oid: Oid) -> Result<SequenceCounter> {
-        self.lock_relation(tx, oid, catalog_storage::ObjectLockMode::RowExclusive, false)?;
+        use catalog_storage::ObjectLockMode;
+        // AccessShare excludes root replacement. Read-only transactions
+        // may advance their own temp sequence, using a separate WAL commit.
+        let mode = if tx.is_read_only() { ObjectLockMode::AccessShare } else { ObjectLockMode::RowExclusive };
+        self.lock_relation(tx, oid, mode, false)?;
         let snapshot = tx.view()?;
         let reader = self.local(snapshot.as_ref());
         let class = reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
@@ -170,82 +175,88 @@ impl DatabaseCatalog<'_> {
         Ok(SequenceCounter::new(
             class.oid, class.relname.clone(),
             class.root(reader.db)?,
-            spec,
+            spec, class.relpersistence == "t",
         ))
     }
 }
 
-/// A sequence owns its own durable reservation counter. The table's physical
-/// locator and its lifetime across rewrites are independent of this counter.
+/// Immutable definition of a locked sequence. The durable position lives
+/// on its physical root and is shared across statements and sessions.
 pub struct SequenceCounter {
     oid: Oid,
     name: String,
     tablet: TabletId,
     options: SequenceOptions,
+    temporary: bool,
 }
 
 impl SequenceCounter {
-    pub(crate) fn new(oid: Oid, name: String, tablet: TabletId, options: SequenceOptions) -> Self {
-        Self {
-            oid,
-            name,
-            tablet,
-            options,
-        }
+    pub(crate) fn new(
+        oid: Oid, name: String, tablet: TabletId, options: SequenceOptions, temporary: bool,
+    ) -> Self {
+        Self { oid, name, tablet, options, temporary }
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn next(&self, tx: &dyn catalog_storage::Edit) -> Result<i64> {
-        let index = tx.reserve_row_ids(self.tablet, NonZeroU64::MIN)?
-            .start
-            - 1;
-        self.value_at(index)
+    pub fn is_temporary(&self) -> bool {
+        self.temporary
     }
 
-    pub(crate) fn last_value(&self, allocated: u64) -> Result<Option<i64>> {
-        let Some(index) = allocated.checked_sub(1) else { return Ok(None) };
-        match self.value_at(index) {
-            Ok(value) => Ok(Some(value)),
-            Err(Error::SequenceLimit { .. }) => {
-                // Failed reservations beyond the limit do not change last_value.
-                let spec = self.options;
-                let limit = if spec.increment > 0 { spec.max } else { spec.min };
-                let distance = i128::from(limit) - i128::from(spec.first);
-                Ok(Some(limit - (distance % i128::from(spec.increment)) as i64))
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    pub(crate) fn value_at(&self, index: u64) -> Result<i64> {
-        let spec = self.options;
-        let step = i128::from(spec.increment);
-        let first = i128::from(spec.first);
-        let ascending = step > 0;
-        let (low, high) = (i128::from(spec.min), i128::from(spec.max));
-        let (reset, limit) = if ascending { (low, high) } else { (high, low) };
-        let initial = (limit - first) / step + 1;
-        let n = i128::from(index);
-        let value = if n < initial {
-            first + n * step
-        } else if spec.cycle {
-            let length = (limit - reset) / step + 1;
-            reset + ((n - initial) % length) * step
-        } else {
-            return Err(Error::SequenceLimit {
-                name: self.name.clone(),
-                bound: if ascending { "maximum" } else { "minimum" },
-                limit: limit as i64,
-            });
-        };
-        Ok(value.try_into()?)
+    pub fn next(&self, tx: &dyn Edit) -> Result<i64> {
+        Ok(self.reserve(tx, 1)?.current)
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
         self.name.capacity()
+    }
+
+    /// Retry from the latest position if another caller reserved or reset
+    /// the sequence. Only a successful publication consumes a value.
+    fn update<T>(
+        &self, tx: &dyn Edit, compute: impl Fn(Option<SequencePosition>) -> Result<(i64, bool, T)>,
+    ) -> Result<T> {
+        loop {
+            let old = tx.sequence_position(self.tablet)?;
+            let (value, called, result) = compute(old)?;
+            let revision = match old {
+                None => NonZeroU64::MIN,
+                Some(p) => p.revision.checked_add(1).ok_or(Error::IdExhausted)?,
+            };
+            if tx.update_sequence(self.tablet, SequencePosition { revision, value, called })? {
+                return Ok(result);
+            }
+        }
+    }
+
+    fn reserve(&self, tx: &dyn Edit, count: i64) -> Result<Reservation> {
+        let spec = self.options;
+        let (reset, limit, bound) = if spec.increment > 0 {
+            (spec.min, spec.max, "maximum")
+        } else {
+            (spec.max, spec.min, "minimum")
+        };
+        self.update(tx, |old| {
+            let current = match old {
+                None => spec.first,
+                Some(p) if !p.called => p.value,
+                Some(p) => match p.value.checked_add(spec.increment) {
+                    Some(value) if (spec.min..=spec.max).contains(&value) => value,
+                    _ if spec.cycle => reset,
+                    _ => return Err(Error::SequenceLimit { name: self.name.clone(), bound, limit }),
+                },
+            };
+            // A single cache range never straddles a cycle boundary.
+            let step = i128::from(spec.increment);
+            let available = (i128::from(limit) - i128::from(current)) / step;
+            let remaining = available.min(i128::from(count) - 1);
+            let last = i64::try_from(i128::from(current) + remaining * step)?;
+            Ok((last, true, Reservation {
+                root: self.tablet, current, remaining: u64::try_from(remaining)?,
+            }))
+        })
     }
 }
 
@@ -260,7 +271,7 @@ pub struct SequenceSession {
 struct Reservation {
     root: TabletId,
     current: i64,
-    remaining: std::ops::Range<u64>,
+    remaining: u64,
 }
 
 impl SequenceSession {
@@ -272,43 +283,35 @@ impl SequenceSession {
         self.entries.get(&oid).map(|entry| entry.current)
     }
 
-    pub fn next(&mut self, counter: &SequenceCounter, tx: &dyn catalog_storage::Edit) -> Result<i64> {
+    pub fn next(&mut self, counter: &SequenceCounter, tx: &dyn Edit) -> Result<i64> {
         if let Some(entry) = self.entries.get_mut(&counter.oid) {
-            if entry.root == counter.tablet {
-                if let Some(index) = entry.remaining.next() {
-                    entry.current = counter.value_at(index)?;
-                    self.last = Some(counter.oid);
-                    return Ok(entry.current);
-                }
+            if entry.root == counter.tablet && entry.remaining > 0 {
+                entry.current = entry.current.checked_add(counter.options.increment).ok_or(Error::InvalidCatalog)?;
+                entry.remaining -= 1;
+                self.last = Some(counter.oid);
+                return Ok(entry.current);
             }
         }
-        let range = counter.reserve(tx)?;
-        let current = counter.value_at(range.start - 1)?;
-        let remaining = range.start..range.end - 1;
-        self.entries.insert(counter.oid, Reservation { root: counter.tablet, current, remaining });
+        let reservation = counter.reserve(tx, counter.options.cache)?;
+        let current = reservation.current;
+        self.entries.insert(counter.oid, reservation);
         self.last = Some(counter.oid);
         Ok(current)
     }
-}
 
-impl SequenceCounter {
-    fn reserve(&self, tx: &dyn catalog_storage::Edit) -> Result<std::ops::Range<u64>> {
-        let options = self.options;
-        if options.cache == 1 {
-            return Ok(tx.reserve_row_ids(self.tablet, NonZeroU64::MIN)?);
+    pub fn set(&mut self, counter: &SequenceCounter, tx: &dyn Edit, value: i64, called: bool) -> Result<()> {
+        let SequenceOptions { min, max, .. } = counter.options;
+        if !(min..=max).contains(&value) {
+            return Err(Error::SequenceValue { name: counter.name.clone(), value, min, max });
         }
-        loop {
-            let index = tx.allocated_row_ids(self.tablet)?;
-            let value = self.value_at(index)?;
-            let limit = if options.increment > 0 { options.max } else { options.min };
-            let left = (i128::from(limit) - i128::from(value)) / i128::from(options.increment) + 1;
-            let count = NonZeroU64::new(left.min(i128::from(options.cache)) as u64).ok_or(Error::InvalidCatalog)?;
-            let end = index.checked_add(count.get()).and_then(|v| v.checked_add(1)).ok_or(Error::IdExhausted)?;
-            // If another session advanced the counter, recompute the distance
-            // to the cycle boundary before reserving again.
-            if let Some(range) = tx.reserve(self.tablet, count, end)? {
-                return Ok(range);
-            }
+        counter.update(tx, |_| Ok((value, called, ())))?;
+        // setval never changes which sequence lastval refers to. Only this
+        // session's unused values are discarded, even for is_called=false.
+        if called {
+            self.entries.insert(counter.oid, Reservation { root: counter.tablet, current: value, remaining: 0 });
+        } else if let Some(entry) = self.entries.get_mut(&counter.oid) {
+            entry.remaining = 0;
         }
+        Ok(())
     }
 }

@@ -150,11 +150,11 @@ impl Resolver<'_, '_> {
                     } else {
                         let last = if permitted {
                             let root = c.root(reader.db)?;
-                            let count = match tx {
-                                Some(tx) => tx.allocated_row_ids(root)?,
-                                None => reader.snapshot.sequence_allocations(root)?,
+                            let position = match tx {
+                                Some(tx) => tx.sequence_position(root)?,
+                                None => reader.snapshot.sequence_position(root)?,
                             };
-                            crate::SequenceCounter::new(c.oid, c.relname.clone(), root, seq.specification()).last_value(count)?
+                            position.filter(|p| p.called).map(|p| p.value)
                         } else {
                             None
                         };
