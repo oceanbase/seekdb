@@ -19,6 +19,7 @@ use catalog_types::{
 };
 use storage_row::{Encoder, Fields, Layout};
 use sql_types::IntegerWidth;
+use sql_types::postgres::routines::{Coercion, ProcedureKind};
 
 pub(crate) struct IndexDefinition {
     pub oid: Oid,
@@ -202,6 +203,7 @@ macro_rules! stored {
     (NAME) => { String };
     (NullableText) => { Option<String> };
     (PG_NODE_TREE) => { String };
+    (CHAR($domain:ident)) => { $domain };
     (CHAR) => { String };
     (INT2_VECTOR) => { String };
     (OID_VECTOR) => { String };
@@ -259,16 +261,19 @@ macro_rules! key_parts {
     }};
 }
 
+mod codes;
+pub(crate) use codes::*;
+
 macro_rules! relations {
     ($(table $row:ident $name:ident $oid:literal $shared:literal {
-        $key:ident: $key_ty:ident, $($field:ident: $ty:ident,)+
+        $key:ident: $key_ty:ident, $($field:ident: $ty:ident $(($domain:ident))?,)+
     }
     $(primary $pk:literal $pkname:ident ($($pkfield:ident),+);)?
     $(index $id:literal $index:ident ($($part:ident),+) $unique:literal;)*
     )+) => {
         $(
         #[derive(Clone, Debug, PartialEq)]
-        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
+        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty $(($domain))?),)+ }
         impl Record for $row {
             const DEF: Definition = Definition {
                 oid:Oid($oid), name:stringify!($name), shared:$shared,
@@ -285,7 +290,7 @@ macro_rules! relations {
                 validate: super::storage::validate_records::<$row>,
                 schema: || {
                     let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
-                    $(columns.push(column::<stored!($ty)>(stringify!($field), columns.len(), field_type!($ty)));)+
+                    $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
                     VersionedColumns::initial(columns)
                 }
             };
@@ -316,7 +321,7 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
+                let $field = <stored!($ty $(($domain))?)>::parse(raw).ok_or_else(bad)?;)+
                 if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
                     || fields.next_encoded_field() != Some(None)
                 {
@@ -369,7 +374,7 @@ pub(crate) fn operator_key(name: &str, left: Oid, right: Oid, namespace: Oid) ->
 
 pub(crate) fn search_operator_key(operator: Oid, family: Oid) -> Vec<u8> {
     let mut bytes = Vec::new();
-    key_parts!(bytes, operator, "s", family);
+    key_parts!(bytes, operator, OperatorPurpose::Search, family);
     bytes
 }
 
@@ -484,17 +489,17 @@ relations! {
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR, prokind: CHAR, provariadic: OID,
+        proargtypes: OID_VECTOR, prokind: CHAR(ProcedureKind), provariadic: OID,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
 
     table Aggregate pg_aggregate 2600 false {
-        aggfnoid: REGPROC, aggkind: CHAR, aggnumdirectargs: INT2,
+        aggfnoid: REGPROC, aggkind: CHAR(AggregateKind), aggnumdirectargs: INT2,
         aggtransfn: REGPROC, aggfinalfn: REGPROC, aggcombinefn: REGPROC,
         aggserialfn: REGPROC, aggdeserialfn: REGPROC, aggmtransfn: REGPROC,
         aggminvtransfn: REGPROC, aggmfinalfn: REGPROC, aggfinalextra: BOOL,
-        aggmfinalextra: BOOL, aggfinalmodify: CHAR, aggmfinalmodify: CHAR,
+        aggmfinalextra: BOOL, aggfinalmodify: CHAR(AggregateFinalModify), aggmfinalmodify: CHAR(AggregateFinalModify),
         aggsortop: OID, aggtranstype: OID, aggtransspace: INT4,
         aggmtranstype: OID, aggmtransspace: INT4, agginitval: NullableText,
         aggminitval: NullableText,
@@ -503,13 +508,13 @@ relations! {
 
     table Cast pg_cast 2605 false {
         oid: OID, castsource: OID, casttarget: OID, castfunc: OID,
-        castcontext: CHAR, castmethod: CHAR,
+        castcontext: CHAR(Coercion), castmethod: CHAR(CastMethod),
     }
     primary 2660 pg_cast_oid_index (oid);
     index 2661 pg_cast_source_target_index (castsource, casttarget) true;
 
     table AccessMethod pg_am 2601 false {
-        oid: OID, amname: NAME, amtype: CHAR,
+        oid: OID, amname: NAME, amtype: CHAR(AccessMethodKind),
     }
     primary 2652 pg_am_oid_index (oid);
     index 2651 pg_am_name_index (amname) true;
@@ -529,7 +534,7 @@ relations! {
 
     table AccessMethodOperator pg_amop 2602 false {
         oid: OID, amopfamily: OID, amoplefttype: OID, amoprighttype: OID,
-        amopstrategy: INT2, amoppurpose: CHAR, amopopr: OID, amopmethod: OID, amopsortfamily: OID,
+        amopstrategy: INT2, amoppurpose: CHAR(OperatorPurpose), amopopr: OID, amopmethod: OID, amopsortfamily: OID,
     }
     primary 2756 pg_amop_oid_index (oid);
     index 2653 pg_amop_fam_strat_index (amopfamily, amoplefttype, amoprighttype, amopstrategy) true;

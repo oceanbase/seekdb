@@ -525,6 +525,9 @@ pub(super) fn resolve_call(
     }
     let routine = select(catalog, CallName::Function(name), &inputs, candidates)?;
     match routine.kind {
+        ProcedureKind::Procedure => Err(
+            Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into(),
+        ),
         ProcedureKind::Function => scalar(catalog, routine, values).map(ResolvedCall::Scalar),
         ProcedureKind::Aggregate => Ok(ResolvedCall::Aggregate(routine, arguments(catalog, routine, values)?)),
         ProcedureKind::Window => Ok(ResolvedCall::Window(routine, arguments(catalog, routine, values)?)),

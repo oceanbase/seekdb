@@ -14,7 +14,9 @@
 
 use crate::resolve::btree;
 use crate::storage::Records;
-use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
+#[cfg(test)]
+use ::sql_types::postgres::routines::Coercion;
+use ::sql_types::postgres::routines::{ProcedureKind, ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
 use storage_row::ScanRange;
@@ -340,8 +342,12 @@ trait Seed: Copy {
                 castsource: cast.source,
                 casttarget: cast.target,
                 castfunc: cast.function,
-                castcontext: cast.context.code().into(),
-                castmethod: if cast.function == Oid::INVALID { "b" } else { "f" }.into(),
+                castcontext: cast.context,
+                castmethod: if cast.function == Oid::INVALID {
+                    CastMethod::Binary
+                } else {
+                    CastMethod::Function
+                },
             })?;
         }
         for function in builtin_procedures() {
@@ -446,13 +452,13 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
     ::sql_types::postgres::SESSION_PROCEDURES
         .iter()
-        .map(|p| (p.oid, p.name, p.args, p.result, "f", Oid::INVALID))
-        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.kind.code(), p.variadic)))
+        .map(|p| (p.oid, p.name, p.args, p.result, ProcedureKind::Function, Oid::INVALID))
+        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.kind, p.variadic)))
         .chain(::sql_types::postgres::AGGREGATE_SUPPORT_PROCEDURES.iter()
-            .map(|p| (p.oid, p.name, p.args, p.result, "f", Oid::INVALID)))
-        .map(|(oid, name, args, result, kind, provariadic)| Proc {
+            .map(|p| (p.oid, p.name, p.args, p.result, ProcedureKind::Function, Oid::INVALID)))
+        .map(|(oid, name, args, result, prokind, provariadic)| Proc {
             provariadic,
-            prokind: kind.into(),
+            prokind,
             oid,
             proname: name.into(),
             pronamespace: Oid(11),
@@ -486,7 +492,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             _ => unreachable!(),
         };
         let function = Proc {
-            prokind: "f".into(),
+            prokind: ProcedureKind::Function,
             provariadic: Oid::INVALID,
             oid: proc_oid,
             proname: name.into(),
@@ -543,7 +549,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         match damage {
             "cast_context" => {
                 let old = read.require::<Cast>(Oid(10010)).unwrap();
-                let changed = Cast { castcontext: "e".into(), ..old.clone() };
+                let changed = Cast { castcontext: Coercion::Explicit, ..old.clone() };
                 Writer { read, tx: &engine.catalog_transaction(&tx) }.change(Some(&old), Some(&changed)).unwrap();
             }
             "aggregate_initial_value" => {

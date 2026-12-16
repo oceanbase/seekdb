@@ -59,7 +59,7 @@ impl codec::Catalog for Resolver<'_, '_> {
             }
         } else {
             let row = self.reader.require::<Proc>(procedure.oid)?;
-            if row.prokind == "a" {
+            if row.prokind == ProcedureKind::Aggregate {
                 self.aggregate_row(row)?;
             } else {
                 self.function_row(row)?;

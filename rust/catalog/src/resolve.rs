@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use ::sql_types::postgres::routines::{aggregate_support, routine, CallName, Cast as ResolvedCast, Coercion, ProcedureKind, Routine};
+use ::sql_types::postgres::routines::{aggregate_support, routine, CallName, Cast as ResolvedCast, ProcedureKind, Routine};
 use ::sql_types::postgres::{Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
@@ -90,9 +90,9 @@ impl Resolver<'_, '_> {
         let registered = || ::sql_types::postgres::routines::CASTS.iter().any(|cast| {
             cast.source == from && cast.target == to && cast.function == row.castfunc
         });
-        match (row.castmethod.as_str(), row.castfunc) {
-            ("b", Oid::INVALID) if registered() => {}
-            ("f", function) if function != Oid::INVALID => {
+        match (row.castmethod, row.castfunc) {
+            (CastMethod::Binary, Oid::INVALID) if registered() => {}
+            (CastMethod::Function, function) if function != Oid::INVALID => {
                 let procedure = self.function_row(self.reader.require::<Proc>(function)?)?;
                 if procedure.kind != ProcedureKind::Function
                     || ((procedure.args != [from] || procedure.result != to || from == to)
@@ -103,17 +103,11 @@ impl Resolver<'_, '_> {
             }
             _ => return Err(Error::InvalidCatalog),
         }
-        let context = match row.castcontext.as_str() {
-            "i" => Coercion::Implicit,
-            "a" => Coercion::Assignment,
-            "e" => Coercion::Explicit,
-            _ => return Err(Error::InvalidCatalog),
-        };
         Ok(Some(ResolvedCast {
             oid: row.oid,
             source: from,
             target: to,
-            context,
+            context: row.castcontext,
             function: row.castfunc,
         }))
     }
@@ -211,13 +205,26 @@ impl Resolver<'_, '_> {
             if implementation.args != signature.args {
                 return Err(Error::InvalidCatalog);
             }
-            self.check_signature(&row, implementation.args, implementation.result, "f", Oid::INVALID)?;
+            self.check_signature(
+                &row,
+                implementation.args,
+                implementation.result,
+                ProcedureKind::Function,
+                Oid::INVALID,
+            )?;
             return Ok(Some(implementation));
         }
         Ok(None)
     }
 
-    fn check_signature(self, row: &Proc, args: &[Oid], result: Oid, kind: &str, variadic: Oid) -> Result<()> {
+    fn check_signature(
+        self,
+        row: &Proc,
+        args: &[Oid],
+        result: Oid,
+        kind: ProcedureKind,
+        variadic: Oid,
+    ) -> Result<()> {
         if row.prokind != kind
             || row.provariadic != variadic
             || row.prorettype != result
@@ -239,9 +246,8 @@ impl Resolver<'_, '_> {
 
     fn function_row(self, row: Proc) -> Result<Routine> {
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;
-        let kind = ProcedureKind::from_code(&row.prokind).ok_or(Error::InvalidCatalog)?;
-        self.check_signature(&row, function.args, function.result, function.kind.code(), function.variadic)?;
-        Ok(Routine { kind, variadic: row.provariadic, ..function })
+        self.check_signature(&row, function.args, function.result, function.kind, function.variadic)?;
+        Ok(Routine { kind: row.prokind, variadic: row.provariadic, ..function })
     }
 
     fn operator_row(self, row: Operator) -> Result<Routine> {
@@ -339,6 +345,11 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
     assert_eq!(local.candidates(direct, &inputs)?[0].oid, Oid(177));
     assert!(matches!(local.check_procedure(stored(Oid(177))), Err(Error::InvalidCatalog)));
     local.check_procedure(stored(subtraction.oid))?;
+
+    // A valid code from a different routine category still invalidates the
+    // signature, even when all input and output types match.
+    let wrong_kind = Proc { prokind: ProcedureKind::Window, ..subtraction.clone() };
+    assert!(matches!(local.function_row(wrong_kind), Err(Error::InvalidCatalog)));
 
     // A valid Rust implementation cannot override a mismatched pg_proc signature.
     let damaged = Proc { prorettype: Oid::INT8, ..subtraction.clone() };

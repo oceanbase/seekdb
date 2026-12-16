@@ -212,8 +212,8 @@ impl CatalogEdit<'_> {
             castsource: source,
             casttarget: target,
             castfunc: function,
-            castcontext: "e".into(),
-            castmethod: "f".into(),
+            castcontext: ::sql_types::postgres::routines::Coercion::Explicit,
+            castmethod: CastMethod::Function,
         })
     }
 }

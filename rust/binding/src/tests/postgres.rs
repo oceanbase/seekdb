@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Cast, Routine, ARITHMETIC, CASTS, FUNCTIONS, UNARY},
+    routines::{CallName, Cast, ProcedureKind, Routine, ARITHMETIC, CASTS, FUNCTIONS, UNARY},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -102,6 +102,10 @@ impl Builtins for Catalog {
 
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(match name {
+            CallName::Function("test_procedure") => vec![Routine {
+                kind: ProcedureKind::Procedure,
+                ..::sql_types::postgres::routines::routine(Oid(871)).unwrap()
+            }],
             CallName::Function("invalid_arg") => vec![Routine {
                 args: &[Oid(13070)],
                 ..FUNCTIONS
@@ -270,6 +274,7 @@ fn unknown_names_and_unsupported_implementations_have_distinct_errors() {
             SqlState::FEATURE_NOT_SUPPORTED,
         ),
         ("SELECT 'queued'::missing_state", SqlState::UNDEFINED_OBJECT),
+        ("SELECT test_procedure('a')", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT invalid_arg('a')", SqlState::FEATURE_NOT_SUPPORTED),
         (
             "SELECT invalid_result('a')",

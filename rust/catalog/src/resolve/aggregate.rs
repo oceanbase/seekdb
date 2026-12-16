@@ -28,10 +28,10 @@ impl Resolver<'_, '_> {
         let oid = function.oid;
         let row = self.reader.require::<Aggregate>(oid)?;
         if function.kind != ProcedureKind::Aggregate
-            || row.aggkind != "n"
+            || row.aggkind != AggregateKind::Normal
             || row.aggnumdirectargs != 0
             || row.aggfinalextra != 0
-            || row.aggfinalmodify != "r"
+            || row.aggfinalmodify != AggregateFinalModify::ReadOnly
         {
             return Err(Error::InvalidCatalog);
         }
@@ -77,7 +77,7 @@ impl Resolver<'_, '_> {
             }
             (function.args, function.result)
         };
-        self.check_signature(&row, arguments, result, "f", Oid::INVALID)?;
+        self.check_signature(&row, arguments, result, ProcedureKind::Function, Oid::INVALID)?;
         Ok((arguments, result))
     }
 }

@@ -24,16 +24,6 @@ pub enum Coercion {
     Explicit,
 }
 
-impl Coercion {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Implicit => "i",
-            Self::Assignment => "a",
-            Self::Explicit => "e",
-        }
-    }
-}
-
 /// Ordinary aggregate support resolved at plan construction. The query tree
 /// stores only the aggregate procedure, so a saved view cannot pin old calls.
 #[derive(Debug)]
@@ -199,31 +189,14 @@ pub enum Implementation {
     Convert,
 }
 
-/// Validated pg_proc.prokind for an installed SQL routine.
+/// PostgreSQL routine categories. Only expression-callable kinds have kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ProcedureKind {
     Function,
     Aggregate,
     Window,
-}
-
-impl ProcedureKind {
-    pub fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "f" => Some(Self::Function),
-            "a" => Some(Self::Aggregate),
-            "w" => Some(Self::Window),
-            _ => None,
-        }
-    }
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Function => "f",
-            Self::Aggregate => "a",
-            Self::Window => "w",
-        }
-    }
+    Procedure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

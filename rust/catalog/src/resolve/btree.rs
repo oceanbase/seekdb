@@ -39,7 +39,7 @@ pub(crate) fn method() -> AccessMethod {
     AccessMethod {
         oid: BTREE,
         amname: "btree".into(),
-        amtype: "i".into(),
+        amtype: AccessMethodKind::Index,
     }
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn members() -> impl Iterator<Item = AccessMethodOperator> {
             amoplefttype: left,
             amoprighttype: right,
             amopstrategy: index as i64 + 1,
-            amoppurpose: "s".into(),
+            amoppurpose: OperatorPurpose::Search,
             amopopr: operator.oid,
             amopmethod: BTREE,
             amopsortfamily: Oid::INVALID,
@@ -169,7 +169,7 @@ impl Resolver<'_, '_> {
         if row.amopmethod != BTREE
             || row.amopfamily != family
             || row.amopopr != operator
-            || row.amoppurpose != "s"
+            || row.amoppurpose != OperatorPurpose::Search
             || row.amopsortfamily != Oid::INVALID
             || [row.amoplefttype, row.amoprighttype] != kernel.operands
             || !(1..=BTREE_STRATEGIES.len() as i64).contains(&row.amopstrategy)
@@ -189,7 +189,7 @@ impl Resolver<'_, '_> {
             || !self
                 .reader
                 .get::<AccessMethod>(BTREE)?
-                .is_some_and(|row| row.amtype == "i")
+                .is_some_and(|row| row.amtype == AccessMethodKind::Index)
         {
             return Ok(None);
         }

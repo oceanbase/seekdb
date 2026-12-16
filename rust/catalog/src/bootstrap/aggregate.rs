@@ -19,7 +19,7 @@ use super::*;
 fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggregate {
     Aggregate {
         aggfnoid: function,
-        aggkind: "n".into(),
+        aggkind: AggregateKind::Normal,
         aggnumdirectargs: 0,
         aggtransfn: transition,
         aggfinalfn: Oid::INVALID,
@@ -31,8 +31,8 @@ fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggrega
         aggmfinalfn: Oid::INVALID,
         aggfinalextra: 0,
         aggmfinalextra: 0,
-        aggfinalmodify: "r".into(),
-        aggmfinalmodify: "r".into(),
+        aggfinalmodify: AggregateFinalModify::ReadOnly,
+        aggmfinalmodify: AggregateFinalModify::ReadOnly,
         aggsortop: Oid::INVALID,
         aggtranstype: state,
         aggtransspace: 0,
@@ -111,7 +111,7 @@ fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() ->
     let aggregates = reader.all::<Aggregate>()?;
     assert_eq!(aggregates.len(), 8);
     for aggregate in aggregates {
-        assert_eq!(reader.require::<Proc>(aggregate.aggfnoid)?.prokind, "a");
+        assert_eq!(reader.require::<Proc>(aggregate.aggfnoid)?.prokind, ProcedureKind::Aggregate);
         for function in [
             aggregate.aggtransfn,
             aggregate.aggfinalfn,
@@ -123,7 +123,7 @@ fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() ->
             aggregate.aggmfinalfn,
         ] {
             if function != Oid::INVALID {
-                assert_eq!(reader.require::<Proc>(function)?.prokind, "f");
+                assert_eq!(reader.require::<Proc>(function)?.prokind, ProcedureKind::Function);
             }
         }
         reader.require::<TypeDefinition>(aggregate.aggtranstype)?;

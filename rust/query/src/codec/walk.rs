@@ -15,7 +15,7 @@
 //! Walk every scope before storing or returning a definition. Unsupported
 //! statement-only features fail the operation instead of losing semantics.
 use super::*;
-use ::sql_types::postgres::routines::routine;
+use ::sql_types::postgres::routines::{routine, ProcedureKind};
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
@@ -150,11 +150,11 @@ impl<C: Catalog> Context<'_, C> {
         procedure: ProcedureRef,
         arguments: &[Expr],
         result: Option<&SqlType>,
-        kind: &str,
+        kind: ProcedureKind,
     ) -> Result<(), Error<C::Error>> {
         self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
         let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
-        if routine.kind.code() != kind
+        if routine.kind != kind
             || result.map(|ty| ty.oid()) != Some(routine.result)
             || !routine.accepts_arity(arguments.len())
             || arguments.iter().enumerate().any(|(index, arg)| {
@@ -241,7 +241,7 @@ impl<C: Catalog> Context<'_, C> {
             } => {
                 match *function {
                     Function::Procedure(procedure) => {
-                        self.call(procedure, operands, Some(return_type), "f")?;
+                        self.call(procedure, operands, Some(return_type), ProcedureKind::Function)?;
                     }
                     Function::CatalogCast(cast) => {
                         if operands.len() != 1
@@ -254,7 +254,7 @@ impl<C: Catalog> Context<'_, C> {
                     }
                     Function::SessionSchema(_) => return Err(Error::Unsupported),
                     Function::TypeOf(procedure, source) => {
-                        self.call(procedure, operands, Some(return_type), "f")?;
+                        self.call(procedure, operands, Some(return_type), ProcedureKind::Function)?;
                         if function.implementation().is_none()
                             || operands.len() != 1
                             || !operands[0].matches_type_of(source)
@@ -299,7 +299,7 @@ impl<C: Catalog> Context<'_, C> {
                 let BoundFunction::Catalog(procedure) = a.function else {
                     return Err(Error::Unsupported);
                 };
-                self.call(procedure, &a.arguments, a.return_type.as_ref(), "a")?;
+                self.call(procedure, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
                 self.expressions(&mut a.arguments)?;
                 for key in &mut a.order {
                     self.expr(&mut key.expression)?;
@@ -310,7 +310,7 @@ impl<C: Catalog> Context<'_, C> {
                 let BoundFunction::Catalog(procedure) = w.function else {
                     return Err(Error::Unsupported);
                 };
-                self.call(procedure, &w.arguments, w.return_type.as_ref(), "w")?;
+                self.call(procedure, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
                 self.expressions(&mut w.arguments)?;
                 self.expressions(&mut w.specification.partition)?;
                 for key in &mut w.specification.order {
